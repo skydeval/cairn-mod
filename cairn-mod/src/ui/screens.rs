@@ -155,6 +155,8 @@ pub struct QueueForm {
     pub sort: String,
     /// `on`: muted subjects and muted reporters only.
     pub muted: String,
+    /// An age-assurance state (`queryStatuses`' `ageAssuranceState`).
+    pub age: String,
     /// The page cursor.
     pub cursor: String,
 }
@@ -284,6 +286,8 @@ pub struct QueueTemplate<'a> {
     pub filter: &'a QueueForm,
     /// The reason select.
     pub reasons: Vec<ReasonOption>,
+    /// The age-assurance state select.
+    pub ages: Vec<TypeOption>,
     /// The rows.
     pub rows: &'a [QueueLine],
     /// The next page's link.
@@ -312,6 +316,7 @@ pub async fn queue(
         ("tags", &f.tag),
         ("minPriorityScore", &f.min_priority),
         ("minStrikeCount", &f.min_strikes),
+        ("ageAssuranceState", &f.age),
         ("cursor", &f.cursor),
     ] {
         if !v.trim().is_empty() {
@@ -391,6 +396,7 @@ pub async fn queue(
                 ("min_strikes", &f.min_strikes),
                 ("sort", &f.sort),
                 ("muted", &f.muted),
+                ("age", &f.age),
                 ("cursor", cursor),
             ],
         )
@@ -421,6 +427,7 @@ pub async fn queue(
             csrf: &s.csrf,
             filter: &f,
             reasons: reason_options(&st, &f.reason),
+            ages: age_options(&f.age),
             rows: &lines,
             next,
             back: &back,
@@ -455,6 +462,8 @@ pub struct EventsForm {
     pub tool: String,
     /// "Email not delivered" (a screen filter only).
     pub undelivered: String,
+    /// An age-assurance state (`queryEvents`' `ageAssuranceState`).
+    pub age: String,
     /// The page cursor.
     pub cursor: String,
 }
@@ -558,6 +567,30 @@ pub fn email_line(r: &EventRow, privacy: Privacy) -> Option<EmailLine> {
     })
 }
 
+/// An age-assurance event's words in a list: an attempt's or an override's
+/// status and access, or, for an attempt a purge removed the details of,
+/// "details purged by event N". The IPs and user agents are never listed
+/// (the subject's Age assurance card shows them to `privacy.view`).
+fn age_assurance_detail(r: &EventRow) -> Option<String> {
+    let status_access = |v: &serde_json::Value| {
+        let s = |k: &str| v.get(k).and_then(serde_json::Value::as_str).unwrap_or("");
+        if s("access").is_empty() {
+            format!("status {}", s("status"))
+        } else {
+            format!("status {}, access {}", s("status"), s("access"))
+        }
+    };
+    match r.action.as_str() {
+        "ageAssuranceEvent" => match (&r.age_detail, r.detail_purged_by) {
+            (_, Some(n)) => Some(format!("details purged by event {n}")),
+            (Some(d), None) => Some(status_access(d)),
+            (None, None) => None,
+        },
+        "ageAssuranceOverrideEvent" => Some(status_access(&r.meta)),
+        _ => None,
+    }
+}
+
 /// An event row as the screens list it, for a member of `privacy`.
 pub fn event_line(r: &EventRow, privacy: Privacy) -> EventLine {
     let mut detail = Vec::new();
@@ -575,6 +608,7 @@ pub fn event_line(r: &EventRow, privacy: Privacy) -> EventLine {
         Some(h) => detail.push(format!("{h}h")),
         None => {}
     }
+    detail.extend(age_assurance_detail(r));
     EventLine {
         id: r.id,
         at: when(Some(r.created_at)),
@@ -600,6 +634,17 @@ pub struct TypeOption {
     pub value: &'static str,
     /// The current filter.
     pub selected: bool,
+}
+
+/// The age-assurance state select, `current` selected.
+pub fn age_options(current: &str) -> Vec<TypeOption> {
+    crate::model::age_assurance::STATES
+        .into_iter()
+        .map(|s| TypeOption {
+            value: s,
+            selected: s == current,
+        })
+        .collect()
 }
 
 /// The log's results section (the htmx swap target).
@@ -632,6 +677,8 @@ pub struct EventsTemplate<'a> {
     pub types: Vec<TypeOption>,
     /// The reason select.
     pub reasons: Vec<ReasonOption>,
+    /// The age-assurance state select.
+    pub ages: Vec<TypeOption>,
     /// The rows.
     pub rows: &'a [EventLine],
     /// The next page's link.
@@ -688,6 +735,7 @@ async fn events_screen(
         ("comment", &f.comment),
         ("batchId", &f.batch),
         ("modTool", &f.tool),
+        ("ageAssuranceState", &f.age),
         ("cursor", &f.cursor),
     ] {
         if !v.is_empty() {
@@ -697,8 +745,10 @@ async fn events_screen(
     if f.subject.starts_with("did:") {
         p.push(("includeAllUserRecords".to_owned(), "true".to_owned()));
     }
+    // The log lists purged age-assurance attempts too, as purged.
     let ui = moderation::UiEventFilters {
         email_not_delivered: !f.undelivered.is_empty(),
+        include_purged: true,
     };
     let (rows, next) =
         match moderation::query_event_rows_with(&st.pool, s.labeler_id, &Params::from_pairs(p), ui)
@@ -723,6 +773,7 @@ async fn events_screen(
                 ("batch", &f.batch),
                 ("tool", &f.tool),
                 ("undelivered", &f.undelivered),
+                ("age", &f.age),
                 ("cursor", &c),
             ],
         )
@@ -758,6 +809,7 @@ async fn events_screen(
             filter: &f,
             types,
             reasons: reason_options(st, &f.reason),
+            ages: age_options(&f.age),
             rows: &lines,
             next,
             batch_page,

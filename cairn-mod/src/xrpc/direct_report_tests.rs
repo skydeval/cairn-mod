@@ -811,6 +811,7 @@ async fn umbrae_work_notifies_no_one_and_leaves_the_inbox(pool: PgPool) {
     let background = Index::default();
     let labelers = t.route.app.labelers.clone();
     let opts = crate::intake::emit::EmitOptions {
+        outside: Default::default(),
         hidden_evidence: None,
         labelers: &labelers,
         deadline: tokio::time::Instant::now() + std::time::Duration::from_secs(10),

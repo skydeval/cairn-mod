@@ -266,14 +266,15 @@ pub async fn covered_set(conn: &mut PgConnection, uri: &str) -> Result<CoveredSe
 }
 
 const NOT_ACCEPTED: &str =
-    "subjectBlobCids is accepted only on a record's label, takedown, mute or unmute event";
+    "subjectBlobCids is accepted only on a record's label, takedown, mute, unmute or divert event";
 const NOT_A_BLOB_CID: &str = "subjectBlobCids holds an entry that is not a blob CIDv1";
 const NOT_IN_RECORD: &str = "a media CID is not named by this record; take down the post instead";
 const NOT_READ: &str = "this record has not been read yet; refresh it and retry";
 
 /// The caller's `subjectBlobCids`, checked before any read: empty is
 /// accepted on every event; a non-empty list
-/// only on a record subject's label, takedown, mute or unmute, each entry a
+/// only on a record subject's label, takedown, mute, unmute or divert (the
+/// blobs it sends), each entry a
 /// raw sha2-256 CIDv1 in any multibase. Returns the canonical CIDs,
 /// deduplicated, in canonical order.
 ///
@@ -290,7 +291,11 @@ pub fn caller_blob_cids(
     }
     let allowed = matches!(
         kind,
-        EventType::Label | EventType::Takedown | EventType::Mute | EventType::Unmute
+        EventType::Label
+            | EventType::Takedown
+            | EventType::Mute
+            | EventType::Unmute
+            | EventType::Divert
     );
     if !record_subject || !allowed {
         return Err(XrpcError::invalid_request(NOT_ACCEPTED));

@@ -2,7 +2,11 @@
 
 ## What to back up
 
-- **The database**, with your usual Postgres tooling.
+- **The database**, with your usual Postgres tooling. It holds personal
+  data: age-assurance IPs and user agents, email bodies, report texts and
+  internal notes. Protect every backup as you protect the database. A
+  restored backup taken before an age-assurance purge brings the purged
+  details back; purge again after the restore.
 - **`[labelers] key_dir`**, separately, and never restore an older copy of
   it over a newer one. After a database restore it is how cairn recognises
   the keys that were in use.

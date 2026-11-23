@@ -3,6 +3,8 @@
 //!
 //! The order, each step taken only where a transaction needs it:
 //!
+//! 0. an outside call's intent row, first of all, in the transaction that
+//!    records the call ([`OrderedTx::lock_intent`]);
 //! 1. the per-URI lock (at most one per transaction);
 //! 2. the DID's `tracked_account` row;
 //! 3. the DID's `relay_chain` rows;
@@ -71,6 +73,9 @@ use super::locks;
 pub enum Step {
     /// Nothing taken yet.
     Start,
+    /// An outside call's intent row, `FOR UPDATE`, as a recording
+    /// transaction's first statement ([`OrderedTx::lock_intent`]).
+    Intent,
     /// Report layer: the router's `service_state` cursor row.
     RouterCursor,
     /// Event: the per-URI lock.
@@ -114,7 +119,7 @@ impl Step {
     /// The kind this step belongs to, or `None` for a step both take.
     fn kind(self) -> Option<TxKind> {
         match self {
-            Self::Start | Self::TrackedAccount | Self::ReportRows => None,
+            Self::Start | Self::Intent | Self::TrackedAccount | Self::ReportRows => None,
             Self::UriLock
             | Self::RelayChain
             | Self::RelayGap
@@ -339,6 +344,27 @@ impl OrderedTx {
         }
         self.step = to;
         Ok(())
+    }
+
+    /// Before every other step: lock an outside call's intent row (`FOR
+    /// UPDATE`) and read its `outcome` and `event_id`, so a recording run
+    /// after one whose commit landed unseen finds it `recorded`. Allowed
+    /// only as the transaction's first step; no transaction holding an
+    /// intent row waits for another.
+    ///
+    /// # Errors
+    ///
+    /// Out of order, or a database error (a missing row is
+    /// `RowNotFound`).
+    pub async fn lock_intent(&mut self, id: i64) -> Result<(Option<String>, Option<i64>), TxError> {
+        self.advance(Step::Intent)?;
+        let row = sqlx::query_as(
+            "SELECT outcome, event_id FROM outside_call_intent WHERE id = $1 FOR UPDATE",
+        )
+        .bind(id)
+        .fetch_one(&mut *self.tx)
+        .await?;
+        Ok(row)
     }
 
     /// Step 1: take the per-URI lock.

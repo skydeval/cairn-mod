@@ -326,6 +326,9 @@ pub struct ActionView {
     pub picks: Vec<Pick>,
     /// The short form's text fields.
     pub texts: Vec<TextField>,
+    /// What the short form says before its submit, behind a required
+    /// confirmation (a divert's); empty for the others.
+    pub confirm: Vec<String>,
     /// Destructive.
     pub danger: bool,
     /// A link to the next case of the same layout: swapped in, no load.
@@ -397,6 +400,8 @@ fn picks(o: &Offer) -> Vec<Pick> {
             "policy" => ("Policy", false, true, "pick one"),
             "severity" => ("Severity (sets the strikes)", false, false, "none"),
             "duration" => ("Duration", false, false, ""),
+            "status" => ("Status", false, true, "pick one"),
+            "access" => ("Access", false, false, "leave unset"),
             other => (other, false, false, ""),
         };
         out.push(Pick {
@@ -443,7 +448,13 @@ fn texts(o: &Offer) -> Vec<TextField> {
         | A::ReverseTakedown
         | A::Mute
         | A::MuteReporter
-        | A::AppealReverse => vec![COMMENT],
+        | A::AppealReverse
+        | A::Divert => vec![COMMENT],
+        // The lexicon requires the comment of both.
+        A::AgeOverride | A::AgePurge => vec![TextField {
+            label: "Comment (required)",
+            ..COMMENT
+        }],
         A::Label(_)
         | A::Dismiss
         | A::Escalate
@@ -494,6 +505,7 @@ impl Actions {
                     } else {
                         Vec::new()
                     },
+                    confirm: o.confirm.clone(),
                     danger: o.def.danger,
                     swap: o.method == Method::Get && registry::is_work(&o.path),
                 }

@@ -21,6 +21,7 @@
 <label>Comment <input name="comment" value="{{ filter.comment }}"></label>
 <label>Batch ID <input name="batch" value="{{ filter.batch }}"></label>
 <label>Tool <input name="tool" value="{{ filter.tool }}" placeholder="modTool name"></label>
+<label>Age assurance <select name="age"><option value="">any</option>{% for a in ages %}<option value="{{ a.value }}"{% if a.selected %} selected{% endif %}>{{ a.value }}</option>{% endfor %}</select></label>
 <label><input type="checkbox" name="undelivered" value="on"{% if !filter.undelivered.is_empty() %} checked{% endif %}> Email not delivered</label>
 <button class="secondary">Filter</button>
 </form>

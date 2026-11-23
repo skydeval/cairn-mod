@@ -14,7 +14,9 @@
 //! - the core model: [`model`] (subjects, the event log and status fold,
 //!   labels, snapshots), and [`intake`] (a report with its snapshot);
 //! - outbound: [`clients`] (prism, PDS and other upstreams), [`outbox`] (the
-//!   enforcement outbox), [`relay`] (cairn's own relay log), [`media`];
+//!   enforcement outbox), [`relay`] (cairn's own relay log), [`media`],
+//!   [`outside`] (the calls that cannot be undone: their intent rows, the
+//!   blob divert, and the stop that waits for them);
 //! - the decode boundary: [`decode`], the only module allowed to decode
 //!   private content;
 //! - background work: [`workers`];
@@ -34,6 +36,7 @@ pub mod intake;
 pub mod media;
 pub mod model;
 pub mod outbox;
+pub mod outside;
 #[cfg(all(test, feature = "ozone-sandbox"))]
 mod ozone_sandbox;
 #[cfg(feature = "umbrae")]

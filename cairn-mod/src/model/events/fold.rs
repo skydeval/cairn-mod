@@ -5,6 +5,7 @@
 use chrono::{DateTime, TimeDelta, Utc};
 
 use super::{Event, EventType};
+use crate::model::age_assurance as age;
 use crate::model::subject::StatusKey;
 
 /// `review_state`.
@@ -79,6 +80,10 @@ pub struct Status {
     pub mute_reporting_until: Option<DateTime<Utc>>,
     /// The subject priority score, 0–100.
     pub priority_score: i32,
+    /// The age-assurance state (`unknown` until an age-assurance event).
+    pub age_assurance_state: String,
+    /// Who set it: `user`, `admin`, or none.
+    pub age_assurance_updated_by: Option<String>,
     /// When the row was created.
     pub created_at: DateTime<Utc>,
     /// When the row last changed.
@@ -116,7 +121,9 @@ fn hours(h: i32) -> TimeDelta {
 /// - `last_reviewed_by/at` for acknowledge, escalate, takedown,
 ///   reverseTakedown, mute, unmute, comment, muteReporter and
 ///   unmuteReporter; `last_reported_at` for a
-///   (non-appeal) report; `last_appealed_at` for an appeal report.
+///   (non-appeal) report; `last_appealed_at` for an appeal report;
+/// - the age-assurance state and setter
+///   ([`crate::model::age_assurance::fold_state`]).
 // Each type that changes a column is listed; every other type, a new
 // one included, changes none.
 #[allow(clippy::wildcard_enum_match_arm)]
@@ -138,6 +145,8 @@ pub fn fold(current: Option<&Status>, ev: &Event, now: DateTime<Utc>) -> Status 
         tags: Vec::new(),
         mute_reporting_until: None,
         priority_score: 0,
+        age_assurance_state: crate::model::age_assurance::UNKNOWN.to_owned(),
+        age_assurance_updated_by: None,
         created_at: now,
         updated_at: now,
     });
@@ -246,6 +255,33 @@ pub fn fold(current: Option<&Status>, ev: &Event, now: DateTime<Utc>) -> Status 
         }
         EventType::UnmuteReporter => s.mute_reporting_until = None,
         EventType::PriorityScore => s.priority_score = ev.priority_score.unwrap_or(0),
+        // Ozone's age-assurance fold: an attempt yields to an admin's
+        // state unless it is `reset`; an attempt or override without a
+        // status (a stored event read back without its purged detail)
+        // changes nothing.
+        EventType::AgeAssurance => {
+            if let Some(a) = &ev.age_attempt {
+                age::fold_state(
+                    &mut s.age_assurance_state,
+                    &mut s.age_assurance_updated_by,
+                    age::Fold::Attempt(&a.status),
+                );
+            }
+        }
+        EventType::AgeAssuranceOverride => {
+            if let Some(o) = &ev.age_override {
+                age::fold_state(
+                    &mut s.age_assurance_state,
+                    &mut s.age_assurance_updated_by,
+                    age::Fold::Override(&o.status),
+                );
+            }
+        }
+        EventType::AgeAssurancePurge => age::fold_state(
+            &mut s.age_assurance_state,
+            &mut s.age_assurance_updated_by,
+            age::Fold::Purge,
+        ),
         _ => {}
     }
 

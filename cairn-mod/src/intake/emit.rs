@@ -60,6 +60,14 @@
 //! held) runs again, up to [`TX_ATTEMPTS`] times; when no run commits the
 //! answer is `503 SubjectBusy` ([`busy_error`]), never a `500`.
 //!
+//! **After an outside call that cannot be undone** (an email's send, a
+//! divert's uploads) the event that records it runs under the recording
+//! budget instead ([`RetryBudget::PostCall`]): its own deadline from its
+//! first run, more runs, connection failures retried, and every run first
+//! reading the call's intent row ([`crate::outside::intent`]) so a run after
+//! a commit that landed unseen writes nothing twice. Its runs spent, the
+//! answer is a `500` saying what happened outside, never "try again".
+//!
 //! Author notifications are written by [`write_event`] alone. A
 //! version stored here joins its URI's applied takedowns after the event.
 //! `durationInHours` 0 is permanent ([`Event::timed_hours`]).
@@ -74,7 +82,7 @@ use super::{
 };
 use crate::clients::did;
 use crate::clients::pds::RecordSource;
-use crate::communication::send::{EmailRequest, INTERACTIVE_WAIT, Mailer, Outcome};
+use crate::communication::send::{EmailRequest, INTERACTIVE_WAIT, Mailer, NotDelivered, Outcome};
 use crate::db::OrderedTx;
 use crate::error::XrpcError;
 use crate::model::autotag::Feed;
@@ -89,11 +97,64 @@ use crate::model::snapshot::{insert_report_row, takedown_reread};
 use crate::model::subject::HiddenUri;
 use crate::outbox::rows::{self, CoveredSet, Takedown, TargetMatch, TargetResolver};
 use crate::outbox::{release, restore};
+use crate::outside::intent::{self, Kind, NewIntent, Outcome as Settle, Settled, Settlement};
 use crate::relay::PreAdd;
+
+/// The recording budget's deadline, taken when its first run starts.
+pub const POST_CALL_BUDGET: std::time::Duration = std::time::Duration::from_secs(10);
+/// The recording budget's runs, in all.
+pub const POST_CALL_ATTEMPTS: u32 = 12;
+
+/// What a recording's earlier run left when its commit landed unseen, so a
+/// retried run never records twice.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Landed {
+    /// The outside call's intent row (`outside_call_intent.id`): a landed
+    /// commit left it `recorded` with its event.
+    Intent(i64),
+    /// A divert's follow-up takedown, which has no intent of its own: a
+    /// landed commit left a `[DIVERT_SIDE_EFFECT]` takedown by the caller
+    /// after the divert event `divert_event_id`.
+    DivertTakedown {
+        /// The divert event.
+        divert_event_id: i64,
+    },
+}
+
+/// Which budget an event transaction is retried under.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum RetryBudget {
+    /// The request's: [`TX_ATTEMPTS`] runs within its deadline (one for a
+    /// scheduler's run).
+    #[default]
+    Request,
+    /// After an irreversible outside call: [`POST_CALL_ATTEMPTS`] runs
+    /// within [`POST_CALL_BUDGET`] from the first run, connection failures
+    /// retried too, each run beginning from what a landed commit leaves.
+    PostCall(Landed),
+}
+
+/// How an emit treats the outside calls it makes: the stop it answers to
+/// (its flag and serve id) and the budget its recording runs under.
+#[derive(Debug, Clone, Default)]
+pub struct OutsideCalls {
+    /// The stopping flag, the tracker and the serve id.
+    pub stop: crate::outside::Stop,
+    /// The budget of the recording of a call this caller already made (the
+    /// scheduler's fired email); [`RetryBudget::Request`] otherwise.
+    pub retry: RetryBudget,
+    /// The host the call reached, for the `recorded` settlement (the fired
+    /// email's PDS).
+    pub host: Option<String>,
+    /// The `recorded` settlement's detail (the fired email's outcome).
+    pub detail: Option<serde_json::Value>,
+}
 
 /// How one emit runs.
 #[derive(Debug)]
 pub struct EmitOptions<'a, I> {
+    /// The outside calls' stop and recording budget.
+    pub outside: OutsideCalls,
     /// Both labelers (each label goes to its subject's).
     pub labelers: &'a Labelers,
     /// The request's deadline (10 s from its start).
@@ -375,6 +436,132 @@ pub(crate) async fn autotag(
     .map_err(event_error)
 }
 
+/// What the prelude learned that the event's own path uses.
+struct Prelude {
+    /// Whether the subject is tracked.
+    tracked: bool,
+    /// When scope was asked (an email's step 6a times it).
+    scoped_at: Instant,
+}
+
+/// A recording whose runs are spent, or whose run met an error no run can
+/// clear: the answer the runs gave, and how many ran.
+struct Spent {
+    error: XrpcError,
+    attempts: u32,
+}
+
+/// One recording run's end.
+enum RunEnd {
+    /// It committed.
+    Committed(Wrote),
+    /// An earlier run's commit had landed: nothing written.
+    Landed(Wrote),
+}
+
+/// Why one recording run failed: a begin or commit failure keeps its
+/// database error, so a connection failure can be retried.
+enum RunError {
+    Begin(sqlx::Error),
+    Commit(sqlx::Error),
+    Body(XrpcError),
+}
+
+impl RunError {
+    /// Why a new run may clear it, when one may: a retryable SQLSTATE, or
+    /// (begin and commit only) a connection failure.
+    fn retryable(&self) -> Option<&'static str> {
+        match self {
+            Self::Begin(e) | Self::Commit(e) => crate::error::retryable_sqlstate(e)
+                .or_else(|| crate::error::unavailable_sqlstate(e)),
+            Self::Body(e) => e.retryable(),
+        }
+    }
+
+    fn into_xrpc(self) -> XrpcError {
+        match self {
+            Self::Begin(e) | Self::Commit(e) => db_error(e),
+            Self::Body(e) => e,
+        }
+    }
+}
+
+/// The pause before run `n + 1` of a recording: [`retry_pause`] capped at
+/// 1 s (20, 40, 80, 160, 320, 640 ms, then 1 s).
+fn post_call_pause(n: u32) -> std::time::Duration {
+    retry_pause(n).min(std::time::Duration::from_secs(1))
+}
+
+/// A `500` whose message says what happened outside: the outside effect
+/// stands, so "try again" is never the answer.
+pub fn outside_error(message: &'static str) -> XrpcError {
+    XrpcError::new(
+        axum::http::StatusCode::INTERNAL_SERVER_ERROR,
+        "InternalServerError",
+        Some(message),
+    )
+}
+
+/// The email was delivered and no event records it.
+pub const EMAIL_SENT_UNRECORDED: &str = "the email was sent; no event records it";
+/// The email may have been delivered and no event records it.
+pub const EMAIL_UNCONFIRMED_UNRECORDED: &str =
+    "the email was not confirmed sent; no event records it";
+
+/// Whether an undelivered email's send ended before its first attempt (no
+/// PDS, an endpoint that is not https, no slot, the stop): nothing can
+/// have been sent.
+fn before_first_attempt(r: &NotDelivered) -> bool {
+    matches!(
+        r,
+        NotDelivered::Busy
+            | NotDelivered::Stopping
+            | NotDelivered::NoPds
+            | NotDelivered::PdsNotHttps
+    )
+}
+
+/// The `detail` of an email's settlement: whether it was delivered, and
+/// the not-delivered reason's tag.
+fn email_detail(outcome: Option<&Outcome>, delivered: bool) -> serde_json::Value {
+    match outcome {
+        Some(Outcome::NotDelivered(r)) => {
+            serde_json::json!({"delivered": false, "reason": r.tag()})
+        }
+        Some(Outcome::Delivered) | None => serde_json::json!({"delivered": delivered}),
+    }
+}
+
+/// What an earlier run's landed commit wrote: event `event_id`'s time and
+/// its `report_snapshot` status, when it has one.
+async fn landed_wrote(
+    conn: &mut sqlx::PgConnection,
+    event_id: i64,
+    outbox_changed: bool,
+) -> Result<Wrote, XrpcError> {
+    let (created_at, status): (DateTime<Utc>, Option<String>) = sqlx::query_as(
+        "SELECT e.created_at, (SELECT s.status FROM report_snapshot s WHERE s.event_id = e.id)
+         FROM moderation_event e WHERE e.id = $1",
+    )
+    .bind(event_id)
+    .fetch_one(conn)
+    .await
+    .map_err(db_error)?;
+    Ok(Wrote {
+        event_id,
+        created_at,
+        outbox_changed,
+        snapshot: status.as_deref().and_then(SnapshotStatus::parse),
+    })
+}
+
+/// What a recording run's `recorded` settlement writes besides the event.
+struct Recording {
+    landed: Landed,
+    host: Option<String>,
+    detail: serde_json::Value,
+}
+
 /// What one transaction wrote that the caller acts on.
 struct Wrote {
     event_id: i64,
@@ -406,6 +593,38 @@ where
             opts.hidden_evidence.as_ref(),
             self.config.prism.hidden_posts,
         )?;
+        let Prelude { tracked, scoped_at } = self.prelude(ev, opts, true).await?;
+        // A divert sends before it records: only its own path
+        // ([`Self::emit_divert`]) writes one.
+        if ev.kind == EventType::Divert {
+            tracing::error!(event = "divert_misrouted", did = ev.subject.did());
+            return Err(XrpcError::internal());
+        }
+
+        // 4 and 5.
+        // A conversation's takedown writes the event and its fold only: no
+        // capture, label or outbox row (the transaction is the common one).
+        match ev.kind {
+            EventType::Takedown if !is_chat(&ev.subject) => self.emit_takedown(ev, opts).await,
+            EventType::Report => self.emit_report(ev, opts).await,
+            EventType::Email => self.emit_email(ev, opts, tracked, scoped_at).await,
+            _ => self.emit_other(ev, opts, tracked).await,
+        }
+    }
+
+    /// Steps 0–3 and the protected-tag checks (module docs), every check
+    /// before any read: the one prelude [`Self::emit`] runs, and a divert
+    /// runs for its follow-up takedown before its uploads and again after
+    /// them. `taken_down`: whether step 3 checks the takedown state (the
+    /// divert's first run does not).
+    // Only the reporter mutes have a reporter basis.
+    #[allow(clippy::wildcard_enum_match_arm)]
+    async fn prelude(
+        &self,
+        ev: &Event,
+        opts: &EmitOptions<'_, I>,
+        taken_down: bool,
+    ) -> Result<Prelude, XrpcError> {
         // 0. The event's labeler must have an identity for
         // the subject (a private post needs its twin), before any read or
         // lock: `400 SubjectOutOfScope`. An Umbrae labeler has none: it
@@ -483,7 +702,7 @@ where
         // An email's step 6a times the scope answer from here.
         let scoped_at = Instant::now();
         // 3. The lock-free pre-check.
-        self.precheck(ev).await?;
+        self.precheck(ev, taken_down).await?;
         // The protected-tag checks, on a caller-sent event
         // only: after every check above, before any external read.
         if let Some(role) = opts.caller {
@@ -498,22 +717,14 @@ where
             .await
             .map_err(|e| e.to_xrpc())?;
         }
-
-        // 4 and 5.
-        // A conversation's takedown writes the event and its fold only: no
-        // capture, label or outbox row (the transaction is the common one).
-        match ev.kind {
-            EventType::Takedown if !is_chat(&ev.subject) => self.emit_takedown(ev, opts).await,
-            EventType::Report => self.emit_report(ev, opts).await,
-            EventType::Email => self.emit_email(ev, opts, tracked, scoped_at).await,
-            _ => self.emit_other(ev, opts, tracked).await,
-        }
+        Ok(Prelude { tracked, scoped_at })
     }
 
-    /// Step 3 (module docs), with no lock.
-    async fn precheck(&self, ev: &Event) -> Result<(), XrpcError> {
+    /// Step 3 (module docs), with no lock; the takedown state only when
+    /// `taken_down`.
+    async fn precheck(&self, ev: &Event, taken_down: bool) -> Result<(), XrpcError> {
         let mut c = self.pool.acquire().await.map_err(db_error)?;
-        if matches!(ev.kind, EventType::Takedown | EventType::ReverseTakedown) {
+        if taken_down && matches!(ev.kind, EventType::Takedown | EventType::ReverseTakedown) {
             let key = ev.subject.status_key();
             let p = key.pred("");
             let taken: bool = p
@@ -614,6 +825,140 @@ where
         }
     }
 
+    /// Record an irreversible outside call: `body` on a fresh transaction
+    /// each run, under the recording budget ([`RetryBudget::PostCall`]):
+    /// up to [`POST_CALL_ATTEMPTS`] runs, the deadline
+    /// [`POST_CALL_BUDGET`] from the first run's start, a pause of
+    /// [`post_call_pause`] before each further run, and a failure to begin
+    /// or commit that a connection failure explains retried like a
+    /// retryable SQLSTATE.
+    ///
+    /// **A retried run never records twice.** With an intent row, every run
+    /// begins by locking it ([`OrderedTx::lock_intent`]): found
+    /// `recorded`, an earlier run's commit landed, so this run writes
+    /// nothing, logs `event_tx_commit_landed` and returns that event; found
+    /// open or `unknown`, it writes the event and settles the row
+    /// `recorded` in the same transaction. A divert's follow-up takedown
+    /// finds its own landed commit in its body ([`Landed::DivertTakedown`]).
+    ///
+    /// # Errors
+    ///
+    /// [`Spent`]: the runs were spent on retryable failures (its error is
+    /// [`busy_error`], which the caller never answers as it is), or a run
+    /// met an error no run can clear.
+    async fn record<F, Fut>(
+        &self,
+        rec: &Recording,
+        pre: Vec<PreAdd>,
+        mut body: F,
+    ) -> Result<Wrote, Spent>
+    where
+        F: FnMut(OrderedTx) -> Fut,
+        Fut: Future<Output = (OrderedTx, Result<Wrote, XrpcError>)>,
+    {
+        let deadline = Instant::now() + POST_CALL_BUDGET;
+        let mut n = 1;
+        loop {
+            let run: Result<RunEnd, RunError> = async {
+                let mut tx = OrderedTx::begin(&self.pool)
+                    .await
+                    .map_err(RunError::Begin)?;
+                if let Landed::Intent(id) = rec.landed {
+                    let (outcome, event_id) = match tx.lock_intent(id).await {
+                        Ok(r) => r,
+                        Err(e) => {
+                            let _ = tx.rollback().await;
+                            return Err(RunError::Body(tx_error(e)));
+                        }
+                    };
+                    if outcome.as_deref() == Some(Settle::Recorded.as_str()) {
+                        let r = match event_id {
+                            Some(e) => landed_wrote(tx.conn(), e, false).await,
+                            None => Err(XrpcError::internal()),
+                        };
+                        let _ = tx.rollback().await;
+                        return r.map(RunEnd::Landed).map_err(RunError::Body);
+                    }
+                }
+                let (mut tx, r) = body(tx).await;
+                let w = match r {
+                    Ok(w) => w,
+                    Err(e) => {
+                        let _ = tx.rollback().await;
+                        return Err(RunError::Body(e));
+                    }
+                };
+                if let Landed::Intent(id) = rec.landed {
+                    let s = Settlement {
+                        outcome: Settle::Recorded,
+                        event_id: Some(w.event_id),
+                        host: rec.host.clone(),
+                        detail: rec.detail.clone(),
+                    };
+                    // The run holds the row, open or `unknown`: it cannot
+                    // miss.
+                    match intent::settle_in(tx.conn(), id, &s).await {
+                        Ok(true) => {}
+                        Ok(false) => {
+                            let _ = tx.rollback().await;
+                            tracing::error!(event = "outside_call_settle_missed", intent_id = id);
+                            return Err(RunError::Body(XrpcError::internal()));
+                        }
+                        Err(e) => {
+                            let _ = tx.rollback().await;
+                            return Err(RunError::Body(db_error(e)));
+                        }
+                    }
+                }
+                tx.commit().await.map_err(RunError::Commit)?;
+                Ok(RunEnd::Committed(w))
+            }
+            .await;
+            match run {
+                Ok(RunEnd::Committed(w)) => {
+                    for p in pre {
+                        p.committed();
+                    }
+                    return Ok(w);
+                }
+                Ok(RunEnd::Landed(w)) => {
+                    let intent_id = match rec.landed {
+                        Landed::Intent(id) => id,
+                        Landed::DivertTakedown { .. } => 0,
+                    };
+                    tracing::warn!(
+                        event = "event_tx_commit_landed",
+                        intent_id,
+                        event_id = w.event_id
+                    );
+                    for p in pre {
+                        p.committed();
+                    }
+                    return Ok(w);
+                }
+                Err(e) => {
+                    let Some(reason) = e.retryable() else {
+                        return Err(Spent {
+                            error: e.into_xrpc(),
+                            attempts: n,
+                        });
+                    };
+                    let pause = post_call_pause(n);
+                    if n >= POST_CALL_ATTEMPTS || Instant::now() + pause > deadline {
+                        tracing::warn!(event = "event_tx_busy", attempts = n, reason);
+                        return Err(Spent {
+                            error: busy_error(),
+                            attempts: n,
+                        });
+                    }
+                    tracing::info!(event = "event_tx_retried", attempt = n, reason);
+                    tokio::time::sleep(pause).await;
+                    n += 1;
+                }
+            }
+        }
+    }
+
     /// A takedown: target, capture, transaction.
     async fn emit_takedown(
         &self,
@@ -644,7 +989,7 @@ where
                 let (reads, target, feed) = (&reads, &target, &feed);
                 self.run_tx(opts, vec![pre], |mut tx| async move {
                     let r = self
-                        .record_takedown(&mut tx, ev, reads, target, opts, feed)
+                        .record_takedown(&mut tx, ev, reads, target, opts, feed, None)
                         .await;
                     (tx, r)
                 })
@@ -682,7 +1027,11 @@ where
         })
     }
 
-    /// A record takedown's transaction.
+    /// A record takedown's transaction. `after_divert`: a divert's
+    /// follow-up, after the divert event of that id; a run whose earlier
+    /// run's commit landed unseen finds that takedown right after the
+    /// per-URI lock and writes nothing.
+    #[allow(clippy::too_many_arguments)]
     async fn record_takedown(
         &self,
         tx: &mut OrderedTx,
@@ -691,9 +1040,17 @@ where
         target: &TargetMatch,
         opts: &EmitOptions<'_, I>,
         feed: &Feed,
+        after_divert: Option<i64>,
     ) -> Result<Wrote, XrpcError> {
         let did = ev.subject.did();
         tx.lock_uri(&reads.uri).await.map_err(tx_error)?;
+        if let Some(divert_id) = after_divert
+            && let Some(event_id) = divert::landed_takedown(tx.conn(), ev, divert_id)
+                .await
+                .map_err(db_error)?
+        {
+            return landed_wrote(tx.conn(), event_id, true).await;
+        }
         // The capture writes on behalf of the takedown: a running purge
         // stops.
         tx.clear_purge_marks(did).await.map_err(tx_error)?;
@@ -989,11 +1346,39 @@ where
             }
         });
         let mut feed: Option<Feed> = None;
+        // The intent row of this request's send, or of the scheduler's
+        // fired send (its recording's budget, from the caller).
+        let mut intent_id = match opts.outside.retry {
+            RetryBudget::PostCall(Landed::Intent(id)) => Some(id),
+            RetryBudget::PostCall(Landed::DivertTakedown { .. }) | RetryBudget::Request => None,
+        };
         if ev.sends_email() && !scheduler {
             let Some(mailer) = opts.mailer else {
                 tracing::error!(event = "email_sender_missing", did = ev.subject.did());
                 return Err(XrpcError::internal());
             };
+            // The stopping flag, then the intent row, immediately before
+            // the send: refused, nothing is sent and no row written.
+            opts.outside.stop.refuse()?;
+            let id = intent::insert(
+                &self.pool,
+                opts.outside.stop.serve_id(),
+                &NewIntent {
+                    kind: Kind::Email,
+                    labeler_id: ev.labeler_id,
+                    subject_did: ev.subject.did(),
+                    subject_uri: None,
+                    host: None,
+                    created_by: &ev.created_by,
+                },
+            )
+            .await
+            .map_err(|e| {
+                tracing::error!(event = "outside_call_intent_failed", kind = "email",
+                                did = ev.subject.did(), error = %crate::error::Error::from(e));
+                XrpcError::unavailable("Unavailable", "nothing was sent; try again")
+            })?;
+            intent_id = Some(id);
             let send = mailer.send(EmailRequest {
                 recipient_did: ev.subject.did(),
                 subject: ev.email_subject_line.as_deref().unwrap_or_default(),
@@ -1018,7 +1403,7 @@ where
                 .await
                 .unwrap_or_default(),
         };
-        let result = async {
+        let result: Result<Wrote, Spent> = async {
             // Step 6a: a scope answer used at step 4 (a punitive email, or an
             // untracked subject) is asked again when it is older than the
             // request budget. It only refuses, never widens: the subject
@@ -1035,38 +1420,112 @@ where
                     tracked,
                     &*self.membership,
                 )
-                .await?;
+                .await
+                .map_err(|error| Spent { error, attempts: 0 })?;
             }
             let (ev, reads, feed) = (&ev, reads.as_ref(), &feed);
-            self.run_tx(opts, pre, |mut tx| async move {
+            let body = |mut tx: OrderedTx| async move {
                 let r = self.other_tx(&mut tx, ev, reads, opts, feed).await;
                 (tx, r)
-            })
-            .await
+            };
+            match intent_id {
+                // After a send (this request's, or the fired one the
+                // scheduler made): the recording budget, the row settled
+                // `recorded` with the event.
+                Some(id) => {
+                    let (host, detail) = match &sent {
+                        Some(s) => (
+                            s.host.clone(),
+                            email_detail(Some(&s.outcome), ev.email_is_delivered),
+                        ),
+                        None => (
+                            opts.outside.host.clone(),
+                            opts.outside
+                                .detail
+                                .clone()
+                                .unwrap_or_else(|| email_detail(None, ev.email_is_delivered)),
+                        ),
+                    };
+                    let rec = Recording {
+                        landed: Landed::Intent(id),
+                        host,
+                        detail,
+                    };
+                    self.record(&rec, pre, body).await
+                }
+                None => self
+                    .run_tx(opts, pre, body)
+                    .await
+                    .map_err(|error| Spent { error, attempts: 0 }),
+            }
         }
         .await;
-        match result {
-            Ok(wrote) => Ok(Emitted {
-                event_id: wrote.event_id,
-                created_at: wrote.created_at,
-                outbox_changed: wrote.outbox_changed,
-                target: None,
-                snapshot: wrote.snapshot,
-                email: sent.map(|s| s.outcome),
-            }),
-            Err(e) => {
-                // Step 8: the email went out and no event records it (the
-                // DID, the host and the error's name only).
-                if let Some(s) = sent.as_ref().filter(|s| s.outcome.is_delivered()) {
-                    tracing::error!(
-                        event = "email_sent_unrecorded",
-                        did = ev.subject.did(),
-                        host = s.host.as_deref().unwrap_or(""),
-                        error = %e.body().error,
-                    );
-                }
-                Err(e)
+        let emitted = |wrote: Wrote, email: Option<Outcome>| Emitted {
+            event_id: wrote.event_id,
+            created_at: wrote.created_at,
+            outbox_changed: wrote.outbox_changed,
+            target: None,
+            snapshot: wrote.snapshot,
+            email,
+        };
+        let spent = match result {
+            Ok(wrote) => return Ok(emitted(wrote, sent.map(|s| s.outcome))),
+            Err(spent) => spent,
+        };
+        // The scheduler's fired email settles its own row (its `lost`).
+        let (Some(id), Some(s)) = (intent_id, sent.as_ref()) else {
+            return Err(spent.error);
+        };
+        // Step 8: the email may have gone out and no event records it. The
+        // row is settled first; a row already `recorded` is the last run's
+        // commit, landed unseen.
+        let delivered = s.outcome.is_delivered();
+        let detail = serde_json::json!({
+            "error": spent.error.body().error,
+            "attempts": spent.attempts,
+            "delivered": delivered,
+        });
+        let outcome = match &s.outcome {
+            Outcome::Delivered => Settle::Unrecorded,
+            Outcome::NotDelivered(r) if before_first_attempt(r) => Settle::NotSent,
+            Outcome::NotDelivered(_) => Settle::Unknown,
+        };
+        let mut settlement = Settlement::of(outcome, detail);
+        settlement.host.clone_from(&s.host);
+        if let Settled::Missed {
+            outcome: Some(found),
+            event_id: Some(e),
+        } = intent::settle(&self.pool, id, &settlement).await
+            && found == Settle::Recorded.as_str()
+        {
+            let mut c = self.pool.acquire().await.map_err(db_error)?;
+            let wrote = landed_wrote(&mut c, e, false).await?;
+            return Ok(emitted(wrote, Some(s.outcome.clone())));
+        }
+        match outcome {
+            Settle::Unrecorded => {
+                tracing::error!(
+                    event = "email_sent_unrecorded",
+                    intent_id = id,
+                    did = ev.subject.did(),
+                    host = s.host.as_deref().unwrap_or(""),
+                    error = %spent.error.body().error,
+                    attempts = spent.attempts,
+                );
+                Err(outside_error(EMAIL_SENT_UNRECORDED))
             }
+            Settle::Unknown => {
+                tracing::error!(
+                    event = "email_unconfirmed_unrecorded",
+                    intent_id = id,
+                    did = ev.subject.did(),
+                    host = s.host.as_deref().unwrap_or(""),
+                    error = %spent.error.body().error,
+                    attempts = spent.attempts,
+                );
+                Err(outside_error(EMAIL_UNCONFIRMED_UNRECORDED))
+            }
+            Settle::NotSent | Settle::Recorded => Err(spent.error),
         }
     }
 
@@ -1170,6 +1629,9 @@ where
         })
     }
 }
+
+mod divert;
+pub use self::divert::{DIVERT_SIDE_EFFECT, divert_not_configured};
 
 #[cfg(test)]
 mod tests;

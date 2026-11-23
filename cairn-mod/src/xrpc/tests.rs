@@ -68,6 +68,8 @@ pub(crate) async fn env_of(pool: &PgPool, config: crate::config::Config) -> Env 
         reasons: crate::model::reasons::ReasonList::default_list().into(),
         chat_gate: crate::xrpc::ChatGate::open(),
         chat: None,
+        stop: crate::outside::Stop::default(),
+        divert: None,
     };
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();

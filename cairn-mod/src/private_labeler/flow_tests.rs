@@ -103,6 +103,7 @@ fn opts<'a>(
     audience: Option<&'a str>,
 ) -> EmitOptions<'a, Index> {
     EmitOptions {
+        outside: Default::default(),
         hidden_evidence: None,
         labelers,
         deadline: Instant::now() + std::time::Duration::from_secs(10),

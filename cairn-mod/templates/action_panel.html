@@ -77,6 +77,16 @@
 {% call drawer("unmute", "Unmute", "Let the subject's reports reach the queues again.") %}<form method="post" action="{% call target() %}" class="action-unmute" hx-post="{% call target() %}">{% call hidden("modEventUnmute") %}
 {% call comment_input() %}{% call report_fields(false, "this") %}<button>Unmute</button></form></details>
 {% endif %}
+{% if report.is_none() && panel.can_age_override %}{% call drawer("age-override", "Override age assurance", "Set the account's age-assurance state; the user's own flow cannot change it until it is reset.") %}<form method="post" action="{% call target() %}" class="action-age-override" hx-post="{% call target() %}">{% call hidden("ageAssuranceOverrideEvent") %}
+<label>Status <select name="status" required><option value="">pick one</option>{% for v in crate::model::age_assurance::OVERRIDE_STATUSES %}<option value="{{ v }}">{{ v }}</option>{% endfor %}</select></label>
+<label>Access <select name="access"><option value="">leave unset</option>{% for v in crate::model::age_assurance::ACCESS %}<option value="{{ v }}">{{ v }}</option>{% endfor %}</select></label>
+<label>Comment <textarea name="comment" required></textarea></label>
+<button>Override</button></form></details>
+{% endif %}
+{% if report.is_none() && panel.can_age_purge %}<details class="drawer danger" id="drawer-age-purge"><summary><span class="drawer-title">Purge age assurance</span><span class="drawer-hint">Delete the account's age-assurance details on this labeler for good.</span></summary><form method="post" action="{% call target() %}" class="action-age-purge" hx-post="{% call target() %}" hx-confirm="Purge this account's age-assurance details on this labeler? Its IPs, user agents and attempt ids are deleted for good and cannot be recovered.">{% call hidden("ageAssurancePurgeEvent") %}
+<label>Comment <textarea name="comment" required></textarea></label>
+<button class="danger">Purge</button></form></details>
+{% endif %}
 {% if panel.can_takedown && !panel.is_message %}{% if panel.takendown %}
 {% call drawer("reverse", "Reverse takedown", "Lift the takedown and restore the subject.") %}<form method="post" action="{% call target() %}" class="action-reverse" hx-post="{% call target() %}">{% call hidden("modEventReverseTakedown") %}
 {% for l in panel.reversal_preview %}<p class="strike-preview">{{ l }}</p>
@@ -100,6 +110,12 @@
 {% if !panel.auto_email_url.is_empty() %}<div class="auto-email-slot" hx-target="this" hx-get="{{ panel.auto_email_url }}" hx-trigger="change from:previous .strike-pickers" hx-include="previous .strike-pickers, #takedown-duration, #takedown-duration-custom" hx-swap="innerHTML"></div>{% endif %}{% endif %}
 {% call comment_input() %}{% call report_fields(true, "types") %}<button class="danger">Take down</button></form></details>
 {% endif %}{% endif %}
+{% if !panel.divert_service.is_empty() %}<details class="drawer danger" id="drawer-divert"><summary><span class="drawer-title">Divert and take down</span><span class="drawer-hint">Send the record's media to {{ panel.divert_service }}, then take the record down.</span></summary><form method="post" action="/ui/subject/action" class="action-divert" hx-post="/ui/subject/action">{% call hidden("modEventDivert") %}
+{% for c in panel.divert_cids %}<input type="hidden" name="blob" value="{{ c }}">{% endfor %}
+<p class="action-confirm">{{ panel.divert_confirm }}</p>
+{% if !panel.divert_private.is_empty() %}<p class="action-confirm divert-private">{{ panel.divert_private }}</p>{% endif %}
+<label class="action-confirm-check"><input type="checkbox" name="confirmed" required> Send them</label>
+{% call comment_input() %}<button class="danger">Divert and take down</button></form></details>{% endif %}
 {% if report.is_none() %}{% if panel.manual_reread %}{% call drawer("reread", "Manual re-read", "Read the subject's sources again now.") %}<form method="post" action="/ui/subject/reread" class="action-reread" hx-post="/ui/subject/reread"><input type="hidden" name="csrf" value="{{ panel.csrf }}">
 <input type="hidden" name="subject" value="{{ panel.subject }}"><button class="secondary">Manual re-read</button></form></details>
 {% endif %}

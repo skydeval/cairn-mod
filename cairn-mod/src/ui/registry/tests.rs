@@ -679,6 +679,26 @@ fn the_registry_offers_nothing_classic_or_the_server_would_refuse() {
         Some(("open", true, None)),
         ActionId::AppealReverse
     ));
+    // An account alone: a moderator may override and purge its age
+    // assurance; triage may not; an Umbrae labeler holds none.
+    for id in [ActionId::AgeOverride, ActionId::AgePurge] {
+        assert!(
+            has("moderator", "moderation", "account", false, None, id),
+            "{id:?}"
+        );
+        assert!(
+            !has("triage", "moderation", "account", false, None, id),
+            "{id:?}"
+        );
+        assert!(
+            !has("moderator", "moderation", "post", false, None, id),
+            "{id:?}"
+        );
+        assert!(
+            !has("owner", "Umbrae", "account", false, None, id),
+            "{id:?}"
+        );
+    }
     // Triage: the triage actions, no label or takedown.
     assert!(has(
         "triage",
@@ -1270,4 +1290,71 @@ async fn written_decisions_go_on_to_the_next_case(pool: PgPool) {
     assert_eq!(s, 303, "{body}");
     assert!(loc.starts_with(&format!("/ui/reports/{d}?")), "{loc}");
     assert!(!loc.contains("/ui/work"), "{loc}");
+}
+
+/// The divert is offered on a record whose panel carries a divert service
+/// and blobs (what `add_divert` fills for a member holding `divert` and the
+/// takedown's gate), in every work layout from the same offer: it posts to
+/// the subject's action form with the record's blobs, and its form says the
+/// service, the blob count and, on a private post, the disclosure, behind a
+/// required confirmation. Without the service nothing is offered.
+#[test]
+fn the_divert_is_offered_behind_its_confirmation() {
+    use crate::ui::actions::{DIVERT_PRIVATE, divert_confirm};
+    let facts = labelers().remove(0).1;
+    for (name, private) in [("post", false), ("private post", true)] {
+        let subject = subjects().into_iter().find(|(n, _)| *n == name).unwrap().1;
+        let role = Grants::built_in(Role::Moderator);
+        let mut panel = ActionPanel::flags(role, CSRF, &subject, &facts);
+        let ctx = CaseCtx {
+            subject: &subject,
+            me: ME,
+            csrf: CSRF,
+            report: None,
+            suggested: &[],
+            reporter: None,
+            return_to: Some(NEXT),
+        };
+        assert!(
+            !offers(&ctx, &panel, role, None)
+                .iter()
+                .any(|o| o.id == ActionId::Divert),
+            "no service, no divert"
+        );
+        let origin = "https://divert.example";
+        panel.divert_service = origin.to_owned();
+        panel.divert_cids = vec!["bafkreia".into(), "bafkreib".into()];
+        panel.divert_confirm = divert_confirm(origin, 2);
+        if private {
+            panel.divert_private = DIVERT_PRIVATE.replace("{origin}", origin);
+        }
+        let got = offers(&ctx, &panel, role, None);
+        let d = got
+            .iter()
+            .find(|o| o.id == ActionId::Divert)
+            .unwrap_or_else(|| panic!("{name}: {got:?}"));
+        assert_eq!(d.path, crate::ui::actions::ACTION_PATH);
+        assert!(d.def.danger && d.def.form == Form::Fields);
+        let blobs: Vec<&str> = d
+            .fields
+            .iter()
+            .filter(|(k, _)| k == "blob")
+            .map(|(_, v)| v.as_str())
+            .collect();
+        assert_eq!(blobs, ["bafkreia", "bafkreib"]);
+        assert!(
+            d.fields
+                .iter()
+                .any(|(k, v)| k == "action" && v == "modEventDivert")
+        );
+        assert!(d.confirm[0].contains("2 blobs") && d.confirm[0].contains(origin));
+        assert_eq!(d.confirm.len(), if private { 2 } else { 1 }, "{name}");
+        let html = crate::ui::work::ActionsTemplate {
+            actions: &crate::ui::work::Actions::of(&got),
+        }
+        .render()
+        .unwrap();
+        assert!(html.contains("name=\"confirmed\" required"), "{html}");
+        assert!(html.contains("2 blobs will be sent to"), "{html}");
+    }
 }

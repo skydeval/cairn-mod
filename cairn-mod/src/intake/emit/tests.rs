@@ -47,6 +47,7 @@ async fn takedown_target_services_follow_the_target_match(pool: PgPool) {
     let background = Index::default();
     let labelers = labelers();
     let opts = EmitOptions {
+        outside: Default::default(),
         hidden_evidence: None,
         labelers: &labelers,
         deadline: Instant::now() + std::time::Duration::from_secs(10),
@@ -125,6 +126,7 @@ async fn a_background_account_takedown(pool: PgPool) {
     let background = Index::default();
     let labelers = labelers();
     let opts = EmitOptions {
+        outside: Default::default(),
         hidden_evidence: None,
         labelers: &labelers,
         deadline: Instant::now() + std::time::Duration::from_secs(10),
@@ -251,6 +253,7 @@ async fn wait_for_lock(pool: &PgPool, like: &str) {
 /// A moderator's options (no scheduler row).
 fn moderator_opts<'a>(labelers: &'a Labelers, background: &'a Index) -> EmitOptions<'a, Index> {
     EmitOptions {
+        outside: Default::default(),
         hidden_evidence: None,
         labelers,
         deadline: Instant::now() + std::time::Duration::from_secs(10),

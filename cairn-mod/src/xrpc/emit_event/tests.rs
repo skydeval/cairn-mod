@@ -22,7 +22,9 @@ use crate::model::subject::POST_PRIVATE;
 use crate::workers::reverser::{Reverser, ReverserReport};
 use crate::xrpc::tests::env;
 
+mod age;
 mod chat;
+mod divert;
 mod email;
 mod keys;
 mod policy;
@@ -585,8 +587,17 @@ async fn refusals_before_the_event_path_write_nothing(pool: PgPool) {
         (
             "an unsupported type",
             &m,
-            body(event("modEventDivert", json!({})), account(AUTHOR)),
+            body(
+                event("revokeAccountCredentialsEvent", json!({"comment": "c"})),
+                account(AUTHOR),
+            ),
             (400, "UnsupportedEvent"),
+        ),
+        (
+            "a divert of an account",
+            &m,
+            body(event("modEventDivert", json!({})), account(AUTHOR)),
+            (400, "InvalidRequest"),
         ),
         (
             "an unlisted report reason",
@@ -1021,28 +1032,11 @@ fn the_types_not_written_yet_are_gated_then_refused() {
     use crate::model::subject::Subject;
     let account = Subject::account(AUTHOR).unwrap();
     let feedgen = Subject::record(&format!("at://{AUTHOR}/app.bsky.feed.generator/hot")).unwrap();
-    let cases: [(EventType, &Subject, &[Role]); 8] = [
-        (EventType::Divert, &account, &[Role::Admin, Role::Moderator]),
-        (EventType::Divert, &feedgen, &[Role::Admin]),
-        (
-            EventType::AgeAssuranceOverride,
-            &account,
-            &[Role::Admin, Role::Moderator],
-        ),
-        (
-            EventType::AgeAssurancePurge,
-            &account,
-            &[Role::Admin, Role::Moderator],
-        ),
+    let cases: [(EventType, &Subject, &[Role]); 3] = [
         (
             EventType::RevokeAccountCredentials,
             &account,
             &[Role::Admin],
-        ),
-        (
-            EventType::AgeAssurance,
-            &account,
-            &[Role::Admin, Role::Moderator, Role::Triage],
         ),
         (
             EventType::Account,
@@ -1072,5 +1066,26 @@ fn the_types_not_written_yet_are_gated_then_refused() {
             (400, "UnsupportedEvent".to_owned()),
             "{kind:?} as owner"
         );
+    }
+    // The divert is written: its gate is `divert` and the follow-up
+    // takedown's, so a feed generator's needs `takedowns.feedgen` too.
+    let divert: [(&Subject, &[Role]); 2] = [
+        (&account, &[Role::Admin, Role::Moderator]),
+        (&feedgen, &[Role::Admin]),
+    ];
+    for (subject, pass) in divert {
+        let ev = Event::new(EventType::Divert, subject.clone(), MODERATOR);
+        for r in Role::ALL {
+            let got = authorize_live(Some(r.into()), &ev).map_err(|e| status_of(&e));
+            if pass.contains(&r) {
+                assert!(got.is_ok(), "divert as {r}: {got:?}");
+            } else {
+                assert_eq!(
+                    got.unwrap_err(),
+                    (401, "AuthenticationRequired".to_owned()),
+                    "divert as {r}"
+                );
+            }
+        }
     }
 }

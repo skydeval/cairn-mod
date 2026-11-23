@@ -417,7 +417,10 @@ async fn screen(st: &UiState, s: &Session, q: &WallQuery) -> Result<Response, Er
                 .map_or("open", |(_, v)| v.as_str());
             let offers = match parse_shown(&c.key.subject, c.key.convo.as_deref()) {
                 Some(subject) => {
-                    let panel = ActionPanel::offer(&mut conn, s, &subject).await?;
+                    let mut panel = ActionPanel::offer(&mut conn, s, &subject).await?;
+                    panel
+                        .add_divert(&mut conn, &st.panel, s.role, &subject)
+                        .await?;
                     offers_on(pool, s, c, &subject, st_of, &panel).await?
                 }
                 None => Vec::new(),

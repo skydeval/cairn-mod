@@ -15,6 +15,7 @@
 <label>Min priority <input name="min_priority" inputmode="numeric" value="{{ filter.min_priority }}"></label>
 <label>Min active strikes <input name="min_strikes" inputmode="numeric" value="{{ filter.min_strikes }}"></label>
 <label>Order <select name="sort"><option value="">last reported</option><option value="priority"{% if filter.sort == "priority" %} selected{% endif %}>priority, highest first</option></select></label>
+<label>Age assurance <select name="age"><option value="">any</option>{% for a in ages %}<option value="{{ a.value }}"{% if a.selected %} selected{% endif %}>{{ a.value }}</option>{% endfor %}</select></label>
 <label><input type="checkbox" name="muted"{% if filter.muted == "on" %} checked{% endif %}> Muted only (subject or reporter)</label>
 <button class="secondary">Filter</button>
 </form>

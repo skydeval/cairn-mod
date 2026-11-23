@@ -407,6 +407,7 @@ fn a_callers_list_is_accepted_only_where_the_design_allows_and_never_echoed() {
         EventType::Takedown,
         EventType::Mute,
         EventType::Unmute,
+        EventType::Divert,
     ] {
         assert_eq!(
             caller_blob_cids(kind, true, &list).unwrap(),

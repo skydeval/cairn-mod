@@ -433,6 +433,7 @@ fn opts<'a>(
     mailer: &'a FakeMailer,
 ) -> crate::intake::emit::EmitOptions<'a, Index> {
     crate::intake::emit::EmitOptions {
+        outside: Default::default(),
         hidden_evidence: None,
         labelers,
         deadline: tokio::time::Instant::now() + Duration::from_secs(10),
@@ -460,7 +461,9 @@ fn email_event(did: &str, strikes: Option<i32>) -> crate::model::events::Event {
 
 /// Two concurrent emails with one new
 /// `externalId` both pass the pre-check and both send; one event is
-/// written and the other logs `email_sent_unrecorded` with no text.
+/// written and the other logs `email_sent_unrecorded` with no text, and
+/// answers `500` saying the email was sent (never "try again"). Each send
+/// has its intent row: one `recorded` with the event, one `unrecorded`.
 #[crate::testing::cairn_test]
 async fn a_lost_race_logs_the_unrecorded_send(pool: PgPool) {
     let e = env(&pool).await;
@@ -476,8 +479,23 @@ async fn a_lost_race_logs_the_unrecorded_send(pool: PgPool) {
     assert_eq!(mailer.sends().len(), 2);
     let errs: Vec<_> = [a, b].into_iter().filter_map(Result::err).collect();
     assert_eq!(errs.len(), 1);
-    assert_eq!(status_of(&errs[0]), (400, "DuplicateExternalId".into()));
+    assert_eq!(status_of(&errs[0]), (500, "InternalServerError".into()));
+    assert_eq!(
+        errs[0].body().message.as_deref(),
+        Some(crate::intake::emit::EMAIL_SENT_UNRECORDED)
+    );
     assert_eq!(events(&pool, "modEventEmail").await, 1);
+    let rows: Vec<(String, Option<i64>, Option<String>)> = sqlx::query_as(
+        "SELECT outcome, event_id, host FROM outside_call_intent WHERE kind = 'email'
+         ORDER BY outcome",
+    )
+    .fetch_all(&pool)
+    .await
+    .unwrap();
+    assert_eq!(rows.len(), 2, "{rows:?}");
+    assert_eq!(rows[0].0, "recorded");
+    assert!(rows[0].1.is_some());
+    assert_eq!((rows[1].0.as_str(), rows[1].1), ("unrecorded", None));
     let text = logs.text();
     assert!(text.contains("email_sent_unrecorded"), "{text}");
     assert!(text.contains("DuplicateExternalId"), "{text}");

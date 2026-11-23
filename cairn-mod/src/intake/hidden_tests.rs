@@ -253,6 +253,7 @@ fn opts<'a>(
     evidence: Option<(crate::model::subject::HiddenUri, Option<String>)>,
 ) -> super::emit::EmitOptions<'a, Index> {
     super::emit::EmitOptions {
+        outside: Default::default(),
         hidden_evidence: evidence,
         labelers,
         deadline: deadline(),

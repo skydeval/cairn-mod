@@ -14,13 +14,15 @@
 //! 3. **the role**: triage+ for report, acknowledge, escalate,
 //!    comment, tag and resolveAppeal; moderator+ for label, takedown,
 //!    reverseTakedown, mute and unmute; admin for a feed generator's
-//!    takedown and reversal, and for a `!` system label on one. The types
-//!    cairn does not write yet have their gates here too: `divert` (and
-//!    the follow-up takedown's), `age_assurance.override`,
-//!    `age_assurance.purge`, `credentials.revoke`, and `cases.triage` for
-//!    the user flow's age-assurance event and the hosting events; past the
-//!    gate they are refused `400 UnsupportedEvent` until they are written
-//!    live. A role failure is `401 AuthenticationRequired`, so it runs
+//!    takedown and reversal, and for a `!` system label on one; `divert`
+//!    and the follow-up takedown's own gate for a divert;
+//!    `age_assurance.override` and `age_assurance.purge` for the
+//!    moderator's age-assurance events and `cases.triage` for the user
+//!    flow's own. The types cairn does not write yet have their gates here
+//!    too: `credentials.revoke`, and `cases.triage` for the hosting events;
+//!    past the gate they are refused `400 UnsupportedEvent` until they are
+//!    written live. A role failure is `401 AuthenticationRequired`, so it
+//!    runs
 //!    before the value checks: a triage session's label naming `!takedown`
 //!    is `401`;
 //! 4. the values: a label event naming `!takedown` or `!suspend` is `400
@@ -32,9 +34,11 @@
 //!    well-formed `modTool`; a well-formed `reportAction`
 //!    (ids, types or all; no U+0000 in its note), parsed with
 //!    the body;
-//! 5. [`Intake::emit`]: the label hold, scope, the pre-check, the reads and
-//!    the event transaction. It runs in a task the handler awaits, so a
-//!    client that disconnects does not cut it short.
+//! 5. [`Intake::emit`] (a divert: [`Intake::emit_divert`]): the label hold,
+//!    scope, the pre-check, the reads and the event transaction. It runs in
+//!    a task on the stop's tracker that the handler awaits, so neither a
+//!    client that disconnects nor a server stop cuts it short
+//!    ([`crate::outside`]).
 //!
 //! After a commit whose outbox rows changed, the pusher is kicked. The
 //! answer is the stored event's `modEventView` (`subjectBlobCids` always
@@ -208,6 +212,24 @@ struct EventInput {
     content: Option<String>,
     #[serde(default)]
     is_delivered: Option<bool>,
+    // The age-assurance types (`countryCode` and `regionCode` are not
+    // stored, as Ozone drops them).
+    #[serde(default)]
+    status: Option<String>,
+    #[serde(default)]
+    created_at: Option<String>,
+    #[serde(default)]
+    attempt_id: Option<String>,
+    #[serde(default)]
+    access: Option<String>,
+    #[serde(default)]
+    init_ip: Option<String>,
+    #[serde(default)]
+    init_ua: Option<String>,
+    #[serde(default)]
+    complete_ip: Option<String>,
+    #[serde(default)]
+    complete_ua: Option<String>,
 }
 
 /// An optional datetime field at whole milliseconds; one
@@ -343,6 +365,25 @@ fn parse(input: Input, created_by: &str) -> Result<(Event, Vec<String>, Option<V
             ev.email_content = e.content;
             ev.email_is_delivered = e.is_delivered.unwrap_or(false);
         }
+        // The lexicon's required fields; the rest when sent.
+        EventType::AgeAssurance => {
+            ev.age_attempt = Some(crate::model::age_assurance::Attempt {
+                status: required(e.status, "an age-assurance event needs status")?,
+                created_at: required(e.created_at, "an age-assurance event needs createdAt")?,
+                attempt_id: required(e.attempt_id, "an age-assurance event needs attemptId")?,
+                access: e.access,
+                init_ip: e.init_ip,
+                init_ua: e.init_ua,
+                complete_ip: e.complete_ip,
+                complete_ua: e.complete_ua,
+            });
+        }
+        EventType::AgeAssuranceOverride => {
+            ev.age_override = Some(crate::model::age_assurance::Override {
+                status: required(e.status, "an override needs status")?,
+                access: e.access,
+            });
+        }
         _ => {}
     }
     Ok((ev, input.subject_blob_cids, input.mod_tool))
@@ -422,6 +463,11 @@ fn check_values(
     let account = matches!(ev.subject.kind(), SubjectKind::Account);
     if matches!(ev.kind, EventType::MuteReporter | EventType::UnmuteReporter) && !account {
         return Err(invalid("Subject must be a repo when muting reporter"));
+    }
+    // A divert sends a record's media: on any other subject it is refused
+    // (Ozone would take the account down under the divert's name).
+    if ev.kind == EventType::Divert && !matches!(ev.subject.kind(), SubjectKind::Record(_)) {
+        return Err(invalid("Invalid subject type"));
     }
     // A message takes no takedown, reversal or label.
     if matches!(ev.subject.kind(), SubjectKind::Message { .. }) {
@@ -595,8 +641,15 @@ where
     A: AppviewSource + 'static,
     D: AuthorResolver + TargetResolver + 'static,
 {
-    let task = tokio::spawn(async move {
+    // On the stop's tracker: a stop waits for it (an outside call and its
+    // recording), and a client that leaves does not cut it short.
+    let stop = st.app.stop.clone();
+    let task = stop.spawn(async move {
         let opts = EmitOptions {
+            outside: crate::intake::emit::OutsideCalls {
+                stop: st.app.stop.clone(),
+                ..Default::default()
+            },
             hidden_evidence: None,
             labelers: &st.app.labelers,
             deadline,
@@ -608,7 +661,13 @@ where
             mailer: st.mailer.as_deref(),
             audience: audience.as_deref(),
         };
-        let emitted = st.intake.emit(&ev, &opts).await?;
+        let emitted = if ev.kind == EventType::Divert {
+            st.intake
+                .emit_divert(&ev, &opts, st.app.divert.as_deref())
+                .await?
+        } else {
+            st.intake.emit(&ev, &opts).await?
+        };
         if emitted.outbox_changed
             && let Some(p) = &st.pusher
         {

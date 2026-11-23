@@ -208,6 +208,10 @@ pub struct StatusRow {
     pub first_strike_at: Option<DateTime<Utc>>,
     /// Its last strike.
     pub last_strike_at: Option<DateTime<Utc>>,
+    /// The age-assurance state.
+    pub age_assurance_state: String,
+    /// Who set it.
+    pub age_assurance_updated_by: Option<String>,
     /// The status key.
     #[sqlx(flatten)]
     pub key: crate::model::subject::StatusKey,
@@ -219,7 +223,7 @@ pub const STATUS_COLUMNS: &str = "s.id, s.did, s.record_path, s.record_cid, s.bl
      s.last_reviewed_at, s.last_reported_at, s.last_appealed_at, s.takendown, s.appealed, \
      s.tags, s.created_at, s.updated_at, d.handle, s.mute_reporting_until, s.priority_score, \
      ast.active_strike_count, ast.total_strike_count, ast.first_strike_at, ast.last_strike_at, \
-     s.convo_id";
+     s.age_assurance_state, s.age_assurance_updated_by, s.convo_id";
 
 /// The status table with the stored handle and the DID's strike totals
 /// (joined on DID only, on record and account rows alike, as Ozone), the
@@ -283,6 +287,12 @@ pub fn status_view(r: &StatusRow) -> Value {
             s["lastStrikeAt"] = time(t).into();
         }
         v["accountStrike"] = s;
+    }
+    // As `formatSubjectStatus`: the state always (the column's default is
+    // `unknown`), the setter when set.
+    v["ageAssuranceState"] = r.age_assurance_state.clone().into();
+    if let Some(by) = &r.age_assurance_updated_by {
+        v["ageAssuranceUpdatedBy"] = by.clone().into();
     }
     v
 }

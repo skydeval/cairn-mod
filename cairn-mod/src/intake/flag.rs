@@ -208,6 +208,7 @@ where
             (reads, vec![pre])
         };
         let opts = EmitOptions {
+            outside: Default::default(),
             labelers,
             deadline,
             interactive_first: 0,

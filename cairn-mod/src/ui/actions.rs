@@ -113,6 +113,9 @@ pub struct PanelConfig {
     pub service_name: String,
     /// `[service] horizon_url` (the Post card's Open in Horizon).
     pub horizon_url: Option<String>,
+    /// The blob divert service's origin (`[blob_divert] url`), when one is
+    /// configured: the divert is offered only then.
+    pub divert: Option<String>,
 }
 
 impl Default for PanelConfig {
@@ -132,6 +135,7 @@ impl Default for PanelConfig {
             strike_email_template_id: None,
             service_name: "cairn".to_owned(),
             horizon_url: None,
+            divert: None,
         }
     }
 }
@@ -151,6 +155,10 @@ impl PanelConfig {
             strike_email_template_id: c.ui.strike_email_template_id,
             service_name: c.ui.oauth_client_name.clone(),
             horizon_url: c.service.horizon_url.clone(),
+            divert: c
+                .blob_divert
+                .as_ref()
+                .map(|d| format!("{}://{}", d.url.scheme(), d.url.authority())),
         }
     }
 }
@@ -356,6 +364,13 @@ pub struct ActionPanel {
     /// The member may take this subject down (`takedowns`; a feed
     /// generator also `takedowns.feedgen`).
     pub can_takedown: bool,
+    /// The member may override the account's age-assurance state
+    /// (`age_assurance.override`; an account on a public moderation
+    /// labeler).
+    pub can_age_override: bool,
+    /// The member may purge the account's age-assurance details
+    /// (`age_assurance.purge`; as the override).
+    pub can_age_purge: bool,
     /// The record takedown's media line ([`COVERS_MEDIA`]), or empty.
     pub covers_media: String,
     /// The covered set's clear-field CIDs.
@@ -423,6 +438,34 @@ pub struct ActionPanel {
     pub account_link: String,
     /// That link's words.
     pub account_link_text: String,
+    /// The divert service's origin, when the member may divert this record
+    /// ([`Self::add_divert`]); empty otherwise.
+    pub divert_service: String,
+    /// The blobs a divert of the record sends (its covered set).
+    pub divert_cids: Vec<String>,
+    /// The divert confirmation's line: the service and the blob count.
+    pub divert_confirm: String,
+    /// The private-post line the confirmation adds ([`DIVERT_PRIVATE`]),
+    /// or empty.
+    pub divert_private: String,
+}
+
+/// The divert confirmation's line for a private post; `{origin}` is the
+/// service's.
+pub const DIVERT_PRIVATE: &str =
+    "This record is a private post; its media will be sent to {origin}.";
+
+/// The divert confirmation's line: the blobs sent, where, and the
+/// takedown that follows.
+pub fn divert_confirm(origin: &str, blobs: usize) -> String {
+    let what = if blobs == 1 {
+        "1 blob".to_owned()
+    } else {
+        format!("{blobs} blobs")
+    };
+    format!(
+        "{what} will be sent to {origin}, then the record is taken down. This cannot be undone."
+    )
 }
 
 /// The label form's note on a conversation.
@@ -500,6 +543,10 @@ impl ActionPanel {
             can_label: role.has(Permission::LabelsApply),
             can_mute: role.has(Permission::Mutes),
             can_takedown: roles::authorize_takedown(Some(role), subject).is_ok(),
+            can_age_override: matches!(subject.kind(), SubjectKind::Account)
+                && role.has(Permission::AgeAssuranceOverride),
+            can_age_purge: matches!(subject.kind(), SubjectKind::Account)
+                && role.has(Permission::AgeAssurancePurge),
             labeler_name: l.name.clone(),
             moderation: l.moderation,
             ..Self::default()
@@ -530,6 +577,9 @@ impl ActionPanel {
         if l.umbrae_id.is_some() {
             p.umbrae = true;
             p.can_takedown = false;
+            // An Umbrae labeler holds no age assurance.
+            p.can_age_override = false;
+            p.can_age_purge = false;
             if !l.loadable {
                 p.umbrae_unloadable = true;
                 p.can_label = false;
@@ -542,6 +592,8 @@ impl ActionPanel {
             p.can_label = false;
             p.can_mute = false;
             p.can_takedown = false;
+            p.can_age_override = false;
+            p.can_age_purge = false;
             return p;
         }
         let private = crate::model::labels::identity::kind_for_subject(subject)
@@ -560,6 +612,45 @@ impl ActionPanel {
     /// with no twin.
     pub fn open(&self) -> bool {
         !self.umbrae_unloadable && self.moderation && self.no_twin.is_empty()
+    }
+
+    /// The divert's part: on a record with blobs, when a divert service is
+    /// configured, on an open labeler that takes things down, to a member
+    /// holding `divert` and the takedown's own gate (on a feed generator
+    /// `takedowns.feedgen` too), the service, the record's covered blobs and
+    /// the confirmation's lines. Otherwise nothing is offered.
+    ///
+    /// # Errors
+    ///
+    /// A database error.
+    pub async fn add_divert(
+        &mut self,
+        conn: &mut PgConnection,
+        cfg: &PanelConfig,
+        role: Grants,
+        subject: &Subject,
+    ) -> Result<(), sqlx::Error> {
+        let Some(origin) = cfg.divert.as_deref() else {
+            return Ok(());
+        };
+        let SubjectKind::Record(r) = subject.kind() else {
+            return Ok(());
+        };
+        if !self.open() || self.umbrae || roles::authorize_divert(Some(role), subject).is_err() {
+            return Ok(());
+        }
+        let uri = format!("at://{}/{}", subject.did(), r.path());
+        let covered = crate::outbox::rows::covered_set(&mut *conn, &uri).await?;
+        if covered.cids.is_empty() {
+            return Ok(());
+        }
+        self.divert_cids = covered.list();
+        origin.clone_into(&mut self.divert_service);
+        self.divert_confirm = divert_confirm(origin, self.divert_cids.len());
+        if subject.is_private_post() {
+            self.divert_private = DIVERT_PRIVATE.replace("{origin}", origin);
+        }
+        Ok(())
     }
 
     /// The label choices: the labeler's active definitions `defs`, then the
@@ -628,6 +719,7 @@ impl ActionPanel {
         let mut conn = pool.acquire().await?;
         let did = subject.did();
         let mut p = Self::offer(&mut conn, s, subject).await?;
+        p.add_divert(&mut conn, cfg, s.role, subject).await?;
         if p.umbrae && p.open() {
             super::flag::panel_parts(&mut conn, s, subject, &mut p).await?;
         }
@@ -1033,8 +1125,10 @@ pub(crate) fn pick_duration<'a>(select: &'a str, custom: &'a str) -> &'a str {
 // other type takes none, so those arms are a wildcard by intent.
 #[allow(clippy::wildcard_enum_match_arm)]
 pub(crate) fn build(f: &Fields, created_by: &str) -> Result<(Event, Vec<String>), &'static str> {
+    // A report is filed through its own forms; the user flow's own
+    // age-assurance event comes from outside, never from a member.
     let kind = EventType::from_action(f.get("action"))
-        .filter(|k| *k != EventType::Report && k.written_live())
+        .filter(|k| !matches!(k, EventType::Report | EventType::AgeAssurance) && k.written_live())
         .ok_or("Unknown action.")?;
     let subject = parse_subject_in(f.get("subject"), Some(f.get("convo")))
         .ok_or("Not a DID or a record at-URI.")?;
@@ -1097,14 +1191,46 @@ pub(crate) fn build(f: &Fields, created_by: &str) -> Result<(Event, Vec<String>)
             ev.add_tags = f.list("add");
             ev.remove_tags = f.list("remove");
         }
+        // The override's status (required) and access (optional).
+        EventType::AgeAssuranceOverride => {
+            let status = f.get("status").trim();
+            if status.is_empty() {
+                return Err("Pick the status to set.");
+            }
+            ev.age_override = Some(crate::model::age_assurance::Override {
+                status: status.to_owned(),
+                access: Some(f.get("access").trim().to_owned()).filter(|a| !a.is_empty()),
+            });
+        }
         _ => {}
     }
-    let blobs = if matches!(kind, EventType::Label | EventType::Mute | EventType::Unmute) {
+    // A divert's blobs are the ones it sends.
+    let blobs = if matches!(
+        kind,
+        EventType::Label | EventType::Mute | EventType::Unmute | EventType::Divert
+    ) {
         f.all("blob")
     } else {
         Vec::new()
     };
     Ok((ev, blobs))
+}
+
+/// What a divert's answer says when the divert itself was recorded and
+/// only its follow-up takedown did not happen: the record already taken
+/// down (no error), or the takedown failed (take it down separately).
+fn diverted_anyway(ev: &Event, e: &XrpcError) -> Option<&'static str> {
+    if ev.kind != EventType::Divert {
+        return None;
+    }
+    if crate::model::events::is_already_taken_down(e) {
+        return Some("Diverted; the record was already taken down.");
+    }
+    e.body()
+        .message
+        .as_deref()
+        .filter(|m| m.starts_with("the divert was recorded as event"))
+        .map(|_| "Diverted; take the record down separately.")
 }
 
 fn refusal(e: &XrpcError) -> Response {
@@ -1279,7 +1405,10 @@ pub(crate) async fn emit_panel(
         }
         Err(e) => {
             crate::labeler_log!(umbrae, INFO, event = "ui_event_refused", action, by = %s.did, status = e.status().as_u16(), error = %e.body().error);
-            refusal(&e)
+            match diverted_anyway(&ev, &e) {
+                Some(m) => no_store(page(StatusCode::OK, "Diverted", m)),
+                None => refusal(&e),
+            }
         }
     }
 }
