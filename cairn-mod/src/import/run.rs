@@ -364,6 +364,7 @@ pub async fn run(opts: Options) -> Result<Outcome, Failure> {
     let ctl_slot: Arc<tokio::sync::OnceCell<watch::WatchCtl>> =
         Arc::new(tokio::sync::OnceCell::new());
     let (go_tx, go_rx) = tokio::sync::oneshot::channel::<()>();
+    let app_name = snapshot.app_name().to_owned();
     let task = tokio::spawn(import_task(
         go_rx,
         ImportTask {
@@ -383,6 +384,7 @@ pub async fn run(opts: Options) -> Result<Outcome, Failure> {
         registry: Arc::clone(&registry),
         target_url: opts.target_url.clone(),
         interval: opts.watch_interval,
+        app_name,
     };
     let (ctl, watch_handle) = watch.start(task.abort_handle());
     let _ = ctl_slot.set(ctl.clone());
@@ -531,12 +533,8 @@ async fn import_task(
     // Kept alive for the stall: dropping them would end their sessions.
     let mut helpers = Vec::new();
     if let Some(table) = &opts.hooks.helpers_then_stall {
-        let mut first = snapshot
-            .helper(&registry.source(), |pid| registry.add_source(pid))
-            .await?;
-        let second = snapshot
-            .helper(&registry.source(), |pid| registry.add_source(pid))
-            .await?;
+        let mut first = snapshot.helper(&registry).await?;
+        let second = snapshot.helper(&registry).await?;
         let mut cur = source::Cursor::declare(
             first.conn(),
             "stall",

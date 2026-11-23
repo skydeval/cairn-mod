@@ -229,6 +229,24 @@ fn options(source: &Source, target_url: String) -> Options {
     o
 }
 
+type RunHandle = tokio::task::JoinHandle<Result<Outcome, super::refusal::Failure>>;
+
+/// Wait until `run` holds its `SHARE` locks; a run that ends first fails the
+/// test with its result.
+async fn locked(source: &Source, run: &mut RunHandle) {
+    tokio::select! {
+        r = run => panic!(
+            "the run ended before it held its locks: {}",
+            match r {
+                Ok(Ok(o)) => format!("accepted: {o:?}"),
+                Ok(Err(f)) => f.to_string(),
+                Err(e) => e.to_string(),
+            }
+        ),
+        () = source.wait_locked() => {}
+    }
+}
+
 async fn refused(opts: Options) -> Refusal {
     match run(opts).await {
         Ok(o) => panic!("expected a refusal, got {o:?}"),
@@ -518,8 +536,8 @@ async fn a_writer_during_the_watch_is_refused_and_then_commits(pool: PgPool) {
     let mut o = options(&source, target.clone());
     o.quiet_window = Duration::from_secs(60);
     o.hooks.open_target_tx = true;
-    let run = tokio::spawn(run(o));
-    source.wait_locked().await;
+    let mut run = tokio::spawn(run(o));
+    locked(&source, &mut run).await;
     let url = source.url.clone();
     let writer = tokio::spawn(async move {
         let mut c = PgConnection::connect(&url).await.unwrap();
@@ -655,8 +673,8 @@ async fn a_schema_change_mid_read_is_refused_without_the_import_task(pool: PgPoo
     let mut o = options(&source, target.clone());
     o.quiet_window = Duration::from_secs(60);
     o.hooks.helpers_then_stall = Some("label".to_owned());
-    let run = tokio::spawn(run(o));
-    source.wait_locked().await;
+    let mut run = tokio::spawn(run(o));
+    locked(&source, &mut run).await;
     // The main connection, two helpers and the watch.
     for _ in 0..200 {
         if source.sessions("cairn-import-%").await >= 4 {
@@ -711,8 +729,8 @@ async fn a_lost_instance_lock_is_exit_70_at_each_stage(pool: PgPool) {
                 o.hooks.pause_before_commit = Some(Duration::from_secs(20));
             }
         }
-        let run = tokio::spawn(run(o));
-        source.wait_locked().await;
+        let mut run = tokio::spawn(run(o));
+        locked(&source, &mut run).await;
         if stage == "before the commit" {
             tokio::time::sleep(Duration::from_secs(3)).await;
         }
@@ -894,8 +912,12 @@ async fn a_helper_queued_behind_a_waiter_names_it(pool: PgPool) {
     }
     let _ = a.close().await;
     let alter_pid: i32 = alter_pid.expect("the change waits on the SHARE lock");
+    let registry = super::watch::Registry::default();
+    for pid in own {
+        registry.add_source(pid);
+    }
     let r = snapshot
-        .helper(&own, |_| {})
+        .helper(&registry)
         .await
         .expect_err("the helper's locks time out");
     match &r {
@@ -1064,8 +1086,8 @@ async fn an_anti_wraparound_autovacuum_waiting_is_not_refused(pool: PgPool) {
     server_setting("autovacuum_naptime", Some("1s")).await;
     let mut o = options(&source, target.clone());
     o.quiet_window = Duration::from_secs(45);
-    let run = tokio::spawn(run(o));
-    source.wait_locked().await;
+    let mut run = tokio::spawn(run(o));
+    locked(&source, &mut run).await;
     // Transaction ids are the cluster's: spent on the target's database,
     // never the source's, where a session would be refused.
     let mut spenders = Vec::new();

@@ -665,26 +665,36 @@ impl Snapshot {
         &self.schema
     }
 
-    /// Open a helper on this snapshot. `register` is called with its pid
-    /// before it asks for any lock, so the watch can end it. `own` is the
-    /// importer's other source backends, left out of the waiters a timed
-    /// out lock names.
+    /// The run's `application_name`.
+    pub fn app_name(&self) -> &str {
+        &self.app_name
+    }
+
+    /// Open a helper on this snapshot, in `registry`: announced before its
+    /// connect (its backend exists before its pid is known, and the watch
+    /// must not take it for another session), and registered with its pid
+    /// before it asks for any lock, so the watch can end it. The
+    /// registry's other source backends are left out of the waiters a
+    /// timed out lock names.
     ///
     /// # Errors
     ///
     /// `ImportSourceLive` when its `ACCESS SHARE` locks were not granted in
     /// time (it queued behind a waiter, which the refusal names), or a
     /// failed connect or statement.
-    pub async fn helper(&self, own: &[i32], register: impl FnOnce(i32)) -> Result<Helper, Refusal> {
-        let mut conn = connect(
+    pub async fn helper(&self, registry: &super::watch::Registry) -> Result<Helper, Refusal> {
+        registry.connecting();
+        let opened = connect(
             &self.url,
             &self.schema,
             &self.app_name,
             Kind::Reader,
             self.timing,
         )
-        .await?;
-        register(conn.pid);
+        .await;
+        registry.connected(opened.as_ref().ok().map(|c| c.pid));
+        let mut conn = opened?;
+        let own = registry.source();
         let c = &mut conn.conn;
         (&mut *c)
             .execute("BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY")
@@ -710,8 +720,7 @@ impl Snapshot {
             // own request; what is still waiting is what it queued behind.
             let waiters = match (&mut *c).execute("ROLLBACK").await {
                 Ok(_) => {
-                    let mut own = own.to_vec();
-                    own.push(conn.pid);
+                    // `own` holds this helper's pid too.
                     match super::watch::reading(&mut conn.conn, self.schema_oid, &own).await {
                         Ok(r) => r.waiters.into_iter().chain(r.autovacuum).collect(),
                         Err(_) => Vec::new(),

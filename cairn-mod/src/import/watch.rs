@@ -59,6 +59,9 @@ pub struct Registry {
 #[derive(Debug, Default)]
 struct Inner {
     source: Vec<i32>,
+    /// Source connections being opened: their backends exist before their
+    /// pids are known.
+    connecting: usize,
     target: Option<i32>,
     target_tx_open: bool,
 }
@@ -68,6 +71,39 @@ impl Registry {
     /// helper).
     pub fn add_source(&self, pid: i32) {
         self.lock().source.push(pid);
+    }
+
+    /// A source connection of the importer's is being opened. Until
+    /// [`Self::connected`], a client backend that carries the run's
+    /// `application_name` is taken to be it.
+    pub fn connecting(&self) {
+        self.lock().connecting += 1;
+    }
+
+    /// The connection [`Self::connecting`] announced is open with backend
+    /// `pid`, or failed (`None`).
+    pub fn connected(&self, pid: Option<i32>) {
+        let mut g = self.lock();
+        if let Some(p) = pid {
+            g.source.push(p);
+        }
+        g.connecting = g.connecting.saturating_sub(1);
+    }
+
+    /// Leave out of a reading's waiters and client backends the importer's
+    /// own: for both, the
+    /// registered ones, read after the reading so a helper registered
+    /// meanwhile counts, and, while a connection is being opened, one that
+    /// carries the run's `application_name`. Read under one lock, so a
+    /// backend seen in the reading is either registered by now or still
+    /// connecting.
+    pub fn discount_own(&self, r: &mut Reading, app_name: &str) {
+        let g = self.lock();
+        r.waiters.retain(|w| !g.source.contains(&w.pid));
+        r.clients.retain(|b| {
+            !(g.source.contains(&b.pid)
+                || (g.connecting > 0 && b.application_name.as_deref() == Some(app_name)))
+        });
     }
 
     /// The target data connection's backend.
@@ -261,6 +297,9 @@ pub struct Watch {
     pub target_url: String,
     /// The interval between readings.
     pub interval: Duration,
+    /// The run's `application_name`, which a helper still connecting
+    /// carries before its pid is registered.
+    pub app_name: String,
 }
 
 impl Watch {
@@ -307,8 +346,9 @@ impl Watch {
                     }
                     let own = self.own();
                     match reading(&mut self.conn.conn, self.schema_oid, &own).await {
-                        Ok(r) => {
+                        Ok(mut r) => {
                             failed = 0;
+                            self.registry.discount_own(&mut r, &self.app_name);
                             for w in &r.autovacuum {
                                 tracing::warn!(event = "import_autovacuum_waits", pid = w.pid, relation = %w.relation, mode = %w.mode);
                             }
@@ -479,6 +519,54 @@ mod tests {
             mode: "ShareUpdateExclusiveLock".to_owned(),
             backend_type: backend_type.map(str::to_owned),
         }
+    }
+
+    fn client(pid: i32, app: &str) -> Backend {
+        Backend {
+            pid,
+            usename: None,
+            application_name: Some(app.to_owned()),
+            client_addr: None,
+            state: None,
+            backend_start: None,
+            query: None,
+            backend_type: Some("client backend".to_owned()),
+        }
+    }
+
+    /// A helper still connecting carries the run's name before its pid is
+    /// registered, and is not counted; once nothing is connecting, only a
+    /// registered pid is the importer's, whatever name a session carries.
+    #[test]
+    fn a_helper_still_connecting_is_not_another_session() {
+        let reg = Registry::default();
+        let reading = || Reading {
+            clients: vec![client(10, "cairn-import-x"), client(11, "psql")],
+            waiters: vec![waiter(10, Some("client backend"))],
+            ..Reading::default()
+        };
+        reg.connecting();
+        let mut r = reading();
+        reg.discount_own(&mut r, "cairn-import-x");
+        assert_eq!(r.clients.iter().map(|b| b.pid).collect::<Vec<_>>(), [11]);
+        assert_eq!(r.waiters.len(), 1, "an unregistered waiter still counts");
+
+        reg.connected(Some(10));
+        let mut r = reading();
+        reg.discount_own(&mut r, "cairn-import-x");
+        assert_eq!(r.clients.iter().map(|b| b.pid).collect::<Vec<_>>(), [11]);
+        assert!(r.waiters.is_empty(), "registered meanwhile");
+
+        let mut r = Reading {
+            clients: vec![client(12, "cairn-import-x")],
+            ..Reading::default()
+        };
+        reg.discount_own(&mut r, "cairn-import-x");
+        assert_eq!(
+            r.clients.len(),
+            1,
+            "the name alone, with nothing connecting"
+        );
     }
 
     /// A waiting autovacuum worker (an anti-wraparound run) is left
