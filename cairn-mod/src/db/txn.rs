@@ -211,6 +211,21 @@ pub enum TxError {
     Db(#[from] sqlx::Error),
 }
 
+/// A transaction's connection, proven to hold the chain-tip lock: built
+/// only by [`OrderedTx::chain_tip_conn`], so a function that takes it cannot
+/// be called without the lock, nor with another transaction's connection.
+#[derive(Debug)]
+pub(crate) struct ChainTipConn<'tx> {
+    conn: &'tx mut PgConnection,
+}
+
+impl ChainTipConn<'_> {
+    /// The connection.
+    pub(crate) fn conn(&mut self) -> &mut PgConnection {
+        &mut *self.conn
+    }
+}
+
 /// A transaction that enforces the lock order.
 #[derive(Debug)]
 pub struct OrderedTx {
@@ -750,6 +765,21 @@ impl OrderedTx {
             return Err(LockOrderError::NeedsChainTip);
         }
         Ok(&mut self.tx)
+    }
+
+    /// As [`Self::after_chain_tip`], wrapped as the proof that the
+    /// connection is this transaction's and holds the chain-tip lock.
+    ///
+    /// # Errors
+    ///
+    /// The chain-tip lock is not held.
+    pub(crate) fn chain_tip_conn(&mut self) -> Result<ChainTipConn<'_>, LockOrderError> {
+        if !self.holds_chain_tip() {
+            return Err(LockOrderError::NeedsChainTip);
+        }
+        Ok(ChainTipConn {
+            conn: &mut *self.tx,
+        })
     }
 
     /// `SAVEPOINT <name>`, allowed only once the chain-tip lock is held, so

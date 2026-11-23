@@ -69,34 +69,34 @@ pub struct RewriteReport {
 type RowKey = (String, String, Option<String>, Option<String>);
 
 #[derive(Debug, Clone, sqlx::FromRow)]
-struct Row {
-    id: i64,
-    kind: String,
-    target_did: String,
-    target_url: String,
-    did: String,
-    uri: Option<String>,
-    blob_cid: Option<String>,
-    record_cid: Option<String>,
-    holders: Vec<i64>,
-    parents: Vec<String>,
-    reference: String,
-    applied: bool,
-    generation: i64,
-    pushed_generation: i64,
-    pushed_applied: bool,
+pub(crate) struct Row {
+    pub(crate) id: i64,
+    pub(crate) kind: String,
+    pub(crate) target_did: String,
+    pub(crate) target_url: String,
+    pub(crate) did: String,
+    pub(crate) uri: Option<String>,
+    pub(crate) blob_cid: Option<String>,
+    pub(crate) record_cid: Option<String>,
+    pub(crate) holders: Vec<i64>,
+    pub(crate) parents: Vec<String>,
+    pub(crate) reference: String,
+    pub(crate) applied: bool,
+    pub(crate) generation: i64,
+    pub(crate) pushed_generation: i64,
+    pub(crate) pushed_applied: bool,
     /// `None`: `-infinity`.
-    pushed_confirmed_at: Option<DateTime<Utc>>,
+    pub(crate) pushed_confirmed_at: Option<DateTime<Utc>>,
     /// `None`: `-infinity`.
-    uncertain_until: Option<DateTime<Utc>>,
-    reconcile_attempts: i32,
-    reconcile_failed: bool,
-    restore_frozen: bool,
+    pub(crate) uncertain_until: Option<DateTime<Utc>>,
+    pub(crate) reconcile_attempts: i32,
+    pub(crate) reconcile_failed: bool,
+    pub(crate) restore_frozen: bool,
 }
 
 impl Row {
     /// The takedown event the ref names (`CAIRN-…-<epoch>-<eventId>`).
-    fn ref_event(&self) -> i64 {
+    pub(crate) fn ref_event(&self) -> i64 {
         self.reference
             .rsplit('-')
             .next()
@@ -106,26 +106,26 @@ impl Row {
 }
 
 /// The merged row's values.
-struct Merged {
-    applied: bool,
-    holders: Vec<i64>,
-    parents: Vec<String>,
-    reference: String,
-    record_cid: Option<String>,
-    generation: i64,
-    pushed_generation: i64,
-    pushed_applied: bool,
-    pushed_confirmed_at: Option<DateTime<Utc>>,
-    uncertain_until: Option<DateTime<Utc>>,
-    reconcile_failed: bool,
-    reconcile_attempts: i32,
-    restore_frozen: bool,
+pub(crate) struct Merged {
+    pub(crate) applied: bool,
+    pub(crate) holders: Vec<i64>,
+    pub(crate) parents: Vec<String>,
+    pub(crate) reference: String,
+    pub(crate) record_cid: Option<String>,
+    pub(crate) generation: i64,
+    pub(crate) pushed_generation: i64,
+    pub(crate) pushed_applied: bool,
+    pub(crate) pushed_confirmed_at: Option<DateTime<Utc>>,
+    pub(crate) uncertain_until: Option<DateTime<Utc>>,
+    pub(crate) reconcile_failed: bool,
+    pub(crate) reconcile_attempts: i32,
+    pub(crate) restore_frozen: bool,
     /// Made reconcile-due (`uncertain_until = now`).
-    reconcile_due: bool,
+    pub(crate) reconcile_due: bool,
 }
 
 /// Fold `rows` (one key, all of one target) into the kept row's values.
-fn merge(rows: &[Row], kept: &Row) -> Merged {
+pub(crate) fn merge(rows: &[Row], kept: &Row) -> Merged {
     // The union of the holders and of the blob pairs, and
     // the desired state derived from it (an applied row that records no
     // holder counts as the primary's).

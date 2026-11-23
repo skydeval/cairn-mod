@@ -974,6 +974,52 @@ pub async fn name_owner(pool: &PgPool, did: &str) -> Result<(), TeamError> {
     finish(tx, r).await
 }
 
+/// [`name_owner`] in the caller's transaction, through the chain-tip
+/// proof, dated `at`: the import names its owner after the history it
+/// writes.
+///
+/// # Errors
+///
+/// `did` is a labeler identity, the owner role is missing, or a database
+/// error.
+pub(crate) async fn name_owner_in(
+    held: &mut crate::db::txn::ChainTipConn<'_>,
+    did: &str,
+    at: chrono::DateTime<chrono::Utc>,
+) -> Result<(), TeamError> {
+    let conn = held.conn();
+    refuse_identity(conn, did).await?;
+    let owner = role_by_name(conn, OWNER)
+        .await?
+        .ok_or_else(|| XrpcError::invalid_request("the owner role is missing"))?;
+    let created = sqlx::query(
+        "INSERT INTO member (did, disabled, instance_role_id, last_updated_by,
+                             created_at, updated_at)
+         VALUES ($1, false, $2, 'operator', $3, $3)
+         ON CONFLICT (did) DO UPDATE
+           SET instance_role_id = EXCLUDED.instance_role_id, last_updated_by = 'operator',
+               updated_at = EXCLUDED.updated_at",
+    )
+    .bind(did)
+    .bind(owner.id)
+    .bind(at)
+    .execute(&mut *conn)
+    .await?
+    .rows_affected();
+    crate::db::audit::append_config_change_at(
+        held,
+        &crate::db::audit::NewConfigChange {
+            labeler_id: None,
+            actor: "operator".into(),
+            kind: "owner_named".into(),
+            body: json!({"member": did, "role": owner.id, "rows": created}),
+        },
+        at,
+    )
+    .await?;
+    Ok(())
+}
+
 // ---------------------------------------------------------------------------
 // Roles
 // ---------------------------------------------------------------------------

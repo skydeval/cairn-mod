@@ -273,7 +273,7 @@ fn put_opt(m: &mut BTreeMap<String, LexValue>, k: &str, v: Option<LexValue>) {
 /// or above the cutoff ([`META_HASH_CANONICAL_KEY`]): then `meta` is hashed
 /// as the string `metaJson` ([`canonical_json`]) in place of the lenient
 /// `meta` map.
-fn event_content(e: &NewEvent, created_at: DateTime<Utc>, canonical: bool) -> LexValue {
+pub(crate) fn event_content(e: &NewEvent, created_at: DateTime<Utc>, canonical: bool) -> LexValue {
     let mut m = BTreeMap::new();
     m.insert("table".into(), s("moderation_event"));
     m.insert("action".into(), s(&e.action));
@@ -418,7 +418,7 @@ fn view_content(v: &NewPrivateView, created_at: DateTime<Utc>) -> LexValue {
     LexValue::Map(m)
 }
 
-fn config_change_content(c: &NewConfigChange, created_at: DateTime<Utc>) -> LexValue {
+pub(crate) fn config_change_content(c: &NewConfigChange, created_at: DateTime<Utc>) -> LexValue {
     let mut m = BTreeMap::new();
     m.insert("table".into(), s("config_change"));
     put_opt(&mut m, "labeler_id", c.labeler_id.map(LexValue::Integer));
@@ -560,7 +560,7 @@ fn normalize_meta(meta: &serde_json::Value) -> serde_json::Value {
 }
 
 /// `sha256(prev_hash || dag_cbor(content))`.
-fn link_hash(prev: &[u8; 32], content: &LexValue) -> [u8; 32] {
+pub(crate) fn link_hash(prev: &[u8; 32], content: &LexValue) -> [u8; 32] {
     let cbor = proto_blue::lex_cbor::encode(content).expect("audit content encodes");
     let mut input = Vec::with_capacity(32 + cbor.len());
     input.extend_from_slice(prev);
@@ -887,6 +887,270 @@ pub async fn append_config_change(
     })
 }
 
+/// A chain's tip: the next `chain_seq` and the hash the next link chains
+/// to.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct Tip {
+    /// The next `chain_seq` (one past the latest of every table).
+    pub next_seq: i64,
+    /// The chain's latest link's hash ([`GENESIS`] for an empty chain).
+    pub prev_hash: [u8; 32],
+}
+
+/// The [`Tip`] of labeler `chain`'s chain.
+///
+/// # Errors
+///
+/// A database error.
+pub(crate) async fn chain_tip(conn: &mut PgConnection, chain: i64) -> Result<Tip, sqlx::Error> {
+    let (next_seq, prev_hash) = tip(conn, chain).await?;
+    Ok(Tip {
+        next_seq,
+        prev_hash,
+    })
+}
+
+/// One historical event the import writes: its kept id and time, and its
+/// content.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct ImportedEvent {
+    /// The source's id, kept.
+    pub id: i64,
+    /// Its own `created_at`.
+    pub created_at: DateTime<Utc>,
+    /// The row; `labeler_id` `None` (the primary).
+    pub event: NewEvent,
+}
+
+/// The columns of the import's `COPY moderation_event`, in the order
+/// [`imported_event_row`] encodes them.
+pub(crate) const IMPORTED_EVENT_COLUMNS: &[&str] = &[
+    "id",
+    "labeler_id",
+    "action",
+    "subject_type",
+    "subject_did",
+    "subject_record_path",
+    "subject_uri",
+    "subject_cid",
+    "subject_blob_cids",
+    "create_label_vals",
+    "negate_label_vals",
+    "added_tags",
+    "removed_tags",
+    "comment",
+    "report_type",
+    "duration_in_hours",
+    "expires_at",
+    "external_id",
+    "meta",
+    "created_by",
+    "created_at",
+    "chain_seq",
+    "prev_hash",
+    "hash",
+    "mod_tool",
+    "appeal_action_type",
+    "appeal_action_id",
+    "appeal_label",
+    "appeal_submitted_by",
+    "target_services",
+    "severity_level",
+    "strike_count",
+    "strike_expires_at",
+    "policies",
+    "priority_score",
+    "reporter_muted",
+    "execute_at",
+    "execute_after",
+    "execute_until",
+    "email_subject_line",
+    "email_content",
+    "email_is_delivered",
+    "mod_tool_name",
+    "mod_tool_batch_id",
+    "subject_message_id",
+    "subject_convo_id",
+    "mod_tool_json",
+    "detail_commitment",
+];
+
+/// `->>` of a JSON value, as the live insert derives `mod_tool_batch_id`.
+fn json_text(v: Option<&serde_json::Value>) -> Option<String> {
+    match v? {
+        serde_json::Value::Null => None,
+        serde_json::Value::String(s) => Some(s.clone()),
+        other => Some(other.to_string()),
+    }
+}
+
+/// One imported event's `COPY` row, with its chain columns.
+fn imported_event_row(
+    r: &ImportedEvent,
+    chain_seq: i64,
+    prev: &[u8; 32],
+    hash: &[u8; 32],
+) -> Vec<super::copy::Field> {
+    use super::copy::Field as F;
+    let e = &r.event;
+    let tool_json = e
+        .mod_tool
+        .as_deref()
+        .and_then(crate::model::events::mod_tool::decode)
+        .or_else(|| e.mod_tool_json.clone());
+    let tool_name = tool_json
+        .as_ref()
+        .and_then(crate::model::events::mod_tool::index_name_of);
+    let batch_id = json_text(
+        tool_json
+            .as_ref()
+            .and_then(|t| t.get("meta"))
+            .and_then(|m| m.get("batchId")),
+    );
+    vec![
+        F::Int8(r.id),
+        F::Int8(e.labeler_id.unwrap_or(crate::model::labeler::PRIMARY)),
+        F::Text(e.action.clone()),
+        F::Text(e.subject_type.clone()),
+        F::Text(e.subject_did.clone()),
+        F::Text(e.subject_record_path.clone()),
+        F::text_opt(e.subject_uri.clone()),
+        F::text_opt(e.subject_cid.clone()),
+        F::TextArray(e.subject_blob_cids.clone()),
+        F::TextArray(e.create_label_vals.clone()),
+        F::TextArray(e.negate_label_vals.clone()),
+        F::TextArray(e.added_tags.clone()),
+        F::TextArray(e.removed_tags.clone()),
+        F::text_opt(e.comment.clone()),
+        F::text_opt(e.report_type.clone()),
+        F::int4_opt(e.duration_in_hours),
+        F::time_opt(e.expires_at),
+        F::text_opt(e.external_id.clone()),
+        F::Jsonb(normalize_meta(&e.meta)),
+        F::Text(e.created_by.clone()),
+        F::Timestamptz(r.created_at),
+        F::Int8(chain_seq),
+        F::Bytes(prev.to_vec()),
+        F::Bytes(hash.to_vec()),
+        F::bytes_opt(e.mod_tool.clone()),
+        F::text_opt(e.appeal_action_type.clone()),
+        F::int8_opt(e.appeal_action_id),
+        F::text_opt(e.appeal_label.clone()),
+        F::text_opt(e.appeal_submitted_by.clone()),
+        F::text_opt(e.target_services.clone()),
+        F::text_opt(e.severity_level.clone()),
+        F::int4_opt(e.strike_count),
+        F::time_opt(e.strike_expires_at),
+        F::text_opt(e.policies.clone()),
+        F::int4_opt(e.priority_score),
+        F::bool_opt(e.reporter_muted),
+        F::time_opt(e.execute_at),
+        F::time_opt(e.execute_after),
+        F::time_opt(e.execute_until),
+        F::text_opt(e.email_subject_line.clone()),
+        F::text_opt(e.email_content.clone()),
+        F::bool_opt(e.email_is_delivered),
+        F::text_opt(tool_name),
+        F::text_opt(batch_id),
+        F::text_opt(e.subject_message_id.clone()),
+        F::text_opt(e.subject_convo_id.clone()),
+        F::jsonb_opt(e.mod_tool_json.clone()),
+        F::bytes_opt(e.detail_commitment.clone()),
+    ]
+}
+
+/// The chain hashes of `rows` from `start`, in order: each row's
+/// `(chain_seq, prev_hash, hash)`, and the tip after the last. An event at
+/// or above `cutoff` hashes its `meta` canonically.
+pub(crate) fn chain_imported(
+    start: Tip,
+    cutoff: i64,
+    rows: &[ImportedEvent],
+) -> (Vec<(i64, [u8; 32], [u8; 32])>, Tip) {
+    let mut tip = start;
+    let mut out = Vec::with_capacity(rows.len());
+    for r in rows {
+        let hash = link_hash(
+            &tip.prev_hash,
+            &event_content(&r.event, r.created_at, r.id >= cutoff),
+        );
+        out.push((tip.next_seq, tip.prev_hash, hash));
+        tip = Tip {
+            next_seq: tip.next_seq + 1,
+            prev_hash: hash,
+        };
+    }
+    (out, tip)
+}
+
+/// Append historical events, in id order, at the primary's chain from
+/// `start`, with one `COPY` through the chain-tip proof: each row's
+/// `chain_seq` is the tip's next, its hash links its own `created_at` and
+/// `created_by`, and the cutoff is its caller's (it reads neither the tip
+/// nor the cutoff itself). Returns the tip after the last row.
+///
+/// # Errors
+///
+/// A database error.
+pub(crate) async fn append_imported(
+    held: &mut super::txn::ChainTipConn<'_>,
+    start: Tip,
+    cutoff: i64,
+    rows: &[ImportedEvent],
+) -> Result<Tip, sqlx::Error> {
+    let (links, end) = chain_imported(start, cutoff, rows);
+    let mut batch = super::copy::Batch::new(IMPORTED_EVENT_COLUMNS.len());
+    for (r, (seq, prev, hash)) in rows.iter().zip(&links) {
+        batch.push(&imported_event_row(r, *seq, prev, hash));
+    }
+    super::copy::copy_in(
+        held.conn(),
+        "moderation_event",
+        IMPORTED_EVENT_COLUMNS,
+        batch,
+    )
+    .await?;
+    Ok(end)
+}
+
+/// Append a `config_change` row at the tip of its labeler's chain, at the
+/// given time (the import's rows are dated by the import, not by a clock
+/// read of the transaction's), through the chain-tip proof.
+///
+/// # Errors
+///
+/// A database error.
+pub(crate) async fn append_config_change_at(
+    held: &mut super::txn::ChainTipConn<'_>,
+    c: &NewConfigChange,
+    at: DateTime<Utc>,
+) -> Result<Appended, sqlx::Error> {
+    let conn = held.conn();
+    let (chain_seq, prev) = tip(&mut *conn, config_change_chain(c.labeler_id)).await?;
+    let hash = link_hash(&prev, &config_change_content(c, at));
+    let id: i64 = sqlx::query_scalar(
+        "INSERT INTO config_change
+             (labeler_id, actor, kind, body, created_at, chain_seq, prev_hash, hash)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
+         RETURNING id",
+    )
+    .bind(c.labeler_id)
+    .bind(&c.actor)
+    .bind(&c.kind)
+    .bind(normalize_meta(&c.body))
+    .bind(at)
+    .bind(chain_seq)
+    .bind(&prev[..])
+    .bind(&hash[..])
+    .fetch_one(&mut *conn)
+    .await?;
+    Ok(Appended {
+        id,
+        chain_seq,
+        created_at: at,
+    })
+}
+
 /// Append a `label_action` row at the tip of its labeler's
 /// chain, as [`append_event`].
 ///
@@ -1030,6 +1294,16 @@ const PAGE: i64 = 1000;
 /// A database error.
 pub async fn verify(pool: &PgPool) -> Result<VerifyReport, sqlx::Error> {
     let mut conn = pool.acquire().await?;
+    verify_in(&mut conn).await
+}
+
+/// [`verify`] on one connection, inside the caller's transaction when it has
+/// one (the import verifies its whole chain before it commits).
+///
+/// # Errors
+///
+/// A database error.
+pub async fn verify_in(conn: &mut PgConnection) -> Result<VerifyReport, sqlx::Error> {
     let mut report = VerifyReport::default();
     let mut prev: BTreeMap<i64, [u8; 32]> = BTreeMap::new();
     let mut after = 0_i64;
@@ -1037,12 +1311,12 @@ pub async fn verify(pool: &PgPool) -> Result<VerifyReport, sqlx::Error> {
     // the cutoff is absent it is read again on every page (absent means
     // every event read so far is below it), and once more before a break
     // is reported at an event, which a cutoff written meanwhile may cover.
-    let mut cutoff = canonical_from(&mut conn).await?;
+    let mut cutoff = canonical_from(&mut *conn).await?;
     loop {
         if cutoff.is_none() {
-            cutoff = canonical_from(&mut conn).await?;
+            cutoff = canonical_from(&mut *conn).await?;
         }
-        let links = page(&mut conn, after, cutoff).await?;
+        let links = page(&mut *conn, after, cutoff).await?;
         if links.is_empty() {
             break;
         }
@@ -1051,7 +1325,7 @@ pub async fn verify(pool: &PgPool) -> Result<VerifyReport, sqlx::Error> {
             let expected = prev.get(&l.chain).copied().unwrap_or(GENESIS);
             let mut faults = l.faults(&expected);
             if faults.contains(&LinkFault::HashMismatch) && cutoff.is_none() && l.event.is_some() {
-                cutoff = canonical_from(&mut conn).await?;
+                cutoff = canonical_from(&mut *conn).await?;
                 if let (Some(n), Some((e, at))) = (cutoff, &l.event)
                     && l.id >= n
                 {
@@ -1075,7 +1349,7 @@ pub async fn verify(pool: &PgPool) -> Result<VerifyReport, sqlx::Error> {
             prev.insert(l.chain, l.stored_hash());
         }
     }
-    verify_details(&mut conn, &mut report).await?;
+    verify_details(&mut *conn, &mut report).await?;
     Ok(report)
 }
 

@@ -546,39 +546,65 @@ pub async fn validate(
     value: &Value,
     manager_role: Option<&str>,
 ) -> Result<(), crate::error::Error> {
+    let partner_key = match key {
+        PRIORITY_LEVELS => Some(REPORT_PRIORITY_LEVELS),
+        REPORT_PRIORITY_LEVELS => Some(PRIORITY_LEVELS),
+        _ => None,
+    };
+    let partner = match partner_key {
+        Some(k) => instance_value(conn, labeler_id, service_did, k).await?,
+        None => None,
+    };
+    validate_with(key, value, manager_role, partner.as_ref())?;
+    Ok(())
+}
+
+/// [`validate`]'s rules, with no connection: `partner` is the instance
+/// value of the priority pair's other key (`reportPriorityLevels` for
+/// `priorityLevels` and the reverse; `None` when unset or for other keys).
+/// The import validates against the source's partner row.
+///
+/// # Errors
+///
+/// `400 InvalidRequest` with Ozone's message.
+pub fn validate_with(
+    key: &str,
+    value: &Value,
+    manager_role: Option<&str>,
+    partner: Option<&Value>,
+) -> Result<(), XrpcError> {
     let admin = manager_role == Some(ROLE_ADMIN);
     match key {
         PROTECTED_TAGS => {
             if !admin {
-                return Err(bad("Only admins should be able to configure protected tags").into());
+                return Err(bad(
+                    "Only admins should be able to configure protected tags",
+                ));
             }
             let entries = plain_object(value)?;
             for (tag, val) in entries {
                 if js_object(val).is_none() {
-                    return Err(bad(format!("Invalid configuration for tag {tag}")).into());
+                    return Err(bad(format!("Invalid configuration for tag {tag}")));
                 }
                 let roles = field(val, "roles");
                 let mods = field(val, "moderators");
                 if !truthy(roles) && !truthy(mods) {
                     return Err(bad(format!(
                         "Must define who a list of moderators or a role who can action subjects with {tag} tag"
-                    ))
-                    .into());
+                    )));
                 }
                 if truthy(roles) {
                     match roles {
                         Some(Value::Array(a)) if a.is_empty() => {
                             return Err(bad(format!(
                                 "Must define at least one role for tag {tag}"
-                            ))
-                            .into());
+                            )));
                         }
                         Some(Value::Array(_)) => {}
                         _ => {
                             return Err(bad(format!(
                                 "Roles must be an array of moderator roles for tag {tag}"
-                            ))
-                            .into());
+                            )));
                         }
                     }
                 }
@@ -587,15 +613,13 @@ pub async fn validate(
                         Some(Value::Array(a)) if a.is_empty() => {
                             return Err(bad(format!(
                                 "Must define at least one moderator DID for tag {tag}"
-                            ))
-                            .into());
+                            )));
                         }
                         Some(Value::Array(_)) => {}
                         _ => {
                             return Err(bad(format!(
                                 "Moderators must be an array of moderator DIDs for tag {tag}"
-                            ))
-                            .into());
+                            )));
                         }
                     }
                 }
@@ -604,17 +628,16 @@ pub async fn validate(
         }
         POLICY_LIST => {
             if !admin {
-                return Err(bad("Only admins should be able to manage policy list").into());
+                return Err(bad("Only admins should be able to manage policy list"));
             }
             for (policy, val) in plain_object(value)? {
                 if js_object(val).is_none() {
-                    return Err(bad(format!("Invalid configuration for policy {policy}")).into());
+                    return Err(bad(format!("Invalid configuration for policy {policy}")));
                 }
                 if !truthy(field(val, "name")) || !truthy(field(val, "description")) {
                     return Err(bad(format!(
                         "Must define a name and description for policy {policy}"
-                    ))
-                    .into());
+                    )));
                 }
                 let Some(levels) = field(val, "severityLevels") else {
                     continue;
@@ -623,36 +646,31 @@ pub async fn validate(
                 else {
                     return Err(bad(format!(
                         "Severity levels must be an object for policy {policy}"
-                    ))
-                    .into());
+                    )));
                 };
                 let mut has_default = false;
                 for (sev, sv) in levels {
                     if js_object(sv).is_none() {
                         return Err(bad(format!(
                             "Invalid configuration for severity level {sev} in policy {policy}"
-                        ))
-                        .into());
+                        )));
                     }
                     if field(sv, "description").is_some_and(|d| !d.is_string()) {
                         return Err(bad(format!(
                             "Description must be a string for severity level {sev} in policy {policy}"
-                        ))
-                        .into());
+                        )));
                     }
                     if let Some(d) = field(sv, "isDefault") {
                         let Some(d) = d.as_bool() else {
                             return Err(bad(format!(
                                 "isDefault must be a boolean for severity level {sev} in policy {policy}"
-                            ))
-                            .into());
+                            )));
                         };
                         if d {
                             if has_default {
                                 return Err(bad(format!(
                                     "Only one severity level can be the default for policy {policy}"
-                                ))
-                                .into());
+                                )));
                             }
                             has_default = true;
                         }
@@ -661,14 +679,12 @@ pub async fn validate(
                         let Some(t) = t.as_array() else {
                             return Err(bad(format!(
                                 "targetServices must be an array for severity level {sev} in policy {policy}"
-                            ))
-                            .into());
+                            )));
                         };
                         if t.iter().any(|s| !s.is_string()) {
                             return Err(bad(format!(
                                 "Each target service must be a string for severity level {sev} in policy {policy}"
-                            ))
-                            .into());
+                            )));
                         }
                     }
                 }
@@ -677,13 +693,13 @@ pub async fn validate(
         }
         SEVERITY_LEVELS => {
             if !admin {
-                return Err(bad("Only admins should be able to manage severity levels").into());
+                return Err(bad("Only admins should be able to manage severity levels"));
             }
             for (level, val) in plain_object(value)? {
                 if js_object(val).is_none() {
-                    return Err(
-                        bad(format!("Invalid configuration for severity level {level}")).into(),
-                    );
+                    return Err(bad(format!(
+                        "Invalid configuration for severity level {level}"
+                    )));
                 }
                 let int_at_least = |name: &str, min: f64| {
                     field(val, name)
@@ -692,26 +708,22 @@ pub async fn validate(
                 if !int_at_least("strikeCount", 0.0) {
                     return Err(bad(format!(
                         "Strike count must be a non-negative integer for severity level {level}"
-                    ))
-                    .into());
+                    )));
                 }
                 if !int_at_least("strikeOnOccurrence", 1.0) {
                     return Err(bad(format!(
                         "Strike on occurrence must be a positive integer for severity level {level}"
-                    ))
-                    .into());
+                    )));
                 }
                 if field(val, "needsTakedown").is_some_and(|v| !v.is_boolean()) {
                     return Err(bad(format!(
                         "Needs takedown must be a boolean for severity level {level}"
-                    ))
-                    .into());
+                    )));
                 }
                 if field(val, "expiresInDays").is_some() {
                     return Err(bad(format!(
                         "Use expiryInDays instead of expiresInDays for severity level {level}"
-                    ))
-                    .into());
+                    )));
                 }
                 let safe = field(val, "expiryInDays").is_none_or(|v| {
                     is_int(v)
@@ -720,35 +732,33 @@ pub async fn validate(
                 if !safe {
                     return Err(bad(format!(
                         "Expiry in days must be a non-negative safe integer for severity level {level}"
-                    ))
-                    .into());
+                    )));
                 }
                 if !int_at_least("firstOccurrenceStrikeCount", 0.0) {
                     return Err(bad(format!(
                         "First occurrence strike count must be a non-negative integer for severity level {level}"
-                    ))
-                    .into());
+                    )));
                 }
             }
             Ok(())
         }
         PRIORITY_LEVELS => {
             if !admin {
-                return Err(bad("Priority levels must have an admin managerRole").into());
+                return Err(bad("Priority levels must have an admin managerRole"));
             }
             let Some(levels) = value.as_object() else {
-                return Err(bad("Invalid priority levels configuration").into());
+                return Err(bad("Invalid priority levels configuration"));
             };
             let mut scores = std::collections::BTreeSet::new();
             for (level, val) in levels {
                 if level.trim().is_empty() || level != level.trim() || !val.is_object() {
-                    return Err(bad(format!("Invalid priority level {level}")).into());
+                    return Err(bad(format!("Invalid priority level {level}")));
                 }
                 if field(val, "name")
                     .and_then(Value::as_str)
                     .is_none_or(|n| n.trim().is_empty())
                 {
-                    return Err(bad(format!("Priority level {level} must define a name")).into());
+                    return Err(bad(format!("Priority level {level} must define a name")));
                 }
                 let target = field(val, "targetResolutionMinutes");
                 if !target.is_some_and(|t| {
@@ -756,8 +766,7 @@ pub async fn validate(
                 }) {
                     return Err(bad(format!(
                         "Priority level {level} must define a positive integer targetResolutionMinutes no greater than 2147483647"
-                    ))
-                    .into());
+                    )));
                 }
                 let score = field(val, "score")
                     .filter(|s| is_int(s))
@@ -766,37 +775,32 @@ pub async fn validate(
                 let Some(score) = score else {
                     return Err(bad(format!(
                         "Priority level {level} must define an integer score between 0 and 100"
-                    ))
-                    .into());
+                    )));
                 };
                 #[allow(clippy::cast_possible_truncation)]
                 let score = score as i64;
                 if !scores.insert(score) {
-                    return Err(bad(format!("Priority level score {score} must be unique")).into());
+                    return Err(bad(format!("Priority level score {score} must be unique")));
                 }
             }
-            let mapping =
-                instance_value(conn, labeler_id, service_did, REPORT_PRIORITY_LEVELS).await?;
-            known_levels(mapping.as_ref(), Some(value))?;
+            known_levels(partner, Some(value))?;
             Ok(())
         }
         REPORT_PRIORITY_LEVELS => {
             if !admin {
-                return Err(bad("Report priority levels must have an admin managerRole").into());
+                return Err(bad("Report priority levels must have an admin managerRole"));
             }
             let Some(mapping) = value.as_object() else {
-                return Err(bad("Invalid report priority levels configuration").into());
+                return Err(bad("Invalid report priority levels configuration"));
             };
             for (reason, level) in mapping {
                 if reason.trim().is_empty() || level.as_str().is_none_or(|l| l.trim().is_empty()) {
                     return Err(bad(format!(
                         "Invalid priority mapping for report reason {reason}"
-                    ))
-                    .into());
+                    )));
                 }
             }
-            let levels = instance_value(conn, labeler_id, service_did, PRIORITY_LEVELS).await?;
-            known_levels(Some(value), levels.as_ref())?;
+            known_levels(Some(value), partner)?;
             Ok(())
         }
         _ => Ok(()),

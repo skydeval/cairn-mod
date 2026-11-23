@@ -722,3 +722,67 @@ pub fn query_labels_json(page: &QueryLabelsPage) -> serde_json::Value {
     }
     body
 }
+
+/// One historical label row the import writes: its kept id (also its
+/// `seq`), the signed label exactly as stored, and the event matched to it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct ImportedLabel {
+    /// The source's id, kept as `id` and `seq`.
+    pub id: i64,
+    /// The label, `sig` set (the source's, or the re-sign's).
+    pub label: Label,
+    /// `signed_by_key`.
+    pub signed_by_key: Option<i64>,
+    /// The matched event.
+    pub event_id: Option<i64>,
+}
+
+/// The columns of the import's `COPY label`, in [`copy_imported`]'s order.
+pub(crate) const IMPORTED_LABEL_COLUMNS: &[&str] = &[
+    "id",
+    "seq",
+    "src",
+    "uri",
+    "cid",
+    "val",
+    "neg",
+    "cts",
+    "exp",
+    "sig",
+    "signed_by_key",
+    "event_id",
+];
+
+/// Encode a batch of historical label rows into one `COPY label` stream and
+/// send it through the chain-tip proof: no signing (the caller re-signed what
+/// needed it), no `NOTIFY`, the given ids and `seq`s.
+///
+/// # Errors
+///
+/// A row has no signature (a caller's bug: the import signs every row), or
+/// a database error.
+pub(crate) async fn copy_imported(
+    held: &mut crate::db::txn::ChainTipConn<'_>,
+    rows: &[ImportedLabel],
+) -> Result<u64, LabelError> {
+    use crate::db::copy::{Batch, Field as F};
+    let mut batch = Batch::new(IMPORTED_LABEL_COLUMNS.len());
+    for r in rows {
+        let sig = r.label.sig.ok_or(LabelSignError::Unsigned)?;
+        batch.push(&[
+            F::Int8(r.id),
+            F::Int8(r.id),
+            F::Text(r.label.src.clone()),
+            F::Text(r.label.uri.clone()),
+            F::Text(r.label.cid.clone().unwrap_or_default()),
+            F::Text(r.label.val.clone()),
+            F::Bool(r.label.neg),
+            F::Text(r.label.cts.clone()),
+            F::text_opt(r.label.exp.clone()),
+            F::Bytes(sig.to_vec()),
+            F::int8_opt(r.signed_by_key),
+            F::int8_opt(r.event_id),
+        ]);
+    }
+    Ok(crate::db::copy::copy_in(held.conn(), "label", IMPORTED_LABEL_COLUMNS, batch).await?)
+}
