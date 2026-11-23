@@ -2,7 +2,7 @@
 //! rows, sends each, and marks it `done`, schedules a retry, or marks it
 //! `failed`.
 //!
-//! **Claims** ([`claim`]). `state = 'pending' AND next_attempt_at <= now()`,
+//! **Claims** ([`claim`]). `state = 'pending' AND next_attempt_at <= clock_timestamp()`,
 //! oldest due first, `FOR UPDATE SKIP LOCKED`, a fresh claim token and a
 //! 5-minute lease (the claim moves `next_attempt_at` to the lease's end, so
 //! a row whose worker died is due again then). At most [`IN_FLIGHT`]
@@ -189,7 +189,7 @@ pub async fn claim(pool: &PgPool, n: usize) -> Result<Vec<Claimed>, sqlx::Error>
     sqlx::query_as(
         "WITH c AS (
              SELECT d.id FROM cdn_invalidation d
-             WHERE d.state = 'pending' AND d.next_attempt_at <= now()
+             WHERE d.state = 'pending' AND d.next_attempt_at <= clock_timestamp()
              ORDER BY d.next_attempt_at
              LIMIT $1
              FOR UPDATE SKIP LOCKED)
@@ -799,7 +799,7 @@ pub enum State {
 pub async fn sweep(pool: &PgPool) -> Result<u64, sqlx::Error> {
     let r = sqlx::query(
         "DELETE FROM cdn_invalidation
-         WHERE state = 'done' AND done_at < now() - $1 * interval '1 day'",
+         WHERE state = 'done' AND done_at < clock_timestamp() - $1 * interval '1 day'",
     )
     .bind(DONE_KEPT_DAYS)
     .execute(pool)
@@ -896,6 +896,9 @@ pub async fn open_rows(
     .await
 }
 
+/// A row a manual retry reads: state, sender, DID, CID and stored paths.
+type RetryRow = (String, String, String, String, Option<Vec<String>>);
+
 /// What a manual retry did.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Retried {
@@ -925,7 +928,7 @@ pub async fn retry(
     now: DateTime<Utc>,
 ) -> Result<Retried, sqlx::Error> {
     let mut tx = pool.begin().await?;
-    let row: Option<(String, String, String, String, Option<Vec<String>>)> = sqlx::query_as(
+    let row: Option<RetryRow> = sqlx::query_as(
         "SELECT state, sender, did, blob_cid, paths FROM cdn_invalidation WHERE id = $1 FOR UPDATE",
     )
     .bind(id)

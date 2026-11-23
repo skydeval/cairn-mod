@@ -517,8 +517,7 @@ pub struct EventLine {
 /// One CDN invalidation as an event's history line shows it: its sender,
 /// blob, state and attempts, and its last error while not done.
 pub fn cdn_line(r: &crate::cdn::worker::RowView) -> String {
-    let sender =
-        crate::cdn::Sender::parse(&r.sender).map_or(r.sender.as_str(), crate::cdn::Sender::label);
+    let sender = crate::cdn::Sender::parse(&r.sender).map_or(r.sender.as_str(), |s| s.label());
     let tries = if r.attempts == 1 {
         "attempt"
     } else {

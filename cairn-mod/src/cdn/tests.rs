@@ -279,7 +279,7 @@ async fn states(pool: &PgPool) -> Vec<(String, String, i32)> {
 }
 
 async fn make_due(pool: &PgPool) {
-    sqlx::query("UPDATE cdn_invalidation SET next_attempt_at = now() - interval '1 second' WHERE state = 'pending'")
+    sqlx::query("UPDATE cdn_invalidation SET next_attempt_at = clock_timestamp() - interval '1 second' WHERE state = 'pending'")
         .execute(pool)
         .await
         .unwrap();
@@ -489,7 +489,7 @@ async fn rows_survive_a_crash_and_old_receipts_are_swept(pool: PgPool) {
     make_due(&pool).await;
     assert_eq!(r.worker.pass().await.unwrap().sent, 4);
     assert!(states(&pool).await.iter().all(|(_, s, _)| s == "done"));
-    sqlx::query("UPDATE cdn_invalidation SET done_at = now() - interval '31 days' WHERE id IN (SELECT id FROM cdn_invalidation ORDER BY id LIMIT 2)")
+    sqlx::query("UPDATE cdn_invalidation SET done_at = clock_timestamp() - interval '31 days' WHERE id IN (SELECT id FROM cdn_invalidation ORDER BY id LIMIT 2)")
         .execute(&pool)
         .await
         .unwrap();
