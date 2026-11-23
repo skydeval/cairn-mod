@@ -120,10 +120,14 @@ fn the_quiet_line_shows_only_while_all_is_well() {
     assert!(well.healthy());
     let h = header(&well.clone().condense());
     assert!(h.contains("class=\"quiet-line\""), "{h}");
-    assert!(h.contains("All quiet: cairn is running normally in community mode"));
+    assert!(h.contains("All quiet: cairn is running normally, and"));
+    assert!(!h.contains("community"), "{h}");
     assert!(!h.contains("banner"), "{h}");
     let full = header(&well);
-    assert!(full.contains("banner ok mode") && !full.contains("quiet-line"));
+    assert!(
+        !full.contains("banner") && !full.contains("quiet-line"),
+        "{full}"
+    );
     let silent = StatusView {
         relays_silent: true,
         ..well

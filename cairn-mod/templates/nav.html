@@ -1,12 +1,6 @@
 <nav class="sidebar" aria-label="cairn menu">
 <div class="brand"><span class="brand-name">{% include "mark.html" %}<span>cairn</span></span>
-<details class="who"><summary title="{{ did }}"><span class="who-name">{{ crate::ui::who::name(csrf, did) }}</span> <span class="pill role">{{ crate::ui::who::badge(csrf, role) }}</span> <span aria-hidden="true">▾</span></summary>
-<div class="who-menu">
-<a class="item" href="/ui/preferences"{% if current == "preferences" %} aria-current="page"{% endif %}><span>Preferences</span></a>
-<a class="item" href="/ui/labeler"{% if current == "labeler" %} aria-current="page"{% endif %}><span>Switch labeler</span></a>
-<form method="post" action="/ui/logout"><input type="hidden" name="csrf" value="{{ csrf }}"><button class="item" type="submit">Sign out</button></form>
-</div>
-</details>
+<p class="who" title="{{ did }}"><span class="who-name">{{ crate::ui::who::name(csrf, did) }}</span> <span class="pill role">{{ crate::ui::who::badge(csrf, role) }}</span></p>
 </div>
 <form class="nav-search" role="search" method="get" action="/ui/subject"><input type="search" name="subject" aria-label="Search for an account or post" placeholder="Search: a handle, DID or post link" autocomplete="off" spellcheck="false" required></form>
 <ul class="nav-primary" aria-label="Main">
@@ -34,6 +28,8 @@
 </ul>
 </details>
 <ul class="sidebar-foot" aria-label="Your settings">
+<li><a class="item" href="/ui/labeler"{% if current == "labeler" %} aria-current="page"{% endif %}><span>Switch labeler</span></a></li>
 <li><a class="item" href="/ui/preferences"{% if current == "preferences" %} aria-current="page"{% endif %}><span>Preferences</span></a></li>
+<li><form method="post" action="/ui/logout"><input type="hidden" name="csrf" value="{{ csrf }}"><button class="item" type="submit">Sign out</button></form></li>
 </ul>
 </nav>

@@ -155,15 +155,22 @@ async fn the_choice_round_trips_through_the_cookie_onto_every_page(pool: PgPool)
             ),
             "{path}"
         );
-        // The menu: Preferences in the account menu and at the foot of the
-        // side nav; no Appearance item any more.
+        // The menu: no account menu on the name; the foot of the side nav
+        // holds Switch labeler, Preferences and Sign out, in that order; no
+        // Appearance item any more.
         assert_eq!(
             html.matches("<a class=\"item\" href=\"/ui/preferences\"><span>Preferences</span></a>")
                 .count(),
-            2,
+            1,
             "{path}"
         );
-        assert!(html.contains("<ul class=\"sidebar-foot\""), "{path}");
+        assert!(!html.contains("who-menu"), "{path}");
+        let foot = &html[html.find("<ul class=\"sidebar-foot\"").expect(path)..];
+        let at = |s: &str| foot.find(s).expect(s);
+        assert!(
+            at("Switch labeler") < at(">Preferences<") && at(">Preferences<") < at("Sign out"),
+            "{path}"
+        );
         assert!(
             !html.contains("/ui/appearance") && !html.contains(">Appearance<"),
             "{path}"

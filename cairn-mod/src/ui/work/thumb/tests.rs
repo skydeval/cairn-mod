@@ -144,7 +144,11 @@ async fn acting_advances_on_the_same_path(pool: PgPool) {
     assert!(shown(&html).contains(FIRST), "{html}");
     let (path, fields) = form_of(&html, "dismiss");
     assert_eq!(path, format!("/ui/reports/{a}/resolve"));
-    let after = format!("{PATH}?after={}", key_param(FIRST));
+    let after = format!(
+        "{PATH}?done={}&after={}",
+        key_param(FIRST),
+        key_param(FIRST)
+    );
     assert_eq!(value(&fields, "return_to"), after);
 
     let r = e
@@ -185,7 +189,12 @@ async fn acting_advances_on_the_same_path(pool: PgPool) {
     assert_eq!(path, format!("/ui/reports/{b}/resolve"));
     assert_eq!(
         value(&fields, "return_to"),
-        format!("{PATH}?after={}", key_param(SECOND))
+        format!(
+            "{PATH}?done={}&done={}&after={}",
+            key_param(FIRST),
+            key_param(SECOND),
+            key_param(SECOND)
+        )
     );
 }
 

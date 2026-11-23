@@ -389,6 +389,7 @@ async fn shown(st: &UiState, s: &Session, q: &FocusQuery) -> Result<Shown, Error
     let mut current = None;
     if !q.at.is_empty()
         && !q.skip.contains(&q.at)
+        && !q.done.contains(&q.at)
         && let Some(key) = CaseKey::parse(s.labeler_id, &q.at)
     {
         current = Case::load(pool, &st.panel, s, &key).await?;
@@ -428,11 +429,15 @@ async fn shown(st: &UiState, s: &Session, q: &FocusQuery) -> Result<Shown, Error
         swipes: Vec::new(),
         away: link(q, &q.skip, None, None),
         back: link(q, &q.skip, None, None),
-        empty: focus::empty_words(scan.progress, scan.taken),
+        empty: if q.worked_through(scan.progress) {
+            focus::WORKED_THROUGH.to_owned()
+        } else {
+            focus::empty_words(scan.progress, scan.taken)
+        },
     };
     if let Some(c) = current {
         let here = c.summary.key.to_param();
-        let return_to = link(q, &q.skip, Some(&here), None);
+        let return_to = link(&q.worked(&here), &q.skip, Some(&here), None);
         let mut skipped = q.skip.clone();
         skipped.push(here.clone());
         shown.away = link(q, &skipped, None, None);

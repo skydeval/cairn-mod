@@ -40,5 +40,6 @@
 <h1>{% if single %}Nothing to work here{% else %}Nothing to work right now{% endif %}</h1>
 <p>{{ empty }}</p>
 {% if single %}<p><a href="{{ list }}">Go to Focus</a></p>{% endif %}
+{% if !restart.is_empty() %}<p><a href="{{ restart }}">Start over</a></p>{% endif %}
 </section>
 {% endif %}{% endblock %}

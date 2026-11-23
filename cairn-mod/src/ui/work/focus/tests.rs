@@ -163,7 +163,11 @@ async fn acting_swaps_in_the_next_case_on_the_same_path(pool: PgPool) {
     // The Dismiss form goes on to this list after the case.
     let (path, fields) = form_of(&html, "dismiss");
     assert_eq!(path, format!("/ui/reports/{a}/resolve"));
-    let after = format!("{FOCUS_PATH}?after={}", key_param(FIRST));
+    let after = format!(
+        "{FOCUS_PATH}?done={}&after={}",
+        key_param(FIRST),
+        key_param(FIRST)
+    );
     assert_eq!(value(&fields, "return_to"), after);
 
     let (s, loc) = live_post(&e, &m, &path, &fields, FOCUS_PATH).await;
@@ -188,8 +192,49 @@ async fn acting_swaps_in_the_next_case_on_the_same_path(pool: PgPool) {
     assert_eq!(path, format!("/ui/reports/{b}/resolve"));
     assert_eq!(
         value(&fields, "return_to"),
-        format!("{FOCUS_PATH}?after={}", key_param(SECOND))
+        format!(
+            "{FOCUS_PATH}?done={}&done={}&after={}",
+            key_param(FIRST),
+            key_param(SECOND),
+            key_param(SECOND)
+        )
     );
+}
+
+/// A case acted on but left open (escalated) does not come round again
+/// when the list starts over from the top; once every case is worked the
+/// list says so and offers to start over, which shows them again.
+#[crate::testing::cairn_test]
+async fn a_case_acted_on_does_not_come_round_again(pool: PgPool) {
+    let e = env(&pool, true).await;
+    let m = signed_in_as(&pool, MODERATOR, Role::Moderator).await;
+    let a = report_on(&pool, FIRST, 3).await;
+    let b = report_on(&pool, SECOND, 2).await;
+
+    let (_, html) = e.get(FOCUS_PATH, &m).await;
+    assert!(shown(&html).contains(FIRST), "{html}");
+    let (path, fields) = form_of(&html, "escalate");
+    let (s, loc) = live_post(&e, &m, &path, &fields, FOCUS_PATH).await;
+    assert_eq!(s, 303, "{loc}");
+    assert_eq!(status_of(&pool, a).await, "escalated");
+
+    let (_, body, _) = live_get(&e, &m, &loc).await;
+    assert!(shown(&body).contains(SECOND) && !shown(&body).contains(FIRST));
+    let (path, fields) = form_of(&body, "escalate");
+    let (s, loc) = live_post(&e, &m, &path, &fields, FOCUS_PATH).await;
+    assert_eq!(s, 303, "{loc}");
+    assert_eq!(status_of(&pool, b).await, "escalated");
+
+    // Nothing after the second case, and the first is not shown again.
+    let (_, body, _) = live_get(&e, &m, &loc).await;
+    assert!(!shown(&body).contains(FIRST), "{body}");
+    assert!(body.contains(WORKED_THROUGH), "{body}");
+    let start = format!("<a href=\"{FOCUS_PATH}\">Start over</a>");
+    assert!(body.contains(&start), "{body}");
+
+    // Starting over shows them again.
+    let (_, html) = e.get(FOCUS_PATH, &m).await;
+    assert!(shown(&html).contains(FIRST), "{html}");
 }
 
 /// Skip leaves the case for later: the list starts again without it, the
@@ -228,8 +273,9 @@ async fn skip_moves_past_a_case(pool: PgPool) {
     assert_eq!(
         value(&fields, "return_to"),
         format!(
-            "{FOCUS_PATH}?skip={}&after={}",
+            "{FOCUS_PATH}?skip={}&done={}&after={}",
             key_param(FIRST),
+            key_param(SECOND),
             key_param(SECOND)
         )
     );

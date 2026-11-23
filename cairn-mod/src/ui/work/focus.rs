@@ -77,6 +77,9 @@ const SCAN_PAGE: usize = 10;
 const SCAN_PAGES: usize = 10;
 /// Skipped cases a link carries at most (the newest kept).
 pub const MAX_SKIP: usize = 10;
+/// Cases acted on a link carries at most (the newest kept); the link's
+/// length may keep fewer.
+pub const MAX_DONE: usize = 25;
 /// The longest link this layout writes: well inside what `return_to`
 /// admits ([`crate::ui::nav::MAX_RETURN`]).
 const MAX_LINK: usize = 1800;
@@ -103,6 +106,10 @@ pub struct FocusQuery {
     pub at: String,
     /// Skipped cases, oldest first.
     pub skip: Vec<String>,
+    /// Cases acted on in this run of the list, oldest first: left out like
+    /// skipped ones, so a case acted on but still open (escalated, labelled)
+    /// does not come round again when the list starts over from the top.
+    pub done: Vec<String>,
 }
 
 impl FocusQuery {
@@ -118,12 +125,46 @@ impl FocusQuery {
                 "after" => q.after = v,
                 "at" => q.at = v,
                 "skip" if !v.is_empty() && !q.skip.contains(&v) => q.skip.push(v),
+                "done" if !v.is_empty() && !q.done.contains(&v) => q.done.push(v),
                 _ => {}
             }
         }
         let over = q.skip.len().saturating_sub(MAX_SKIP);
         q.skip.drain(..over);
+        let over = q.done.len().saturating_sub(MAX_DONE);
+        q.done.drain(..over);
         q
+    }
+
+    /// This list with `here` added to the cases acted on (the actions'
+    /// `return_to` goes on from it).
+    #[must_use]
+    pub fn worked(&self, here: &str) -> Self {
+        let mut q = self.clone();
+        q.done.retain(|k| k != here);
+        q.done.push(here.to_owned());
+        let over = q.done.len().saturating_sub(MAX_DONE);
+        q.done.drain(..over);
+        q
+    }
+
+    /// This list from the top on `path`, with nothing skipped or acted on:
+    /// the empty state's "Start over".
+    #[must_use]
+    pub fn restart(&self, path: &str) -> String {
+        Self {
+            queue: self.queue.clone(),
+            tab: self.tab.clone(),
+            ..Self::default()
+        }
+        .link_on(path, &[], None, None)
+    }
+
+    /// Whether every case left in a list with `p` left is one skipped or
+    /// acted on here: the list is worked through.
+    #[must_use]
+    pub fn worked_through(&self, p: Progress) -> bool {
+        p.remaining == 0 && !self.done.is_empty()
     }
 
     /// The queue chosen: `None` for every queue (or a value that is not
@@ -145,13 +186,14 @@ impl FocusQuery {
             queue: self.queue_id(),
             tab: self.tab(),
             after: None,
-            skip: self.skip.clone(),
+            skip: self.skip.iter().chain(&self.done).cloned().collect(),
             limit: SCAN_PAGE,
         }
     }
 
-    /// A link to this list with `skip`, starting after `after` or at `at`.
-    /// The oldest skips go first when the link would grow too long.
+    /// A link to this list with `skip` (and the cases acted on), starting
+    /// after `after` or at `at`. The oldest acted-on cases, then the oldest
+    /// skips, go first when the link would grow too long.
     #[must_use]
     pub fn link(&self, skip: &[String], after: Option<&str>, at: Option<&str>) -> String {
         self.link_on(FOCUS_PATH, skip, after, at)
@@ -169,6 +211,7 @@ impl FocusQuery {
         let mut skip = skip.to_vec();
         let over = skip.len().saturating_sub(MAX_SKIP);
         skip.drain(..over);
+        let mut done = self.done.clone();
         loop {
             let mut s = url::form_urlencoded::Serializer::new(String::new());
             if let Some(q) = self.queue_id() {
@@ -180,6 +223,9 @@ impl FocusQuery {
             }
             for k in &skip {
                 s.append_pair("skip", k);
+            }
+            for k in &done {
+                s.append_pair("done", k);
             }
             if let Some(a) = after {
                 s.append_pair("after", a);
@@ -193,10 +239,14 @@ impl FocusQuery {
             } else {
                 format!("{path}?{query}")
             };
-            if link.len() <= MAX_LINK || skip.is_empty() {
+            if link.len() <= MAX_LINK || (skip.is_empty() && done.is_empty()) {
                 return link;
             }
-            skip.remove(0);
+            if done.is_empty() {
+                skip.remove(0);
+            } else {
+                done.remove(0);
+            }
         }
     }
 }
@@ -283,6 +333,8 @@ pub struct FocusTemplate<'a> {
     pub empty: String,
     /// A link to the list, for the empty state of one case.
     pub list: String,
+    /// The empty state's "Start over" link, or empty: none.
+    pub restart: String,
     /// Where the card layout's save and reset come back to.
     pub back: String,
 }
@@ -459,6 +511,11 @@ pub fn next_line(n: &CaseSummary) -> String {
     parts.join(" · ")
 }
 
+/// The empty state's words once every case left has been acted on or
+/// skipped in this run of the list.
+pub const WORKED_THROUGH: &str =
+    "You have been through every case in this list. Start over to see any still open again.";
+
 /// The empty state's words for a list with `p` left, some of them `taken`.
 #[must_use]
 pub fn empty_words(p: Progress, taken: bool) -> String {
@@ -491,6 +548,8 @@ pub(super) struct Shown {
     pub(super) single: bool,
     /// The empty state's words.
     pub(super) empty: String,
+    /// The empty state's "Start over" link, or empty: none.
+    pub(super) restart: String,
     /// Where the card layout's save and reset come back to.
     pub(super) back: String,
 }
@@ -521,6 +580,7 @@ async fn page_of(st: &UiState, s: &Session, shown: &Shown) -> Response {
         single: shown.single,
         empty: shown.empty.clone(),
         list: FOCUS_PATH.to_owned(),
+        restart: shown.restart.clone(),
         back: shown.back.clone(),
     };
     no_store(render(StatusCode::OK, &t))
@@ -542,6 +602,7 @@ pub(super) async fn shown_list(
     let mut current = None;
     if !q.at.is_empty()
         && !q.skip.contains(&q.at)
+        && !q.done.contains(&q.at)
         && let Some(key) = CaseKey::parse(s.labeler_id, &q.at)
     {
         current = Case::load(pool, &st.panel, s, &key).await?;
@@ -575,7 +636,7 @@ pub(super) async fn shown_list(
     let (actions, back) = match &current {
         Some(c) => {
             let here = c.summary.key.to_param();
-            let return_to = q.link_on(path, &q.skip, Some(&here), None);
+            let return_to = q.worked(&here).link_on(path, &q.skip, Some(&here), None);
             let mut skipped = q.skip.clone();
             skipped.push(here.clone());
             let skip = q.link_on(path, &skipped, None, None);
@@ -584,8 +645,14 @@ pub(super) async fn shown_list(
         }
         None => (Actions::default(), q.link_on(path, &q.skip, None, None)),
     };
+    let (empty, restart) = if q.worked_through(scan.progress) {
+        (WORKED_THROUGH.to_owned(), q.restart(path))
+    } else {
+        (empty_words(scan.progress, scan.taken), String::new())
+    };
     Ok(Shown {
-        empty: empty_words(scan.progress, scan.taken),
+        empty,
+        restart,
         progress: Some(scan.progress),
         case: current,
         next,
@@ -684,6 +751,7 @@ pub async fn case(
             actions,
             single: true,
             empty: "This case has no open reports you can see.".to_owned(),
+            restart: String::new(),
             back: here,
         })
     }

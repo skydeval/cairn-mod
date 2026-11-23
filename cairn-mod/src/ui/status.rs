@@ -1,8 +1,8 @@
 //! The status header on every UI screen, with the restore holds and
 //! connection list:
 //!
-//! - the effective mode, prism's observed scope and when it was last
-//!   confirmed, the configured ceiling;
+//! - no mode line: the mode is gathered ([`ModeLine`]) but not shown, as
+//!   it rarely matters to a moderator; a problem with it still shows;
 //! - banners: unscoped, clamped, `prism_endpoint_mismatch`,
 //!   service-record drift naming each drifting labeler (replacing the
 //!   mode-only banner), the label hold (one hold over
@@ -229,12 +229,10 @@ impl StatusView {
     /// is fine, plainly.
     #[must_use]
     pub fn quiet_line(&self) -> String {
-        match &self.mode {
-            Some(m) => format!(
-                "All quiet: cairn is running normally in {} mode, and the relays are delivering.",
-                m.effective
-            ),
-            None => "All quiet.".to_owned(),
+        if self.mode.is_some() {
+            "All quiet: cairn is running normally, and the relays are delivering.".to_owned()
+        } else {
+            "All quiet.".to_owned()
         }
     }
 
