@@ -752,6 +752,52 @@ impl OrderedTx {
         Ok(&mut self.tx)
     }
 
+    /// `SAVEPOINT <name>`, allowed only once the chain-tip lock is held, so
+    /// every lock the order tracks (the DID's row, the chain-tip lock) is
+    /// taken outside the savepoint and a rollback to it releases none of
+    /// them. `name` is a fixed SQL identifier.
+    ///
+    /// # Errors
+    ///
+    /// The chain-tip lock is not held, or a database error.
+    pub async fn savepoint(&mut self, name: &'static str) -> Result<(), TxError> {
+        let conn = self.after_chain_tip()?;
+        sqlx::query(&format!("SAVEPOINT {name}"))
+            .execute(conn)
+            .await?;
+        Ok(())
+    }
+
+    /// `RELEASE SAVEPOINT <name>`, under the chain-tip lock
+    /// ([`Self::savepoint`]).
+    ///
+    /// # Errors
+    ///
+    /// The chain-tip lock is not held, or a database error.
+    pub async fn release_savepoint(&mut self, name: &'static str) -> Result<(), TxError> {
+        let conn = self.after_chain_tip()?;
+        sqlx::query(&format!("RELEASE SAVEPOINT {name}"))
+            .execute(conn)
+            .await?;
+        Ok(())
+    }
+
+    /// `ROLLBACK TO SAVEPOINT <name>`, under the chain-tip lock
+    /// ([`Self::savepoint`]): it undoes the rows written since the savepoint
+    /// and the row locks their writes took, and none of the locks of the
+    /// order.
+    ///
+    /// # Errors
+    ///
+    /// The chain-tip lock is not held, or a database error.
+    pub async fn rollback_to_savepoint(&mut self, name: &'static str) -> Result<(), TxError> {
+        let conn = self.after_chain_tip()?;
+        sqlx::query(&format!("ROLLBACK TO SAVEPOINT {name}"))
+            .execute(conn)
+            .await?;
+        Ok(())
+    }
+
     /// The connection, for statements that take no lock of the order (plain
     /// reads, and writes to rows the steps above already cover, such as the
     /// snapshot rows under the per-URI lock).
