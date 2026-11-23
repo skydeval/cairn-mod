@@ -85,6 +85,36 @@ pub struct TomlIdentity<'a> {
     pub key: Option<&'a SigningKey>,
     /// A uuid to reuse (a sidecar's); `None` draws a new one.
     pub uuid: Option<&'a str>,
+    /// The account's handle (`labeler_identity.handle`); `None` from the
+    /// TOML.
+    pub handle: Option<&'a str>,
+    /// The DID document served as it is, with cairn's own entries
+    /// reconciled (`labeler_identity.did_document_base`); `None` from the
+    /// TOML.
+    pub did_document_base: Option<&'a serde_json::Value>,
+    /// Older keys of this identity cairn never held the private half of,
+    /// each a `did:key`: rows `n = 1, 2, …` in this order, state `deleted`.
+    /// Empty from the TOML.
+    pub older_keys: &'a [String],
+}
+
+/// Where the public identity's last publish comes from.
+#[derive(Debug, Clone)]
+pub enum Publish<'a> {
+    /// `service_state.published_mode`, written by `publish-service-record`
+    /// (the first start's import).
+    FromServiceState,
+    /// The published service record as read back from the labeler's repo.
+    ReadBack {
+        /// Its CID.
+        cid: Option<&'a str>,
+        /// Its value.
+        value: Option<&'a serde_json::Value>,
+        /// When it was read.
+        read_at: DateTime<Utc>,
+        /// `ok`, `missing` or `failed`.
+        read_state: &'static str,
+    },
 }
 
 /// What the import reads from the configuration.
@@ -102,6 +132,8 @@ pub struct Sources<'a> {
     pub reasons: &'a ReasonList,
     /// Where they came from.
     pub reasons_from: &'static str,
+    /// The public identity's last publish.
+    pub publish: Publish<'a>,
 }
 
 impl<'a> Sources<'a> {
@@ -121,6 +153,9 @@ impl<'a> Sources<'a> {
                 repo_key: config.service.repo_key.as_deref(),
                 key: keys.0,
                 uuid: None,
+                handle: None,
+                did_document_base: None,
+                older_keys: &[],
             },
             private: TomlIdentity {
                 did: config.private_labeler.did.as_str(),
@@ -129,7 +164,11 @@ impl<'a> Sources<'a> {
                 repo_key: config.private_labeler.repo_key.as_deref(),
                 key: keys.1,
                 uuid: None,
+                handle: None,
+                did_document_base: None,
+                older_keys: &[],
             },
+            publish: Publish::FromServiceState,
             definitions,
             definitions_from: if config.labels.definitions_file.is_some() {
                 "file"
@@ -219,12 +258,13 @@ async fn insert_identity(
     t: &TomlIdentity<'_>,
     now: DateTime<Utc>,
 ) -> Result<i64, sqlx::Error> {
-    let id: i64 = sqlx::query_scalar(
+    let (id, uuid): (i64, String) = sqlx::query_as(
         "INSERT INTO labeler_identity
              (uuid, labeler_id, side, did, origin, host, doc_mode, pds_url, repo_key,
-              activated_at, created_at)
-         VALUES (coalesce($1::uuid, gen_random_uuid()), $2, $3, $4, $5, $6, $7, $8, $9, $10, $10)
-         RETURNING id",
+              activated_at, created_at, handle, did_document_base)
+         VALUES (coalesce($1::uuid, gen_random_uuid()), $2, $3, $4, $5, $6, $7, $8, $9, $10, $10,
+                 $11, $12)
+         RETURNING id, uuid::text",
     )
     .bind(t.uuid)
     .bind(PRIMARY)
@@ -236,8 +276,23 @@ async fn insert_identity(
     .bind(t.pds_url.map(NormalizedUrl::as_str))
     .bind(t.repo_key)
     .bind(now)
+    .bind(t.handle)
+    .bind(t.did_document_base)
     .fetch_one(&mut *conn)
     .await?;
+    for (n, key) in (1_i32..).zip(t.older_keys) {
+        sqlx::query(
+            "INSERT INTO labeler_key (identity_id, n, file, public_key, state, created_at)
+             VALUES ($1, $2, $3, $4, 'deleted', $5)",
+        )
+        .bind(id)
+        .bind(n)
+        .bind(format!("{uuid}-{n}.key"))
+        .bind(key)
+        .bind(now)
+        .execute(&mut *conn)
+        .await?;
+    }
     if let Some(key) = t.key {
         sqlx::query(
             "INSERT INTO labeler_key (identity_id, n, file, public_key, state, created_at,
@@ -275,6 +330,89 @@ async fn import_publish(conn: &mut PgConnection, public_id: i64) -> Result<bool,
     Ok(n > 0)
 }
 
+/// The import's publish: the read-back of the published service record as
+/// the public identity's `service` row. Returns whether a record was read.
+async fn insert_read_back(
+    conn: &mut PgConnection,
+    public_id: i64,
+    cid: Option<&str>,
+    value: Option<&serde_json::Value>,
+    read_at: DateTime<Utc>,
+    read_state: &str,
+) -> Result<bool, sqlx::Error> {
+    sqlx::query(
+        "INSERT INTO labeler_publish (identity_id, record_kind, read_cid, read_value, read_at,
+                                      read_state)
+         VALUES ($1, 'service', $2, $3, $4, $5)",
+    )
+    .bind(public_id)
+    .bind(cid)
+    .bind(value)
+    .bind(read_at)
+    .bind(read_state)
+    .execute(conn)
+    .await?;
+    Ok(read_state == "ok")
+}
+
+/// What [`import_in`] wrote.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ImportedIn {
+    /// Definitions written.
+    pub definitions: usize,
+    /// Reasons written.
+    pub reasons: usize,
+    /// The `imported` audit row's body, `members` null: the caller appends
+    /// it (with its members, if it imports them).
+    pub body: serde_json::Value,
+}
+
+/// Write labeler 1's identities, keys, definitions, reasons and publish
+/// from `sources` at `now`, in the caller's transaction (after the chain-tip
+/// lock), and notify the registry. It neither imports the members nor
+/// appends the `imported` row: it returns that row's body.
+///
+/// # Errors
+///
+/// A database error.
+pub async fn import_in(
+    conn: &mut PgConnection,
+    sources: &Sources<'_>,
+    now: DateTime<Utc>,
+) -> Result<ImportedIn, sqlx::Error> {
+    let public_id = insert_identity(conn, Side::Public, &sources.public, now).await?;
+    insert_identity(conn, Side::Private, &sources.private, now).await?;
+    let definitions =
+        store::insert_definitions(conn, PRIMARY, sources.definitions, "operator", now).await?;
+    let reasons = store::insert_reasons(conn, PRIMARY, sources.reasons, "operator", now).await?;
+    let published = match &sources.publish {
+        Publish::FromServiceState => import_publish(conn, public_id).await?,
+        Publish::ReadBack {
+            cid,
+            value,
+            read_at,
+            read_state,
+        } => insert_read_back(conn, public_id, *cid, *value, *read_at, read_state).await?,
+    };
+    notify(conn, PRIMARY).await?;
+    Ok(ImportedIn {
+        definitions,
+        reasons,
+        body: serde_json::json!({
+            "public": sources.public.did,
+            "private": sources.private.did,
+            "keys": usize::from(sources.public.key.is_some())
+                + usize::from(sources.private.key.is_some()),
+            "definitions": definitions,
+            "definitionsFrom": sources.definitions_from,
+            "reasons": reasons,
+            "reasonsFrom": sources.reasons_from,
+            "published": published,
+            "members": null,
+        }),
+    })
+}
+
 /// Fill labeler 1 from `sources`, once (step 2). A later call finds it
 /// filled and writes nothing.
 ///
@@ -292,39 +430,24 @@ pub async fn import(pool: &PgPool, sources: &Sources<'_>) -> Result<Imported, Tx
         tx.rollback().await?;
         return Ok(Imported::Earlier);
     }
-    let public_id = insert_identity(conn, Side::Public, &sources.public, now).await?;
-    insert_identity(conn, Side::Private, &sources.private, now).await?;
-    let definitions =
-        store::insert_definitions(conn, PRIMARY, sources.definitions, "operator", now).await?;
-    let reasons = store::insert_reasons(conn, PRIMARY, sources.reasons, "operator", now).await?;
-    let published = import_publish(conn, public_id).await?;
+    let done = import_in(conn, sources, now).await?;
     let members = import_members_in(conn).await?;
-    notify(conn, PRIMARY).await?;
+    let mut body = done.body;
+    body["members"] = members.map_or(serde_json::Value::Null, |m| m.body());
     append_config_change(
         &mut tx,
         &NewConfigChange {
             labeler_id: Some(PRIMARY),
             actor: "operator".into(),
             kind: "imported".into(),
-            body: serde_json::json!({
-                "public": sources.public.did,
-                "private": sources.private.did,
-                "keys": usize::from(sources.public.key.is_some())
-                    + usize::from(sources.private.key.is_some()),
-                "definitions": definitions,
-                "definitionsFrom": sources.definitions_from,
-                "reasons": reasons,
-                "reasonsFrom": sources.reasons_from,
-                "published": published,
-                "members": members.map(|m| m.body()),
-            }),
+            body,
         },
     )
     .await?;
     tx.commit().await?;
     Ok(Imported::Now {
-        definitions,
-        reasons,
+        definitions: done.definitions,
+        reasons: done.reasons,
     })
 }
 

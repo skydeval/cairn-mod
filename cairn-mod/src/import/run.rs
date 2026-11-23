@@ -5,7 +5,10 @@
 //!    20 s idle timeout never frees it. Then the **source connection**, with
 //!    the run's `application_name` nonce, and the **target data
 //!    connection**; the **target-is-source test**; the target's
-//!    **emptiness**; its server's page size and encoding.
+//!    **emptiness**; then a **crashed run's files marker**, acted on at once
+//!    ([`files::act_on_crashed`]); its server's page size and encoding; and
+//!    the **config step's first part** ([`setup::prepare`]): the env and an
+//!    existing `--config`, before any network read.
 //! 2. **The source**: the catalog reads, the version and the columns, the
 //!    watch's connection, the `SHARE` locks and the snapshot, inside which
 //!    the catalog is read again. In the snapshot, a `SQL_ASCII` source's
@@ -13,7 +16,10 @@
 //!    Ozone's last periodic work are read as evidence.
 //! 3. **The watch** takes the lock from the holder ([`Holder::take`]) and
 //!    runs beside the import task for at least the quiet window. The import
-//!    task then asks it to stop, gives the lock back to a holder
+//!    task makes the **network reads** and the config step's second part
+//!    ([`setup::complete`]), then, unless this is a dry run, writes **the
+//!    files** under the files marker ([`setup::Plan::write`]). It then
+//!    asks the watch to stop, gives the lock back to a holder
 //!    ([`InstanceLock::hold`]), makes the **pre-commit check** on the
 //!    watch's connection, and one more poll of the lock's session, which
 //!    must pass before anything could be committed.
@@ -21,17 +27,21 @@
 //! A lost lock before the watch starts aborts the steps at once (nothing
 //! is written, no file made); while the watch runs, the watch refuses; after
 //! it stops, the last poll fails. Each is `ImportInstanceLockLost`, exit 70.
+//! Every ending before a commit removes the files the run made, by the
+//! identity rule, the watch's abort of the import task included.
 //!
-//! This build has no plan pass and writes nothing: a run ends after the
-//! pre-commit check, its source transaction ended and the lock released,
-//! and reports what it read ([`Outcome`]).
+//! This build has no data transaction: a run ends after the pre-commit
+//! check, removes its files, ends its source transaction, releases the lock
+//! and reports what it read and planned ([`Outcome`]).
 
 use std::sync::Arc;
 use std::time::Duration;
 
 use sqlx::postgres::PgConnection;
 
+use super::files::{self, Created, Recovered};
 use super::refusal::{Failure, Refusal};
+use super::setup;
 use super::source::{self, Catalog, LockTiming, Snapshot, Source};
 use super::target::{self, TargetConn};
 use super::version::SourceVersion;
@@ -67,6 +77,11 @@ pub struct Options {
     pub owner: Option<Owner>,
     /// `--prism-did`, checked for form; as `owner`.
     pub prism_did: Option<crate::config::Did>,
+    /// The identity, key and config steps' inputs; `None` only where a test
+    /// runs the source steps without them.
+    pub setup: Option<setup::Inputs>,
+    /// The resolvers of the network reads; `None`: the command's own.
+    pub net: Option<setup::Net>,
     /// Test-build pauses and stalls.
     pub hooks: Hooks,
 }
@@ -114,6 +129,8 @@ impl Options {
             target_url,
             owner: None,
             prism_did: None,
+            setup: None,
+            net: None,
             allow_newer: false,
             dry_run: false,
             quiet_window: DEFAULT_QUIET_WINDOW,
@@ -173,6 +190,61 @@ pub struct Outcome {
     pub hidden_backends: usize,
     /// Whether this was a dry run.
     pub dry_run: bool,
+    /// What a crashed run's marker held, and what step 1 did with it.
+    pub recovered: Option<Recovered>,
+    /// The identity, key and config steps' plan, when they ran.
+    pub plan: Option<Summary>,
+    /// What the removal of this run's files left, one line each.
+    pub files_left: Vec<String>,
+}
+
+/// What the identity, key and config steps decided, for the report.
+#[derive(Debug, Clone)]
+pub struct Summary {
+    /// The service DID.
+    pub service_did: String,
+    /// Its document was fetched (else built).
+    pub fetched: bool,
+    /// The parts the given values completed.
+    pub completed: Vec<&'static str>,
+    /// The twin's DID.
+    pub twin_did: String,
+    /// The owner, `handle (did)` or the DID.
+    pub owner: String,
+    /// The files the run creates (or a dry run would), in order.
+    pub files: Vec<std::path::PathBuf>,
+    /// Whether the config is generated (else the existing `--config`).
+    pub generated: bool,
+    /// The items.
+    pub items: Vec<super::item::Item>,
+}
+
+impl Summary {
+    fn of(p: &setup::Plan) -> Self {
+        Self {
+            service_did: p.service_did.clone(),
+            fetched: p.document.fetched,
+            completed: p.document.completed.clone(),
+            twin_did: p.twin.did.clone(),
+            owner: p.owner.label(),
+            files: p.files.iter().map(|f| f.path.clone()).collect(),
+            generated: p.config_text.is_some(),
+            items: p.items.clone(),
+        }
+    }
+}
+
+/// The files step 3 created, shared so that every ending of the run, the
+/// watch's abort of the import task included, removes them.
+type FilesSlot = Arc<std::sync::Mutex<Option<Created>>>;
+
+/// Remove the files in `slot` (if any), returning what was left.
+fn remove_files(slot: &FilesSlot) -> Vec<String> {
+    let taken = slot
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .take();
+    taken.map(Created::remove).unwrap_or_default()
 }
 
 /// Evidence, never a refusal: the source's high-water marks.
@@ -335,7 +407,7 @@ pub async fn run(opts: Options) -> Result<Outcome, Failure> {
     };
     let mut holder = lock.hold();
     let first = under(&mut holder, steps_1_2(&opts)).await;
-    let (snapshot, catalog, target, watch_conn, registry) = match first {
+    let (snapshot, catalog, target, watch_conn, registry, prepared, recovered) = match first {
         Ok(v) => v,
         Err(r) => {
             if !matches!(r, Refusal::InstanceLockLost(_)) {
@@ -365,6 +437,7 @@ pub async fn run(opts: Options) -> Result<Outcome, Failure> {
         Arc::new(tokio::sync::OnceCell::new());
     let (go_tx, go_rx) = tokio::sync::oneshot::channel::<()>();
     let app_name = snapshot.app_name().to_owned();
+    let files_slot: FilesSlot = Arc::default();
     let task = tokio::spawn(import_task(
         go_rx,
         ImportTask {
@@ -375,6 +448,9 @@ pub async fn run(opts: Options) -> Result<Outcome, Failure> {
             ctl: Arc::clone(&ctl_slot),
             opts: opts.clone(),
             started,
+            prepared,
+            recovered,
+            files: Arc::clone(&files_slot),
         },
     ));
     let watch = Watch {
@@ -398,19 +474,30 @@ pub async fn run(opts: Options) -> Result<Outcome, Failure> {
         Ok(Err(f)) => f,
         Err(e) => Refusal::SourceUnreachable(format!("the import task ended: {e}")).into(),
     };
-    // The import task failed by itself, or the watch aborted it. If the
-    // watch still runs, stop it and give the lock up; a refusal of the
-    // watch's wins.
+    // The import task failed by itself, or the watch aborted it. Its files
+    // go first, by the identity rule; then, if the watch still runs, stop it
+    // and give the lock up; a refusal of the watch's wins.
+    let left = remove_files(&files_slot);
     if let Some(back) = ctl.stop().await {
         back.lock.release().await;
     }
-    match watch_handle.await {
-        Ok(watch::End::Refused(f)) => Err(f),
-        _ => Err(own),
-    }
+    let mut f = match watch_handle.await {
+        Ok(watch::End::Refused(f)) => f,
+        _ => own,
+    };
+    f.notes.extend(left);
+    Err(f)
 }
 
-type Steps = (Snapshot, Catalog, TargetConn, source::Conn, Arc<Registry>);
+type Steps = (
+    Snapshot,
+    Catalog,
+    TargetConn,
+    source::Conn,
+    Arc<Registry>,
+    Option<setup::Prepared>,
+    Option<Recovered>,
+);
 
 /// Steps 1 and 2, under the holder.
 async fn steps_1_2(opts: &Options) -> Result<Steps, Refusal> {
@@ -454,6 +541,22 @@ async fn steps_1_2(opts: &Options) -> Result<Steps, Refusal> {
     {
         return Err(Refusal::TargetNotEmpty(table));
     }
+    // A crashed run's files, beside an empty target: removed now, before
+    // the config step reads `--config`, so a file a crashed run made is
+    // never taken for the operator's.
+    let recovered = match &opts.setup {
+        Some(s) => files::act_on_crashed(&s.config_dir, opts.dry_run)?,
+        None => None,
+    };
+    if let Some(r) = &recovered {
+        for p in &r.left {
+            tracing::warn!(
+                event = "import_crashed_file_left",
+                path = %p.display(),
+                "a crashed import listed this path; another file is there now, and it is left"
+            );
+        }
+    }
     if let Some(why) = target
         .unsupported()
         .await
@@ -461,6 +564,17 @@ async fn steps_1_2(opts: &Options) -> Result<Steps, Refusal> {
     {
         return Err(Refusal::TargetUnsupported(why));
     }
+    // The config step's first part: the env and an existing config, before
+    // any network read.
+    let prepared = match &opts.setup {
+        Some(s) => Some(setup::prepare(
+            s.clone(),
+            &opts.target_url,
+            recovered.as_ref(),
+            opts.dry_run,
+        )?),
+        None => None,
+    };
 
     // Step 2: the source.
     let catalog = src.catalog().await?;
@@ -482,7 +596,9 @@ async fn steps_1_2(opts: &Options) -> Result<Steps, Refusal> {
     let snapshot = src
         .lock_and_snapshot(&mut watch_conn, &own, &catalog)
         .await?;
-    Ok((snapshot, catalog, target, watch_conn, registry))
+    Ok((
+        snapshot, catalog, target, watch_conn, registry, prepared, recovered,
+    ))
 }
 
 struct ImportTask {
@@ -493,6 +609,9 @@ struct ImportTask {
     ctl: Arc<tokio::sync::OnceCell<watch::WatchCtl>>,
     opts: Options,
     started: tokio::time::Instant,
+    prepared: Option<setup::Prepared>,
+    recovered: Option<Recovered>,
+    files: FilesSlot,
 }
 
 /// The import task: in this build, the hooks, the quiet window, the stop
@@ -510,6 +629,9 @@ async fn import_task(
         ctl,
         opts,
         started,
+        prepared,
+        recovered,
+        files: files_slot,
     } = t;
     let version = SourceVersion::of(&catalog.applied).expect("checked in step 2");
     let snapshot_at = snapshot.taken_at;
@@ -549,6 +671,28 @@ async fn import_task(
         helpers.push(first);
         helpers.push(second);
         std::future::pending::<()>().await;
+    }
+    // Step 2's network reads and the config step's second part; then
+    // step 3, the files, unless this is a dry run.
+    let mut summary = None;
+    if let Some(p) = prepared {
+        let plan = setup::complete(p, opts.net.clone(), &version.newest, snapshot_at).await?;
+        summary = Some(Summary::of(&plan));
+        if !opts.dry_run {
+            match plan.write() {
+                Ok(created) => {
+                    *files_slot
+                        .lock()
+                        .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(created);
+                }
+                Err((r, left)) => {
+                    return Err(Failure {
+                        refusal: r,
+                        notes: left,
+                    });
+                }
+            }
+        }
     }
     tokio::time::sleep_until(started + opts.quiet_window).await;
     let ctl = ctl.get().expect("set before the task starts").clone();
@@ -598,8 +742,11 @@ async fn import_task(
         drop(target);
         return Err(Refusal::InstanceLockLost(lost).into());
     }
-    // The commit would go here; this build writes nothing. The check's
-    // watermarks are evidence: a failed read leaves them empty.
+    // The commit would go here. This build has no data transaction, so
+    // nothing is committed, and the files made for it are removed as a
+    // failure's are. The check's watermarks are evidence: a failed read
+    // leaves them empty.
+    let files_left = remove_files(&files_slot);
     let at_check = watermarks(&mut watch_conn.conn, &catalog, watch_conn.server_version)
         .await
         .unwrap_or_default();
@@ -620,5 +767,8 @@ async fn import_task(
         ages,
         hidden_backends: reading.hidden,
         dry_run: opts.dry_run,
+        recovered,
+        plan: summary,
+        files_left,
     })
 }

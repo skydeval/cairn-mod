@@ -16,38 +16,78 @@ Every command reads the configuration file given with `--config` (default
 
 ```
 cairn import ozone --env-file <path> --owner <did|handle> --prism-did <did>
-                   [--config <path>] [--config-dir <dir>]
+                   [--config <path>] [--config-dir <dir>] [--key-dir <dir>]
                    [--source-db <url>] [--source-schema <name>]
+                   [--rebase <from>=<to>]... [--public-url <https url>]
+                   [--private-host <host>]
+                   [--pds-url <https url> --repo-key <did:key>] [--handle <handle>]
                    [--allow-newer] [--quiet-window <secs>] [--dry-run]
 ```
 
-Run it on the host, with every Ozone process stopped. The target is the
-database the variable `[database] url_env` names (default
+Run it on the host, as the user `cairn serve` runs as (the files it writes
+must be owned by that user), with every Ozone process stopped. The target is
+the database the variable `[database] url_env` names (default
 `CAIRN_DATABASE_URL`); it must be a database of its own, and empty. The
 source is `--source-db`, else the env file's `OZONE_DB_POSTGRES_URL`, in
 `--source-schema`, else `OZONE_DB_POSTGRES_SCHEMA`, else `public`.
 
-This version checks and reads; it writes nothing yet. It takes the instance
-lock (so no `cairn serve` may run on the target), checks that the target is
-not the source and is empty, reads the source's schema version, then locks
-every source table in `SHARE` mode, which no write can pass, and watches
-the source for at least `--quiet-window` seconds (default 75, at least 65).
+`--rebase` rewrites a container host (`postgres=127.0.0.1:5432`) or a URL
+prefix (`http://pds:3000=https://pds.example.com`) in every env value but
+`OZONE_PDS_HEADERS`. Every URL cairn calls must be https afterwards: put TLS
+in front of a service Ozone called over plain http.
+
+**Identity and configuration.** With no file at `--config`, the import
+writes one from the env: the labeler keeps Ozone's DID and key (written to
+`label.key` in `--config-dir`, default the config's directory), gets a
+private twin at `--private-host` (default the public host with `-private`
+before its first dot) with a new key, and each feature Ozone had (its PDS
+target and headers, AppView push, chat, blob divert, verifier, CDN and video
+invalidation) is written with its secrets in files of mode 0600. A feature
+Ozone did not have complete is written commented out, with the reason.
+Every variable not carried is listed in the file with why. The file is
+loaded with cairn's own loader before anything is written, so a value cairn
+refuses stops the import (exit 65) naming the variable. With an existing
+`--config`, the import loads it, checks its `[service]` against the env,
+writes nothing to it, and writes a key only where a `signing_key_path` has
+no file (the twin's only when cairn serves its document).
+
+A `did:web` labeler whose document cairn will serve has its document
+fetched and kept as it is; when nothing serves it, it is built as Ozone
+served it, and `--pds-url`, `--repo-key` and `--handle` give the account's
+values it lacks (an existing config's `[service] pds_url` and `repo_key` do
+too). Values that differ from a fetched document's refuse the import.
+
+The files are written under a marker, `.cairn-import-files` in the config
+directory, that lists each one. A run that fails removes exactly the files
+it made; a run that crashed leaves the marker, and the next run removes the
+files it lists that are still the crashed run's own before it reads
+`--config`.
+
+This version has no data transaction yet. It takes the instance lock (so no
+`cairn serve` may run on the target), checks that the target is not the
+source and is empty, reads the source's schema version, then locks every
+source table in `SHARE` mode, which no write can pass, and watches the
+source for at least `--quiet-window` seconds (default 75, at least 65).
 Anything that tries to write the source, or any other session connected to
 it, stops the import, and the source is left exactly as it was. With
-`--dry-run` it exits 0 after printing what it read; without, it says that
-nothing was written and exits 70.
+`--dry-run` it exits 0 after printing what it read and would write;
+without, it writes the files, removes them again, says that nothing was
+committed and exits 70.
 
 The source role needs `USAGE` on the schema, `SELECT` on its tables and
 `label_id_seq`, and the right to lock them in `SHARE` mode: `MAINTAIN` on
 PostgreSQL 17 and later, else `UPDATE`. Ozone's own role has all of these.
 Granting it `pg_read_all_stats` lets the watch see every session.
 
-Exit codes: 0 done; 64 a bad argument (`--owner` that is neither a DID nor
-a handle included); 65 refused (it says why: the target not empty or the
+Exit codes: 0 done; 64 a bad argument (an `--owner` that does not exist or
+is the twin, an `OZONE_SIGNING_KEY_HEX` that is not a key, `--pds-url`
+without `--repo-key`); 65 refused (it says why: the target not empty or the
 source, the source live, a standby, a newer Ozone without `--allow-newer`,
-missing grants, or a `SQL_ASCII` source holding text that is not UTF-8);
-69 the source or the target unreachable; 70 a target database error, or the
-instance lock lost.
+missing grants, a `SQL_ASCII` source holding text that is not UTF-8, an env
+or config cairn's loader refuses, a DID document that does not match, a
+file already at a path it would create, a twin that cannot be cairn's);
+69 the source, the target or a DID resolution unreachable; 70 a target
+database error, or the instance lock lost.
 
 ## `cairn admin`
 
@@ -157,6 +197,15 @@ says which. Without `--yes` it prints what it would delete and exits 65.
 Refused (65) for the primary, an active labeler (disable it first), one
 with a record still published, or one with takedowns in force. An Umbrae
 labeler has no DID or handle: name it by its slug.
+
+**`cairn admin labeler account <did|handle|slug> --pds-url <https url>
+--repo-key <did:key> [--handle <handle>]`**: sets a labeler's public
+account: the PDS its repo is on, the repo's `#atproto` key and, optionally,
+its handle. A `did:web` document cairn serves names them as `#atproto_pds`,
+`#atproto` and `alsoKnownAs`, and `publish-service-record` writes to that
+PDS. It works on an active labeler, and a running `cairn serve` serves the
+change at once. Each change is recorded in the audit chain. Exit 64 for a
+bad argument or no such labeler, 65 when refused.
 
 ### Restoring the database
 

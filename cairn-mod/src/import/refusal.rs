@@ -398,6 +398,41 @@ pub enum Refusal {
     /// UTF-8 (exit 65).
     #[error("{}", encoding_message(.0))]
     SourceEncoding(Vec<BadValue>),
+    /// `OZONE_SIGNING_KEY_HEX` is not a secp256k1 key (exit 64).
+    #[error("{0}")]
+    KeyInvalid(String),
+    /// A DID the run needs did not resolve (exit 69).
+    #[error("{0}")]
+    ResolveFailed(String),
+    /// `OZONE_DID_PLC_URL` names a directory cairn does not resolve against
+    /// (exit 65).
+    #[error("{0}")]
+    PlcUnsupported(String),
+    /// `OZONE_SERVER_DID` is outside the DID methods cairn serves (exit 65).
+    #[error("{0}")]
+    ServiceDidUnsupported(String),
+    /// An enforcement target's DID is outside the subject-DID bound (exit
+    /// 65).
+    #[error("{0}")]
+    TargetDidUnsupported(String),
+    /// The PDS and the AppView would be one target (exit 65).
+    #[error("{0}")]
+    TargetDidShared(String),
+    /// The DID document's label key is not the env's (exit 65).
+    #[error("{0}")]
+    KeyMismatch(String),
+    /// The DID document cannot be served as cairn serves it (exit 65).
+    #[error("{0}")]
+    DocumentMismatch(String),
+    /// An existing config names another labeler than the env (exit 65).
+    #[error("{0}")]
+    LabelerMismatch(String),
+    /// A file the run would create exists, or cannot be made (exit 65).
+    #[error("{0}")]
+    PathExists(String),
+    /// The private twin cannot be cairn's (exit 65).
+    #[error("{0}")]
+    TwinInvalid(String),
 }
 
 fn encoding_message(bad: &[BadValue]) -> String {
@@ -461,14 +496,27 @@ impl Refusal {
             Self::SourceTooNew(_) => "ImportSourceTooNew",
             Self::SourceLive(_) => "ImportSourceLive",
             Self::SourceEncoding(_) => "ImportSourceEncoding",
+            Self::KeyInvalid(_) => "ImportKeyInvalid",
+            Self::ResolveFailed(_) => "ImportResolveFailed",
+            Self::PlcUnsupported(_) => "ImportPlcUnsupported",
+            Self::ServiceDidUnsupported(_) => "ImportServiceDidUnsupported",
+            Self::TargetDidUnsupported(_) => "ImportTargetDidUnsupported",
+            Self::TargetDidShared(_) => "ImportTargetDidShared",
+            Self::KeyMismatch(_) => "ImportKeyMismatch",
+            Self::DocumentMismatch(_) => "ImportDocumentMismatch",
+            Self::LabelerMismatch(_) => "ImportLabelerMismatch",
+            Self::PathExists(_) => "ImportPathExists",
+            Self::TwinInvalid(_) => "ImportTwinInvalid",
         }
     }
 
     /// The process exit code.
     pub fn exit_code(&self) -> u8 {
         match self {
-            Self::BadArgument(_) | Self::OwnerInvalid(_) => EXIT_BAD_ARGUMENT,
-            Self::TargetUnreachable(_) | Self::SourceUnreachable(_) => EXIT_UNREACHABLE,
+            Self::BadArgument(_) | Self::OwnerInvalid(_) | Self::KeyInvalid(_) => EXIT_BAD_ARGUMENT,
+            Self::TargetUnreachable(_) | Self::SourceUnreachable(_) | Self::ResolveFailed(_) => {
+                EXIT_UNREACHABLE
+            }
             Self::InstanceLockLost(_) | Self::TargetDatabase(_) => EXIT_TARGET,
             Self::ConfigInvalid(_)
             | Self::InstanceBusy
@@ -482,7 +530,16 @@ impl Refusal {
             | Self::SourceNotOzone(_)
             | Self::SourceTooNew(_)
             | Self::SourceLive(_)
-            | Self::SourceEncoding(_) => EXIT_REFUSED,
+            | Self::SourceEncoding(_)
+            | Self::PlcUnsupported(_)
+            | Self::ServiceDidUnsupported(_)
+            | Self::TargetDidUnsupported(_)
+            | Self::TargetDidShared(_)
+            | Self::KeyMismatch(_)
+            | Self::DocumentMismatch(_)
+            | Self::LabelerMismatch(_)
+            | Self::PathExists(_)
+            | Self::TwinInvalid(_) => EXIT_REFUSED,
         }
     }
 
@@ -568,6 +625,21 @@ mod tests {
         assert_eq!(Refusal::SourceUnreachable(String::new()).exit_code(), 69);
         assert_eq!(Refusal::InstanceLockLost(LockLost::Gone).exit_code(), 70);
         assert_eq!(Refusal::SourceLive(Live::WatchFailed).exit_code(), 65);
+        assert_eq!(Refusal::KeyInvalid(String::new()).exit_code(), 64);
+        assert_eq!(Refusal::ResolveFailed(String::new()).exit_code(), 69);
+        for r in [
+            Refusal::PlcUnsupported(String::new()),
+            Refusal::ServiceDidUnsupported(String::new()),
+            Refusal::TargetDidUnsupported(String::new()),
+            Refusal::TargetDidShared(String::new()),
+            Refusal::KeyMismatch(String::new()),
+            Refusal::DocumentMismatch(String::new()),
+            Refusal::LabelerMismatch(String::new()),
+            Refusal::PathExists(String::new()),
+            Refusal::TwinInvalid(String::new()),
+        ] {
+            assert_eq!(r.exit_code(), 65, "{}", r.name());
+        }
     }
 
     #[test]

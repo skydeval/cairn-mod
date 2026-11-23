@@ -13,11 +13,21 @@
 //! unreachable (the source database, the target when the instance lock is
 //! taken); 70 a target database error, or the instance lock lost.
 //!
-//! This build runs the import's checks and its read of the source: the
-//! instance lock, the target-is-source and emptiness tests, the source's
-//! catalog, version, locks and snapshot, the liveness watch over the quiet
-//! window and the pre-commit check. It writes nothing; a run without
-//! `--dry-run` says so and exits 70.
+//! `--rebase` rewrites the env's values before anything reads them. The
+//! identities, keys and configuration come from the env and the flags, or,
+//! when `--config` exists, from it: `--config-dir` (default the config's
+//! directory) gets the generated key and secret files, `--key-dir` is the
+//! generated `[labelers] key_dir`, `--private-host` names the generated
+//! twin's host, and `--pds-url` (with `--repo-key`), `--repo-key` and
+//! `--handle` complete a did:web document cairn serves.
+//!
+//! This build runs the import's checks, its read of the source and its
+//! identity, key and config steps: the instance lock, the target-is-source
+//! and emptiness tests, a crashed run's files, the source's catalog,
+//! version, locks and snapshot, the DID document and the owner, the config
+//! loaded with cairn's loader, the files, the liveness watch over the quiet
+//! window and the pre-commit check. It has no data transaction yet: a run
+//! without `--dry-run` removes the files it made, says so and exits 70.
 
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
@@ -25,9 +35,10 @@ use std::time::Duration;
 
 use clap::{Args, Subcommand};
 
-use crate::import::env::EnvFile;
+use crate::import::env::{EnvFile, Rebase};
 use crate::import::refusal::{EXIT_TARGET, Failure, Refusal};
 use crate::import::run::{self, MIN_QUIET_WINDOW, Options, Outcome, Owner};
+use crate::import::setup::Inputs;
 use crate::import::source::schema_name_ok;
 
 /// The import subcommands.
@@ -53,6 +64,33 @@ pub struct OzoneArgs {
     /// directory.
     #[arg(long)]
     pub config_dir: Option<PathBuf>,
+    /// The generated config's `[labelers] key_dir` (created mode 0700 when
+    /// absent).
+    #[arg(long, default_value = DEFAULT_KEY_DIR)]
+    pub key_dir: PathBuf,
+    /// Rewrite a container host (`postgres=127.0.0.1:5432`) or a URL prefix
+    /// (`http://pds:3000=https://pds.example.com`) in every env value but
+    /// OZONE_PDS_HEADERS. Repeatable.
+    #[arg(long)]
+    pub rebase: Vec<String>,
+    /// Serve at a new origin (default OZONE_PUBLIC_URL; a did:web service
+    /// DID keeps its host).
+    #[arg(long)]
+    pub public_url: Option<String>,
+    /// The generated private twin's host. Default: the public host with
+    /// `-private` before its first dot.
+    #[arg(long)]
+    pub private_host: Option<String>,
+    /// For a did:web document cairn serves that names no PDS: the PDS of
+    /// the labeler's repo (needs --repo-key).
+    #[arg(long)]
+    pub pds_url: Option<String>,
+    /// For such a document: the repo's `#atproto` key, a did:key.
+    #[arg(long)]
+    pub repo_key: Option<String>,
+    /// For such a document: the account's handle.
+    #[arg(long)]
+    pub handle: Option<String>,
     /// The source database URL. Default: OZONE_DB_POSTGRES_URL from the env
     /// file.
     #[arg(long)]
@@ -71,6 +109,9 @@ pub struct OzoneArgs {
     #[arg(long)]
     pub dry_run: bool,
 }
+
+/// The default `--key-dir`.
+pub const DEFAULT_KEY_DIR: &str = "/var/lib/cairn/labeler-keys";
 
 /// Run an import command.
 pub fn run(command: ImportCommand, config: &Path) -> ExitCode {
@@ -92,7 +133,7 @@ fn ozone(args: &OzoneArgs, config: &Path) -> ExitCode {
                 ExitCode::SUCCESS
             } else {
                 println!(
-                    "cairn import ozone: nothing was written: this build reads and checks the source, and has no write steps yet"
+                    "cairn import ozone: nothing was committed: this build reads and checks the source and plans the identities and configuration, and has no data transaction yet; the files it made were removed"
                 );
                 ExitCode::from(EXIT_TARGET)
             }
@@ -118,7 +159,42 @@ fn options(
     let prism_did = crate::config::Did::parse(args.prism_did.trim()).ok_or_else(|| {
         Refusal::BadArgument(format!("--prism-did {:?} is not a DID", args.prism_did))
     })?;
-    let file = EnvFile::read(&args.env_file).map_err(Refusal::BadArgument)?;
+    let rebases = args
+        .rebase
+        .iter()
+        .map(|r| Rebase::parse(r))
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(Refusal::BadArgument)?;
+    let pds_url = args
+        .pds_url
+        .as_deref()
+        .map(|u| {
+            crate::config::NormalizedUrl::https(u)
+                .map_err(|_| Refusal::BadArgument("--pds-url is not an https URL".into()))
+        })
+        .transpose()?;
+    if pds_url.is_some() && args.repo_key.is_none() {
+        return Err(Refusal::BadArgument(
+            "--pds-url needs --repo-key: a did:web document cairn serves names its repo's #atproto key"
+                .into(),
+        ));
+    }
+    let repo_key = match args.repo_key.as_deref().map(str::trim) {
+        None => None,
+        Some(k) if k.starts_with("did:key:z") && k.len() > "did:key:z".len() => Some(k.to_owned()),
+        Some(_) => return Err(Refusal::BadArgument("--repo-key is not a did:key".into())),
+    };
+    let handle = args
+        .handle
+        .as_deref()
+        .map(|h| {
+            crate::clients::handle::normalize(h)
+                .map_err(|_| Refusal::BadArgument(format!("--handle {h:?} is not a handle")))
+        })
+        .transpose()?;
+    let file = EnvFile::read(&args.env_file)
+        .map_err(Refusal::BadArgument)?
+        .rebased(&rebases);
     let source_url = match &args.source_db {
         Some(u) => u.clone(),
         None => file
@@ -153,8 +229,27 @@ fn options(
                 ))
             })?,
     };
+    let absolute = |p: &Path, what: &str| {
+        std::path::absolute(p).map_err(|_| {
+            Refusal::BadArgument(format!("{what} {} has no absolute form", p.display()))
+        })
+    };
+    let config_dir = absolute(&config_dir, "--config-dir")?;
     let target_url = crate::import::target::url(config, &config_dir, env)?;
     let mut opts = Options::new(source_url, schema, target_url);
+    opts.setup = Some(Inputs {
+        env: file,
+        config: absolute(config, "--config")?,
+        config_dir,
+        key_dir: absolute(&args.key_dir, "--key-dir")?,
+        owner: owner.clone(),
+        prism_did: prism_did.clone(),
+        public_url: args.public_url.clone(),
+        private_host: args.private_host.clone(),
+        pds_url,
+        repo_key,
+        handle,
+    });
     opts.owner = Some(owner);
     opts.prism_did = Some(prism_did);
     opts.allow_newer = args.allow_newer;
@@ -218,6 +313,55 @@ fn print_outcome(o: &Outcome) {
             o.hidden_backends
         );
     }
+    if let Some(r) = &o.recovered {
+        println!(
+            "  a crashed import's files marker: {} of its files {}",
+            r.removed.len(),
+            if o.dry_run {
+                "would be removed"
+            } else {
+                "removed"
+            }
+        );
+        for p in &r.left {
+            println!(
+                "  left {}: a crashed import listed it, and another file is there now",
+                p.display()
+            );
+        }
+    }
+    if let Some(p) = &o.plan {
+        println!(
+            "  identity: {}, its DID document {}{}; the private twin {}; the owner {}",
+            p.service_did,
+            if p.fetched { "fetched" } else { "built" },
+            if p.completed.is_empty() {
+                String::new()
+            } else {
+                format!(" and completed with {}", p.completed.join(", "))
+            },
+            p.twin_did,
+            p.owner
+        );
+        println!(
+            "  configuration: {}",
+            if p.generated {
+                "generated, and loaded by cairn's loader"
+            } else {
+                "the existing --config, loaded by cairn's loader"
+            }
+        );
+        let verb = if o.dry_run { "would write" } else { "wrote" };
+        for f in &p.files {
+            println!("  {verb} {}", f.display());
+        }
+        for i in &p.items {
+            println!("  item {i}");
+        }
+    }
+    for l in &o.files_left {
+        println!("  {l}");
+    }
 }
 
 #[cfg(test)]
@@ -230,6 +374,13 @@ mod tests {
             owner: "did:plc:ownerzaaaaaaaaaaaaaaaaaa".to_owned(),
             prism_did: "did:web:prism.example".to_owned(),
             config_dir: None,
+            key_dir: DEFAULT_KEY_DIR.into(),
+            rebase: Vec::new(),
+            public_url: None,
+            private_host: None,
+            pds_url: None,
+            repo_key: None,
+            handle: None,
             source_db: None,
             source_schema: None,
             allow_newer: false,
@@ -319,6 +470,36 @@ mod tests {
         let mut a = args(env_file.clone());
         a.source_db = Some("postgres://x/y".to_owned());
         assert_eq!(options(&a, &config, &env).unwrap().source_schema, "public");
+
+        // --rebase reaches the source URL; --pds-url needs --repo-key; bad
+        // account flags are 64.
+        std::fs::write(
+            &env_file,
+            "OZONE_DB_POSTGRES_URL=postgresql://o:p@postgres:5432/ozone\n",
+        )
+        .unwrap();
+        let mut a = args(env_file.clone());
+        a.rebase = vec!["postgres=127.0.0.1:5433".to_owned()];
+        let o = options(&a, &config, &env).unwrap();
+        assert_eq!(o.source_url, "postgresql://o:p@127.0.0.1:5433/ozone");
+        let s = o.setup.unwrap();
+        assert!(s.config.is_absolute() && s.config_dir.is_absolute() && s.key_dir.is_absolute());
+        for (pds, key, handle) in [
+            (Some("https://pds.example"), None, None),
+            (Some("http://pds.example"), Some("did:key:zQ3sh"), None),
+            (None, Some("zQ3sh"), None),
+            (None, None, Some("not a handle")),
+        ] {
+            let mut a = args(env_file.clone());
+            a.pds_url = pds.map(str::to_owned);
+            a.repo_key = key.map(str::to_owned);
+            a.handle = handle.map(str::to_owned);
+            let r = options(&a, &config, &env).unwrap_err();
+            assert_eq!(r.exit_code(), 64, "{pds:?} {key:?} {handle:?}: {r}");
+        }
+        let mut a = args(env_file.clone());
+        a.rebase = vec!["nothing".to_owned()];
+        assert_eq!(options(&a, &config, &env).unwrap_err().exit_code(), 64);
         let _ = std::fs::remove_file(&env_file);
     }
 }
