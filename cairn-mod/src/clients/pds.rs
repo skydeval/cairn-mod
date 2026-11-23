@@ -875,7 +875,9 @@ pub(crate) enum On429 {
     /// The call may have been applied before the answer (a divert's upload,
     /// whose service has the whole blob by the time it answers).
     MayHaveApplied,
-    /// The server answered before acting (a PDS's rate limit).
+    /// The server answered before acting (a PDS's rate limit). The
+    /// credential revocation's, which no caller writes yet.
+    #[allow(dead_code)]
     Refused,
 }
 

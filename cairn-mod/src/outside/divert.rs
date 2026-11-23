@@ -303,7 +303,7 @@ impl HttpDiverter {
         let resp = match opened {
             Ok(r)
                 if r.status().as_u16() == 200
-                    && !r.content_length().is_some_and(|n| n > self.max_bytes) =>
+                    && r.content_length().is_none_or(|n| n <= self.max_bytes) =>
             {
                 r
             }

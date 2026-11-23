@@ -35,6 +35,8 @@
 //!
 //! The answer is the divert event.
 
+#![deny(clippy::wildcard_enum_match_arm)]
+
 use serde_json::json;
 
 use super::*;
@@ -268,7 +270,7 @@ where
                         event_id: Some(e),
                     } if found == Settle::Recorded.as_str() => {
                         let mut c = self.pool.acquire().await.map_err(db_error)?;
-                        landed_wrote(&mut *c, e, false).await?
+                        landed_wrote(&mut c, e, false).await?
                     }
                     Settled::Updated | Settled::Missed { .. } | Settled::Failed => {
                         tracing::error!(
@@ -324,7 +326,7 @@ where
             Err(spent) => {
                 // A last run that committed unseen is not a failure.
                 if let Ok(mut c) = self.pool.acquire().await
-                    && let Ok(Some(_)) = landed_takedown(&mut *c, tdr, divert_id).await
+                    && let Ok(Some(_)) = landed_takedown(&mut c, tdr, divert_id).await
                 {
                     return Ok(emitted(true));
                 }

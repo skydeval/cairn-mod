@@ -1499,7 +1499,7 @@ where
             && found == Settle::Recorded.as_str()
         {
             let mut c = self.pool.acquire().await.map_err(db_error)?;
-            let wrote = landed_wrote(&mut *c, e, false).await?;
+            let wrote = landed_wrote(&mut c, e, false).await?;
             return Ok(emitted(wrote, Some(s.outcome.clone())));
         }
         match outcome {
