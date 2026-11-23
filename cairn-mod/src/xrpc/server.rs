@@ -9,8 +9,9 @@
 //! cairn takes down in every mode (labels, and PDS pushes to a configured
 //! `[[enforcement.pds]]` target in every mode), so `pds.url` is the
 //! first `[[enforcement.pds]]` target, else cairn's own public URL; it does
-//! not depend on the mode. `chat`, `blobDivert` and `verifierDid` are left out: cairn
-//! has no chat, blob divert or verifier.
+//! not depend on the mode. `chat.url` is `[chat] url` when the section is
+//! set, and left out otherwise. `blobDivert` and `verifierDid` are left
+//! out: cairn has no blob divert or verifier.
 
 use axum::extract::State;
 use axum::http::HeaderMap;
@@ -53,11 +54,15 @@ pub fn config_body_on(config: &Config, origin: &str, role: Role) -> serde_json::
         .pds
         .first()
         .map_or(origin, |t| t.current.url.as_str());
-    json!({
+    let mut body = json!({
         "appview": {"url": appview.as_str()},
         "pds": {"url": pds},
         "viewer": {"role": role_token(role)},
-    })
+    });
+    if let Some(chat) = &config.chat {
+        body["chat"] = json!({"url": chat.url.as_str()});
+    }
+    body
 }
 
 /// `GET /xrpc/tools.ozone.server.getConfig`.

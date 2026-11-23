@@ -213,6 +213,18 @@ pub fn convo_report_sql(alias: &str) -> String {
     )
 }
 
+/// The reports of message `message_id`, under any convo id:
+/// `getMessageContext`'s check, served by the message index's 128-byte
+/// prefix and digest.
+pub fn message_report_event_sql(alias: &str, message_id: &str) -> Pred {
+    let a = dot(alias);
+    Pred::sql(format!("{a}action = 'modEventReport'")).and(Pred::prefixed(
+        &format!("{a}subject_message_id"),
+        128,
+        message_id,
+    ))
+}
+
 /// The events a subject string means in `queryEvents`, as Ozone matches
 /// it: a record URI its record events by path, a message URI the message's
 /// events by id with no convo-id test, a conversation URI the

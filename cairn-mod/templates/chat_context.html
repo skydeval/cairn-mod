@@ -1,0 +1,12 @@
+{% if not_configured %}<p class="muted chat-not-configured">{{ crate::ui::chat::NOT_CONFIGURED }}</p>{% else %}
+{% if is_message %}<h3>Messages{% if window > 0 %} ({{ window }} each side){% endif %}</h3>
+{% if !messages_note.is_empty() %}<p class="muted">{{ messages_note }}</p>{% else if messages.is_empty() %}<p class="empty">No messages.</p>{% else %}<ol class="chat-messages">
+{% for m in messages %}<li class="chat-message{% if m.reported %} reported{% endif %}"><span class="chat-sender">{{ m.sender }}</span>{% if !m.sent_at.is_empty() %} <span class="muted">{{ m.sent_at }}</span>{% endif %}{% if m.reported %} <span class="pill">reported</span>{% endif %}<p>{% if m.text.is_empty() %}<span class="muted">deleted</span>{% else %}{{ m.text }}{% endif %}</p></li>
+{% endfor %}</ol>{% endif %}{% if window == 0 && messages_note.is_empty() %}<p class="muted">Your role shows the reported message only.</p>{% endif %}{% endif %}
+{% if has_convo %}<h3>Members</h3>
+{% if !members_note.is_empty() %}<p class="muted">{{ members_note }}</p>{% else if members.is_empty() %}<p class="empty">No members listed.</p>{% else %}<ul class="chat-members">{% for d in members %}<li>{{ d }}</li>{% endfor %}</ul>{% endif %}{% endif %}
+<h3>The account's chat activity</h3>
+{% if !metadata_note.is_empty() %}<p class="muted">{{ metadata_note }}</p>{% else if metadata.is_empty() %}<p class="empty">Nothing recorded.</p>{% else %}<div class="scroll"><table class="chat-metadata"><thead><tr><th>Period</th><th>Sent</th><th>Received</th><th>Conversations</th><th>Started</th></tr></thead><tbody>
+{% for p in metadata %}<tr><td>{{ p.period }}</td><td class="num">{{ p.sent }}</td><td class="num">{{ p.received }}</td><td class="num">{{ p.convos }}</td><td class="num">{{ p.started }}</td></tr>
+{% endfor %}</tbody></table></div>{% endif %}
+{% endif %}

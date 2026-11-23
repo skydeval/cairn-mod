@@ -413,7 +413,20 @@ pub struct ActionPanel {
     pub flags: Vec<super::flag::FlagLine>,
     /// An Umbrae labeler this build cannot load: nothing is offered on it.
     pub umbrae_unloadable: bool,
+    /// A message: the panel shows no takedown or reversal of it.
+    pub is_message: bool,
+    /// A conversation: a label on it labels the account's DID, which the
+    /// label form says.
+    pub labels_account: bool,
+    /// A message's or a conversation's account screen, the panel's link to
+    /// act on the account instead; empty for any other subject.
+    pub account_link: String,
+    /// That link's words.
+    pub account_link_text: String,
 }
+
+/// The label form's note on a conversation.
+pub const LABELS_ACCOUNT: &str = "A label on a conversation labels the account.";
 
 /// What [`ActionPanel::flags`] reads of the selected labeler.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -491,6 +504,27 @@ impl ActionPanel {
             moderation: l.moderation,
             ..Self::default()
         };
+        // A message takes no label and no takedown (`can_takedown` stays the
+        // member's permission, which a case's account takedown reads); a
+        // conversation's label is the account's. Both link to the account.
+        let link = |text: &str, p: &mut Self| {
+            if let Ok(a) = Subject::account(subject.did()) {
+                p.account_link = super::nav::subject_link(&a);
+                text.clone_into(&mut p.account_link_text);
+            }
+        };
+        match subject.kind() {
+            SubjectKind::Message { .. } => {
+                p.can_label = false;
+                p.is_message = true;
+                link("Act on the sender's account", &mut p);
+            }
+            SubjectKind::Convo { .. } => {
+                p.labels_account = true;
+                link("Act on the account", &mut p);
+            }
+            SubjectKind::Account | SubjectKind::Record(_) | SubjectKind::Hidden(_) => {}
+        }
         // An Umbrae labeler takes nothing down; a build without Umbrae support
         // offers it nothing at all.
         if l.umbrae_id.is_some() {

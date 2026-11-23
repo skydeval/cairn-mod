@@ -336,6 +336,15 @@ impl StatusKey {
         }
     }
 
+    /// Whether the row is a message's or a conversation's (the queue's chat
+    /// badge).
+    pub fn is_chat(&self) -> bool {
+        match self.kind() {
+            SubjectType::Message | SubjectType::Convo => true,
+            SubjectType::Account | SubjectType::Record => false,
+        }
+    }
+
     /// The subject of the row, rebuilt with [`Subject::from_stored`].
     pub fn to_subject(&self) -> Subject {
         let ty = self.kind();

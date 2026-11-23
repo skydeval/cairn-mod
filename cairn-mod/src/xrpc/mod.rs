@@ -63,6 +63,7 @@
 //! writes nothing.
 
 pub mod cairn_team;
+pub mod chat;
 pub mod chat_gate;
 pub mod communication;
 pub mod compat;
@@ -189,6 +190,8 @@ pub struct AppState {
     pub reasons: crate::model::labeler::Live<crate::model::reasons::ReasonList>,
     /// Whether chat subjects may be written ([`ChatGate`]).
     pub chat_gate: ChatGate,
+    /// The chat service client (`[chat]`); `None` without the section.
+    pub chat: Option<crate::clients::chat::ChatClient>,
 }
 
 /// A verified caller of one method.
@@ -741,6 +744,8 @@ pub fn router(state: AppState) -> Router {
             get(get_subjects::get_subjects),
         )
         .merge(inbox::routes(Router::new()))
+        // The chat service's reads.
+        .merge(chat::routes())
         // Scheduled actions; `scheduleAction` is merged by `cairn serve`.
         .route(
             &format!("/xrpc/{}", scheduled::LIST_SCHEDULED_ACTIONS),
@@ -792,6 +797,8 @@ pub fn router(state: AppState) -> Router {
     }
 }
 
+#[cfg(test)]
+mod chat_tests;
 #[cfg(test)]
 pub(crate) mod compat_tests;
 #[cfg(test)]

@@ -208,6 +208,41 @@ labeler. cairn has no mail server.
   subjects are refused, and these emails carry no strikes, policies or
   reports.
 
+## Chat
+
+Chat messages and conversations are subjects, as in Ozone: reported,
+acknowledged, escalated, commented, tagged, muted and prioritized like any
+other. cairn keeps no message content, only the ids.
+
+- **A message** takes no takedown and no label: act on the sender's account
+  instead (its panel links there). An email to a message is logged and
+  sends nothing; one with content is refused.
+- **A conversation's takedown** marks the conversation taken down and does
+  nothing else: nothing is pushed, no label is written, and the account is
+  untouched. A label event on a conversation labels the account.
+- **No notification** goes to anyone's inbox for a chat subject.
+- **Queues** route chat reports by the `message` and `conversation`
+  subject types; the queue marks chat subjects.
+
+To read a message's context, the conversation's members and the account's
+chat activity, set `[chat]`:
+
+```toml
+[chat]
+url = "https://api.bsky.chat"     # Ozone's OZONE_CHAT_URL; https only
+did = "did:web:api.bsky.chat"     # Ozone's OZONE_CHAT_DID
+```
+
+Both keys or neither. cairn calls the chat service's
+`chat.bsky.moderation.*` methods signed as its public labeler, so the chat
+service must trust that DID; for Bluesky's chat service that is Bluesky's
+decision. "Load context" on a chat subject's screen reads them live and
+stores nothing. A message's surrounding messages are read only when the
+message has a report on the selected labeler, up to 5 each side for a role
+holding `chat.context` and the reported message alone otherwise. The same
+five methods are served to the stock Ozone UI on each moderation labeler's
+origin. Without `[chat]` they answer "No chat service configured".
+
 ## The inbox and appeals
 
 cairn serves Ozone's inbox (`tools.ozone.inbox.*`): a reporter sees the

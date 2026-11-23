@@ -73,7 +73,8 @@
 //! `delete`, `route`, `join` and `leave` posts, `GET /ui/analytics`,
 //! `GET /ui/analytics/detail`, `POST /ui/analytics/refresh`,
 //! `GET /ui/events`, `GET /ui/team`, `POST /ui/team/role`,
-//! `GET /ui/subject`, `GET /ui/subject/refresh`, `POST /ui/subject/action`,
+//! `GET /ui/subject`, `GET /ui/subject/refresh`, `GET /ui/subject/chat`,
+//! `POST /ui/subject/action`,
 //! `GET /ui/subject/suspension-warning`, `GET /ui/subject/strike-preview`,
 //! `POST /ui/subject/strike-retry`, `POST /ui/subject/reread`,
 //! `POST /ui/capture`, `GET /ui/context`,
@@ -94,6 +95,7 @@ pub mod assets;
 pub mod automated;
 pub mod capture;
 pub mod case;
+pub mod chat;
 pub mod communication;
 pub mod compose;
 pub mod configure;
@@ -654,6 +656,7 @@ fn routes(state: UiState) -> Router {
         .route("/ui/roles/wire", axum::routing::post(roles_tab::wire))
         .route("/ui/subject", get(subject::subject))
         .route("/ui/subject/refresh", get(subject::refresh))
+        .route(chat::CONTEXT_PATH, get(chat::context))
         .route(inbox::INBOX_PATH, get(inbox::inbox))
         .route(standing::STANDING_PATH, get(standing::standing))
         .route(inbox::APPEAL_PATH, axum::routing::post(inbox::appeal))

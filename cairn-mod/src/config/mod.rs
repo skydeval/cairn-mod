@@ -179,6 +179,8 @@ pub struct Config {
     pub stats: StatsConfig,
     /// `[ui]`.
     pub ui: UiConfig,
+    /// `[chat]`: the chat service; `None` without the section.
+    pub chat: Option<ChatConfig>,
     /// `[dev]`: read only by a build with the `stubs` feature; any other
     /// build sets the section aside.
     #[cfg(feature = "stubs")]
@@ -290,6 +292,16 @@ pub struct PrismConfig {
     /// `hidden_posts`: whether cairn reads Umbrae hidden posts from prism.
     /// Default [`HiddenPosts::Off`].
     pub hidden_posts: HiddenPosts,
+}
+
+/// `[chat]`: the chat service the `chat.bsky.moderation.*` methods are
+/// passed to, `url` and `did` both or neither.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ChatConfig {
+    /// The chat service's https URL.
+    pub url: NormalizedUrl,
+    /// Its DID, each call's `aud`.
+    pub did: Did,
 }
 
 /// `[prism] hidden_posts`: hidden-post reads from prism. Set to `"read"`

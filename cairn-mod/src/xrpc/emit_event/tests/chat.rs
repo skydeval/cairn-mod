@@ -281,3 +281,327 @@ async fn a_lossless_mod_tool_is_kept_and_served(pool: PgPool) {
     let err = emit(&r, &t, &b).await.unwrap_err();
     assert_eq!(err.body().message.as_deref(), Some("modTool is too large"));
 }
+
+/// The account's status row, its outbox rows and the inbox's row count.
+async fn account_state(pool: &PgPool) -> (String, Vec<String>, i64) {
+    let status: String = sqlx::query_scalar(
+        "SELECT row_to_json(s)::text FROM moderation_subject_status s
+         WHERE did = $1 AND record_path = '' AND convo_id = ''",
+    )
+    .bind(AUTHOR)
+    .fetch_one(pool)
+    .await
+    .unwrap();
+    let outbox: Vec<String> =
+        sqlx::query_scalar("SELECT row_to_json(o)::text FROM enforcement_outbox o ORDER BY id")
+            .fetch_all(pool)
+            .await
+            .unwrap();
+    let inbox = count(pool, "SELECT count(*) FROM inbox_notification").await;
+    (status, outbox, inbox)
+}
+
+/// On an account taken down at its PDS, a conversation's timed and
+/// permanent takedowns, their reversals (the timed one by the reverser,
+/// which does not go through `Intake::emit`) and a label on the
+/// conversation leave the account's status, its outbox row and its
+/// `!takedown` as they were, push nothing and notify no one. A
+/// conversation's takedown passes a restore's label hold, which still
+/// refuses a label on the conversation (that label is the account's).
+#[crate::testing::cairn_test]
+async fn conversation_takedowns_leave_an_account_takedown_alone(pool: PgPool) {
+    crate::testing::labelers::contract_uniqueness(&pool).await;
+    let e = env(&pool).await;
+    let r = route(e.state.clone(), &pool, Mode::Community, true);
+    let m = e.member(MODERATOR, Role::Moderator).await;
+    ok(
+        &r,
+        &m,
+        &body(event("modEventTakedown", json!({})), account(AUTHOR)),
+    )
+    .await;
+    let before = account_state(&pool).await;
+    assert_eq!(before.1.len(), 1, "the account's outbox row");
+    assert!(before.2 > 0, "the account takedown notified the author");
+    assert_eq!(active(&pool, AUTHOR).await, ["!takedown"]);
+
+    let label = |s: Value| {
+        body(
+            event(
+                "modEventLabel",
+                json!({"createLabelVals": ["parody"], "negateLabelVals": []}),
+            ),
+            s,
+        )
+    };
+    sqlx::query(
+        "INSERT INTO service_state (key, value, updated_at) VALUES ($1, 'true', clock_timestamp())",
+    )
+    .bind(HOLD_KEY)
+    .execute(&pool)
+    .await
+    .unwrap();
+    ok(
+        &r,
+        &m,
+        &body(
+            event("modEventTakedown", json!({"durationInHours": 24})),
+            convo("c1"),
+        ),
+    )
+    .await;
+    let err = emit(&r, &m, &label(convo("c1"))).await.unwrap_err();
+    assert_eq!(
+        status_of(&err),
+        (503, crate::outbox::restore::HELD_ERROR.to_owned())
+    );
+    sqlx::query("DELETE FROM service_state WHERE key = $1")
+        .bind(HOLD_KEY)
+        .execute(&pool)
+        .await
+        .unwrap();
+    ok(
+        &r,
+        &m,
+        &body(event("modEventTakedown", json!({})), convo("c2")),
+    )
+    .await;
+    ok(&r, &m, &label(convo("c1"))).await;
+    ok(
+        &r,
+        &m,
+        &body(event("modEventReverseTakedown", json!({})), convo("c2")),
+    )
+    .await;
+    // The timed one, expired, is the reverser's.
+    sqlx::query(
+        "UPDATE moderation_subject_status
+         SET suspend_until = clock_timestamp() - interval '1 second'
+         WHERE did = $1 AND convo_id = 'c1'",
+    )
+    .bind(AUTHOR)
+    .execute(&pool)
+    .await
+    .unwrap();
+    let reverser = Reverser {
+        pool: pool.clone(),
+        labelers: e.state.labelers.clone(),
+        service_did: PUB.to_owned(),
+        pusher: None,
+    };
+    assert_eq!(reverser.pass().await.unwrap().reversed, 1);
+
+    assert_eq!(account_state(&pool).await, before);
+    let mut labels = active(&pool, AUTHOR).await;
+    labels.sort();
+    assert_eq!(labels, ["!takedown", "parody"], "the label is the DID's");
+    let chats: Vec<(String, bool, bool)> = sqlx::query_as(
+        "SELECT convo_id, takendown, suspend_until IS NULL FROM moderation_subject_status
+         WHERE did = $1 AND convo_id <> '' ORDER BY convo_id",
+    )
+    .bind(AUTHOR)
+    .fetch_all(&pool)
+    .await
+    .unwrap();
+    assert_eq!(
+        chats,
+        [("c1".into(), false, true), ("c2".into(), false, true)]
+    );
+    let reversals = count(
+        &pool,
+        "SELECT count(*) FROM moderation_event
+         WHERE action = 'modEventReverseTakedown' AND subject_convo_id = 'c1'",
+    )
+    .await;
+    assert_eq!(reversals, 1, "the reverser's own reversal");
+}
+
+/// A conversation takedown with `acknowledgeAccountSubjects` closes
+/// itself by its fold and the DID's other open or escalated statuses by
+/// the cascade (an appealed conversation's appeal resolved first), and
+/// leaves the account's status as it was.
+#[crate::testing::cairn_test]
+async fn a_conversation_takedown_cascades_over_the_dids_chat_statuses(pool: PgPool) {
+    crate::testing::labelers::contract_uniqueness(&pool).await;
+    let e = env(&pool).await;
+    let r = route(e.state.clone(), &pool, Mode::Community, false);
+    let t = e.member(TRIAGE, Role::Triage).await;
+    let m = e.member(MODERATOR, Role::Moderator).await;
+    for s in [
+        account(AUTHOR),
+        convo("c1"),
+        convo("c2"),
+        message("c1", "m1"),
+    ] {
+        ok(&r, &t, &body(report(), s)).await;
+    }
+    sqlx::query(
+        "UPDATE moderation_subject_status SET review_state = 'escalated', appealed = true
+         WHERE did = $1 AND record_path = '' AND convo_id = 'c2'",
+    )
+    .bind(AUTHOR)
+    .execute(&pool)
+    .await
+    .unwrap();
+    let account_before = account_state(&pool).await.0;
+    let last = count(&pool, "SELECT max(id) FROM moderation_event").await;
+    ok(
+        &r,
+        &m,
+        &body(
+            event(
+                "modEventTakedown",
+                json!({"acknowledgeAccountSubjects": true}),
+            ),
+            convo("c1"),
+        ),
+    )
+    .await;
+    let written: Vec<(String, String, Option<String>, Option<String>)> = sqlx::query_as(
+        "SELECT action, subject_type, subject_convo_id, subject_message_id
+         FROM moderation_event WHERE id > $1 AND action <> 'modEventTag' ORDER BY id",
+    )
+    .bind(last)
+    .fetch_all(&pool)
+    .await
+    .unwrap();
+    let row = |a: &str, ty: &str, c: &str, msg: Option<&str>| {
+        (
+            a.to_owned(),
+            ty.to_owned(),
+            Some(c.to_owned()),
+            msg.map(str::to_owned),
+        )
+    };
+    assert_eq!(
+        written,
+        [
+            row("modEventTakedown", "convo", "c1", None),
+            row("modEventResolveAppeal", "convo", "c2", None),
+            row("modEventAcknowledge", "convo", "c2", None),
+            row("modEventAcknowledge", "message", "c1", Some("m1")),
+        ]
+    );
+    let states: Vec<(String, String, String, Option<bool>)> = sqlx::query_as(
+        "SELECT record_path, convo_id, review_state, appealed FROM moderation_subject_status
+         WHERE did = $1 AND NOT (record_path = '' AND convo_id = '')
+         ORDER BY record_path, convo_id",
+    )
+    .bind(AUTHOR)
+    .fetch_all(&pool)
+    .await
+    .unwrap();
+    assert_eq!(states.len(), 3);
+    assert!(states.iter().all(|s| s.2 == "closed"), "{states:?}");
+    assert_eq!(states[1].3, Some(false), "c2's appeal resolved");
+    assert_eq!(account_state(&pool).await.0, account_before);
+}
+
+/// A mute on a conversation whose convo id is `''` is the account's: the
+/// account's next report is routed muted, while a mute on another
+/// conversation mutes nothing of its account. `getSubjects` answers a
+/// conversation's URI with the conversation's status, and a message
+/// reported in two conversations with none.
+#[crate::testing::cairn_test]
+async fn empty_convo_mutes_and_synthetic_uris(pool: PgPool) {
+    const OTHER: &str = "did:plc:otherzaaaaaaaaaaaaaaaaaa";
+    crate::testing::labelers::contract_uniqueness(&pool).await;
+    let e = env(&pool).await;
+    let r = route(e.state.clone(), &pool, Mode::Community, false);
+    let t = e.member(TRIAGE, Role::Triage).await;
+    let m = e.member(MODERATOR, Role::Moderator).await;
+    let mute = event("modEventMute", json!({"durationInHours": 24}));
+    ok(&r, &m, &body(mute.clone(), convo(""))).await;
+    ok(
+        &r,
+        &m,
+        &body(mute, json!({"$type": CONVO, "did": OTHER, "convoId": "c9"})),
+    )
+    .await;
+    let a = ok(&r, &t, &body(report(), account(AUTHOR))).await;
+    let b = ok(&r, &t, &body(report(), account(OTHER))).await;
+    crate::model::reports::router::run_batch(&pool, PUB)
+        .await
+        .unwrap();
+    let muted: Vec<(i64, bool)> =
+        sqlx::query_as("SELECT event_id, is_muted FROM report ORDER BY event_id")
+            .fetch_all(&pool)
+            .await
+            .unwrap();
+    assert_eq!(
+        muted,
+        [
+            (a["id"].as_i64().unwrap(), true),
+            (b["id"].as_i64().unwrap(), false)
+        ]
+    );
+
+    ok(
+        &r,
+        &m,
+        &body(event("modEventTakedown", json!({})), convo("c1")),
+    )
+    .await;
+    ok(&r, &t, &body(report(), message("c1", "m2"))).await;
+    ok(&r, &t, &body(report(), message("c2", "m2"))).await;
+    let v = crate::xrpc::get_subjects::answer(
+        &e.state,
+        &[
+            format!("at://{AUTHOR}/chat.bsky.convo/c1"),
+            format!("at://{AUTHOR}/chat.bsky.convo.message/m2"),
+            AUTHOR.to_owned(),
+        ],
+    )
+    .await
+    .unwrap();
+    let items = v["subjects"].as_array().unwrap();
+    assert_eq!(items.len(), 3);
+    assert_eq!(items[0]["status"]["takendown"], true, "{v}");
+    assert!(items[1]["status"].is_null(), "{v}");
+    assert_eq!(items[2]["status"]["takendown"], false, "{v}");
+}
+
+/// An email without content on a message is logged and sends nothing (no
+/// intent, no notification); one with content is refused.
+#[crate::testing::cairn_test]
+async fn a_content_less_email_on_a_message_is_logged_only(pool: PgPool) {
+    crate::testing::labelers::contract_uniqueness(&pool).await;
+    let e = env(&pool).await;
+    let r = route(e.state.clone(), &pool, Mode::Community, false);
+    let m = e.member(MODERATOR, Role::Moderator).await;
+    let out = ok(
+        &r,
+        &m,
+        &body(
+            event("modEventEmail", json!({"subjectLine": "s"})),
+            message("c1", "m1"),
+        ),
+    )
+    .await;
+    assert_eq!(out["event"]["isDelivered"], false);
+    assert_eq!(
+        count(&pool, "SELECT count(*) FROM outside_call_intent").await,
+        0
+    );
+    assert_eq!(
+        count(&pool, "SELECT count(*) FROM inbox_notification").await,
+        0
+    );
+    let err = emit(
+        &r,
+        &m,
+        &body(
+            event(
+                "modEventEmail",
+                json!({"subjectLine": "s", "content": "hello"}),
+            ),
+            message("c1", "m1"),
+        ),
+    )
+    .await
+    .unwrap_err();
+    assert_eq!(
+        (status_of(&err).0, err.body().message.as_deref()),
+        (400, Some(crate::model::events::EMAIL_REPO_ONLY))
+    );
+}

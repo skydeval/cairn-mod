@@ -1,0 +1,6 @@
+<section class="card chat-section">
+<h2>{{ kind }}</h2>
+<dl class="chat-ids">{% if !message_id.is_empty() %}<dt>Message id</dt><dd><code>{{ message_id }}</code></dd>{% endif %}<dt>Conversation id</dt><dd>{% if convo_id.is_empty() %}<span class="muted">not known</span>{% else %}<code>{{ convo_id }}</code>{% endif %}</dd></dl>
+<p class="muted">cairn keeps no message content. Context is read from the chat service when you load it, and is not stored.</p>
+<div id="chat-context"><button type="button" class="secondary" hx-get="{{ load_url }}" hx-target="#chat-context" hx-swap="innerHTML">Load context</button></div>
+</section>

@@ -1004,6 +1004,16 @@ where
         doc_check: doc_check.clone(),
         reasons: reasons.clone(),
         chat_gate,
+        // The chat service's reads, signed as the public labeler.
+        chat: loaded.config.chat.as_ref().and_then(|c| {
+            let url = url::Url::parse(c.url.as_str()).ok()?;
+            Some(crate::clients::chat::ChatClient::new(
+                upstream_http(loaded),
+                signer(Arc::new(SystemClock)),
+                url,
+                c.did.as_str(),
+            ))
+        }),
     };
 
     let listener = match tokio::net::TcpListener::bind(listen).await {

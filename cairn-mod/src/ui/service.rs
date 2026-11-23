@@ -196,6 +196,12 @@ pub trait UiService: Send + Sync + 'static {
     ) -> BoxFuture<'_, Result<crate::intake::flag::Flagged, XrpcError>> {
         Box::pin(async { Err(XrpcError::internal()) })
     }
+
+    /// The chat service client (`[chat]`), for a chat subject's context. A
+    /// service without one loads none.
+    fn chat(&self) -> Option<crate::clients::chat::ChatClient> {
+        None
+    }
 }
 
 impl<M, I, R, A, D> UiService for EmitRoute<M, I, R, A, D>
@@ -407,6 +413,10 @@ where
                 .file_flag(&flag, &self.app.labelers, &*self.background, deadline)
                 .await
         })
+    }
+
+    fn chat(&self) -> Option<crate::clients::chat::ChatClient> {
+        self.app.chat.clone()
     }
 }
 

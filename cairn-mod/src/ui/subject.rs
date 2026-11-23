@@ -1536,6 +1536,12 @@ pub async fn subject(
             Ok(c) => c,
             Err(e) => return e.into_response(),
         };
+    // A message's or a conversation's section, its context loaded live.
+    let reveal = match super::chat::section(&subject).map(|c| c.render()) {
+        Some(Ok(c)) => format!("{c}{reveal}"),
+        Some(Err(_)) => return crate::error::XrpcError::internal().into_response(),
+        None => reveal,
+    };
     let preview = match super::preview::render_for(
         &st.pool,
         &subject,

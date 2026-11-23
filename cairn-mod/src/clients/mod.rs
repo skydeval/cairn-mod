@@ -6,6 +6,7 @@
 //! - [`appview`]: public appviews (the `appview:` snapshot source and
 //!   hydration views); a `record_cache:` source is read with the PDS
 //!   client's `getRecord` at the cache's host;
+//! - [`chat`]: the chat service's moderation reads (`[chat]`);
 //! - [`hydration`]: the hydration chain for profiles and `app.bsky.*`
 //!   subjects;
 //! - [`did`]: DID resolution with its cache and fallback order;
@@ -18,6 +19,7 @@
 //!   `cairn serve` reach the loopback test stubs.
 
 pub mod appview;
+pub mod chat;
 pub mod did;
 pub mod handle;
 pub mod http;

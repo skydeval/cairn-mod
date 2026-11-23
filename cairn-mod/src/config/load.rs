@@ -75,6 +75,7 @@ pub fn load(text: &str, env: &dyn Fn(&str) -> Option<String>) -> Result<Loaded, 
     let tags = load_tags(Section::take(&mut root, "tags", out), out)?;
     let stats = load_stats(Section::take(&mut root, "stats", out), out)?;
     let ui = load_ui(Section::take(&mut root, "ui", out), out)?;
+    let chat = load_chat(Section::take(&mut root, "chat", out), out, rules)?;
     for key in root.keys() {
         aside(out, key.clone(), "unknown section");
     }
@@ -109,6 +110,7 @@ pub fn load(text: &str, env: &dyn Fn(&str) -> Option<String>) -> Result<Loaded, 
             tags,
             stats,
             ui,
+            chat,
             #[cfg(feature = "stubs")]
             dev,
         },
@@ -429,6 +431,30 @@ fn load_prism(
         restore_grace_hours: u32::try_from(restore_grace_hours).unwrap_or(25),
         hidden_posts,
     })
+}
+
+/// `[chat]`: `url` (https) and `did`, both or neither; neither (or no
+/// section) is `None`.
+///
+/// # Errors
+///
+/// One without the other, or a bad value.
+fn load_chat(
+    mut s: Section,
+    out: &mut Vec<SetAside>,
+    rules: UrlRules<'_>,
+) -> Result<Option<ChatConfig>, ConfigError> {
+    let url = s.strict_opt("url", |v| rules.https(v))?;
+    let did = s.strict_opt("did", |v| {
+        Did::parse(v).ok_or_else(|| "not a DID".to_owned())
+    })?;
+    s.finish(out);
+    match (url, did) {
+        (Some(url), Some(did)) => Ok(Some(ChatConfig { url, did })),
+        (None, None) => Ok(None),
+        (Some(_), None) => Err(ConfigError::Missing("chat.did".to_owned())),
+        (None, Some(_)) => Err(ConfigError::Missing("chat.url".to_owned())),
+    }
 }
 
 /// `[umbrae]`: `enabled`, a boolean, default `false`. A bad value is set

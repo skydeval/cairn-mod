@@ -799,6 +799,11 @@ pub const CALL_SITES: &[CallSite] = {
         ),
         site("xrpc/get_subjects.rs getSubjects", T, P::CasesView),
         site(
+            "xrpc/chat.rs getMessageContext, getConvo, getConvos, getConvoMembers, getActorMetadata",
+            T,
+            P::CasesView,
+        ),
+        site(
             "xrpc/moderation.rs reads (queryStatuses, queryEvents, getEvent, getRecord(s), getRepo(s), searchRepos)",
             T,
             P::CasesView,
@@ -821,6 +826,11 @@ pub const CALL_SITES: &[CallSite] = {
         ),
         held(
             "auth/roles.rs message_context_window: getMessageContext's window above 0",
+            &[A, M],
+            P::ChatContext,
+        ),
+        held(
+            "ui/chat.rs Load context: the window above 0 (message_context_window)",
             &[A, M],
             P::ChatContext,
         ),
