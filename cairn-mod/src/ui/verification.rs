@@ -1,0 +1,1085 @@
+//! Verification in the UI: Configure → Verification, the Verifications
+//! screen (Setup), and the Verification card on an account's subject
+//! screen.
+//!
+//! - **Configure → Verification** (`/ui/configure/verification`): the
+//!   verifier account (its DID, the login service and the PDS the records
+//!   are written to), the write path in use and whether it works, the last
+//!   login and managed write, which issuers are indexed (and how many issuers
+//!   the reconcile lists, with its cycle in days), the jetstream and its
+//!   cursor's age, the last reconcile and the repos it could not list, and
+//!   the operator's note on who trusts the verifier. Read-only to a member
+//!   holding `verification.manage` on any labeler; the note is edited with
+//!   `labeler.setup` on the primary.
+//! - **Verifications** (`/ui/verifications`): the instance's list, with
+//!   `listVerifications`' filters and "acted via"; **Grant** (look the
+//!   account up by handle or DID, the handle and display name prefilled
+//!   from its current profile and editable, a note when they differ from
+//!   it, the acting labeler named, a confirmation), **Bulk grant** (one
+//!   account per line, per-line results) and **Revoke** with a reason, each
+//!   for `verification.manage` on the switcher's labeler.
+//! - **The card** on an account: its verifications by the indexed issuers,
+//!   each valid, stale (the handle or display name has changed since) or
+//!   revoked, with Grant and Revoke for the permission. Only the verifier's
+//!   own records can be revoked here; another issuer's are read-only.
+
+use std::sync::Arc;
+
+use askama::Template;
+use axum::Extension;
+use axum::body::Bytes;
+use axum::extract::{Query, State};
+use axum::http::{HeaderMap, StatusCode};
+use axum::response::{IntoResponse, Response};
+use chrono::{DateTime, Utc};
+use serde::Deserialize;
+use serde_json::Value;
+use sqlx::PgPool;
+
+use super::actions::Fields;
+use super::session::Session;
+use super::status::StatusView;
+use super::{UiState, csrf_field, csrf_refusal, nav, no_store, page, render, see_other, signed_in};
+use crate::auth::roles::{self, Permission};
+use crate::error::Error;
+use crate::verification::store::{self, Filter, Row};
+use crate::verification::write::{CallError, GrantInput};
+use crate::verification::{Profiles, Verifier};
+
+/// Configure → Verification.
+pub const CONFIGURE_PATH: &str = "/ui/configure/verification";
+/// The trust note's save.
+pub const NOTE_PATH: &str = "/ui/configure/verification/note";
+/// The Verifications screen.
+pub const LIST_PATH: &str = "/ui/verifications";
+/// A grant.
+pub const GRANT_PATH: &str = "/ui/verifications/grant";
+/// A bulk grant.
+pub const BULK_PATH: &str = "/ui/verifications/bulk";
+/// A revocation.
+pub const REVOKE_PATH: &str = "/ui/verifications/revoke";
+/// The most lines a bulk grant takes (the wire's limit).
+pub const BULK_MAX: usize = 100;
+/// One page of the list.
+pub const PAGE: i64 = 50;
+/// The issuers one reconcile run lists.
+const RUN_ISSUERS: i64 = 2_000;
+
+/// What the screens reach the verifier through (`cairn serve` adds it to
+/// the UI routes as an extension; without it, no verifier is configured).
+#[derive(Clone)]
+pub struct VerificationUi {
+    /// The instance's verifier, when `[verification]` is set.
+    pub verifier: Option<Arc<Verifier>>,
+    /// Where current profiles are read.
+    pub profiles: Arc<dyn Profiles>,
+}
+
+impl std::fmt::Debug for VerificationUi {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("VerificationUi")
+            .field("verifier", &self.verifier)
+            .finish_non_exhaustive()
+    }
+}
+
+/// The extension, when installed.
+pub type Ext = Option<Extension<Arc<VerificationUi>>>;
+
+fn verifier_of(ext: &Ext) -> Option<Arc<Verifier>> {
+    ext.as_ref().and_then(|e| e.verifier.clone())
+}
+
+/// Whether `did` holds `verification.manage` on some labeler it can act
+/// on (Configure → Verification's read).
+///
+/// # Errors
+///
+/// A database error.
+pub async fn manages_somewhere(pool: &PgPool, did: &str) -> Result<bool, sqlx::Error> {
+    sqlx::query_scalar(
+        "SELECT EXISTS (
+             SELECT 1 FROM member m LEFT JOIN role ir ON ir.id = m.instance_role_id
+             WHERE m.did = $1 AND NOT m.disabled
+               AND ($2 = ANY(coalesce(ir.permissions, '{}'))
+                    OR EXISTS (SELECT 1 FROM member_role mr
+                               JOIN role lr ON lr.id = mr.role_id
+                               JOIN labeler l ON l.id = mr.labeler_id
+                               WHERE mr.member_did = m.did AND NOT mr.disabled
+                                 AND l.state NOT IN ('retired', 'deleted')
+                                 AND $2 = ANY(lr.permissions))))",
+    )
+    .bind(did)
+    .bind(Permission::VerificationManage.id())
+    .fetch_one(pool)
+    .await
+}
+
+/// A time as the screens show it.
+fn shown(t: DateTime<Utc>) -> String {
+    t.format("%Y-%m-%d %H:%M UTC").to_string()
+}
+
+/// How long ago `t` was, in words.
+fn ago(t: DateTime<Utc>) -> String {
+    let s = (Utc::now() - t).num_seconds().max(0);
+    match s {
+        0..=89 => "just now".to_owned(),
+        90..=5399 => format!("{} minutes ago", s / 60),
+        5400..=129_599 => format!("{} hours ago", s / 3600),
+        _ => format!("{} days ago", s / 86_400),
+    }
+}
+
+fn parse_time(t: &str) -> Option<DateTime<Utc>> {
+    DateTime::parse_from_rfc3339(t)
+        .ok()
+        .map(|t| t.with_timezone(&Utc))
+}
+
+// ---------------------------------------------------------------------------
+// Configure → Verification
+// ---------------------------------------------------------------------------
+
+/// Configure → Verification.
+#[derive(Template)]
+#[template(path = "verification_configure.html")]
+pub struct ConfigureTemplate<'a> {
+    /// The header.
+    pub status: &'a StatusView,
+    /// The member.
+    pub did: &'a str,
+    /// Its role.
+    pub role: &'a str,
+    /// The CSRF token.
+    pub csrf: &'a str,
+    /// What the page shows.
+    pub v: &'a ConfigureView,
+}
+
+/// What Configure → Verification shows.
+#[derive(Debug, Clone, Default)]
+pub struct ConfigureView {
+    /// `[verification]` is set.
+    pub configured: bool,
+    /// The verifier's DID.
+    pub verifier: String,
+    /// The login service.
+    pub login_url: String,
+    /// The PDS the records are written to, or empty.
+    pub pds: String,
+    /// Why there is none (the banner), or empty.
+    pub pds_problem: String,
+    /// Whether an app password is configured.
+    pub password: bool,
+    /// The write path in use, in words.
+    pub route: String,
+    /// Whether it works, in words.
+    pub route_state: String,
+    /// The last login, in words, or empty.
+    pub last_login: String,
+    /// The last managed write, or empty.
+    pub last_managed_write: String,
+    /// Every issuer is indexed.
+    pub every_issuer: bool,
+    /// The listed issuers.
+    pub listed: Vec<String>,
+    /// The issuers holding a row.
+    pub issuer_count: i64,
+    /// The reconcile's cycle, in days.
+    pub cycle_days: i64,
+    /// The jetstream URL, or empty.
+    pub jetstream: String,
+    /// Its state, in words.
+    pub jetstream_state: String,
+    /// The cursor's age, or empty.
+    pub cursor_age: String,
+    /// The last reconcile, in words, or empty.
+    pub reconcile: String,
+    /// The repos it could not list.
+    pub reconcile_failed: Vec<String>,
+    /// The trust note.
+    pub note: String,
+    /// Whether the member may edit it.
+    pub edit_note: bool,
+}
+
+async fn configure_view(st: &UiState, s: &Session, ext: &Ext) -> Result<ConfigureView, Error> {
+    let mut v = ConfigureView {
+        note: store::trust_note(&st.pool).await?,
+        ..ConfigureView::default()
+    };
+    let mut conn = st.pool.acquire().await?;
+    v.edit_note = roles::grants_on(&mut conn, &s.did, roles::PRIMARY)
+        .await?
+        .is_some_and(|g| g.has(Permission::LabelerSetup));
+    drop(conn);
+    let Some(ver) = verifier_of(ext) else {
+        return Ok(v);
+    };
+    let c = ver.config();
+    v.configured = true;
+    v.verifier = ver.did().to_owned();
+    v.login_url = c.login_url.as_str().to_owned();
+    v.password = ver.has_password();
+    match ver.check_document().await {
+        Ok(u) => v.pds = u.as_str().to_owned(),
+        Err(why) => v.pds_problem = why,
+    }
+    let h = ver.health();
+    let route = store::state(&st.pool, store::ROUTE_KEY).await?;
+    (v.route, v.route_state) = match route.as_ref().and_then(|r| r["route"].as_str()) {
+        Some("locus") => (
+            "The Locus trust link".to_owned(),
+            "It worked at the last write.".to_owned(),
+        ),
+        Some(_) => (
+            if v.password {
+                "The app password".to_owned()
+            } else {
+                "None".to_owned()
+            },
+            format!(
+                "The Locus trust link was not open for the verifier at {}: {}. It is tried again a day later.",
+                route
+                    .as_ref()
+                    .and_then(|r| r["at"].as_str())
+                    .unwrap_or_default(),
+                route
+                    .as_ref()
+                    .and_then(|r| r["why"].as_str())
+                    .unwrap_or_default()
+            ),
+        ),
+        None => (
+            "Not used yet".to_owned(),
+            "The Locus trust link is tried first at the next grant or revocation, then the app password."
+                .to_owned(),
+        ),
+    };
+    if let Some((at, r)) = &h.last_login {
+        v.last_login = match r {
+            Ok(()) => format!("{} (it worked)", shown(*at)),
+            Err(why) => format!("{} (refused: {why})", shown(*at)),
+        };
+    }
+    if let Some(at) = h.last_managed_write {
+        v.last_managed_write = shown(at);
+    }
+    v.every_issuer = c.every_issuer();
+    v.listed = c
+        .issuers_to_index
+        .iter()
+        .map(|d| d.as_str().to_owned())
+        .collect();
+    v.issuer_count = store::issuer_count(&st.pool, 100_000).await?;
+    v.cycle_days = if v.every_issuer {
+        (v.issuer_count / RUN_ISSUERS + i64::from(v.issuer_count % RUN_ISSUERS != 0)).max(1)
+    } else {
+        1
+    };
+    if let Some(j) = &c.jetstream_url {
+        v.jetstream = j.as_str().to_owned();
+        v.jetstream_state = if h.jetstream_connected {
+            match h.jetstream_last_frame {
+                Some(t) => format!("Connected; the last frame came {}.", ago(t)),
+                None => "Connected; no frame yet.".to_owned(),
+            }
+        } else {
+            match &h.jetstream_error {
+                Some(e) => format!("Not connected: {e}. cairn reconnects on its own."),
+                None => "Connecting.".to_owned(),
+            }
+        };
+        if let Some(c) = store::cursor(&st.pool).await?
+            && let Some(t) = DateTime::from_timestamp_micros(c)
+        {
+            v.cursor_age = format!("{} ({})", ago(t), shown(t));
+        }
+    }
+    if let Some(r) = store::state(&st.pool, store::RECONCILE_KEY).await? {
+        let at = r["at"]
+            .as_str()
+            .and_then(parse_time)
+            .map(shown)
+            .unwrap_or_default();
+        v.reconcile = format!("{at}: {} repos listed.", r["listed"].as_u64().unwrap_or(0));
+        v.reconcile_failed = r["failed"]
+            .as_array()
+            .map(|a| {
+                a.iter()
+                    .filter_map(Value::as_str)
+                    .map(str::to_owned)
+                    .collect()
+            })
+            .unwrap_or_default();
+    }
+    Ok(v)
+}
+
+/// `GET /ui/configure/verification`.
+pub async fn configure(State(st): State<UiState>, ext: Ext, headers: HeaderMap) -> Response {
+    let s = match signed_in(&st.pool, &headers).await {
+        Ok(s) => s,
+        Err(r) => return r,
+    };
+    match manages_somewhere(&st.pool, &s.did).await {
+        Ok(true) => {}
+        Ok(false) => {
+            return no_store(page(
+                StatusCode::FORBIDDEN,
+                "verification",
+                "Configure → Verification is for members who hold verification.manage.",
+            ));
+        }
+        Err(e) => return Error::from(e).into_response(),
+    }
+    let status = match StatusView::gather(&st.pool, &st.status).await {
+        Ok(v) => v,
+        Err(e) => return Error::from(e).into_response(),
+    };
+    let v = match configure_view(&st, &s, &ext).await {
+        Ok(v) => v,
+        Err(e) => return e.into_response(),
+    };
+    no_store(render(
+        StatusCode::OK,
+        &ConfigureTemplate {
+            status: &status,
+            did: &s.did,
+            role: s.role.as_str(),
+            csrf: &s.csrf,
+            v: &v,
+        },
+    ))
+}
+
+/// `POST /ui/configure/verification/note` (CSRF, `labeler.setup` on the
+/// primary): replace the trust note.
+pub async fn save_note(State(st): State<UiState>, headers: HeaderMap, body: Bytes) -> Response {
+    let s = match signed_in(&st.pool, &headers).await {
+        Ok(s) => s,
+        Err(r) => return r,
+    };
+    if let Some(r) = csrf_refusal(&s, &headers, csrf_field(&body).as_deref()) {
+        return r;
+    }
+    let held = async {
+        let mut conn = st.pool.acquire().await?;
+        roles::grants_on(&mut conn, &s.did, roles::PRIMARY).await
+    }
+    .await;
+    match held {
+        Ok(g) => {
+            if let Err(e) = roles::require(g, Permission::LabelerSetup) {
+                return e.into_response();
+            }
+        }
+        Err(e) => return Error::from(e).into_response(),
+    }
+    let f = Fields::parse(&body);
+    let note = f.get("note").trim();
+    if note.chars().count() > 2_000 {
+        return no_store(page(
+            StatusCode::BAD_REQUEST,
+            "refused",
+            "The note is at most 2,000 characters.",
+        ));
+    }
+    if let Err(e) = store::set_trust_note(&st.pool, &s.did, note).await {
+        return e.into_response();
+    }
+    tracing::info!(event = "ui_verification_note_saved", did = %s.did);
+    no_store(see_other(&nav::with_outcome(
+        &format!("{CONFIGURE_PATH}#trust-note"),
+        "saved",
+    )))
+}
+
+// ---------------------------------------------------------------------------
+// The Verifications screen
+// ---------------------------------------------------------------------------
+
+/// One row of the list or the card.
+#[derive(Debug, Clone)]
+pub struct Line {
+    /// The record's URI.
+    pub uri: String,
+    /// The verified account.
+    pub subject: String,
+    /// The handle at grant.
+    pub handle: String,
+    /// The display name at grant.
+    pub display_name: String,
+    /// Who issued it.
+    pub issuer: String,
+    /// Its `createdAt`.
+    pub created: String,
+    /// `valid`, `stale` or `revoked`.
+    pub state: &'static str,
+    /// What the state means here (who revoked it, what changed), or empty.
+    pub note: String,
+    /// The labeler acted through, or empty.
+    pub via: String,
+    /// Whether the member may revoke it here.
+    pub revocable: bool,
+}
+
+/// One labeler of the "acted via" filter.
+#[derive(Debug, Clone)]
+pub struct Via {
+    /// Its id.
+    pub id: i64,
+    /// Its name.
+    pub name: String,
+    /// The filter's choice.
+    pub selected: bool,
+}
+
+/// The grant form, after a look-up.
+#[derive(Debug, Clone, Default)]
+pub struct GrantForm {
+    /// The account's DID.
+    pub subject: String,
+    /// The handle the record will name.
+    pub handle: String,
+    /// The display name it will name.
+    pub display_name: String,
+    /// The handle the profile shows, or empty.
+    pub profile_handle: String,
+    /// The display name the profile shows.
+    pub profile_name: String,
+    /// Whether a profile answered.
+    pub profiled: bool,
+}
+
+/// One bulk grant line's result.
+#[derive(Debug, Clone)]
+pub struct BulkLine {
+    /// What was typed.
+    pub typed: String,
+    /// What happened.
+    pub result: String,
+    /// It was granted (or already was).
+    pub ok: bool,
+}
+
+/// The Verifications screen.
+#[derive(Template)]
+#[template(path = "verifications.html")]
+pub struct ListTemplate<'a> {
+    /// The header.
+    pub status: &'a StatusView,
+    /// The member.
+    pub did: &'a str,
+    /// Its role.
+    pub role: &'a str,
+    /// The CSRF token.
+    pub csrf: &'a str,
+    /// What the screen shows.
+    pub v: &'a ListView,
+}
+
+/// What the Verifications screen shows.
+#[derive(Debug, Clone, Default)]
+pub struct ListView {
+    /// `[verification]` is set.
+    pub configured: bool,
+    /// The verifier's DID.
+    pub verifier: String,
+    /// The member may grant and revoke on the switcher's labeler.
+    pub manage: bool,
+    /// The switcher's labeler, by name.
+    pub acting: String,
+    /// The rows.
+    pub lines: Vec<Line>,
+    /// The next page's link, or empty.
+    pub next: String,
+    /// The filters as typed.
+    pub issuer: String,
+    /// The subject filter as typed.
+    pub subject: String,
+    /// `all`, `valid` or `revoked`.
+    pub state: String,
+    /// The labelers of the "acted via" filter.
+    pub vias: Vec<Via>,
+    /// A filter that could not be used, or empty.
+    pub problem: String,
+    /// The grant form, after a look-up.
+    pub grant: Option<GrantForm>,
+    /// What the look-up typed.
+    pub lookup: String,
+    /// Why the look-up found nothing, or empty.
+    pub lookup_problem: String,
+    /// A bulk grant's results.
+    pub bulk: Vec<BulkLine>,
+    /// Where a form on this screen comes back to.
+    pub here: String,
+}
+
+/// The screen's query.
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(default)]
+pub struct ListQuery {
+    /// An issuer: a handle or DID.
+    pub issuer: String,
+    /// A subject: a handle or DID.
+    pub subject: String,
+    /// `valid`, `revoked`, or all.
+    pub state: String,
+    /// An "acted via" labeler id.
+    pub via: String,
+    /// The page cursor.
+    pub cursor: String,
+    /// An account to grant: a handle or DID, looked up.
+    pub grant: String,
+}
+
+async fn labeler_names(pool: &PgPool) -> Result<Vec<(i64, String)>, sqlx::Error> {
+    sqlx::query_as("SELECT id, display_name FROM labeler WHERE state <> 'deleted' ORDER BY id")
+        .fetch_all(pool)
+        .await
+}
+
+fn line_of(
+    r: &Row,
+    names: &[(i64, String)],
+    verifier: Option<&str>,
+    manage: bool,
+    profile: Option<&crate::verification::Profile>,
+) -> Line {
+    let (state, note) = if r.revoked_at.is_some() {
+        let by = r.revoked_by.clone().unwrap_or_default();
+        let why = r.revoke_reason.clone().unwrap_or_default();
+        (
+            "revoked",
+            match (by.is_empty(), why.is_empty()) {
+                (true, true) => String::new(),
+                (false, true) => format!("by {by}"),
+                (true, false) => why,
+                (false, false) => format!("by {by}: {why}"),
+            },
+        )
+    } else {
+        match profile {
+            Some(p) if p.handle.as_deref().is_some_and(|h| h != r.handle) => (
+                "stale",
+                format!(
+                    "the handle is now {}",
+                    p.handle.as_deref().unwrap_or_default()
+                ),
+            ),
+            Some(p) if p.display_name != r.display_name => (
+                "stale",
+                format!("the display name is now \u{201c}{}\u{201d}", p.display_name),
+            ),
+            _ => ("valid", String::new()),
+        }
+    };
+    Line {
+        uri: r.uri.clone(),
+        subject: r.subject.clone(),
+        handle: r.handle.clone(),
+        display_name: r.display_name.clone(),
+        issuer: r.issuer.clone(),
+        created: r.created_at.clone(),
+        state,
+        note,
+        via: r
+            .acted_via
+            .and_then(|id| names.iter().find(|(i, _)| *i == id))
+            .map(|(_, n)| n.clone())
+            .unwrap_or_default(),
+        revocable: manage && r.revoked_at.is_none() && verifier == Some(r.issuer.as_str()),
+    }
+}
+
+/// An account typed into a field: its DID, or why not.
+async fn account(st: &UiState, typed: &str) -> Result<Option<String>, String> {
+    let t = typed.trim();
+    if t.is_empty() {
+        return Ok(None);
+    }
+    match super::handles::account_input(&st.flows, t).await {
+        Some(d) if d.starts_with("did:") => Ok(Some(d)),
+        _ => Err(format!(
+            "{t} is not a DID or a handle that resolves to one."
+        )),
+    }
+}
+
+async fn list_view(st: &UiState, s: &Session, ext: &Ext, q: &ListQuery) -> Result<ListView, Error> {
+    let ver = verifier_of(ext);
+    let names = labeler_names(&st.pool).await?;
+    let mut v = ListView {
+        configured: ver.is_some(),
+        verifier: ver.as_ref().map(|x| x.did().to_owned()).unwrap_or_default(),
+        manage: ver.is_some() && s.role.has(Permission::VerificationManage),
+        acting: names
+            .iter()
+            .find(|(i, _)| *i == s.labeler_id)
+            .map(|(_, n)| n.clone())
+            .unwrap_or_default(),
+        issuer: q.issuer.clone(),
+        subject: q.subject.clone(),
+        state: if q.state.is_empty() {
+            "all".to_owned()
+        } else {
+            q.state.clone()
+        },
+        here: nav::here(),
+        ..ListView::default()
+    };
+    let via: Option<i64> = q.via.parse().ok();
+    v.vias = names
+        .iter()
+        .map(|(id, name)| Via {
+            id: *id,
+            name: name.clone(),
+            selected: via == Some(*id),
+        })
+        .collect();
+    let mut f = Filter {
+        limit: PAGE,
+        acted_via: via,
+        is_revoked: match q.state.as_str() {
+            "valid" => Some(false),
+            "revoked" => Some(true),
+            _ => None,
+        },
+        ..Filter::default()
+    };
+    match account(st, &q.issuer).await {
+        Ok(Some(d)) => f.issuers.push(d),
+        Ok(None) => {}
+        Err(p) => v.problem = p,
+    }
+    match account(st, &q.subject).await {
+        Ok(Some(d)) => f.subjects.push(d),
+        Ok(None) => {}
+        Err(p) => v.problem = p,
+    }
+    if !q.cursor.is_empty() {
+        f.after = crate::xrpc::verification::parse_cursor(&q.cursor).ok();
+    }
+    if v.problem.is_empty() {
+        let (rows, next) = store::list(&st.pool, &f).await?;
+        v.lines = rows
+            .iter()
+            .map(|r| line_of(r, &names, Some(v.verifier.as_str()), v.manage, None))
+            .collect();
+        if let Some((c, u)) = next {
+            let mut ser = url::form_urlencoded::Serializer::new(String::new());
+            for (k, x) in [
+                ("issuer", &q.issuer),
+                ("subject", &q.subject),
+                ("state", &q.state),
+                ("via", &q.via),
+            ] {
+                if !x.is_empty() {
+                    ser.append_pair(k, x);
+                }
+            }
+            ser.append_pair("cursor", &crate::xrpc::verification::cursor_of(&c, &u));
+            v.next = format!("{LIST_PATH}?{}", ser.finish());
+        }
+    }
+    if !q.grant.is_empty() {
+        v.lookup = q.grant.clone();
+        match account(st, &q.grant).await {
+            Ok(Some(did)) => {
+                let profile = match ext {
+                    Some(e) => e.profiles.current(&did).await,
+                    None => None,
+                };
+                v.grant = Some(match profile {
+                    Some(p) => GrantForm {
+                        handle: p.handle.clone().unwrap_or_default(),
+                        display_name: p.display_name.clone(),
+                        profile_handle: p.handle.unwrap_or_default(),
+                        profile_name: p.display_name,
+                        profiled: true,
+                        subject: did,
+                    },
+                    None => GrantForm {
+                        subject: did,
+                        ..GrantForm::default()
+                    },
+                });
+            }
+            Ok(None) => {}
+            Err(p) => v.lookup_problem = p,
+        }
+    }
+    Ok(v)
+}
+
+async fn list_page(st: &UiState, s: &Session, v: &ListView) -> Response {
+    let status = match StatusView::gather(&st.pool, &st.status).await {
+        Ok(x) => x,
+        Err(e) => return Error::from(e).into_response(),
+    };
+    no_store(render(
+        StatusCode::OK,
+        &ListTemplate {
+            status: &status,
+            did: &s.did,
+            role: s.role.as_str(),
+            csrf: &s.csrf,
+            v,
+        },
+    ))
+}
+
+/// `GET /ui/verifications`.
+pub async fn list(
+    State(st): State<UiState>,
+    ext: Ext,
+    headers: HeaderMap,
+    Query(q): Query<ListQuery>,
+) -> Response {
+    let s = match signed_in(&st.pool, &headers).await {
+        Ok(s) => s,
+        Err(r) => return r,
+    };
+    match list_view(&st, &s, &ext, &q).await {
+        Ok(v) => list_page(&st, &s, &v).await,
+        Err(e) => e.into_response(),
+    }
+}
+
+/// A change's checks: signed in, its CSRF token, the verifier configured and
+/// `verification.manage` on the switcher's labeler.
+async fn may_change(
+    st: &UiState,
+    ext: &Ext,
+    headers: &HeaderMap,
+    body: &[u8],
+) -> Result<(Session, Arc<Verifier>), Response> {
+    let s = signed_in(&st.pool, headers).await?;
+    if let Some(r) = csrf_refusal(&s, headers, csrf_field(body).as_deref()) {
+        return Err(r);
+    }
+    let Some(v) = verifier_of(ext) else {
+        return Err(no_store(page(
+            StatusCode::BAD_REQUEST,
+            "refused",
+            "No verifier is configured: [verification] is not set.",
+        )));
+    };
+    if let Err(e) = roles::require(Some(s.role), Permission::VerificationManage) {
+        tracing::warn!(event = "ui_verification_refused", did = %s.did);
+        return Err(e.into_response());
+    }
+    Ok((s, v))
+}
+
+fn call_refused(e: &CallError) -> Response {
+    let x = e.to_xrpc();
+    let msg = x
+        .body()
+        .message
+        .as_deref()
+        .unwrap_or(x.body().error.as_ref())
+        .to_owned();
+    no_store(page(x.status(), "refused", &msg))
+}
+
+/// `POST /ui/verifications/grant` (CSRF, `verification.manage` on the
+/// switcher's labeler): one grant, as the form names it.
+pub async fn grant(
+    State(st): State<UiState>,
+    ext: Ext,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Response {
+    let (s, v) = match may_change(&st, &ext, &headers, &body).await {
+        Ok(x) => x,
+        Err(r) => return r,
+    };
+    let f = Fields::parse(&body);
+    let subject = f.get("subject").trim().to_owned();
+    let handle = f.get("handle").trim().trim_start_matches('@').to_owned();
+    let display_name = f.get("display_name").trim().to_owned();
+    if !subject.starts_with("did:") || handle.is_empty() {
+        return no_store(page(
+            StatusCode::BAD_REQUEST,
+            "refused",
+            "A grant names the account's DID and the handle the record will carry.",
+        ));
+    }
+    if proto_blue::syntax::Handle::new(&handle).is_err() {
+        return no_store(page(
+            StatusCode::BAD_REQUEST,
+            "refused",
+            "That is not a handle.",
+        ));
+    }
+    let item = GrantInput {
+        subject,
+        handle,
+        display_name,
+        created_at: None,
+    };
+    let back = nav::return_to_or(f.get(nav::RETURN_TO), LIST_PATH).to_owned();
+    match v
+        .grant(&s.did, s.labeler_id, std::slice::from_ref(&item))
+        .await
+    {
+        Ok(done) if !done.granted.is_empty() => {
+            tracing::info!(event = "ui_verification_granted", did = %s.did, subject = %item.subject);
+            no_store(see_other(&nav::with_outcome(
+                &strip_grant(&back),
+                "granted",
+            )))
+        }
+        Ok(done) if !done.skipped.is_empty() => no_store(see_other(&nav::with_outcome(
+            &strip_grant(&back),
+            "already",
+        ))),
+        Ok(done) => {
+            let why = done
+                .failed
+                .first()
+                .map_or("The grant was not written.", |(_, w)| w.as_str())
+                .to_owned();
+            no_store(page(StatusCode::BAD_REQUEST, "refused", &why))
+        }
+        Err(e) => call_refused(&e),
+    }
+}
+
+/// `back` without its `grant` look-up (the form is done with).
+fn strip_grant(back: &str) -> String {
+    let (path, query) = back.split_once('?').unwrap_or((back, ""));
+    let kept: Vec<(String, String)> = url::form_urlencoded::parse(query.as_bytes())
+        .filter(|(k, _)| k != "grant" && k != nav::OUTCOME)
+        .map(|(k, v)| (k.into_owned(), v.into_owned()))
+        .collect();
+    if kept.is_empty() {
+        return path.to_owned();
+    }
+    let mut ser = url::form_urlencoded::Serializer::new(String::new());
+    for (k, v) in &kept {
+        ser.append_pair(k, v);
+    }
+    format!("{path}?{}", ser.finish())
+}
+
+/// `POST /ui/verifications/bulk` (CSRF, `verification.manage`): one account
+/// per line (a handle or DID), each granted with its current profile's
+/// handle and display name; the screen again with each line's result.
+pub async fn bulk(
+    State(st): State<UiState>,
+    ext: Ext,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Response {
+    let (s, v) = match may_change(&st, &ext, &headers, &body).await {
+        Ok(x) => x,
+        Err(r) => return r,
+    };
+    let f = Fields::parse(&body);
+    let typed: Vec<String> = f
+        .get("accounts")
+        .lines()
+        .map(str::trim)
+        .filter(|l| !l.is_empty())
+        .map(str::to_owned)
+        .collect();
+    if typed.len() > BULK_MAX {
+        return no_store(page(
+            StatusCode::BAD_REQUEST,
+            "refused",
+            "A bulk grant takes at most 100 accounts.",
+        ));
+    }
+    let mut results = Vec::new();
+    for t in typed {
+        let did = match account(&st, &t).await {
+            Ok(Some(d)) => d,
+            Ok(None) => continue,
+            Err(p) => {
+                results.push(BulkLine {
+                    typed: t,
+                    result: p,
+                    ok: false,
+                });
+                continue;
+            }
+        };
+        let Some(p) = v.profiles().current(&did).await else {
+            results.push(BulkLine {
+                typed: t,
+                result: "Its profile could not be read, so its handle and display name are not known. Grant it on its own.".into(),
+                ok: false,
+            });
+            continue;
+        };
+        let Some(handle) = p.handle.clone() else {
+            results.push(BulkLine {
+                typed: t,
+                result: "Its profile names no handle. Grant it on its own.".into(),
+                ok: false,
+            });
+            continue;
+        };
+        let item = GrantInput {
+            subject: did,
+            handle,
+            display_name: p.display_name,
+            created_at: None,
+        };
+        let line = match v
+            .grant(&s.did, s.labeler_id, std::slice::from_ref(&item))
+            .await
+        {
+            Ok(d) if !d.granted.is_empty() => BulkLine {
+                typed: t,
+                result: "Granted.".into(),
+                ok: true,
+            },
+            Ok(d) if !d.skipped.is_empty() => BulkLine {
+                typed: t,
+                result: "Already verified; nothing written.".into(),
+                ok: true,
+            },
+            Ok(d) => BulkLine {
+                typed: t,
+                result: d
+                    .failed
+                    .first()
+                    .map_or_else(|| "Not written.".to_owned(), |(_, w)| w.clone()),
+                ok: false,
+            },
+            Err(e) => return call_refused(&e),
+        };
+        results.push(line);
+    }
+    tracing::info!(event = "ui_verification_bulk", did = %s.did, lines = results.len());
+    match list_view(&st, &s, &ext, &ListQuery::default()).await {
+        Ok(mut view) => {
+            view.bulk = results;
+            list_page(&st, &s, &view).await
+        }
+        Err(e) => e.into_response(),
+    }
+}
+
+/// `POST /ui/verifications/revoke` (CSRF, `verification.manage`): revoke
+/// one of the verifier's records, with a reason.
+pub async fn revoke(
+    State(st): State<UiState>,
+    ext: Ext,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Response {
+    let (s, v) = match may_change(&st, &ext, &headers, &body).await {
+        Ok(x) => x,
+        Err(r) => return r,
+    };
+    let f = Fields::parse(&body);
+    let uri = f.get("uri").trim().to_owned();
+    let reason = f.text("reason");
+    if reason.as_deref().is_some_and(|r| r.chars().count() > 1_000) {
+        return no_store(page(
+            StatusCode::BAD_REQUEST,
+            "refused",
+            "A reason is at most 1,000 characters.",
+        ));
+    }
+    let back = nav::return_to_or(f.get(nav::RETURN_TO), LIST_PATH).to_owned();
+    match v
+        .revoke(
+            &s.did,
+            s.labeler_id,
+            std::slice::from_ref(&uri),
+            reason.as_deref(),
+        )
+        .await
+    {
+        Ok(done) if !done.revoked.is_empty() => {
+            tracing::info!(event = "ui_verification_revoked", did = %s.did, uri = %uri);
+            no_store(see_other(&nav::with_outcome(
+                &strip_grant(&back),
+                "revoked",
+            )))
+        }
+        Ok(done) => {
+            let why = done
+                .failed
+                .first()
+                .map_or("The record was not revoked.", |(_, w)| w.as_str())
+                .to_owned();
+            no_store(page(StatusCode::BAD_REQUEST, "refused", &why))
+        }
+        Err(e) => call_refused(&e),
+    }
+}
+
+// ---------------------------------------------------------------------------
+// The subject's card
+// ---------------------------------------------------------------------------
+
+/// The Verification card.
+#[derive(Template)]
+#[template(path = "verification_card.html")]
+pub struct CardTemplate<'a> {
+    /// The CSRF token.
+    pub csrf: &'a str,
+    /// The account.
+    pub subject: &'a str,
+    /// Its verifications.
+    pub lines: &'a [Line],
+    /// The member may grant and revoke.
+    pub manage: bool,
+    /// The Grant link.
+    pub grant_href: &'a str,
+    /// Where its forms come back to.
+    pub here: &'a str,
+}
+
+/// The card for the account `did`, rendered; empty when there is nothing
+/// to show (no verifier and no rows).
+///
+/// # Errors
+///
+/// A database error.
+pub async fn card_for(st: &UiState, ext: &Ext, s: &Session, did: &str) -> Result<String, Error> {
+    let ver = verifier_of(ext);
+    let f = Filter {
+        subjects: vec![did.to_owned()],
+        limit: PAGE,
+        ..Filter::default()
+    };
+    let (rows, _) = store::list(&st.pool, &f).await?;
+    if rows.is_empty() && ver.is_none() {
+        return Ok(String::new());
+    }
+    let profile = match (ext, rows.iter().any(|r| r.revoked_at.is_none())) {
+        (Some(e), true) => e.profiles.current(did).await,
+        _ => None,
+    };
+    let names = labeler_names(&st.pool).await?;
+    let manage = ver.is_some() && s.role.has(Permission::VerificationManage);
+    let verifier = ver.as_ref().map(|v| v.did().to_owned());
+    let lines: Vec<Line> = rows
+        .iter()
+        .map(|r| line_of(r, &names, verifier.as_deref(), manage, profile.as_ref()))
+        .collect();
+    let grant_href = nav::href(LIST_PATH, "grant", did);
+    let here = nav::here();
+    CardTemplate {
+        csrf: &s.csrf,
+        subject: did,
+        lines: &lines,
+        manage,
+        grant_href: &grant_href,
+        here: &here,
+    }
+    .render()
+    .map_err(|_| Error::Xrpc(crate::error::XrpcError::internal()))
+}
+
+#[cfg(test)]
+mod tests;

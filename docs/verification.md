@@ -1,0 +1,136 @@
+# Verification
+
+A verification is a public record, `app.bsky.graph.verification`, in the
+repo of the account that issues it. It says "this issuer vouches that this
+account is the person known by this handle and display name". Anyone can
+write one; what makes it count is that a reader (an app, an AppView) trusts
+its issuer. A reader stops counting a verification once the account's handle
+or display name no longer matches it, or once the issuer deletes the record.
+
+cairn has **one verifier per instance**: one account whose repo holds every
+verification cairn writes. Every labeler's team grants and revokes through
+it. cairn also keeps an index of verifications other issuers have made.
+
+## Setting up the verifier
+
+1. Make an account for the verifier. It is normally its own account, not a
+   labeler's: a labeler's identity may have no repo, and a separate account
+   can be published as a trusted verifier without tying it to a label key.
+2. Give cairn a way to write its repo, one of:
+   - **A Locus that manages the account for this cairn** (preferred: cairn
+     holds no secret). cairn writes each record through the Locus trust
+     link, at a record key it picks before writing. A Locus that does not
+     write verification records yet answers that it does not, and cairn
+     uses the app password instead. **But an account a Locus manages has
+     no password left:** every way in, app passwords included, is refused.
+     So have the Locus manage the verifier account only once that Locus
+     writes verification records; before then, keep it unmanaged and use
+     an app password, or no write path is left.
+   - **An app password.** Create an app password named "cairn verifier" on
+     the account (never use the account password) and put it, alone, in a
+     file with mode `0600` owned by the user cairn runs as. A bad file stops
+     `cairn serve` (exit 78).
+3. Add the section to the configuration file:
+
+```toml
+[verification]
+did = "did:plc:…"                                  # the verifier account
+login_url = "https://bsky.social"                  # where the app password signs in
+password_file = "/etc/cairn/verifier.password"     # omit when a Locus manages the account
+# issuers_to_index = ["did:plc:…"]                 # absent: every issuer
+# jetstream_url = "wss://jetstream2.us-east.bsky.network/subscribe"
+```
+
+`did` and `login_url` go together; without `did` the feature is off (an
+index already held is still listed).
+
+**`login_url` is the login service, not necessarily the PDS.** It is where
+the app password signs in and where the session is refreshed: the
+account's PDS, or the entryway it signs in through (`https://bsky.social`
+for an account Bluesky hosts). The records themselves are written at the
+PDS the verifier's DID document names (`#atproto_pds`), looked up again at
+each login, so an account that moves is followed. The two URLs are never
+compared. While the DID does not resolve, or its document names no PDS,
+Configure → Verification shows a banner and grants and revocations through
+the app password answer `503 VerifierUnavailable`, writing nothing.
+
+Back up the password file with the key directory.
+
+## Who may grant
+
+Granting and revoking need `verification.manage` on the labeler the member
+acts on. The built-in `owner`, `admin` and `verifier` roles hold it;
+`moderator` does not. A custom role gets it by ticking the permission (see
+[Roles and permissions](roles-and-permissions.md)). A pure verifier sees the
+moderation screens read-only.
+
+The labeler acted on is the one whose origin served the call on the Ozone
+API (so the stock Ozone UI works on every moderation labeler's origin), and
+the one selected in the labeler switcher in cairn's UI (a labels-only
+labeler's team may verify too). It is recorded on the verification
+("acted via") and on the audit row of that labeler. The record and the
+issuer are the instance's whichever labeler acted.
+
+## Granting and revoking
+
+- **Verifications** (in the Setup menu) lists every verification cairn
+  knows of, with filters for the issuer, the account, revoked or not, and
+  the labeler acted through.
+- **Grant**: look the account up by handle or DID; its current handle and
+  display name are filled in from its profile. A verification naming
+  anything else does not count for readers. An account that already has a
+  valid verification by the verifier in cairn's index is skipped, and
+  nothing is written.
+- **Bulk grant**: one account per line, at most 100, each with its current
+  profile's handle and display name; each line shows its result.
+- **Revoke**, with an optional reason, deletes the record from the
+  verifier's repo; cairn keeps the row, marked revoked by whom and why. A
+  verification another issuer made cannot be revoked here.
+- An account's subject screen has a Verification card: each verification of
+  it, valid, stale (its handle or display name has changed since) or
+  revoked.
+
+The Ozone API's `tools.ozone.verification.grantVerifications`,
+`revokeVerifications` and `listVerifications` work on every moderation
+labeler's origin, and `tools.ozone.server.getConfig` names the verifier.
+
+## The index
+
+cairn indexes verifications in one of two modes:
+
+- **Every issuer** (no `issuers_to_index`, the default): every
+  verification on the network. With a jetstream, cairn receives the
+  network's verification records, which are rare, and also every
+  `#identity` and `#account` event on the network, which a jetstream does
+  not filter by collection; cairn reads each one's kind and drops it. That
+  stream of small frames is the mode's main load. The cursor moves only
+  with verification records, so a reconnect after a quiet stretch replays
+  every identity and account event since the last verification record (up
+  to the jetstream's retention) and drops them again: the mode's largest
+  burst.
+- **Listed issuers**: those issuers and the verifier only. The jetstream
+  sends only their events.
+
+A **daily reconcile** lists, at each repo's PDS, the verifier's repo and
+the issuers' (each listed one, or in every-issuer mode each issuer holding
+at least one verification in cairn's index). It adds verifications it did
+not have and marks revoked the ones whose record is gone. It repairs a
+jetstream outage longer than the jetstream's retention, and runs without a
+jetstream at all. It cannot discover an issuer it holds nothing from yet:
+an issuer's first verification made during such an outage is missed until
+the jetstream sees another.
+
+In every-issuer mode anyone can become an issuer, so a run lists at most
+2,000 issuers besides the verifier, in order, carrying on next day where it
+stopped, and stops after an hour. Configure → Verification shows how many
+issuers there are and how many days a full cycle takes. At most 2,001 paged
+listings a day, one repo at a time.
+
+## Who trusts the verifier
+
+Readers decide. Bluesky's app counts verifications only from issuers on its
+own list; a community verifier is not on it unless Bluesky adds it. Another
+AppView trusts whom its operator configures. Configure → Verification shows
+the verifier's account, the login service and PDS, the write path in use,
+the index's state, and a note the team keeps on which readers trust it (an
+admin edits it).

@@ -9,9 +9,10 @@
 //! cairn takes down in every mode (labels, and PDS pushes to a configured
 //! `[[enforcement.pds]]` target in every mode), so `pds.url` is the
 //! first `[[enforcement.pds]]` target, else cairn's own public URL; it does
-//! not depend on the mode. `chat.url` is `[chat] url` when the section is
-//! set, and left out otherwise. `blobDivert` and `verifierDid` are left
-//! out: cairn has no blob divert or verifier.
+//! not depend on the mode. `verifierDid` is `[verification] did`, the
+//! instance's one verifier, on every moderation origin, and absent without
+//! one. `chat.url` is `[chat] url` when the section is set, and left out
+//! otherwise. `blobDivert` is left out: cairn has no blob divert.
 
 use axum::extract::State;
 use axum::http::HeaderMap;
@@ -61,6 +62,10 @@ pub fn config_body_on(config: &Config, origin: &str, role: Role) -> serde_json::
     });
     if let Some(chat) = &config.chat {
         body["chat"] = json!({"url": chat.url.as_str()});
+    }
+    // The instance's one verifier, on every moderation origin.
+    if let Some(v) = &config.verification {
+        body["verifierDid"] = json!(v.did.as_str());
     }
     body
 }

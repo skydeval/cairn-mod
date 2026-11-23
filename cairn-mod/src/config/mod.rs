@@ -31,6 +31,8 @@
 //!   1, or a `finalize_after_minutes` outside 0 to 1439 (an
 //!   exception to setting bad optional keys aside, following Ozone's
 //!   assertion);
+//! - any bad `[verification]` key, or one of its `did` and `login_url`
+//!   without the other;
 //! - `CAIRN_SIGNING_KEY` set in the environment (the key is a file).
 //!
 //! **`[dev]`** is read only by a build with the `stubs` feature: its
@@ -181,10 +183,45 @@ pub struct Config {
     pub ui: UiConfig,
     /// `[chat]`: the chat service; `None` without the section.
     pub chat: Option<ChatConfig>,
+    /// `[verification]`: the instance's one verifier, `None` when the
+    /// section has no `did` (the feature is off).
+    pub verification: Option<VerificationConfig>,
     /// `[dev]`: read only by a build with the `stubs` feature; any other
     /// build sets the section aside.
     #[cfg(feature = "stubs")]
     pub dev: DevConfig,
+}
+
+/// `[verification]`: the account whose repo holds the verification records
+/// cairn writes, and how cairn reads everyone else's. `did` and `login_url`
+/// are required together; a bad value in any key fails the load (exit 78),
+/// since each changes who is vouched for.
+#[derive(Debug, Clone, PartialEq)]
+pub struct VerificationConfig {
+    /// `did`: the verifier account, the issuer of every record cairn
+    /// writes.
+    pub did: Did,
+    /// `login_url`: the service the password login goes to (a PDS, or an
+    /// entryway such as `https://bsky.social`). The records themselves are
+    /// written at the PDS the verifier's DID document names.
+    pub login_url: NormalizedUrl,
+    /// `password_file`: a 0600 file holding an app password of the
+    /// account; absent when the account is written through the Locus trust
+    /// link only.
+    pub password_file: Option<PathBuf>,
+    /// `issuers_to_index`: empty (absent or `[]`) indexes every issuer's
+    /// verifications; a list indexes those issuers and the verifier.
+    pub issuers_to_index: Vec<Did>,
+    /// `jetstream_url`: the jetstream the listener reads (`wss`); absent,
+    /// only the daily reconcile runs.
+    pub jetstream_url: Option<NormalizedUrl>,
+}
+
+impl VerificationConfig {
+    /// Whether every issuer's verifications are indexed (no list).
+    pub fn every_issuer(&self) -> bool {
+        self.issuers_to_index.is_empty()
+    }
 }
 
 /// `[dev]` (a `stubs` build only): what lets `cairn serve` reach the

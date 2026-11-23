@@ -3,7 +3,8 @@
 //! Every version E5 serves for a hidden subject is checked here with
 //! Umbrae's record rules (`umbrae_lexicons::validate_record`) before cairn
 //! keeps it, and the subject screen takes a hidden post's quote, or a
-//! repost's post, from the same reading. Only a post and a repost are
+//! repost's post, from the same reading, as the Post card takes a hidden
+//! post's text ([`read`]). Only a post and a repost are
 //! moderable; every other Umbrae record (a like, a list, a profile, a
 //! follow, a gate) and any type a later Umbrae adds is refused.
 
@@ -78,6 +79,50 @@ pub fn classify(uri: &str, value: &serde_json::Value) -> Option<HiddenRecord> {
         // A record type a later Umbrae adds: refused until cairn knows it.
         Ok(Some(_)) => None,
         Ok(None) | Err(_) => None,
+    }
+}
+
+/// A hidden post's own fields, as Umbrae's rules read them: what the Post
+/// card shows of it besides its facets and embed (which the same rules
+/// checked).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct HiddenPost {
+    /// The text.
+    pub text: String,
+    /// `createdAt`.
+    pub created_at: String,
+    /// The languages.
+    pub langs: Vec<String>,
+}
+
+/// What one stored version of a hidden record is, for the Post card.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum HiddenRead {
+    /// A post Umbrae's rules accept.
+    Post(HiddenPost),
+    /// A repost Umbrae's rules accept.
+    Repost,
+    /// Anything Umbrae's rules refuse, or no post or repost.
+    Refused,
+}
+
+/// The version `value` of the hidden record `uri`, as Umbrae's rules read
+/// it for the Post card.
+pub fn read(uri: &str, value: &serde_json::Value) -> HiddenRead {
+    let Ok(parsed) = SpaceRecordUri::parse(uri) else {
+        return HiddenRead::Refused;
+    };
+    let Ok(Value::Map(map)) = to_drisl(value) else {
+        return HiddenRead::Refused;
+    };
+    match validate_record(&parsed, &map) {
+        Ok(Some(Record::Post(p))) => HiddenRead::Post(HiddenPost {
+            text: p.text,
+            created_at: p.created_at,
+            langs: p.langs,
+        }),
+        Ok(Some(Record::Repost(r))) if hidden_ref(&r.subject).is_some() => HiddenRead::Repost,
+        _ => HiddenRead::Refused,
     }
 }
 

@@ -15,7 +15,11 @@
 //!   bytes: PNG or JPEG, else `400`; over 1,000,000 bytes `413
 //!   BlobTooLarge` → `{blob}`): a managed account's records, written
 //!   without a sign-in ([`super::managed`]). Only [`ALLOWED_COLLECTIONS`]; any
-//!   other is `400 CollectionNotAllowed`, an account cairn does not manage
+//!   other is `400 CollectionNotAllowed` (a Locus that writes the instance
+//!   verifier's records also takes `app.bsky.graph.verification` for that
+//!   account, at a caller-chosen TID rkey, [`crate::verification`]; until
+//!   it does, that answer sends cairn to the verifier's app password), an
+//!   account cairn does not manage
 //!   `403 NotManagedByThisCairn`, a Locus that has not pinned cairn's key
 //!   `403 KeyNotPinned`. `429 RateLimitExceeded` (30 blobs per account an
 //!   hour) is retryable.
