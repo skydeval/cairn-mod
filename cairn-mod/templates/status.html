@@ -57,6 +57,9 @@
   <p class="banner key-dir-unusable">labeler_key_dir_unusable: {{ why }}. Creating labelers and rotating keys is disabled; keys cairn can read keep working.</p>
 {% when None %}
 {% endmatch %}
+{% if status.cdn_failed > 0 %}
+  <p class="banner cdn-failed bad">{{ status.cdn_failed }} CDN invalidation{% if status.cdn_failed != 1 %}s{% endif %} failed. The Outbox screen lists them, with Retry.</p>
+{% endif %}
 {% if status.timed_held %}
   <p class="banner hold">Timed reversals are held after a restore; scheduled takedowns are held.</p>
 {% endif %}

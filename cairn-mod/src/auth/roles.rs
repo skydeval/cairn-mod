@@ -991,6 +991,16 @@ pub const CALL_SITES: &[CallSite] = {
         ),
         site("ui/actions.rs manual re-read", M, P::Takedowns),
         site(
+            "ui/outbox.rs CDN Retry, ui/status.rs failed CDN banner (the row's labeler)",
+            M,
+            P::Takedowns,
+        ),
+        site(
+            "ui/configure.rs Integrations (labeler.setup on the primary)",
+            A,
+            P::LabelerSetup,
+        ),
+        site(
             "ui/actions.rs, ui/outbox.rs resolve a re-index note",
             M,
             P::ReindexResolve,

@@ -947,16 +947,30 @@ pub async fn scope(pool: PgPool, req: Request, next: Next) -> Response {
     let path = req.uri().path();
     let renders = !path.starts_with("/ui/static/") && !path.starts_with("/ui/media/");
     let token = super::session::token_of(req.headers()).filter(|_| renders);
-    let prefs = match token {
-        Some(t) => Prefs::for_session(&pool, &super::session::token_hash(&t))
-            .await
-            .unwrap_or_else(|e| {
-                tracing::warn!(event = "ui_prefs_read_failed", error = %crate::error::Error::from(e));
-                Prefs::default()
-            }),
+    let hash = token.as_deref().map(super::session::token_hash);
+    let prefs = match &hash {
+        Some(h) => Prefs::for_session(&pool, h).await.unwrap_or_else(|e| {
+            tracing::warn!(event = "ui_prefs_read_failed", error = %crate::error::Error::from(e));
+            Prefs::default()
+        }),
         None => Prefs::default(),
     };
-    CURRENT.scope(prefs, next.run(req)).await
+    SESSION
+        .scope(hash, CURRENT.scope(prefs, next.run(req)))
+        .await
+}
+
+tokio::task_local! {
+    /// The session token's hash of the request being answered (a page that
+    /// renders), for the header's per-member banners.
+    static SESSION: Option<Vec<u8>>;
+}
+
+/// The request's session token hash, when it carries one (none outside a
+/// request).
+#[must_use]
+pub fn session_hash() -> Option<Vec<u8>> {
+    SESSION.try_with(Clone::clone).ok().flatten()
 }
 
 /// The request's preferences, or the built-ins outside a request (a

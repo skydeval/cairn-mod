@@ -36,6 +36,20 @@ impl Section {
         Self { name, table }
     }
 
+    /// Take the table `key` of this section as a section named `name` (its
+    /// full dotted name); `None` when absent. Not a table fails the load.
+    pub(super) fn sub(
+        &mut self,
+        key: &str,
+        name: &'static str,
+    ) -> Result<Option<Self>, ConfigError> {
+        match self.raw(key) {
+            None => Ok(None),
+            Some(Value::Table(table)) => Ok(Some(Self { name, table })),
+            Some(_) => Err(ConfigError::invalid(name, "expected a table")),
+        }
+    }
+
     pub(super) fn path(&self, key: &str) -> String {
         format!("{}.{key}", self.name)
     }

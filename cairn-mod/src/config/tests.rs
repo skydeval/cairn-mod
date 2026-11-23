@@ -1245,6 +1245,81 @@ fn the_divert_section_needs_its_url_and_password_together() {
     ));
 }
 
+/// `[cdn]`: absent is no sender; the templates and endpoint are kept
+/// verbatim; each sender needs its keys, Bunny and CloudFront the
+/// templates and Bunny the endpoint, each refusal naming the key.
+#[test]
+fn the_cdn_senders_need_their_keys_and_templates() {
+    assert_eq!(ok(MINIMAL).config.cdn, CdnConfig::default());
+    let all = ok(&with(
+        "[cdn]\npaths = [\"/img/a/plain/%s/%s@jpeg\", \" /b/%s\"]\n\
+         image_uri_endpoint = \"https://cdn.example.com/img/\"\n\
+         [cdn.bunny]\naccess_key_file = \"/etc/cairn/bunny.key\"\n\
+         [cdn.cloudfront]\ndistribution_id = \"E2EXAMPLE\"\ncredentials_file = \"/etc/cairn/aws\"\n\
+         [cdn.video]\nurl = \"https://video.example/invalidate\"\nkey_file = \"/etc/cairn/video.key\"",
+    ))
+    .config
+    .cdn;
+    assert_eq!(all.paths, ["/img/a/plain/%s/%s@jpeg", " /b/%s"], "verbatim");
+    assert_eq!(
+        all.image_uri_endpoint.as_deref(),
+        Some("https://cdn.example.com/img/")
+    );
+    assert_eq!(all.cloudfront.as_ref().unwrap().profile, "default");
+    assert_eq!(
+        all.video.as_ref().unwrap().url,
+        "https://video.example/invalidate"
+    );
+    assert!(all.any_sender());
+    let key = |e: ConfigError| match e {
+        ConfigError::Invalid { key, .. } | ConfigError::Missing(key) => key,
+        other => panic!("{other:?}"),
+    };
+    for (text, named) in [
+        (
+            "[cdn]\nimage_uri_endpoint = \"https://c.example\"\n[cdn.bunny]\naccess_key_file = \"/k\"",
+            "cdn.paths",
+        ),
+        (
+            "[cdn]\npaths = [\"/%s\"]\n[cdn.bunny]\naccess_key_file = \"/k\"",
+            "cdn.image_uri_endpoint",
+        ),
+        (
+            "[cdn]\npaths = [\"/%s\"]\nimage_uri_endpoint = \"https://c.example\"\n[cdn.bunny]",
+            "cdn.bunny.access_key_file",
+        ),
+        (
+            "[cdn.cloudfront]\ndistribution_id = \"E2\"\ncredentials_file = \"/c\"",
+            "cdn.paths",
+        ),
+        (
+            "[cdn]\npaths = [\"/%s\"]\n[cdn.cloudfront]\ndistribution_id = \"E/2\"\ncredentials_file = \"/c\"",
+            "cdn.cloudfront.distribution_id",
+        ),
+        (
+            "[cdn.video]\nurl = \"http://video.example\"\nkey_file = \"/k\"",
+            "cdn.video.url",
+        ),
+        (
+            "[cdn.video]\nurl = \"https://video.example\"",
+            "cdn.video.key_file",
+        ),
+        ("[cdn]\npaths = \"/%s\"", "cdn.paths"),
+        ("[cdn]\npaths = [1]", "cdn.paths[0]"),
+        (
+            "[cdn]\nimage_uri_endpoint = \"ftp://c.example\"",
+            "cdn.image_uri_endpoint",
+        ),
+    ] {
+        assert_eq!(key(err(&with(text))), named, "{text}");
+    }
+    // Video needs neither the templates nor the endpoint.
+    let video = ok(&with(
+        "[cdn.video]\nurl = \"https://video.example\"\nkey_file = \"/k\"",
+    ));
+    assert!(video.config.cdn.paths.is_empty());
+}
+
 /// The enforcement keys: a PDS target's `headers_file`, the AppView
 /// targets (which take no headers file), `admin_pds`, `[team]` and
 /// `[inbox] start_at`.

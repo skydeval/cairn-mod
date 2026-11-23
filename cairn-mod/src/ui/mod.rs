@@ -81,7 +81,8 @@
 //! `POST /ui/subject/strike-retry`, `POST /ui/subject/reread`,
 //! `POST /ui/capture`, `GET /ui/context`,
 //! `GET /ui/private-posts`, `GET /ui/outbox`,
-//! `POST /ui/reindex-note/resolve`, `GET /ui/configure` and the Link safety
+//! `POST /ui/reindex-note/resolve`, `POST /ui/cdn/retry`, `GET /ui/configure`
+//! and the Link safety
 //! routes under `/ui/configure/safelink` ([`safelink`]), the media routes
 //! `GET /ui/media/private/<did>/<cid>` and `GET /ui/media/public/<did>/<cid>`
 //! ([`crate::media::gate`]), the htmx script, the Link safety copy script,
@@ -701,6 +702,10 @@ fn routes(state: UiState) -> Router {
         .route(labels::LABELS_PATH, get(labels::screen).post(labels::write))
         .route(outbox::OUTBOX_PATH, get(outbox::outbox))
         .route(outbox::RESOLVE_PATH, axum::routing::post(outbox::resolve))
+        .route(
+            outbox::CDN_RETRY_PATH,
+            axum::routing::post(outbox::cdn_retry),
+        )
         .route(safelink::CONFIGURE_PATH, get(safelink::configure))
         .route(safelink::SAFELINK_PATH, get(safelink::rules_page))
         .route(

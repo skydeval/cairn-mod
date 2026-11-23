@@ -464,3 +464,71 @@ async fn resolving_a_note_needs_a_moderator_and_a_reason(pool: PgPool) {
         format!("/ui/subject?subject={}", AUTHOR.replace(':', "%3A"))
     );
 }
+
+/// A failed CDN invalidation: the CDN section lists it with its error; a
+/// moderator (who holds `takedowns`) sees the banner and Retry, which
+/// requeues it; a triage member sees neither, and a forged Retry is
+/// refused.
+#[crate::testing::cairn_test]
+async fn a_failed_cdn_invalidation_is_listed_bannered_and_retried(pool: PgPool) {
+    let e = env(&pool).await;
+    let post = TestSubject::public_post(AUTHOR, "3koutboxcdn");
+    let event = EventFixture::new("modEventTakedown", &post)
+        .insert(&pool)
+        .await;
+    let id: i64 = sqlx::query_scalar(
+        "INSERT INTO cdn_invalidation (labeler_id, event_id, did, blob_cid, sender, state,
+                                       attempts, last_error, next_attempt_at, created_at)
+         VALUES (1, $1, $2, 'bafkreicdn', 'video', 'failed', 3, 'status 404',
+                 clock_timestamp(), clock_timestamp())
+         RETURNING id",
+    )
+    .bind(event)
+    .bind(AUTHOR)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    sqlx::query(
+        "INSERT INTO service_state (key, value, updated_at) VALUES ($1, '{\"1\": 1}', clock_timestamp())",
+    )
+    .bind(crate::cdn::worker::FAILED_KEY)
+    .execute(&pool)
+    .await
+    .unwrap();
+    let (m_cookie, m_csrf) = sign_in(&pool, MODERATOR, Role::Moderator).await;
+    let (t_cookie, t_csrf) = sign_in(&pool, TRIAGE, Role::Triage).await;
+
+    let (_, page) = e.get(&m_cookie, "/ui/outbox").await;
+    assert!(page.contains(&format!("id=\"cdn-{id}\"")), "{page}");
+    assert!(page.contains("status 404"));
+    assert!(page.contains("cdn-retry-form"));
+    assert!(page.contains("1 CDN invalidation failed"), "{page}");
+    let (_, page) = e.get(&t_cookie, "/ui/outbox").await;
+    assert!(page.contains(&format!("id=\"cdn-{id}\"")));
+    assert!(!page.contains("cdn-retry-form"));
+    assert!(!page.contains("CDN invalidation failed"), "not for triage");
+
+    let retry = |cookie: String, csrf: String| {
+        let (http, addr) = (e.http.clone(), e.addr);
+        async move {
+            http.post(format!("http://{addr}{}", super::outbox::CDN_RETRY_PATH))
+                .header("cookie", cookie)
+                .form(&[("csrf", csrf), ("id", id.to_string())])
+                .send()
+                .await
+                .unwrap()
+                .status()
+                .as_u16()
+        }
+    };
+    assert_eq!(retry(t_cookie, t_csrf).await, 403);
+    assert_eq!(retry(m_cookie.clone(), m_csrf.clone()).await, 303);
+    let (state, attempts): (String, i32) =
+        sqlx::query_as("SELECT state, attempts FROM cdn_invalidation WHERE id = $1")
+            .bind(id)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    assert_eq!((state.as_str(), attempts), ("pending", 0));
+    assert_eq!(retry(m_cookie, m_csrf).await, 409, "no longer failed");
+}

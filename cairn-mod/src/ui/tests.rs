@@ -156,6 +156,14 @@ fn each_banner_renders_from_its_state() {
             "banner relays-down",
             "5 minutes",
         ),
+        (
+            StatusView {
+                cdn_failed: 3,
+                ..scoped.clone()
+            },
+            "banner cdn-failed",
+            "3 CDN invalidations failed",
+        ),
     ];
     for (v, class, text) in cases {
         let h = header_of(&v);

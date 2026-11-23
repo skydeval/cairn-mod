@@ -67,6 +67,7 @@ pub fn load(text: &str, env: &dyn Fn(&str) -> Option<String>) -> Result<Loaded, 
     let media = load_media(Section::take(&mut root, "media", out), out, rules);
     let enforcement = load_enforcement(Section::take(&mut root, "enforcement", out), out, rules)?;
     let blob_divert = load_blob_divert(&mut root, out, rules)?;
+    let cdn = load_cdn(&mut root, out, rules)?;
     let reports = load_reports(Section::take(&mut root, "reports", out), out);
     let labels = load_labels(Section::take(&mut root, "labels", out), out);
     let labelers = load_labelers(Section::take(&mut root, "labelers", out), out);
@@ -106,6 +107,7 @@ pub fn load(text: &str, env: &dyn Fn(&str) -> Option<String>) -> Result<Loaded, 
             media,
             enforcement,
             blob_divert,
+            cdn,
             reports,
             labels,
             labelers,
@@ -909,6 +911,140 @@ fn load_blob_divert(
         password_file,
         max_bytes,
     }))
+}
+
+/// A key file's path: a non-empty string.
+fn key_path(v: &str) -> Result<PathBuf, String> {
+    if v.is_empty() {
+        Err("empty".to_owned())
+    } else {
+        Ok(PathBuf::from(v))
+    }
+}
+
+/// `[cdn]`: absent is no sender. Never set aside: `paths` a list of
+/// strings kept verbatim, `image_uri_endpoint` an http or https URL kept
+/// verbatim; `[cdn.bunny]` needs `access_key_file`, a non-empty `paths` and
+/// the endpoint; `[cdn.cloudfront]` needs `distribution_id` (letters and
+/// digits), `credentials_file` and a non-empty `paths` (`profile` default
+/// `default`); `[cdn.video]` needs an https `url` and `key_file`. The key
+/// files' rules are checked by `cairn serve`, which reads them.
+fn load_cdn(
+    root: &mut toml::Table,
+    out: &mut Vec<SetAside>,
+    rules: UrlRules<'_>,
+) -> Result<CdnConfig, ConfigError> {
+    if !root.contains_key("cdn") {
+        return Ok(CdnConfig::default());
+    }
+    let mut s = Section::take(root, "cdn", out);
+    let paths = match s.raw("paths") {
+        None => Vec::new(),
+        Some(toml::Value::Array(items)) => {
+            let mut paths = Vec::with_capacity(items.len());
+            for (i, item) in items.iter().enumerate() {
+                let p = item.as_str().ok_or_else(|| {
+                    ConfigError::invalid(format!("cdn.paths[{i}]"), "expected a string")
+                })?;
+                paths.push(p.to_owned());
+            }
+            paths
+        }
+        Some(_) => {
+            return Err(ConfigError::invalid(
+                "cdn.paths",
+                "expected a list of path templates",
+            ));
+        }
+    };
+    let image_uri_endpoint = s.strict_opt("image_uri_endpoint", |v| {
+        let u = ::url::Url::parse(v).map_err(|e| format!("not a URL: {e}"))?;
+        if !matches!(u.scheme(), "http" | "https") || u.host_str().is_none() {
+            return Err("expected an http or https URL".to_owned());
+        }
+        Ok(v.to_owned())
+    })?;
+    let bunny = match s.sub("bunny", "cdn.bunny")? {
+        None => None,
+        Some(mut b) => {
+            let access_key_file = b
+                .strict_opt("access_key_file", key_path)?
+                .ok_or_else(|| ConfigError::Missing(b.path("access_key_file")))?;
+            b.finish(out);
+            if paths.is_empty() {
+                return Err(ConfigError::invalid(
+                    "cdn.paths",
+                    "[cdn.bunny] needs at least one path template",
+                ));
+            }
+            if image_uri_endpoint.is_none() {
+                return Err(ConfigError::invalid(
+                    "cdn.image_uri_endpoint",
+                    "[cdn.bunny] needs the image CDN's base URL",
+                ));
+            }
+            Some(CdnBunnyConfig { access_key_file })
+        }
+    };
+    let cloudfront = match s.sub("cloudfront", "cdn.cloudfront")? {
+        None => None,
+        Some(mut c) => {
+            let distribution_id = c
+                .strict_opt("distribution_id", |v| {
+                    if !v.is_empty() && v.bytes().all(|b| b.is_ascii_alphanumeric()) {
+                        Ok(v.to_owned())
+                    } else {
+                        Err("expected a distribution id (letters and digits)".to_owned())
+                    }
+                })?
+                .ok_or_else(|| ConfigError::Missing(c.path("distribution_id")))?;
+            let credentials_file = c
+                .strict_opt("credentials_file", key_path)?
+                .ok_or_else(|| ConfigError::Missing(c.path("credentials_file")))?;
+            let profile = c
+                .strict_opt("profile", |v| {
+                    if v.trim().is_empty() {
+                        Err("empty".to_owned())
+                    } else {
+                        Ok(v.trim().to_owned())
+                    }
+                })?
+                .unwrap_or_else(|| "default".to_owned());
+            c.finish(out);
+            if paths.is_empty() {
+                return Err(ConfigError::invalid(
+                    "cdn.paths",
+                    "[cdn.cloudfront] needs at least one path template",
+                ));
+            }
+            Some(CdnCloudFrontConfig {
+                distribution_id,
+                credentials_file,
+                profile,
+            })
+        }
+    };
+    let video = match s.sub("video", "cdn.video")? {
+        None => None,
+        Some(mut v) => {
+            let url = v
+                .strict_opt("url", |u| rules.https(u).map(|_| u.trim().to_owned()))?
+                .ok_or_else(|| ConfigError::Missing(v.path("url")))?;
+            let key_file = v
+                .strict_opt("key_file", key_path)?
+                .ok_or_else(|| ConfigError::Missing(v.path("key_file")))?;
+            v.finish(out);
+            Some(CdnVideoConfig { url, key_file })
+        }
+    };
+    s.finish(out);
+    Ok(CdnConfig {
+        paths,
+        image_uri_endpoint,
+        bunny,
+        cloudfront,
+        video,
+    })
 }
 
 /// Two targets, of either list or of both, may not share a URL or DID,

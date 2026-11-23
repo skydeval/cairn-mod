@@ -11,6 +11,10 @@ Each has its own operator, so much of this page is what to ask them for.
 `/direct/xrpc/` on the primary's public host, which only prism and
 Horizon call. Nothing under it is reachable through a PDS proxy.
 
+An image CDN (Bunny or CloudFront) and a video invalidation service can be
+told to drop a taken-down record's media; see
+[CDN invalidation](cdn-invalidation.md).
+
 ## prism
 
 prism tells cairn who the community's members are and which scope applies,
