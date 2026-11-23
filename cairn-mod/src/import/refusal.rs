@@ -121,7 +121,9 @@ impl fmt::Display for Waiter {
             self.pid,
             self.mode,
             self.relation,
-            self.backend_type.as_deref().unwrap_or("backend type not visible")
+            self.backend_type
+                .as_deref()
+                .unwrap_or("backend type not visible")
         )
     }
 }
@@ -290,12 +292,34 @@ impl SelectDenied {
     }
 }
 
+/// A source value that is not UTF-8, in a `SQL_ASCII` database: where it
+/// is, never what it holds.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BadValue {
+    /// The table.
+    pub table: String,
+    /// The row's key, as `column=value` (the primary key's columns, or
+    /// `ctid` for a table without one).
+    pub key: String,
+    /// The column.
+    pub column: String,
+}
+
+impl fmt::Display for BadValue {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{} ({}), column {}", self.table, self.key, self.column)
+    }
+}
+
 /// Every reason an import stops before it has done its work.
 #[derive(Debug, thiserror::Error)]
 pub enum Refusal {
     /// A bad argument (exit 64).
     #[error("{0}")]
     BadArgument(String),
+    /// `--owner` is not a DID or a handle (exit 64).
+    #[error("{0}")]
+    OwnerInvalid(String),
     /// The configuration cannot be used (exit 65).
     #[error("{0}")]
     ConfigInvalid(String),
@@ -370,6 +394,24 @@ pub enum Refusal {
     /// The source is live (exit 65).
     #[error("{0}")]
     SourceLive(Live),
+    /// The source database is `SQL_ASCII` and holds values that are not
+    /// UTF-8 (exit 65).
+    #[error("{}", encoding_message(.0))]
+    SourceEncoding(Vec<BadValue>),
+}
+
+fn encoding_message(bad: &[BadValue]) -> String {
+    let mut msg = format!(
+        "the source database's encoding is SQL_ASCII and {} value(s) in it are not UTF-8, which cairn stores only:",
+        bad.len()
+    );
+    for b in bad {
+        msg.push_str(&format!("\n  {b}"));
+    }
+    msg.push_str(
+        "\nRe-encode them in a copy of the source database, never in Ozone's own, and import from the copy",
+    );
+    msg
 }
 
 fn select_denied_message(d: &SelectDenied) -> String {
@@ -401,6 +443,7 @@ impl Refusal {
     pub fn name(&self) -> &'static str {
         match self {
             Self::BadArgument(_) => "ImportBadArgument",
+            Self::OwnerInvalid(_) => "ImportOwnerInvalid",
             Self::ConfigInvalid(_) => "ImportConfigInvalid",
             Self::TargetUnreachable(_) => "ImportTargetUnreachable",
             Self::InstanceBusy => "ImportInstanceBusy",
@@ -417,13 +460,14 @@ impl Refusal {
             Self::SourceNotOzone(_) => "ImportSourceNotOzone",
             Self::SourceTooNew(_) => "ImportSourceTooNew",
             Self::SourceLive(_) => "ImportSourceLive",
+            Self::SourceEncoding(_) => "ImportSourceEncoding",
         }
     }
 
     /// The process exit code.
     pub fn exit_code(&self) -> u8 {
         match self {
-            Self::BadArgument(_) => EXIT_BAD_ARGUMENT,
+            Self::BadArgument(_) | Self::OwnerInvalid(_) => EXIT_BAD_ARGUMENT,
             Self::TargetUnreachable(_) | Self::SourceUnreachable(_) => EXIT_UNREACHABLE,
             Self::InstanceLockLost(_) | Self::TargetDatabase(_) => EXIT_TARGET,
             Self::ConfigInvalid(_)
@@ -437,13 +481,34 @@ impl Refusal {
             | Self::SourceMigrating
             | Self::SourceNotOzone(_)
             | Self::SourceTooNew(_)
-            | Self::SourceLive(_) => EXIT_REFUSED,
+            | Self::SourceLive(_)
+            | Self::SourceEncoding(_) => EXIT_REFUSED,
         }
     }
 
     /// A source read that failed, as a refusal.
     pub(crate) fn source(e: &sqlx::Error) -> Self {
         Self::SourceUnreachable(crate::db::describe_connect_error(e))
+    }
+
+    /// A read of the source table `table` that failed. Under `row_security
+    /// = off` a table whose row-level security applies to the role fails a
+    /// read with 42501 instead of filtering it: a policy enabled after the
+    /// catalog check. That is `ImportSourceSelectDenied` naming the table,
+    /// never an empty or partial table.
+    pub(crate) fn source_read(e: &sqlx::Error, table: &str) -> Self {
+        let code = match e {
+            sqlx::Error::Database(d) => d.code().map(std::borrow::Cow::into_owned),
+            _ => None,
+        };
+        if code.as_deref() == Some("42501") {
+            Self::SourceSelectDenied(SelectDenied {
+                row_security: vec![table.to_owned()],
+                ..SelectDenied::default()
+            })
+        } else {
+            Self::source(e)
+        }
     }
 
     /// A target query that failed, as a refusal.
@@ -488,7 +553,9 @@ mod tests {
     #[test]
     fn exit_codes_follow_the_command() {
         assert_eq!(Refusal::BadArgument(String::new()).exit_code(), 64);
+        assert_eq!(Refusal::OwnerInvalid(String::new()).exit_code(), 64);
         assert_eq!(Refusal::InstanceBusy.exit_code(), 65);
+        assert_eq!(Refusal::SourceEncoding(Vec::new()).exit_code(), 65);
         assert_eq!(
             Refusal::TargetIsSource {
                 source_db: Endpoint::of("postgres://a@h/d").unwrap(),

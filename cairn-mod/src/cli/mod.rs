@@ -564,7 +564,13 @@ mod tests {
             .collect();
         assert_eq!(
             names,
-            ["serve", "migrate", "admin", "import", "publish-service-record"]
+            [
+                "serve",
+                "migrate",
+                "admin",
+                "import",
+                "publish-service-record"
+            ]
         );
         let import = Cli::command()
             .find_subcommand("import")
@@ -586,13 +592,29 @@ mod tests {
             &["cairn", "migrate"],
             &["cairn", "publish-service-record"],
             &["cairn", "admin", "status"],
-            &["cairn", "import", "ozone", "--env-file", "/etc/ozone.env"],
+            &[
+                "cairn",
+                "import",
+                "ozone",
+                "--env-file",
+                "/etc/ozone.env",
+                "--owner",
+                "owner.example.com",
+                "--prism-did",
+                "did:web:prism.example",
+            ],
             &[
                 "cairn",
                 "import",
                 "ozone",
                 "--env-file",
                 "/e",
+                "--owner",
+                "did:plc:ownerzaaaaaaaaaaaaaaaaaa",
+                "--prism-did",
+                "did:web:prism.example",
+                "--config-dir",
+                "/etc/cairn",
                 "--source-db",
                 "postgres://o@pg/ozone",
                 "--source-schema",
@@ -610,6 +632,10 @@ mod tests {
         assert!(Cli::try_parse_from(["cairn"]).is_err());
         assert!(Cli::try_parse_from(["cairn", "admin"]).is_err());
         assert!(Cli::try_parse_from(["cairn", "import", "ozone"]).is_err());
+        assert!(
+            Cli::try_parse_from(["cairn", "import", "ozone", "--env-file", "/e"]).is_err(),
+            "--owner and --prism-did are required"
+        );
     }
 
     /// A default or release build has no `prism-aud --prism-url` loopback

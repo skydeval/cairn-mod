@@ -61,18 +61,32 @@ pub const EMPTY_TABLES: [&str; 24] = [
     "import_held_row",
 ];
 
-/// The variable naming the target database's URL, by the rule above.
+/// The variable naming the target database's URL, by the rule above, with
+/// one more case: a `--config` that a crashed run's files marker in
+/// `config_dir` lists, and that the identity rule says is that run's own
+/// file, reads as absent (`CAIRN_DATABASE_URL`, the name a generated
+/// config writes), whether or not it parses, since the run removes it.
 ///
 /// # Errors
 ///
 /// `ImportConfigInvalid`: the config exists but cannot be read or parsed,
-/// or its `url_env` is not a variable name.
-pub fn url_env(config: &Path) -> Result<String, Refusal> {
+/// its `url_env` is not a variable name, or the marker cannot be read.
+pub fn url_env(config: &Path, config_dir: &Path) -> Result<String, Refusal> {
     match std::fs::symlink_metadata(config) {
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
             return Ok(DEFAULT_DATABASE_URL_ENV.to_owned());
         }
         _ => {}
+    }
+    let marker = super::marker::Marker::read(config_dir).map_err(Refusal::ConfigInvalid)?;
+    let listed = std::path::absolute(config).ok().and_then(|abs| {
+        marker
+            .as_ref()
+            .and_then(|m| m.entry(&abs))
+            .map(super::marker::Entry::removable)
+    });
+    if listed == Some(true) {
+        return Ok(DEFAULT_DATABASE_URL_ENV.to_owned());
     }
     let text = std::fs::read_to_string(config).map_err(|e| {
         Refusal::ConfigInvalid(format!(
@@ -81,9 +95,8 @@ pub fn url_env(config: &Path) -> Result<String, Refusal> {
             e.kind()
         ))
     })?;
-    crate::config::database_url_env(&text).map_err(|e| {
-        Refusal::ConfigInvalid(format!("the config {}: {e}", config.display()))
-    })
+    crate::config::database_url_env(&text)
+        .map_err(|e| Refusal::ConfigInvalid(format!("the config {}: {e}", config.display())))
 }
 
 /// The target URL: the value of the variable [`url_env`] names.
@@ -91,8 +104,12 @@ pub fn url_env(config: &Path) -> Result<String, Refusal> {
 /// # Errors
 ///
 /// `ImportConfigInvalid`, or the variable unset or empty.
-pub fn url(config: &Path, env: &dyn Fn(&str) -> Option<String>) -> Result<String, Refusal> {
-    let name = url_env(config)?;
+pub fn url(
+    config: &Path,
+    config_dir: &Path,
+    env: &dyn Fn(&str) -> Option<String>,
+) -> Result<String, Refusal> {
+    let name = url_env(config, config_dir)?;
     env(&name).filter(|v| !v.is_empty()).ok_or_else(|| {
         Refusal::ConfigInvalid(format!(
             "the environment variable {name}, which names the target database, is not set"
@@ -190,7 +207,11 @@ impl TargetConn {
     /// # Errors
     ///
     /// The query failed.
-    pub async fn is_source(&mut self, source_pid: i32, app_name: &str) -> Result<bool, sqlx::Error> {
+    pub async fn is_source(
+        &mut self,
+        source_pid: i32,
+        app_name: &str,
+    ) -> Result<bool, sqlx::Error> {
         let n: i64 = sqlx::query_scalar(
             "SELECT count(*) FROM pg_stat_activity
              WHERE pid = $1 AND application_name = $2 AND datname = current_database()",
@@ -265,14 +286,16 @@ mod tests {
 
     #[test]
     fn the_url_variable_follows_the_config_rule() {
-        let missing = crate::testing::temp_path("absent.toml");
-        assert_eq!(url_env(&missing).unwrap(), "CAIRN_DATABASE_URL");
+        let dir = crate::testing::temp_path("url-env-dir");
+        std::fs::create_dir_all(&dir).unwrap();
+        let missing = dir.join("absent.toml");
+        assert_eq!(url_env(&missing, &dir).unwrap(), "CAIRN_DATABASE_URL");
 
-        let path = crate::testing::temp_path("cairn.toml");
+        let path = dir.join("cairn.toml");
         std::fs::write(&path, "[database]\nurl_env = \"OTHER_DB\"\n").unwrap();
-        assert_eq!(url_env(&path).unwrap(), "OTHER_DB");
+        assert_eq!(url_env(&path, &dir).unwrap(), "OTHER_DB");
         std::fs::write(&path, "[service]\ndid = \"did:web:x\"\n").unwrap();
-        assert_eq!(url_env(&path).unwrap(), "CAIRN_DATABASE_URL");
+        assert_eq!(url_env(&path, &dir).unwrap(), "CAIRN_DATABASE_URL");
         for bad in [
             "[database]\nurl_env = \"lower\"\n",
             "[database]\nurl_env = 5\n",
@@ -280,15 +303,59 @@ mod tests {
         ] {
             std::fs::write(&path, bad).unwrap();
             assert!(
-                matches!(url_env(&path), Err(Refusal::ConfigInvalid(_))),
+                matches!(url_env(&path, &dir), Err(Refusal::ConfigInvalid(_))),
                 "{bad}"
             );
         }
         let env = |n: &str| (n == "OTHER_DB").then(|| "postgres://x/y".to_owned());
         std::fs::write(&path, "[database]\nurl_env = \"OTHER_DB\"\n").unwrap();
-        assert_eq!(url(&path, &env).unwrap(), "postgres://x/y");
+        assert_eq!(url(&path, &dir, &env).unwrap(), "postgres://x/y");
         std::fs::write(&path, "").unwrap();
-        assert!(matches!(url(&path, &env), Err(Refusal::ConfigInvalid(_))));
-        let _ = std::fs::remove_file(&path);
+        assert!(matches!(
+            url(&path, &dir, &env),
+            Err(Refusal::ConfigInvalid(_))
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A config a crashed run's marker lists, still that run's own file,
+    /// reads as absent, parse or not; one the operator has since replaced
+    /// is read as an existing config.
+    #[test]
+    fn a_crashed_runs_listed_config_reads_as_absent() {
+        use std::os::unix::fs::MetadataExt;
+        let dir = std::path::absolute(crate::testing::temp_path("marker-url-dir")).unwrap();
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("cairn.toml");
+        std::fs::write(&path, "not toml = = =\n").unwrap();
+        let meta = std::fs::metadata(&path).unwrap();
+        let p = serde_json::to_string(path.to_str().unwrap()).unwrap();
+        let marker = dir.join(super::super::marker::MARKER_NAME);
+        std::fs::write(
+            &marker,
+            format!(
+                "[\"path\",{p}]\n[\"id\",{p},{},{}]\n",
+                meta.dev(),
+                meta.ino()
+            ),
+        )
+        .unwrap();
+        assert_eq!(url_env(&path, &dir).unwrap(), "CAIRN_DATABASE_URL");
+
+        // The operator's file at the listed path: made beside it while the
+        // old one exists, so its inode differs, then moved over it.
+        let replacement = dir.join("replacement.toml");
+        std::fs::write(&replacement, "[database]\nurl_env = \"OTHER_DB\"\n").unwrap();
+        std::fs::rename(&replacement, &path).unwrap();
+        assert_ne!(std::fs::metadata(&path).unwrap().ino(), meta.ino());
+        assert_eq!(url_env(&path, &dir).unwrap(), "OTHER_DB");
+
+        // A marker that cannot be parsed refuses before any connection.
+        std::fs::write(&marker, "garbage\n").unwrap();
+        assert!(matches!(
+            url_env(&path, &dir),
+            Err(Refusal::ConfigInvalid(_))
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

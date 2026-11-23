@@ -129,7 +129,10 @@ mod tests {
     fn a_source_version_is_its_newest_name_in_ozones_order() {
         assert_eq!(SourceVersion::of(&[]), None);
         // The one name whose order is not its sort order.
-        let first8: Vec<String> = OZONE_MIGRATIONS[..8].iter().map(|s| (*s).to_owned()).collect();
+        let first8: Vec<String> = OZONE_MIGRATIONS[..8]
+            .iter()
+            .map(|s| (*s).to_owned())
+            .collect();
         let v = SourceVersion::of(&first8).unwrap();
         assert_eq!(v.newest, "_20240430T211332580Z");
         assert!(v.prefix && v.unknown.is_empty());

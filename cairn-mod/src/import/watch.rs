@@ -277,7 +277,11 @@ impl Watch {
         own
     }
 
-    async fn run(mut self, task: AbortHandle, mut stop: mpsc::Receiver<oneshot::Sender<Handback>>) -> End {
+    async fn run(
+        mut self,
+        task: AbortHandle,
+        mut stop: mpsc::Receiver<oneshot::Sender<Handback>>,
+    ) -> End {
         let mut failed = 0u32;
         let mut next = tokio::time::Instant::now();
         loop {
@@ -424,7 +428,11 @@ async fn fresh_target(url: &str) -> Option<PgConnection> {
 /// # Errors
 ///
 /// A statement failed.
-pub async fn terminate(conn: &mut PgConnection, pid: i32, server_version: i32) -> Result<bool, sqlx::Error> {
+pub async fn terminate(
+    conn: &mut PgConnection,
+    pid: i32,
+    server_version: i32,
+) -> Result<bool, sqlx::Error> {
     if server_version >= 140_000 {
         (&mut *conn).execute("BEGIN").await?;
         let mut r = (&mut *conn)
@@ -458,4 +466,45 @@ pub async fn terminate(conn: &mut PgConnection, pid: i32, server_version: i32) -
         tokio::time::sleep(Duration::from_millis(100)).await;
     }
     Ok(false)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn waiter(pid: i32, backend_type: Option<&str>) -> Waiter {
+        Waiter {
+            pid,
+            relation: "label".to_owned(),
+            mode: "ShareUpdateExclusiveLock".to_owned(),
+            backend_type: backend_type.map(str::to_owned),
+        }
+    }
+
+    /// A waiting autovacuum worker (an anti-wraparound run) is left
+    /// waiting; one whose backend type the role cannot see refuses, and
+    /// the refusal says what it may be.
+    #[test]
+    fn an_autovacuum_waiter_is_logged_and_a_hidden_one_refuses() {
+        let r = Reading {
+            autovacuum: vec![waiter(7, Some("autovacuum worker"))],
+            hidden: 2,
+            ..Reading::default()
+        };
+        assert_eq!(r.refusal(), None);
+
+        let r = Reading {
+            waiters: vec![waiter(8, None)],
+            ..Reading::default()
+        };
+        let live = r.refusal().expect("refused");
+        assert!(matches!(&live, Live::Waiters(w) if w[0].pid == 8));
+        assert!(live.to_string().contains("anti-wraparound"), "{live}");
+
+        let r = Reading {
+            waiters: vec![waiter(9, Some("client backend"))],
+            ..Reading::default()
+        };
+        assert!(!r.refusal().unwrap().to_string().contains("anti-wraparound"));
+    }
 }

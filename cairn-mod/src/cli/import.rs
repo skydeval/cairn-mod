@@ -2,9 +2,12 @@
 //!
 //! The target database is the one the variable `[database] url_env` names
 //! (default `CAIRN_DATABASE_URL`), read before anything else of
-//! `--config`; the source is `--source-db`, else the env file's
-//! `OZONE_DB_POSTGRES_URL`, in `--source-schema`, else
-//! `OZONE_DB_POSTGRES_SCHEMA`, else `public`.
+//! `--config` (a config that a crashed run's files marker in
+//! `--config-dir` lists as its own reads as absent); the source is
+//! `--source-db`, else the env file's `OZONE_DB_POSTGRES_URL`, in
+//! `--source-schema`, else `OZONE_DB_POSTGRES_SCHEMA`, else `public`.
+//! `--owner` (a DID or a handle) and `--prism-did` are required and checked
+//! for form.
 //!
 //! Exit codes: 0 done; 64 a bad argument; 65 refused; 69 a needed service
 //! unreachable (the source database, the target when the instance lock is
@@ -24,7 +27,7 @@ use clap::{Args, Subcommand};
 
 use crate::import::env::EnvFile;
 use crate::import::refusal::{EXIT_TARGET, Failure, Refusal};
-use crate::import::run::{self, MIN_QUIET_WINDOW, Options, Outcome};
+use crate::import::run::{self, MIN_QUIET_WINDOW, Options, Outcome, Owner};
 use crate::import::source::schema_name_ok;
 
 /// The import subcommands.
@@ -40,6 +43,16 @@ pub struct OzoneArgs {
     /// Ozone's env file (KEY=VALUE lines).
     #[arg(long)]
     pub env_file: PathBuf,
+    /// The account that owns the cairn: a DID, or a handle.
+    #[arg(long)]
+    pub owner: String,
+    /// The DID of the prism cairn runs beside.
+    #[arg(long)]
+    pub prism_did: String,
+    /// Where generated key and secret files go. Default: the config's
+    /// directory.
+    #[arg(long)]
+    pub config_dir: Option<PathBuf>,
     /// The source database URL. Default: OZONE_DB_POSTGRES_URL from the env
     /// file.
     #[arg(long)]
@@ -101,6 +114,10 @@ fn options(
             MIN_QUIET_WINDOW.as_secs()
         )));
     }
+    let owner = Owner::parse(&args.owner)?;
+    let prism_did = crate::config::Did::parse(args.prism_did.trim()).ok_or_else(|| {
+        Refusal::BadArgument(format!("--prism-did {:?} is not a DID", args.prism_did))
+    })?;
     let file = EnvFile::read(&args.env_file).map_err(Refusal::BadArgument)?;
     let source_url = match &args.source_db {
         Some(u) => u.clone(),
@@ -124,8 +141,22 @@ fn options(
             "the source schema must be letters and underscores only, as Ozone requires".to_owned(),
         ));
     }
-    let target_url = crate::import::target::url(config, env)?;
+    let config_dir = match &args.config_dir {
+        Some(d) => d.clone(),
+        None => std::path::absolute(config)
+            .ok()
+            .and_then(|c| c.parent().map(Path::to_path_buf))
+            .ok_or_else(|| {
+                Refusal::BadArgument(format!(
+                    "--config {} has no directory; name one with --config-dir",
+                    config.display()
+                ))
+            })?,
+    };
+    let target_url = crate::import::target::url(config, &config_dir, env)?;
     let mut opts = Options::new(source_url, schema, target_url);
+    opts.owner = Some(owner);
+    opts.prism_did = Some(prism_did);
     opts.allow_newer = args.allow_newer;
     opts.dry_run = args.dry_run;
     opts.quiet_window = Duration::from_secs(args.quiet_window);
@@ -161,14 +192,25 @@ fn print_outcome(o: &Outcome) {
     );
     let w = |m: &run::Watermarks| {
         format!(
-            "event {:?}, label {:?}, label_id_seq {:?}, xact_commit {:?}, sessions {:?}",
-            m.event, m.label, m.label_seq, m.xact_commit, m.sessions
+            "event {:?}, label {:?}, label_id_seq {:?}, job_cursor {:?}, xact_commit {:?}, sessions {:?}",
+            m.event, m.label, m.label_seq, m.job_cursors, m.xact_commit, m.sessions
         )
     };
     println!("  watermarks at the snapshot: {}", w(&o.at_snapshot));
     println!(
         "  watermarks at the pre-commit check (xact_commit and sessions include autovacuum's and the importer's own work): {}",
         w(&o.at_check)
+    );
+    let age = |a: Option<chrono::TimeDelta>| {
+        a.map_or_else(
+            || "none".to_owned(),
+            |d| format!("{} s before the snapshot", d.num_seconds()),
+        )
+    };
+    println!(
+        "  Ozone's last strike-expiry run: {}; today's last report statistics: {} (a cleanly stopped Ozone has recent ones)",
+        age(o.ages.strike_expiry),
+        age(o.ages.report_stat)
     );
     if o.hidden_backends > 0 {
         println!(
@@ -185,6 +227,9 @@ mod tests {
     fn args(env_file: PathBuf) -> OzoneArgs {
         OzoneArgs {
             env_file,
+            owner: "did:plc:ownerzaaaaaaaaaaaaaaaaaa".to_owned(),
+            prism_did: "did:web:prism.example".to_owned(),
+            config_dir: None,
             source_db: None,
             source_schema: None,
             allow_newer: false,
@@ -205,23 +250,64 @@ mod tests {
         let env = |n: &str| (n == "CAIRN_DATABASE_URL").then(|| "postgres://c@db/cairn".to_owned());
         let o = options(&args(env_file.clone()), &config, &env).unwrap();
         assert_eq!(
-            (o.source_url.as_str(), o.source_schema.as_str(), o.target_url.as_str()),
+            (
+                o.source_url.as_str(),
+                o.source_schema.as_str(),
+                o.target_url.as_str()
+            ),
             ("postgres://o:p@pg/ozone", "ozone", "postgres://c@db/cairn")
         );
         assert_eq!(o.quiet_window, Duration::from_secs(75));
+        assert_eq!(
+            o.owner,
+            Some(Owner::Did("did:plc:ownerzaaaaaaaaaaaaaaaaaa".to_owned()))
+        );
+        assert_eq!(
+            o.prism_did.as_ref().map(crate::config::Did::as_str),
+            Some("did:web:prism.example")
+        );
+
+        // --owner: a DID of a method cairn serves, or a handle; else 64.
+        let mut a = args(env_file.clone());
+        a.owner = "@Owner.Example.com".to_owned();
+        assert_eq!(
+            options(&a, &config, &env).unwrap().owner,
+            Some(Owner::Handle("owner.example.com".to_owned()))
+        );
+        for bad in ["did:key:z6Mk", "did:plc:", "not a handle", ""] {
+            a.owner = bad.to_owned();
+            let r = options(&a, &config, &env).unwrap_err();
+            assert!(matches!(r, Refusal::OwnerInvalid(_)), "{bad}: {r}");
+            assert_eq!(r.exit_code(), 64);
+        }
+        let mut a = args(env_file.clone());
+        a.prism_did = "prism".to_owned();
+        assert!(matches!(
+            options(&a, &config, &env),
+            Err(Refusal::BadArgument(_))
+        ));
 
         let mut a = args(env_file.clone());
         a.source_db = Some("postgres://x/y".to_owned());
         a.source_schema = Some("other".to_owned());
         let o = options(&a, &config, &env).unwrap();
-        assert_eq!((o.source_url.as_str(), o.source_schema.as_str()), ("postgres://x/y", "other"));
+        assert_eq!(
+            (o.source_url.as_str(), o.source_schema.as_str()),
+            ("postgres://x/y", "other")
+        );
 
         let mut a = args(env_file.clone());
         a.quiet_window = 64;
-        assert!(matches!(options(&a, &config, &env), Err(Refusal::BadArgument(_))));
+        assert!(matches!(
+            options(&a, &config, &env),
+            Err(Refusal::BadArgument(_))
+        ));
         let mut a = args(env_file.clone());
         a.source_schema = Some("bad-name".to_owned());
-        assert!(matches!(options(&a, &config, &env), Err(Refusal::BadArgument(_))));
+        assert!(matches!(
+            options(&a, &config, &env),
+            Err(Refusal::BadArgument(_))
+        ));
         let no_target = |_: &str| None;
         assert!(matches!(
             options(&args(env_file.clone()), &config, &no_target),

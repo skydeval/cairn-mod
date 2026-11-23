@@ -9,7 +9,45 @@ Every command reads the configuration file given with `--config` (default
 | `cairn migrate [--owner <did\|handle>]` | Applies the migrations and builds their indexes. Run it before the first start and after every update. `--owner` names the first owner on an empty database. See [Installing and upgrading](upgrading.md). |
 | `cairn migrate --contract` | Once, after upgrading to many labelers. |
 | `cairn publish-service-record` | Publishes a labeler's records (the UI's Publish screen does it too). See [Labelers](labelers.md#publishing). |
+| `cairn import ozone …` | Reads a stopped Ozone's database for an import into an empty cairn database. See [below](#cairn-import-ozone). |
 | `cairn admin …` | The operator commands below. |
+
+## `cairn import ozone`
+
+```
+cairn import ozone --env-file <path> --owner <did|handle> --prism-did <did>
+                   [--config <path>] [--config-dir <dir>]
+                   [--source-db <url>] [--source-schema <name>]
+                   [--allow-newer] [--quiet-window <secs>] [--dry-run]
+```
+
+Run it on the host, with every Ozone process stopped. The target is the
+database the variable `[database] url_env` names (default
+`CAIRN_DATABASE_URL`); it must be a database of its own, and empty. The
+source is `--source-db`, else the env file's `OZONE_DB_POSTGRES_URL`, in
+`--source-schema`, else `OZONE_DB_POSTGRES_SCHEMA`, else `public`.
+
+This version checks and reads; it writes nothing yet. It takes the instance
+lock (so no `cairn serve` may run on the target), checks that the target is
+not the source and is empty, reads the source's schema version, then locks
+every source table in `SHARE` mode, which no write can pass, and watches
+the source for at least `--quiet-window` seconds (default 75, at least 65).
+Anything that tries to write the source, or any other session connected to
+it, stops the import, and the source is left exactly as it was. With
+`--dry-run` it exits 0 after printing what it read; without, it says that
+nothing was written and exits 70.
+
+The source role needs `USAGE` on the schema, `SELECT` on its tables and
+`label_id_seq`, and the right to lock them in `SHARE` mode: `MAINTAIN` on
+PostgreSQL 17 and later, else `UPDATE`. Ozone's own role has all of these.
+Granting it `pg_read_all_stats` lets the watch see every session.
+
+Exit codes: 0 done; 64 a bad argument (`--owner` that is neither a DID nor
+a handle included); 65 refused (it says why: the target not empty or the
+source, the source live, a standby, a newer Ozone without `--allow-newer`,
+missing grants, or a `SQL_ASCII` source holding text that is not UTF-8);
+69 the source or the target unreachable; 70 a target database error, or the
+instance lock lost.
 
 ## `cairn admin`
 

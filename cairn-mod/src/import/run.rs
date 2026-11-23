@@ -8,7 +8,9 @@
 //!    **emptiness**; its server's page size and encoding.
 //! 2. **The source**: the catalog reads, the version and the columns, the
 //!    watch's connection, the `SHARE` locks and the snapshot, inside which
-//!    the catalog is read again.
+//!    the catalog is read again. In the snapshot, a `SQL_ASCII` source's
+//!    text is checked to be UTF-8, then the watermarks and the ages of
+//!    Ozone's last periodic work are read as evidence.
 //! 3. **The watch** takes the lock from the holder ([`Holder::take`]) and
 //!    runs beside the import task for at least the quiet window. The import
 //!    task then asks it to stop, gives the lock back to a holder
@@ -60,8 +62,47 @@ pub struct Options {
     pub watch_interval: Duration,
     /// The source locks' timings.
     pub locks: LockTiming,
+    /// `--owner`, checked for form. The steps of this build do not use it
+    /// yet; `None` only where a test runs the steps without the command.
+    pub owner: Option<Owner>,
+    /// `--prism-did`, checked for form; as `owner`.
+    pub prism_did: Option<crate::config::Did>,
     /// Test-build pauses and stalls.
     pub hooks: Hooks,
+}
+
+/// `--owner`: a DID, or a handle the run resolves.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Owner {
+    /// A `did:plc` or `did:web` DID.
+    Did(String),
+    /// A handle, normalized.
+    Handle(String),
+}
+
+impl Owner {
+    /// Parse `--owner`.
+    ///
+    /// # Errors
+    ///
+    /// `ImportOwnerInvalid` (exit 64): neither a `did:plc` or `did:web` DID
+    /// nor a handle.
+    pub fn parse(input: &str) -> Result<Self, Refusal> {
+        let t = input.trim();
+        if t.starts_with("did:") {
+            let well_formed = (t.starts_with("did:plc:") || t.starts_with("did:web:"))
+                && crate::config::Did::parse(t).is_some();
+            if well_formed {
+                return Ok(Self::Did(t.to_owned()));
+            }
+            return Err(Refusal::OwnerInvalid(format!(
+                "--owner {t:?} is not a did:plc: or did:web: DID"
+            )));
+        }
+        crate::clients::handle::normalize(t)
+            .map(Self::Handle)
+            .map_err(|_| Refusal::OwnerInvalid(format!("--owner {t:?} is not a DID or a handle")))
+    }
 }
 
 impl Options {
@@ -71,6 +112,8 @@ impl Options {
             source_url,
             source_schema,
             target_url,
+            owner: None,
+            prism_did: None,
             allow_newer: false,
             dry_run: false,
             quiet_window: DEFAULT_QUIET_WINDOW,
@@ -85,6 +128,9 @@ impl Options {
 /// any.
 #[derive(Debug, Clone, Default)]
 pub struct Hooks {
+    /// Stop after the catalog reads, before the locks: signal `reached`,
+    /// then wait for `resume`.
+    pub pause_after_catalog: Option<Arc<Pause>>,
     /// Pause this long after the locks, before the watch starts.
     pub pause_before_watch: Option<Duration>,
     /// Pause this long after the watch stops, before the last poll.
@@ -94,6 +140,15 @@ pub struct Hooks {
     /// Open two helpers, start a read on the first, then never go on: the
     /// watch must refuse without the import task.
     pub helpers_then_stall: Option<String>,
+}
+
+/// A handshake for a test that changes the source at one point of a run.
+#[derive(Debug, Default)]
+pub struct Pause {
+    /// Notified when the run reaches the point.
+    pub reached: tokio::sync::Notify,
+    /// Notified by the test to let the run go on.
+    pub resume: tokio::sync::Notify,
 }
 
 /// What a run read and found.
@@ -111,6 +166,8 @@ pub struct Outcome {
     pub at_snapshot: Watermarks,
     /// The watermarks at the pre-commit check (outside the snapshot).
     pub at_check: Watermarks,
+    /// The ages of Ozone's last periodic work, at the snapshot.
+    pub ages: Ages,
     /// Source rows whose backend type the role could not see, at the
     /// pre-commit check.
     pub hidden_backends: usize,
@@ -127,27 +184,53 @@ pub struct Watermarks {
     pub label: Option<i64>,
     /// `label_id_seq`'s `last_value` and `is_called`.
     pub label_seq: Option<(i64, bool)>,
+    /// Every `job_cursor` row: its job, cursor and `updatedAt`, as stored.
+    pub job_cursors: Vec<(String, Option<String>, Option<String>)>,
     /// `pg_stat_database.xact_commit`.
     pub xact_commit: Option<i64>,
     /// `pg_stat_database.sessions` (PostgreSQL 14 and later).
     pub sessions: Option<i64>,
 }
 
+/// Evidence, never a refusal: how long before the snapshot a stopped Ozone
+/// last did its periodic work. A cleanly stopped Ozone has recent ones.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Ages {
+    /// The age of `job_cursor['strike_expiry']`'s `updatedAt` at the
+    /// snapshot; `None` when the row is missing or its time does not parse.
+    pub strike_expiry: Option<chrono::TimeDelta>,
+    /// The age of the latest `report_stat.computedAt` for the snapshot's
+    /// day (UTC) at the snapshot; `None` when there is none.
+    pub report_stat: Option<chrono::TimeDelta>,
+}
+
+/// A time Ozone stored as text: an ISO 8601 time (`toISOString()`), or the
+/// text of a `now()` default (`2026-01-01 00:00:00.123+00`).
+fn ozone_time(s: &str) -> Option<chrono::DateTime<chrono::Utc>> {
+    let s = s.trim();
+    chrono::DateTime::parse_from_rfc3339(s)
+        .or_else(|_| chrono::DateTime::parse_from_str(s, "%Y-%m-%d %H:%M:%S%.f%#z"))
+        .ok()
+        .map(|t| t.with_timezone(&chrono::Utc))
+}
+
 async fn watermarks(
     c: &mut PgConnection,
     catalog: &Catalog,
     server_version: i32,
-) -> Result<Watermarks, sqlx::Error> {
+) -> Result<Watermarks, Refusal> {
     let mut w = Watermarks::default();
     if catalog.shape.has_column("moderation_event", "id") {
         w.event = sqlx::query_scalar("SELECT max(id)::bigint FROM moderation_event")
             .fetch_one(&mut *c)
-            .await?;
+            .await
+            .map_err(|e| Refusal::source_read(&e, "moderation_event"))?;
     }
     if catalog.shape.has_column("label", "id") {
         w.label = sqlx::query_scalar("SELECT max(id)::bigint FROM label")
             .fetch_one(&mut *c)
-            .await?;
+            .await
+            .map_err(|e| Refusal::source_read(&e, "label"))?;
     }
     let seq: bool = sqlx::query_scalar(
         "SELECT EXISTS (SELECT 1 FROM pg_class
@@ -155,23 +238,75 @@ async fn watermarks(
     )
     .bind(catalog.schema_oid)
     .fetch_one(&mut *c)
-    .await?;
+    .await
+    .map_err(|e| Refusal::source(&e))?;
     if seq {
         w.label_seq = Some(
             sqlx::query_as("SELECT last_value::bigint, is_called FROM label_id_seq")
                 .fetch_one(&mut *c)
-                .await?,
+                .await
+                .map_err(|e| Refusal::source_read(&e, "label_id_seq"))?,
         );
+    }
+    if ["job", "cursor", "updatedAt"]
+        .iter()
+        .all(|col| catalog.shape.has_column("job_cursor", col))
+    {
+        w.job_cursors = sqlx::query_as(
+            "SELECT job::text, cursor::text, \"updatedAt\"::text FROM job_cursor ORDER BY job",
+        )
+        .fetch_all(&mut *c)
+        .await
+        .map_err(|e| Refusal::source_read(&e, "job_cursor"))?;
     }
     let sql = if server_version >= 140_000 {
         "SELECT xact_commit, sessions FROM pg_stat_database WHERE datname = current_database()"
     } else {
         "SELECT xact_commit, NULL::bigint FROM pg_stat_database WHERE datname = current_database()"
     };
-    let (x, s): (Option<i64>, Option<i64>) = sqlx::query_as(sql).fetch_one(&mut *c).await?;
+    let (x, s): (Option<i64>, Option<i64>) = sqlx::query_as(sql)
+        .fetch_one(&mut *c)
+        .await
+        .map_err(|e| Refusal::source(&e))?;
     w.xact_commit = x;
     w.sessions = s;
     Ok(w)
+}
+
+/// The [`Ages`] at the snapshot `at`, from the snapshot's watermarks and
+/// `report_stat`.
+async fn ages(
+    c: &mut PgConnection,
+    catalog: &Catalog,
+    at: chrono::DateTime<chrono::Utc>,
+    w: &Watermarks,
+) -> Result<Ages, Refusal> {
+    let strike_expiry = w
+        .job_cursors
+        .iter()
+        .find(|(job, _, _)| job == "strike_expiry")
+        .and_then(|(_, _, updated)| updated.as_deref().and_then(ozone_time))
+        .map(|t| at - t);
+    let mut report_stat = None;
+    if catalog.shape.has_column("report_stat", "computedAt")
+        && catalog.shape.has_column("report_stat", "date")
+    {
+        let times: Vec<String> =
+            sqlx::query_scalar("SELECT \"computedAt\"::text FROM report_stat WHERE date = $1")
+                .bind(at.format("%Y-%m-%d").to_string())
+                .fetch_all(&mut *c)
+                .await
+                .map_err(|e| Refusal::source_read(&e, "report_stat"))?;
+        report_stat = times
+            .iter()
+            .filter_map(|t| ozone_time(t))
+            .max()
+            .map(|t| at - t);
+    }
+    Ok(Ages {
+        strike_expiry,
+        report_stat,
+    })
 }
 
 /// Await `work`, unless the holder's poll fails first.
@@ -209,15 +344,14 @@ pub async fn run(opts: Options) -> Result<Outcome, Failure> {
             return Err(r.into());
         }
     };
-    if let Some(p) = opts.hooks.pause_before_watch {
-        if let Err(r) = under(&mut holder, async {
+    if let Some(p) = opts.hooks.pause_before_watch
+        && let Err(r) = under(&mut holder, async {
             tokio::time::sleep(p).await;
             Ok(())
         })
         .await
-        {
-            return Err(r.into());
-        }
+    {
+        return Err(r.into());
     }
     // Step 2's end: the watch takes the lock.
     let lock = match holder.take().await {
@@ -279,13 +413,8 @@ type Steps = (Snapshot, Catalog, TargetConn, source::Conn, Arc<Registry>);
 /// Steps 1 and 2, under the holder.
 async fn steps_1_2(opts: &Options) -> Result<Steps, Refusal> {
     let app_name = source::nonce_name();
-    let mut src = Source::open(
-        &opts.source_url,
-        &opts.source_schema,
-        &app_name,
-        opts.locks,
-    )
-    .await?;
+    let mut src =
+        Source::open(&opts.source_url, &opts.source_schema, &app_name, opts.locks).await?;
     let mut target = TargetConn::connect(&opts.target_url).await?;
     let is_source = target
         .is_source(src.conn.pid, src.app_name())
@@ -323,7 +452,11 @@ async fn steps_1_2(opts: &Options) -> Result<Steps, Refusal> {
     {
         return Err(Refusal::TargetNotEmpty(table));
     }
-    if let Some(why) = target.unsupported().await.map_err(|e| Refusal::target(&e))? {
+    if let Some(why) = target
+        .unsupported()
+        .await
+        .map_err(|e| Refusal::target(&e))?
+    {
         return Err(Refusal::TargetUnsupported(why));
     }
 
@@ -335,12 +468,18 @@ async fn steps_1_2(opts: &Options) -> Result<Steps, Refusal> {
     if !version.unknown.is_empty() && !opts.allow_newer {
         return Err(Refusal::SourceTooNew(version.unknown));
     }
+    if let Some(p) = &opts.hooks.pause_after_catalog {
+        p.reached.notify_one();
+        p.resume.notified().await;
+    }
     let registry = Arc::new(Registry::default());
     registry.add_source(src.conn.pid);
     registry.set_target(target.pid);
     let mut watch_conn = src.open_watch().await?;
     let own = [src.conn.pid, watch_conn.pid];
-    let snapshot = src.lock_and_snapshot(&mut watch_conn, &own, &catalog).await?;
+    let snapshot = src
+        .lock_and_snapshot(&mut watch_conn, &own, &catalog)
+        .await?;
     Ok((snapshot, catalog, target, watch_conn, registry))
 }
 
@@ -373,9 +512,16 @@ async fn import_task(
     let version = SourceVersion::of(&catalog.applied).expect("checked in step 2");
     let snapshot_at = snapshot.taken_at;
     let server_version = snapshot.server_version();
-    let at_snapshot = watermarks(snapshot.conn(), &catalog, server_version)
-        .await
-        .map_err(|e| Refusal::source(&e))?;
+    // In SQL_ASCII the server neither converts nor checks text, so every
+    // value is checked here, before any value is decoded.
+    if catalog.encoding == "SQL_ASCII" {
+        let bad = snapshot.invalid_utf8(&catalog.shape).await?;
+        if !bad.is_empty() {
+            return Err(Refusal::SourceEncoding(bad).into());
+        }
+    }
+    let at_snapshot = watermarks(snapshot.conn(), &catalog, server_version).await?;
+    let ages = ages(snapshot.conn(), &catalog, snapshot_at, &at_snapshot).await?;
     if opts.hooks.open_target_tx {
         sqlx::Executor::execute(&mut target.conn, "BEGIN")
             .await
@@ -385,8 +531,12 @@ async fn import_task(
     // Kept alive for the stall: dropping them would end their sessions.
     let mut helpers = Vec::new();
     if let Some(table) = &opts.hooks.helpers_then_stall {
-        let mut first = snapshot.helper(|pid| registry.add_source(pid)).await?;
-        let second = snapshot.helper(|pid| registry.add_source(pid)).await?;
+        let mut first = snapshot
+            .helper(&registry.source(), |pid| registry.add_source(pid))
+            .await?;
+        let second = snapshot
+            .helper(&registry.source(), |pid| registry.add_source(pid))
+            .await?;
         let mut cur = source::Cursor::declare(
             first.conn(),
             "stall",
@@ -394,7 +544,10 @@ async fn import_task(
         )
         .await
         .map_err(|e| Refusal::source(&e))?;
-        let _ = cur.next(first.conn()).await.map_err(|e| Refusal::source(&e))?;
+        let _ = cur
+            .next(first.conn())
+            .await
+            .map_err(|e| Refusal::source(&e))?;
         helpers.push(first);
         helpers.push(second);
         std::future::pending::<()>().await;
@@ -434,21 +587,21 @@ async fn import_task(
         holder.release().await;
         return Err(Refusal::SourceLive(live).into());
     }
-    if let Some(p) = opts.hooks.pause_before_commit {
-        if let Err(r) = under(&mut holder, async {
+    if let Some(p) = opts.hooks.pause_before_commit
+        && let Err(r) = under(&mut holder, async {
             tokio::time::sleep(p).await;
             Ok(())
         })
         .await
-        {
-            return Err(r.into());
-        }
+    {
+        return Err(r.into());
     }
     if let Err(lost) = holder.poll_now().await {
         drop(target);
         return Err(Refusal::InstanceLockLost(lost).into());
     }
-    // The commit would go here; this build writes nothing.
+    // The commit would go here; this build writes nothing. The check's
+    // watermarks are evidence: a failed read leaves them empty.
     let at_check = watermarks(&mut watch_conn.conn, &catalog, watch_conn.server_version)
         .await
         .unwrap_or_default();
@@ -466,6 +619,7 @@ async fn import_task(
         snapshot_at,
         at_snapshot,
         at_check,
+        ages,
         hidden_backends: reading.hidden,
         dry_run: opts.dry_run,
     })

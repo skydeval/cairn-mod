@@ -45,13 +45,17 @@ use std::str::FromStr;
 use std::time::{Duration, Instant};
 
 use sqlx::postgres::{PgConnectOptions, PgConnection, PgRow};
-use sqlx::{ConnectOptions, Executor};
+use sqlx::{ConnectOptions, Executor, Row};
 
-use super::refusal::{Backend, Holder, Live, Refusal, SelectDenied};
+use super::refusal::{Backend, BadValue, Holder, Live, Refusal, SelectDenied};
 use crate::db::CONNECT_TIMEOUT;
 
 /// Rows per cursor fetch.
 pub const FETCH_ROWS: usize = 5_000;
+/// The type OIDs of `text`, `varchar` and `jsonb` (fixed, built-in OIDs),
+/// the columns a `SQL_ASCII` source's check reads. `varchar(n)` has
+/// `varchar`'s OID.
+pub const TEXT_TYPE_OIDS: [i64; 3] = [25, 1043, 3802];
 /// The most helper connections a run opens.
 pub const MAX_HELPERS: usize = 4;
 
@@ -444,7 +448,9 @@ impl Source {
             let wait = left.min(self.timing.lock_timeout);
             let budget_binds = wait < self.timing.lock_timeout;
             (&mut *c)
-                .execute(format!("SET LOCAL lock_timeout = '{}ms'", wait.as_millis().max(1)).as_str())
+                .execute(
+                    format!("SET LOCAL lock_timeout = '{}ms'", wait.as_millis().max(1)).as_str(),
+                )
                 .await
                 .map_err(|e| Refusal::source(&e))?;
             let sql = format!(
@@ -477,7 +483,13 @@ impl Source {
             }
         }
         (&mut *c)
-            .execute(format!("SET LOCAL lock_timeout = '{}ms'", self.timing.lock_timeout.as_millis()).as_str())
+            .execute(
+                format!(
+                    "SET LOCAL lock_timeout = '{}ms'",
+                    self.timing.lock_timeout.as_millis()
+                )
+                .as_str(),
+            )
             .await
             .map_err(|e| Refusal::source(&e))?;
         let locked_in = start.elapsed();
@@ -515,6 +527,7 @@ impl Source {
             taken_at,
             url: self.url,
             schema: self.schema,
+            schema_oid: before.schema_oid,
             app_name: self.app_name,
             timing: self.timing,
             tables: before.shape.tables.keys().cloned().collect(),
@@ -531,7 +544,10 @@ async fn applied(c: &mut PgConnection) -> Result<Vec<String>, sqlx::Error> {
 
 /// Every listed table's columns, from `pg_attribute`.
 async fn shape(c: &mut PgConnection, schema_oid: i64) -> Result<Shape, sqlx::Error> {
-    let rows: Vec<(String, i64, Option<String>, Option<i16>, Option<i64>)> = sqlx::query_as(
+    // Table, OID, then the column's name, position and type (none for a
+    // table without columns).
+    type Row = (String, i64, Option<String>, Option<i16>, Option<i64>);
+    let rows: Vec<Row> = sqlx::query_as(
         "SELECT c.relname::text, c.oid::bigint, a.attname::text, a.attnum, a.atttypid::bigint
          FROM pg_class c
          LEFT JOIN pg_attribute a ON a.attrelid = c.oid AND a.attnum > 0 AND NOT a.attisdropped
@@ -622,6 +638,7 @@ pub struct Snapshot {
     pub taken_at: chrono::DateTime<chrono::Utc>,
     url: String,
     schema: String,
+    schema_oid: i64,
     app_name: String,
     timing: LockTiming,
     tables: Vec<String>,
@@ -649,13 +666,16 @@ impl Snapshot {
     }
 
     /// Open a helper on this snapshot. `register` is called with its pid
-    /// before it asks for any lock, so the watch can end it.
+    /// before it asks for any lock, so the watch can end it. `own` is the
+    /// importer's other source backends, left out of the waiters a timed
+    /// out lock names.
     ///
     /// # Errors
     ///
     /// `ImportSourceLive` when its `ACCESS SHARE` locks were not granted in
-    /// time (it queued behind a waiter), or a failed connect or statement.
-    pub async fn helper(&self, register: impl FnOnce(i32)) -> Result<Helper, Refusal> {
+    /// time (it queued behind a waiter, which the refusal names), or a
+    /// failed connect or statement.
+    pub async fn helper(&self, own: &[i32], register: impl FnOnce(i32)) -> Result<Helper, Refusal> {
         let mut conn = connect(
             &self.url,
             &self.schema,
@@ -681,16 +701,123 @@ impl Snapshot {
             .collect();
         let sql = format!("LOCK TABLE {} IN ACCESS SHARE MODE", list.join(", "));
         if let Err(e) = (&mut *c).execute(sql.as_str()).await {
-            let timed_out = matches!(&e, sqlx::Error::Database(d) if d.code().as_deref() == Some("55P03"));
-            return Err(if timed_out {
-                Refusal::SourceLive(Live::HelperLock {
-                    waiters: Vec::new(),
-                })
-            } else {
-                Refusal::source(&e)
-            });
+            let timed_out =
+                matches!(&e, sqlx::Error::Database(d) if d.code().as_deref() == Some("55P03"));
+            if !timed_out {
+                return Err(Refusal::source(&e));
+            }
+            // The aborted transaction ends here, and with it this helper's
+            // own request; what is still waiting is what it queued behind.
+            let waiters = match (&mut *c).execute("ROLLBACK").await {
+                Ok(_) => {
+                    let mut own = own.to_vec();
+                    own.push(conn.pid);
+                    match super::watch::reading(&mut conn.conn, self.schema_oid, &own).await {
+                        Ok(r) => r.waiters.into_iter().chain(r.autovacuum).collect(),
+                        Err(_) => Vec::new(),
+                    }
+                }
+                Err(_) => Vec::new(),
+            };
+            return Err(Refusal::SourceLive(Live::HelperLock { waiters }));
         }
         Ok(Helper { conn })
+    }
+
+    /// The values of every `text`, `varchar` and `jsonb` column that are
+    /// not UTF-8, read as bytes inside the snapshot. For a `SQL_ASCII`
+    /// source only: there the server neither converts nor checks a value,
+    /// and `convert_to(… , 'SQL_ASCII')` returns its bytes unchanged. Every
+    /// such value is listed, by table, key and column.
+    ///
+    /// # Errors
+    ///
+    /// A read failed.
+    pub async fn invalid_utf8(&mut self, shape: &Shape) -> Result<Vec<BadValue>, Refusal> {
+        let mut bad = Vec::new();
+        let schema = self.schema.clone();
+        for (name, table) in &shape.tables {
+            let columns: Vec<&Column> = table
+                .columns
+                .iter()
+                .filter(|c| TEXT_TYPE_OIDS.contains(&c.type_oid))
+                .collect();
+            if columns.is_empty() {
+                continue;
+            }
+            let c = &mut self.conn.conn;
+            let key: Vec<String> = sqlx::query_scalar(
+                "SELECT a.attname::text
+                 FROM pg_index i
+                 JOIN pg_attribute a ON a.attrelid = i.indrelid AND a.attnum = ANY (i.indkey)
+                 WHERE i.indrelid = $1::oid AND i.indisprimary
+                 ORDER BY array_position(i.indkey::int2[], a.attnum)",
+            )
+            .bind(table.oid)
+            .fetch_all(&mut *c)
+            .await
+            .map_err(|e| Refusal::source_read(&e, name))?;
+            let (key_name, key_expr) = if key.is_empty() {
+                ("ctid".to_owned(), "ctid::text".to_owned())
+            } else {
+                (
+                    key.join(","),
+                    format!(
+                        "concat_ws(',', {})",
+                        key.iter()
+                            .map(|k| format!("{}::text", ident(k)))
+                            .collect::<Vec<_>>()
+                            .join(", ")
+                    ),
+                )
+            };
+            let select = format!(
+                "SELECT convert_to({key_expr}, 'SQL_ASCII'), {} FROM {}.{}",
+                columns
+                    .iter()
+                    .map(|col| format!("convert_to({}::text, 'SQL_ASCII')", ident(&col.name)))
+                    .collect::<Vec<_>>()
+                    .join(", "),
+                ident(&schema),
+                ident(name)
+            );
+            let mut cur = Cursor::declare(c, "utf8_check", &select)
+                .await
+                .map_err(|e| Refusal::source_read(&e, name))?;
+            loop {
+                let rows = cur
+                    .next(c)
+                    .await
+                    .map_err(|e| Refusal::source_read(&e, name))?;
+                if rows.is_empty() {
+                    break;
+                }
+                for row in &rows {
+                    let key_bytes: Option<Vec<u8>> =
+                        row.try_get(0).map_err(|e| Refusal::source(&e))?;
+                    for (i, col) in columns.iter().enumerate() {
+                        let v: Option<Vec<u8>> =
+                            row.try_get(i + 1).map_err(|e| Refusal::source(&e))?;
+                        if v.as_deref()
+                            .is_some_and(|b| std::str::from_utf8(b).is_err())
+                        {
+                            bad.push(BadValue {
+                                table: name.clone(),
+                                key: format!(
+                                    "{key_name}={}",
+                                    String::from_utf8_lossy(
+                                        key_bytes.as_deref().unwrap_or_default()
+                                    )
+                                ),
+                                column: col.name.clone(),
+                            });
+                        }
+                    }
+                }
+            }
+            cur.close(c).await.map_err(|e| Refusal::source(&e))?;
+        }
+        Ok(bad)
     }
 
     /// End the source transaction, which releases its locks.
@@ -758,13 +885,27 @@ impl Cursor {
         if self.done {
             return Ok(Vec::new());
         }
-        let rows = sqlx::query(&format!("FETCH {FETCH_ROWS} FROM {}", ident(&self.name)))
-            .fetch_all(&mut *conn)
+        // A plain statement (the simple protocol), not a prepared one: a
+        // prepared `FETCH` describes no columns, so its rows could not be
+        // read by position.
+        let rows = conn
+            .fetch_all(format!("FETCH {FETCH_ROWS} FROM {}", ident(&self.name)).as_str())
             .await?;
         if rows.len() < FETCH_ROWS {
             self.done = true;
         }
         Ok(rows)
+    }
+
+    /// `CLOSE` the cursor, so its name can be declared again.
+    ///
+    /// # Errors
+    ///
+    /// The close failed.
+    pub async fn close(self, conn: &mut PgConnection) -> Result<(), sqlx::Error> {
+        conn.execute(format!("CLOSE {}", ident(&self.name)).as_str())
+            .await
+            .map(|_| ())
     }
 }
 
@@ -806,7 +947,8 @@ mod tests {
         assert_eq!(a.difference(&b), None);
         assert!(a.has_column("label", "val") && !a.has_column("label", "sig"));
         let mut c = a.clone();
-        c.tables.insert("label".into(), table(1, &["id", "val", "sig"]));
+        c.tables
+            .insert("label".into(), table(1, &["id", "val", "sig"]));
         assert_eq!(
             a.difference(&c).as_deref(),
             Some("the columns of label changed")

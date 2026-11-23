@@ -48,9 +48,7 @@ impl EnvFile {
             let (key, value) = line.split_once('=').ok_or(i + 1)?;
             let key = key.trim();
             let valid = !key.is_empty()
-                && key
-                    .bytes()
-                    .all(|b| b.is_ascii_alphanumeric() || b == b'_')
+                && key.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_')
                 && !key.as_bytes()[0].is_ascii_digit();
             if !valid {
                 return Err(i + 1);
