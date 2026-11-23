@@ -153,11 +153,14 @@ fn io_refusal(path: &Path, what: &str, e: &std::io::Error) -> Refusal {
 ///
 /// `ImportPathExists` naming the path; everything created before it is
 /// removed first, and the second value names every path that removal left.
-pub fn create_all(config_dir: &Path, plans: &[Planned]) -> Result<Created, (Refusal, Vec<String>)> {
+pub fn create_all(
+    config_dir: &Path,
+    plans: &[Planned],
+) -> Result<Created, Box<(Refusal, Vec<String>)>> {
     let mut created = Created::default();
     match create_into(&mut created, config_dir, plans) {
         Ok(()) => Ok(created),
-        Err(r) => Err((r, created.remove())),
+        Err(r) => Err(Box::new((r, created.remove()))),
     }
 }
 
@@ -390,14 +393,14 @@ mod tests {
             Planned::new(d.join("a.key"), SECRET_MODE, b"a"),
             Planned::new(d.join("b.key"), SECRET_MODE, b"b"),
         ];
-        let (r, left) = create_all(&d, &plans).unwrap_err();
+        let (r, left) = *create_all(&d, &plans).unwrap_err();
         assert!(matches!(r, Refusal::PathExists(_)), "{r}");
         assert!(left.is_empty(), "{left:?}");
         assert!(!d.join("a.key").exists());
         assert!(!d.join(MARKER_NAME).exists());
         assert_eq!(std::fs::read(d.join("b.key")).unwrap(), b"mine");
         std::fs::write(d.join(MARKER_NAME), "").unwrap();
-        let (r, _) = create_all(&d, &plans[..1]).unwrap_err();
+        let (r, _) = *create_all(&d, &plans[..1]).unwrap_err();
         assert!(matches!(r, Refusal::PathExists(_)), "{r}");
         assert!(!d.join("a.key").exists());
         let _ = std::fs::remove_dir_all(&d);

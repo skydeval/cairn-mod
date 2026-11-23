@@ -1,7 +1,7 @@
 //! The config step: Ozone's env checked and mapped to cairn's
 //! configuration, and the generated `cairn.toml`.
 //!
-//! **Two parts.** [`check`] runs before any network read: every env check
+//! **Two parts.** `check` runs before any network read: every env check
 //! that needs no fetched value (Ozone's own start checks, the target DIDs'
 //! bound, one DID or URL as both targets, the https rule after `--rebase`,
 //! the PDS headers) and every feature under Ozone's own enabling condition.

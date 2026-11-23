@@ -4,7 +4,7 @@
 //!    crashed run's marker has been acted on; an existing `--config` is
 //!    loaded with cairn's loader (a refusal is `ImportConfigInvalid`) and
 //!    its identities checked against the env; the env is checked and
-//!    mapped ([`generate::check`]); the twin is taken or made; and every
+//!    mapped (`generate::check`); the twin is taken or made; and every
 //!    path the run would create is checked to be free.
 //! 2. **[`complete`]**, in step 2's network reads: the DID document and the
 //!    owner, then the generated config's full text, loaded with cairn's
@@ -136,7 +136,13 @@ pub fn prepare(
     dry_run: bool,
 ) -> Result<Prepared, Refusal> {
     let absent: Vec<PathBuf> = match recovered {
-        Some(r) if dry_run => r.removed.clone(),
+        // The crashed run's marker goes with its files.
+        Some(r) if dry_run => r
+            .removed
+            .iter()
+            .cloned()
+            .chain([inputs.config_dir.join(super::marker::MARKER_NAME)])
+            .collect(),
         _ => Vec::new(),
     };
     let existing = if files::exists(&inputs.config, &absent) {
@@ -510,7 +516,7 @@ impl Plan {
     ///
     /// `ImportPathExists`, with what the removal of the files made so far
     /// left.
-    pub fn write(&self) -> Result<Created, (Refusal, Vec<String>)> {
+    pub fn write(&self) -> Result<Created, Box<(Refusal, Vec<String>)>> {
         if crate::auth::key::euid() == 0 {
             tracing::warn!(
                 event = "import_as_root",
@@ -529,14 +535,14 @@ impl Plan {
                 .mode(0o700)
                 .create(dir)
                 .map_err(|e| {
-                    (
+                    Box::new((
                         Refusal::PathExists(format!(
                             "--key-dir {} cannot be created: {}",
                             dir.display(),
                             e.kind()
                         )),
                         Vec::new(),
-                    )
+                    ))
                 })?;
         }
         if self.files.is_empty() {

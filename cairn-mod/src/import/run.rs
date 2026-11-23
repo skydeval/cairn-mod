@@ -685,7 +685,8 @@ async fn import_task(
                         .lock()
                         .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(created);
                 }
-                Err((r, left)) => {
+                Err(e) => {
+                    let (r, left) = *e;
                     return Err(Failure {
                         refusal: r,
                         notes: left,
