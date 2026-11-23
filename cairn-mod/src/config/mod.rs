@@ -39,6 +39,8 @@
 //!   assertion);
 //! - any bad `[verification]` key, or one of its `did` and `login_url`
 //!   without the other;
+//! - any bad `[cdn]` key, a `[cdn.bunny]` or `[cdn.cloudfront]` without
+//!   `[cdn] paths`, or a `[cdn.bunny]` without `[cdn] image_uri_endpoint`;
 //! - `CAIRN_SIGNING_KEY` set in the environment (the key is a file).
 //!
 //! **`[dev]`** is read only by a build with the `stubs` feature: its
@@ -176,6 +178,8 @@ pub struct Config {
     pub enforcement: EnforcementConfig,
     /// `[blob_divert]`; `None` without the section (no divert).
     pub blob_divert: Option<BlobDivertConfig>,
+    /// `[cdn]`: the CDN and video invalidation senders (none by default).
+    pub cdn: CdnConfig,
     /// `[reports]`.
     pub reports: ReportsConfig,
     /// `[labels]`.
@@ -570,6 +574,59 @@ pub struct BlobDivertConfig {
 
 /// `[blob_divert] max_bytes`' default: 300 MiB.
 pub const DEFAULT_DIVERT_MAX_BYTES: u64 = 314_572_800;
+
+/// `[cdn]` and its sender tables: the image CDN and video invalidation run
+/// after a record takedown. Each sender is on when its table is present.
+/// Every key is strict (a bad value fails the load, naming the key).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct CdnConfig {
+    /// `paths`: the path templates, kept verbatim; the first `%s` is the
+    /// author's DID, the second the blob CID.
+    pub paths: Vec<String>,
+    /// `image_uri_endpoint`: the image CDN's base URL, verbatim (Bunny's
+    /// URL prefix; its URL path is CloudFront's path prefix).
+    pub image_uri_endpoint: Option<String>,
+    /// `[cdn.bunny]`.
+    pub bunny: Option<CdnBunnyConfig>,
+    /// `[cdn.cloudfront]`.
+    pub cloudfront: Option<CdnCloudFrontConfig>,
+    /// `[cdn.video]`.
+    pub video: Option<CdnVideoConfig>,
+}
+
+impl CdnConfig {
+    /// Whether any sender is on.
+    pub fn any_sender(&self) -> bool {
+        self.bunny.is_some() || self.cloudfront.is_some() || self.video.is_some()
+    }
+}
+
+/// `[cdn.bunny]`: Bunny's purge API.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CdnBunnyConfig {
+    /// The 0600 file holding the access key, read at start.
+    pub access_key_file: PathBuf,
+}
+
+/// `[cdn.cloudfront]`: one CloudFront distribution.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CdnCloudFrontConfig {
+    /// The distribution id.
+    pub distribution_id: String,
+    /// The 0600 AWS shared-credentials file.
+    pub credentials_file: PathBuf,
+    /// The profile in that file (default `default`).
+    pub profile: String,
+}
+
+/// `[cdn.video]`: a video invalidation service.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CdnVideoConfig {
+    /// The service's URL, verbatim (https).
+    pub url: String,
+    /// The 0600 file holding its `helper-key`, read at start.
+    pub key_file: PathBuf,
+}
 
 /// `[reports]`.
 #[derive(Debug, Clone, PartialEq)]

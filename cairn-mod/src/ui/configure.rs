@@ -44,13 +44,14 @@ use crate::model::settings::{self, ROLE_ADMIN, ROLE_MODERATOR, ROLE_TRIAGE, Scop
 use crate::model::strikes::Hours;
 
 /// The tabs, in order: `(path segment, label)`.
-pub const TABS: [(&str, &str); 6] = [
+pub const TABS: [(&str, &str); 7] = [
     ("policies", "Policies"),
     ("protected-tags", "Protected tags"),
     ("severity-levels", "Severity levels"),
     ("priority-levels", "Priority levels"),
     ("sets", "Sets"),
     ("thresholds", "Strike thresholds"),
+    ("integrations", "Integrations"),
 ];
 
 /// One tab link.
@@ -150,7 +151,7 @@ fn text(v: Option<&Value>) -> String {
 fn may_edit(tab: &str, role: Grants) -> bool {
     match tab {
         "sets" => role.has(Permission::Sets),
-        "thresholds" => false,
+        "thresholds" | "integrations" => false,
         _ => role.has(Permission::Settings),
     }
 }
@@ -185,6 +186,25 @@ pub async fn tab(
             "configure",
             "Sets are for moderators and admins.",
         ));
+    }
+    if tab == "integrations" {
+        // `labeler.setup` on the primary reads it: the configuration
+        // is the instance's.
+        let allowed = async {
+            let mut c = st.pool.acquire().await?;
+            crate::auth::roles::grants_on(&mut c, &s.did, crate::model::labeler::PRIMARY).await
+        };
+        match allowed.await {
+            Ok(g) if g.is_some_and(|g| g.has(Permission::LabelerSetup)) => {}
+            Ok(_) => {
+                return no_store(page(
+                    StatusCode::FORBIDDEN,
+                    "configure",
+                    "Integrations are for members who set up the primary labeler.",
+                ));
+            }
+            Err(e) => return Error::from(e).into_response(),
+        }
     }
     match view(&st, &s, tab, &q).await {
         Ok(r) => r,
@@ -356,6 +376,49 @@ async fn view(
                     .map(|c| set_link(&q.set, Some(&c)))
                     .unwrap_or_default();
                 t.set_values = values;
+            }
+        }
+        "integrations" => {
+            // The CDN senders, from the configuration (read-only), with
+            // each one's last success and failure as the worker wrote them.
+            t.heads = vec!["Sender", "On", "Sends", "Last success", "Last failure"];
+            let cdn = &st.panel.cdn;
+            let health = crate::cdn::worker::sender_health(&st.pool).await?;
+            let templates = if cdn.paths.is_empty() {
+                "no path templates".to_owned()
+            } else {
+                cdn.paths.join(", ")
+            };
+            let endpoint = cdn.image_uri_endpoint.as_deref().unwrap_or("no endpoint");
+            for sender in crate::cdn::Sender::ALL {
+                let on = sender.on(cdn);
+                let sends = match sender {
+                    _ if !on => String::new(),
+                    crate::cdn::Sender::Bunny => format!("{templates} at {endpoint}"),
+                    crate::cdn::Sender::Cloudfront => format!(
+                        "{templates} on distribution {}",
+                        cdn.cloudfront
+                            .as_ref()
+                            .map_or("", |c| c.distribution_id.as_str())
+                    ),
+                    crate::cdn::Sender::Video => cdn
+                        .video
+                        .as_ref()
+                        .map(|v| v.url.clone())
+                        .unwrap_or_default(),
+                };
+                let h = &health[sender.as_str()];
+                t.rows.push(Row {
+                    key: sender.as_str().to_owned(),
+                    cells: vec![
+                        sender.label().to_owned(),
+                        if on { "yes" } else { "no" }.to_owned(),
+                        sends,
+                        h["lastSuccess"].as_str().unwrap_or("never").to_owned(),
+                        h["lastFailure"].as_str().unwrap_or("never").to_owned(),
+                    ],
+                    href: String::new(),
+                });
             }
         }
         _ => {

@@ -1121,6 +1121,23 @@ where
         )
         .await
         .map_err(tx_error)?;
+        // The CDN and video invalidations of the blob set, whatever the
+        // PDS match, committed with the event (the worker sends them).
+        if self.config.cdn.any_sender() && !covered.cids.is_empty() {
+            let now = tx.db_now().await.map_err(db_error)?;
+            let conn = tx.after_chain_tip().map_err(|e| tx_error(e.into()))?;
+            crate::cdn::write_rows(
+                conn,
+                &self.config.cdn,
+                ev.labeler_id,
+                written.event_id,
+                did,
+                &covered.cids,
+                now,
+            )
+            .await
+            .map_err(db_error)?;
+        }
         let labels = emit_for_event(tx, opts.labelers, &ev, &written)
             .await
             .map_err(label_error)?;

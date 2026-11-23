@@ -109,6 +109,7 @@
 {% if report.is_none() %}{% if !panel.cant_email.is_empty() %}<p class="email-warning auto-email-cant">{{ panel.cant_email }}</p>{% endif %}
 {% if !panel.auto_email_url.is_empty() %}<div class="auto-email-slot" hx-target="this" hx-get="{{ panel.auto_email_url }}" hx-trigger="change from:previous .strike-pickers" hx-include="previous .strike-pickers, #takedown-duration, #takedown-duration-custom" hx-swap="innerHTML"></div>{% endif %}{% endif %}
 {% if panel.push_choice %}<fieldset class="push-to"><legend>Push to</legend><input type="hidden" name="push_shown" value="1"><label><input type="checkbox" name="push" value="pds" checked> PDS</label> <label><input type="checkbox" name="push" value="appview" checked> AppView</label></fieldset>{% endif %}
+{% if !panel.cdn_note.is_empty() %}<p class="cdn-note">{{ panel.cdn_note }}</p>{% endif %}
 {% call comment_input() %}{% call report_fields(true, "types") %}<button class="danger">Take down</button></form></details>
 {% endif %}{% endif %}
 {% if panel.revoke_credentials %}<details class="drawer danger" id="drawer-revoke-credentials"><summary><span class="drawer-title">Revoke credentials</span><span class="drawer-hint">End the account's sessions at its PDS.</span></summary><form method="post" action="/ui/subject/action" class="action-revoke-credentials" hx-post="/ui/subject/action">{% call hidden("revokeAccountCredentialsEvent") %}

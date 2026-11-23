@@ -119,6 +119,9 @@ pub struct PanelConfig {
     /// An `[[enforcement.appview]]` target is configured: the takedown form
     /// asks where to push.
     pub appview: bool,
+    /// `[cdn]`: the takedown form's invalidation note, the Outbox screen's
+    /// Retry (which recomputes from it) and Configure → Integrations.
+    pub cdn: crate::config::CdnConfig,
 }
 
 impl Default for PanelConfig {
@@ -140,6 +143,7 @@ impl Default for PanelConfig {
             horizon_url: None,
             divert: None,
             appview: false,
+            cdn: crate::config::CdnConfig::default(),
         }
     }
 }
@@ -164,6 +168,7 @@ impl PanelConfig {
                 .as_ref()
                 .map(|d| format!("{}://{}", d.url.scheme(), d.url.authority())),
             appview: !c.enforcement.appview.is_empty(),
+            cdn: c.cdn.clone(),
         }
     }
 }
@@ -460,6 +465,18 @@ pub struct ActionPanel {
     /// The takedown form's "Push to: PDS / AppView" checkboxes (an AppView
     /// target is configured), both ticked.
     pub push_choice: bool,
+    /// The takedown form's CDN line ([`cdn_note`]): a CDN sender is
+    /// configured and the record has blobs; empty otherwise.
+    pub cdn_note: String,
+}
+
+/// The takedown form's CDN line for `n` blobs.
+pub fn cdn_note(n: usize) -> String {
+    if n == 1 {
+        "Also invalidates 1 blob at the CDN.".to_owned()
+    } else {
+        format!("Also invalidates {n} blobs at the CDN.")
+    }
 }
 
 /// The credential revocation's confirmation line.
@@ -668,6 +685,33 @@ impl ActionPanel {
         Ok(())
     }
 
+    /// The CDN's part of the takedown form: on a record with blobs (its
+    /// covered set, which a takedown invalidates), when a CDN sender is
+    /// configured and the member may take it down, [`cdn_note`].
+    ///
+    /// # Errors
+    ///
+    /// A database error.
+    pub async fn add_cdn(
+        &mut self,
+        conn: &mut PgConnection,
+        cfg: &PanelConfig,
+        subject: &Subject,
+    ) -> Result<(), sqlx::Error> {
+        let SubjectKind::Record(r) = subject.kind() else {
+            return Ok(());
+        };
+        if !cfg.cdn.any_sender() || !self.can_takedown || !self.open() {
+            return Ok(());
+        }
+        let uri = format!("at://{}/{}", subject.did(), r.path());
+        let covered = crate::outbox::rows::covered_set(&mut *conn, &uri).await?;
+        if !covered.cids.is_empty() {
+            self.cdn_note = cdn_note(covered.cids.len());
+        }
+        Ok(())
+    }
+
     /// The credential revocation's part: on an account, on an open labeler
     /// that takes things down, to a member holding `credentials.revoke`,
     /// when a PDS target is configured (the only PDS that takes the call;
@@ -748,6 +792,7 @@ impl ActionPanel {
         let did = subject.did();
         let mut p = Self::offer(&mut conn, s, subject).await?;
         p.add_divert(&mut conn, cfg, s.role, subject).await?;
+        p.add_cdn(&mut conn, cfg, subject).await?;
         p.add_revoke(cfg, s.role, subject);
         if p.umbrae && p.open() {
             super::flag::panel_parts(&mut conn, s, subject, &mut p).await?;

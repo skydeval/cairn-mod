@@ -16,13 +16,15 @@
 //! - outbound: [`clients`] (prism, PDS and other upstreams), [`outbox`] (the
 //!   enforcement outbox), [`relay`] (cairn's own relay log), [`media`],
 //!   [`outside`] (the calls that cannot be undone: their intent rows, the
-//!   blob divert, and the stop that waits for them);
+//!   blob divert, and the stop that waits for them), [`cdn`] (CDN and video
+//!   invalidation after a record takedown);
 //! - the decode boundary: [`decode`], the only module allowed to decode
 //!   private content;
 //! - background work: [`workers`];
 //! - the instance's verifier and the verification index: [`verification`].
 
 pub mod auth;
+pub mod cdn;
 pub mod cli;
 pub mod clients;
 pub mod clock;

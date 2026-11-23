@@ -908,6 +908,20 @@ where
         },
     };
 
+    // The CDN senders' key files, under the key-file rules (exit 78 on a
+    // bad file, naming its key).
+    let cdn_secrets = match crate::cdn::worker::Secrets::load(&loaded.config.cdn) {
+        Ok(s) => Arc::new(s),
+        Err(e) => {
+            tracing::error!(event = "cdn_secret_refused", error = %e);
+            eprintln!("cairn serve: {e}");
+            return ExitCode::from(exit::CONFIG);
+        }
+    };
+    for template in crate::cdn::templates_without_placeholder(&loaded.config.cdn) {
+        tracing::warn!(event = "cdn_path_without_placeholder", template = %template);
+    }
+
     // Renamed targets: every outbox row moves to its target's current
     // identity, under the instance lock, before anything is served or pushed.
     match crate::outbox::rename::rewrite(
@@ -1719,6 +1733,20 @@ where
         crate::stats::worker::StatsComputer::new(pool.clone(), &loaded.config.stats).run(),
     );
     let pusher_task = tokio::spawn(pusher.run());
+    // The CDN invalidator, when a sender is configured: every 5 s, its
+    // rows taken up from the database at each start.
+    let cdn_task = loaded.config.cdn.any_sender().then(|| {
+        tokio::spawn(
+            crate::cdn::worker::Worker::new(
+                pool.clone(),
+                upstream_http(loaded),
+                cdn_secrets.clone(),
+                crate::cdn::worker::Endpoints::default(),
+                Arc::new(SystemClock),
+            )
+            .run(stop.clone()),
+        )
+    });
     // One origin per identity, told apart by `Host`:
     // the host map picks the identity; every unknown host is the primary's
     // public origin, which alone carries the UI, `/metrics` and the direct
@@ -1817,6 +1845,9 @@ where
     if let Some(t) = &prism_probe_task {
         tasks.add(t);
     }
+    if let Some(t) = &cdn_task {
+        tasks.add(t);
+    }
     if let Some(t) = &hosting_task {
         tasks.add(t);
     }
@@ -1850,6 +1881,9 @@ where
     account_delete_task.abort();
     stats_task.abort();
     if let Some(t) = &prism_probe_task {
+        t.abort();
+    }
+    if let Some(t) = &cdn_task {
         t.abort();
     }
     // Its pass in hand, if any, is a tracked unit and finishes.
