@@ -12,6 +12,14 @@
 //! two paged listings from prism, `GET /ui/context?anchor=A&relation=reply|
 //! quoted_by` (E5 `replyParent = A` / `quoteOf = A`, 25 per page).
 //!
+//! **A hidden post or repost** (an open Umbrae subject with a basis of its
+//! own, the same rule): its subject screen shows the hidden post its held
+//! versions name, as Umbrae's rules read them ([`hidden_named`]): a post's
+//! quote of a hidden post in its own Umbrae, or a repost's post. It is read
+//! from E5 alone, never a public source, and shown to the moderation team
+//! only. Its quoting posts are not listed: prism's `quoteOf` takes no
+//! hidden post.
+//!
 //! **Private posts** (an account with the account basis): the private posts
 //! of the DID cairn holds, and `GET /ui/private-posts?did=D` pages, prism
 //! first (E5 `author = D`); when that listing fails the page says so and
@@ -28,6 +36,9 @@
 
 #![deny(clippy::wildcard_enum_match_arm)]
 
+#[cfg(all(test, feature = "umbrae"))]
+mod hidden_named_tests;
+
 use askama::Template;
 use axum::extract::{Query, State};
 use axum::http::{HeaderMap, StatusCode};
@@ -40,6 +51,7 @@ use sqlx::{PgConnection, PgPool};
 pub use super::capture::account_basis;
 use super::capture::{not_revealable, own_basis};
 use super::preview::{CompactTemplate, Viewing, compact};
+use super::service::UiService;
 use super::session::{self, Session};
 use super::{UiState, no_store, page, render};
 use crate::clients::pds::Version;
@@ -47,7 +59,7 @@ use crate::clients::prism::e5::{ListAnswer, ListBy, ListedPost};
 use crate::error::{Error, XrpcError};
 use crate::model::context::{self, Relation};
 use crate::model::record::{decode_block, value_to_json};
-use crate::model::subject::{POST_PRIVATE, Subject, SubjectKind};
+use crate::model::subject::{HiddenUri, POST_PRIVATE, Subject, SubjectKind};
 
 /// The context listing route.
 pub const CONTEXT_PATH: &str = "/ui/context";
@@ -581,14 +593,140 @@ pub struct PrivatePostsTemplate<'a> {
     pub listing: &'a str,
 }
 
-/// The Context section (a private post with a basis of its own) or the
-/// Private posts section (an account with the account basis), rendered, or
-/// empty.
+/// The hidden post a hidden subject's held versions name, on its subject
+/// screen.
+#[derive(Template)]
+#[template(path = "hidden_named_section.html")]
+pub struct HiddenNamedTemplate<'a> {
+    /// The heading: "Quoted post" or "Reposted post".
+    pub title: &'a str,
+    /// The posts, each with its relation (`quote` or `repost`).
+    pub refs: &'a [PostEntry],
+}
+
+/// The hidden posts the held versions of the hidden record `anchor` name,
+/// as Umbrae's rules read each version: a post's quote of a hidden post, or
+/// a repost's post, each always in `anchor`'s own Umbrae (Umbrae refuses any
+/// other). `(relation, URI, CID, the versions naming it)`. None in a build
+/// without Umbrae support.
+///
+/// # Errors
+///
+/// A database error.
+pub async fn hidden_refs(
+    conn: &mut PgConnection,
+    anchor: &str,
+) -> Result<Vec<(&'static str, String, String, Vec<String>)>, sqlx::Error> {
+    let versions: Vec<(String, Vec<u8>)> = sqlx::query_as(
+        "SELECT cid, value_cbor FROM subject_snapshot WHERE uri = $1
+         ORDER BY observed_at DESC, id DESC",
+    )
+    .bind(anchor)
+    .fetch_all(&mut *conn)
+    .await?;
+    let mut refs: Vec<(&'static str, String, String, Vec<String>)> = Vec::new();
+    for (vcid, block) in versions {
+        let Ok(value) = decode_block(&block) else {
+            continue;
+        };
+        let Some((relation, uri, cid)) = hidden_named_by(anchor, &value_to_json(&value)) else {
+            continue;
+        };
+        match refs
+            .iter_mut()
+            .find(|r| r.0 == relation && r.1 == uri && r.2 == cid)
+        {
+            Some(r) => r.3.push(vcid),
+            None => refs.push((relation, uri, cid, vec![vcid])),
+        }
+    }
+    Ok(refs)
+}
+
+/// The hidden post one version `v` of the hidden record `anchor` names.
+#[cfg(feature = "umbrae")]
+fn hidden_named_by(anchor: &str, v: &Value) -> Option<(&'static str, String, String)> {
+    use crate::private_labeler::hidden::{HiddenRecord, classify};
+    match classify(anchor, v)? {
+        HiddenRecord::Post { quote } => quote.map(|q| ("quote", q.uri, q.cid)),
+        HiddenRecord::Repost { subject } => Some(("repost", subject.uri, subject.cid)),
+    }
+}
+
+/// A build without Umbrae support reads no hidden record.
+#[cfg(not(feature = "umbrae"))]
+fn hidden_named_by(_anchor: &str, _v: &Value) -> Option<(&'static str, String, String)> {
+    None
+}
+
+/// The hidden posts a hidden subject's held versions name
+/// ([`hidden_refs`]), each shown as a client shows it, under the reveal
+/// basis: `None` unless the subject is an open hidden post or repost with a
+/// basis of its own in cairn's log ([`own_basis`]) and the viewer is on the
+/// moderation team. A named post cairn does not hold yet is read now, from
+/// E5 alone (a hidden post's read tier), and stored as any read is; one
+/// that still is not held shows as its link.
 ///
 /// # Errors
 ///
 /// A database or template error.
-pub async fn section_for(pool: &PgPool, s: &Session, subject: &Subject) -> Result<String, Error> {
+pub async fn hidden_named(
+    conn: &mut PgConnection,
+    service: Option<&dyn UiService>,
+    subject: &Subject,
+    viewing: Viewing,
+) -> Result<Option<Vec<PostEntry>>, Error> {
+    let Some(anchor) = subject.hidden_uri().filter(|h| h.is_open()) else {
+        return Ok(None);
+    };
+    if !viewing.decode || own_basis(&mut *conn, subject).await?.is_none() {
+        return Ok(None);
+    }
+    let mut out = Vec::new();
+    for (relation, uri, cid, versions) in hidden_refs(&mut *conn, anchor.as_bind()).await? {
+        let Some(named) = HiddenUri::parse_post(&uri) else {
+            continue;
+        };
+        let author = named.author().unwrap_or_default().to_owned();
+        if !held(&mut *conn, &uri).await?
+            && let Some(svc) = service
+            && !crate::purge::marked(&mut *conn, &author).await?
+            && let Err(e) = svc.manual_reread(&uri, &author).await
+        {
+            // The author's DID only: a hidden URI is never logged.
+            tracing::warn!(event = "hidden_named_read_failed", did = %author, status = %e.status());
+        }
+        let mut e = PostEntry {
+            uri: uri.clone(),
+            href: crate::ui::nav::subject_href(&uri),
+            relation,
+            cid,
+            versions,
+            ..PostEntry::default()
+        };
+        if held(&mut *conn, &uri).await? {
+            let t = super::preview::compact_by(conn, &uri, &author, viewing).await?;
+            e.html = CompactTemplate { a: &t }.render().map_err(render_err)?;
+        }
+        out.push(e);
+    }
+    Ok(Some(out))
+}
+
+/// The Context section (a private post with a basis of its own), the
+/// Private posts section (an account with the account basis) or a hidden
+/// subject's named post ([`hidden_named`]), rendered, or empty. `service`
+/// reads a named hidden post cairn does not hold yet.
+///
+/// # Errors
+///
+/// A database or template error.
+pub async fn section_for(
+    pool: &PgPool,
+    service: Option<&dyn UiService>,
+    s: &Session,
+    subject: &Subject,
+) -> Result<String, Error> {
     let mut c = pool.acquire().await?;
     let viewing = Viewing::of(&mut c, &s.did).await?;
     match subject.kind() {
@@ -615,11 +753,25 @@ pub async fn section_for(pool: &PgPool, s: &Session, subject: &Subject) -> Resul
             .render()
             .map_err(render_err)
         }
-        // A chat subject has no private posts to show; a hidden post's
-        // context is not listed here.
-        SubjectKind::Message { .. } | SubjectKind::Convo { .. } | SubjectKind::Hidden(_) => {
-            Ok(String::new())
+        // A hidden post's quoted post, or a hidden repost's post.
+        SubjectKind::Hidden(_) => {
+            let refs = hidden_named(&mut c, service, subject, viewing)
+                .await?
+                .unwrap_or_default();
+            if refs.is_empty() {
+                return Ok(String::new());
+            }
+            let title = if refs.iter().any(|e| e.relation == "repost") {
+                "Reposted post"
+            } else {
+                "Quoted post"
+            };
+            HiddenNamedTemplate { title, refs: &refs }
+                .render()
+                .map_err(render_err)
         }
+        // A chat subject has no private posts to show.
+        SubjectKind::Message { .. } | SubjectKind::Convo { .. } => Ok(String::new()),
         SubjectKind::Account => {
             let did = subject.did();
             if !account_basis(&mut c, did).await? {

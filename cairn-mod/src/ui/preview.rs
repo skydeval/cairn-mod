@@ -720,11 +720,25 @@ pub async fn compact(
     uri: &str,
     viewing: Viewing,
 ) -> Result<ThreadPost, sqlx::Error> {
-    let did = crate::ui::nav::account_of(uri);
+    compact_by(conn, uri, &crate::ui::nav::account_of(uri), viewing).await
+}
+
+/// [`compact`] with the author `did` given: a hidden post's author is its
+/// `<author>` segment, never its URI's authority (the Umbrae's owner).
+///
+/// # Errors
+///
+/// A database error.
+pub async fn compact_by(
+    conn: &mut PgConnection,
+    uri: &str,
+    did: &str,
+    viewing: Viewing,
+) -> Result<ThreadPost, sqlx::Error> {
     let mut t = ThreadPost {
         uri: uri.to_owned(),
         href: crate::ui::nav::subject_href(uri),
-        author: author(conn, &did).await?,
+        author: author(conn, did).await?,
         post: None,
     };
     if let Some((cid, block)) = shown_version(conn, uri).await? {

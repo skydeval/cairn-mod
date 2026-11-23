@@ -480,3 +480,216 @@ async fn current_labels_follow_the_latest_record(pool: PgPool) {
         .unwrap();
     assert!(labels::current(&current(None).await, now_ms).is_empty());
 }
+
+/// A record of `collection` by [`AUTHOR`] in the group of [`hidden_post`].
+fn hidden_of(collection: &str, rkey: &str) -> String {
+    hidden_in("3kgroupaaaaa2", collection, rkey)
+}
+
+fn hidden_in(skey: &str, collection: &str, rkey: &str) -> String {
+    umbrae_core::uri::SpaceRef::new(AUTHOR, umbrae_lexicons::SPACE_TYPE, skey)
+        .unwrap()
+        .record(AUTHOR, collection, rkey)
+        .unwrap()
+        .to_string()
+}
+
+/// The fail-closed arms: of every Umbrae record kind, only a post and a
+/// repost are subjects; every other kind (an earlier release and v0.4.2 lists,
+/// exemptions, profiles, follows and gates among them) is refused as a
+/// subject, read as no label subject, and refused by Umbrae's reading of a
+/// version. A label on a repost is refused by the record check (Umbrae
+/// labels hidden posts only) and before it, by the Umbrae refusals.
+#[test]
+fn only_posts_and_reposts_are_hidden_subjects() {
+    use crate::model::subject::{HiddenKind, ReadTier, Subject, SubjectError};
+    for collection in [
+        umbrae_lexicons::LIKE,
+        umbrae_lexicons::GROUP,
+        umbrae_lexicons::BOOKMARK,
+        umbrae_lexicons::LIST,
+        umbrae_lexicons::LISTITEM,
+        umbrae_lexicons::EXEMPTION,
+        umbrae_lexicons::PROFILE,
+        umbrae_lexicons::FOLLOW,
+        umbrae_lexicons::THREADGATE,
+        umbrae_lexicons::POSTGATE,
+        "tools.umbrae.somethingNew",
+    ] {
+        let uri = hidden_of(collection, "3kpostaaaaaa3");
+        assert_eq!(
+            Subject::hidden(&uri),
+            Err(SubjectError::UnknownCollection),
+            "{collection}"
+        );
+        assert!(!subject::is_hidden_post(&uri), "{collection}");
+        assert_eq!(kind_for_uri(&uri), Err(RouteError::OutOfScope));
+        let value = json!({"$type": collection, "createdAt": "2026-11-15T10:00:00.000Z"});
+        assert_eq!(super::hidden::classify(&uri, &value), None, "{collection}");
+    }
+    let post = Subject::hidden(&hidden_post()).unwrap();
+    assert_eq!(post.hidden_uri().unwrap().kind(), Some(HiddenKind::Post));
+    let repost_uri = hidden_of(umbrae_lexicons::REPOST, "3krepostaaaa2");
+    let repost = Subject::hidden(&repost_uri).unwrap();
+    let h = repost.hidden_uri().unwrap();
+    assert_eq!(h.kind(), Some(HiddenKind::Repost));
+    assert!(!h.is_post());
+    assert_eq!(h.collection(), umbrae_lexicons::REPOST);
+    assert_eq!(repost.did(), AUTHOR);
+    assert_eq!(repost.read_tier(), ReadTier::Hidden);
+    assert!(repost.enforceable().is_none());
+    // Never a parent, a quote or a listing's item.
+    assert!(crate::model::subject::HiddenUri::parse_post(&repost_uri).is_none());
+    // Umbrae takes no label on it.
+    assert!(!subject::is_hidden_post(&repost_uri));
+    assert_eq!(kind_for_uri(&repost_uri), Err(RouteError::OutOfScope));
+    let label = Label {
+        src: ID,
+        uri: &repost_uri,
+        val: "spam",
+        neg: false,
+        cts: at("2026-11-15T10:00:00Z"),
+        exp: None,
+        audience: None,
+    };
+    let rkey = records::tid(label.cts, 1);
+    assert!(matches!(
+        check(ID, Collection::Label, &rkey, &records::label(&label)).unwrap_err(),
+        RecordError::Invalid(_)
+    ));
+    let mut ev = crate::model::events::Event::new(
+        crate::model::events::EventType::Label,
+        repost,
+        "did:plc:umbraemoderatorzaaaaaaaa",
+    );
+    ev.create_label_vals = vec!["spam".to_owned()];
+    let e = super::refuse::event(&ev).unwrap_err();
+    assert_eq!(e.body().error, "SubjectOutOfScope");
+    assert_eq!(
+        e.body().message.as_deref(),
+        Some(super::refuse::HIDDEN_NOT_LABELABLE)
+    );
+    // A comment on it, and a label on a hidden post, pass.
+    ev.kind = crate::model::events::EventType::Comment;
+    ev.create_label_vals.clear();
+    assert!(super::refuse::event(&ev).is_ok());
+    let mut ev = crate::model::events::Event::new(
+        crate::model::events::EventType::Label,
+        post,
+        "did:plc:umbraemoderatorzaaaaaaaa",
+    );
+    ev.create_label_vals = vec!["spam".to_owned()];
+    assert!(super::refuse::event(&ev).is_ok());
+}
+
+/// Umbrae's reading of a hidden version: a post, with its quote of a
+/// hidden post in its own Umbrae; a repost, with its post. A quote of a
+/// hidden post in another Umbrae, a repost of one, a version whose type is
+/// not its URI's collection, and a like are refused.
+#[test]
+fn hidden_versions_are_read_by_umbrae_rules() {
+    use super::hidden::{HiddenRecord, HiddenRef, classify};
+    let quoted = hidden_post();
+    let quoting = hidden_of(umbrae_lexicons::POST, "3kpostaaaaaa3");
+    let elsewhere = hidden_in("3kgroupbbbbb2", umbrae_lexicons::POST, "3kpostaaaaaa2");
+    let at = "2026-11-15T10:00:00.000Z";
+    let plain = json!({"$type": "tools.umbrae.post", "text": "hi", "createdAt": at});
+    assert_eq!(
+        classify(&quoting, &plain),
+        Some(HiddenRecord::Post { quote: None })
+    );
+    let quote = |uri: &str| {
+        json!({"$type": "tools.umbrae.post", "text": "look", "createdAt": at,
+               "embed": {"$type": "app.bsky.embed.record", "record": {"uri": uri, "cid": CID}}})
+    };
+    let named = HiddenRef {
+        uri: quoted.clone(),
+        cid: CID.to_owned(),
+    };
+    assert_eq!(
+        classify(&quoting, &quote(&quoted)),
+        Some(HiddenRecord::Post {
+            quote: Some(named.clone())
+        })
+    );
+    // A quote of a public post names no hidden post.
+    assert_eq!(
+        classify(&quoting, &quote(POST)),
+        Some(HiddenRecord::Post { quote: None })
+    );
+    assert_eq!(classify(&quoting, &quote(&elsewhere)), None);
+    let repost_uri = hidden_of(umbrae_lexicons::REPOST, "3krepostaaaa2");
+    let repost = |uri: &str| json!({"$type": "tools.umbrae.repost", "subject": {"uri": uri, "cid": CID}, "createdAt": at});
+    assert_eq!(
+        classify(&repost_uri, &repost(&quoted)),
+        Some(HiddenRecord::Repost { subject: named })
+    );
+    assert_eq!(classify(&repost_uri, &repost(&elsewhere)), None);
+    assert_eq!(classify(&quoting, &repost(&quoted)), None);
+    let like_uri = hidden_of(umbrae_lexicons::LIKE, "3klikeaaaaaa2");
+    let mut like = repost(&quoted);
+    like["$type"] = json!(umbrae_lexicons::LIKE);
+    assert_eq!(classify(&like_uri, &like), None);
+}
+
+/// `can_view_label` reads every existing kind as an earlier release: a label on
+/// an account or a public record shows to anyone the labeler is shown to;
+/// one on a hidden post only to those who may see the post (never without
+/// its Umbrae's state); one on anything else, a hidden repost included, to
+/// nobody.
+#[test]
+fn can_view_label_is_unchanged_for_the_existing_kinds() {
+    use umbrae::access::{SpaceState, Tri, ViewContext};
+    struct Known;
+    impl ViewContext for Known {
+        fn is_active(&self, _did: &str) -> Tri {
+            Tri::Yes
+        }
+        fn blocked(&self, _a: &str, _b: &str) -> Tri {
+            Tri::No
+        }
+    }
+    const MEMBER: &str = "did:plc:memberzaaaaaaaaaaaaaaaaa";
+    const STRANGER: &str = "did:plc:strangerzaaaaaaaaaaaaaaa";
+    let space = umbrae::space::group_space(AUTHOR, "3kgroupaaaaa2").unwrap();
+    let mut state = SpaceState::new(space, Some(umbrae::space::group_policy(None)));
+    state.members.insert(
+        MEMBER,
+        umbrae_core::policy::MemberAccess {
+            read: true,
+            write: false,
+        },
+    );
+    let label = |uri: &str| umbrae_lexicons::Label {
+        ver: Some(1),
+        src: ID.to_owned(),
+        uri: uri.to_owned(),
+        cid: None,
+        val: "spam".to_owned(),
+        neg: false,
+        cts: "2026-11-15T10:00:00.000Z".to_owned(),
+        exp: None,
+        sig: None,
+        audience: None,
+    };
+    let audiences = umbrae::labeler::Audiences::default();
+    let sees = |viewer: Option<&str>, uri: &str, state: Option<&SpaceState>| {
+        umbrae::labeler::can_view_label(viewer, &label(uri), state, &audiences, &Known)
+    };
+    let account_uri = format!("at://{AUTHOR}");
+    for uri in [AUTHOR, account_uri.as_str(), POST] {
+        for viewer in [Some(MEMBER), Some(STRANGER), None] {
+            assert!(sees(viewer, uri, None), "{uri}");
+            assert!(sees(viewer, uri, Some(&state)), "{uri}");
+        }
+    }
+    let hidden = hidden_post();
+    assert!(sees(Some(MEMBER), &hidden, Some(&state)));
+    assert!(sees(Some(AUTHOR), &hidden, Some(&state)));
+    assert!(!sees(Some(STRANGER), &hidden, Some(&state)));
+    assert!(!sees(None, &hidden, Some(&state)));
+    assert!(!sees(Some(MEMBER), &hidden, None));
+    let repost = hidden_of(umbrae_lexicons::REPOST, "3krepostaaaa2");
+    assert!(!sees(Some(MEMBER), &repost, Some(&state)));
+    assert!(!sees(Some(AUTHOR), &repost, Some(&state)));
+}

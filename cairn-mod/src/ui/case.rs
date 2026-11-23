@@ -546,7 +546,10 @@ fn what(subject: &Subject) -> &'static str {
         }
         SubjectKind::Message { .. } => "the message",
         SubjectKind::Convo { .. } => "the conversation",
-        SubjectKind::Hidden(_) => "the hidden post",
+        SubjectKind::Hidden(h) => match h.kind() {
+            Some(crate::model::subject::HiddenKind::Repost) => "the hidden repost",
+            Some(crate::model::subject::HiddenKind::Post) | None => "the hidden post",
+        },
     }
 }
 

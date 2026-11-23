@@ -60,7 +60,9 @@ pub enum Basis {
 }
 
 /// R's own basis, record before account: from the append-only event
-/// log only, any event type, any creator.
+/// log only, any event type, any creator. R is a private post, or an open
+/// Umbrae hidden post or repost (its author's account is the account);
+/// any other subject has none.
 ///
 /// # Errors
 ///
@@ -69,7 +71,10 @@ pub async fn own_basis(
     conn: &mut PgConnection,
     subject: &Subject,
 ) -> Result<Option<Basis>, sqlx::Error> {
-    if !subject.is_private_post() {
+    let hidden = subject
+        .hidden_uri()
+        .is_some_and(crate::model::subject::HiddenUri::is_open);
+    if !subject.is_private_post() && !hidden {
         return Ok(None);
     }
     let key = subject.event_key();

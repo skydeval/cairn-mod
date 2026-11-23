@@ -1530,10 +1530,11 @@ pub async fn subject(
         Ok(None) => actions,
         Err(e) => return Error::from(e).into_response(),
     };
-    let reveal = match super::context::section_for(&st.pool, &s, &subject).await {
-        Ok(c) => c,
-        Err(e) => return e.into_response(),
-    };
+    let reveal =
+        match super::context::section_for(&st.pool, st.service.as_deref(), &s, &subject).await {
+            Ok(c) => c,
+            Err(e) => return e.into_response(),
+        };
     let preview = match super::preview::render_for(
         &st.pool,
         &subject,

@@ -11,6 +11,7 @@
 //! | an email | `400 UmbraeLabelerNoEmail` |
 //! | age assurance; any event on a conversation or message | `400 UmbraeLabelerUnsupported` |
 //! | any event on a `tools.kryphocron.*` record | `400 SubjectOutOfScope` |
+//! | a label on a hidden repost (Umbrae labels hidden posts only) | `400 SubjectOutOfScope` |
 
 #![deny(clippy::wildcard_enum_match_arm)]
 
@@ -20,6 +21,21 @@ use crate::model::label_values::{SUSPEND, TAKEDOWN};
 use crate::model::labeler::umbrae_gate;
 use crate::model::labels::identity::{LabelerKind, OUT_OF_SCOPE, kind_for_subject};
 use crate::model::subject::SubjectKind;
+
+/// The refusal text of a label on a hidden record Umbrae's rules take no
+/// label on (a hidden repost, today).
+pub const HIDDEN_NOT_LABELABLE: &str =
+    "Umbrae takes labels on hidden posts only; label the post itself or flag the account";
+
+/// Whether a label event's subject is one Umbrae's rules take a label on:
+/// any subject but a hidden one, and a hidden one only when Umbrae reads it
+/// as a hidden post ([`super::subject::is_hidden_post`]), so a repost's
+/// label is refused here rather than failing the record check.
+fn labelable(ev: &Event) -> bool {
+    ev.subject
+        .hidden_uri()
+        .is_none_or(|h| h.label_uri().is_some_and(super::subject::is_hidden_post))
+}
 
 /// Whether an Umbrae labeler may emit `ev`.
 ///
@@ -57,6 +73,11 @@ pub fn event(ev: &Event) -> Result<(), XrpcError> {
                 .any(|v| v == TAKEDOWN || v == SUSPEND);
             if takedown {
                 Err(umbrae_gate::cannot_take_down())
+            } else if !labelable(ev) {
+                Err(XrpcError::bad_request(
+                    "SubjectOutOfScope",
+                    HIDDEN_NOT_LABELABLE,
+                ))
             } else {
                 Ok(())
             }

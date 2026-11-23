@@ -371,6 +371,81 @@ async fn a_public_account_takedown_leaves_a_hidden_post_out(pool: PgPool) {
     assert_eq!(named, 0, "the public labeler's rows never name it");
 }
 
+/// A hidden repost is a hidden subject like a post: a report on it reads it
+/// from E5 alone, by `POST`, and stores the version E5 served; filed to a
+/// public labeler, it is an ordinary report on the reposter's account with
+/// the repost as evidence, the repost itself not read for it.
+#[cfg(feature = "umbrae")]
+#[crate::testing::cairn_test]
+async fn a_hidden_repost_is_read_only_from_e5_and_filed_on_the_account(pool: PgPool) {
+    let repost = hidden_uri().replace(
+        "tools.umbrae.post/3kpostaaaaaa2",
+        "tools.umbrae.repost/3krepostaaaa2",
+    );
+    let value = json!({
+        "$type": "tools.umbrae.repost",
+        "subject": {"uri": hidden_uri(), "cid": cid_of(&hidden_value())},
+        "createdAt": "2026-01-01T00:00:00.000Z"
+    });
+    let h = hidden_intake(&pool, HiddenPosts::Read);
+    let subject = Subject::hidden(&repost).unwrap();
+    assert_eq!(subject.did(), AUTHOR);
+    *h.index.answer.lock().unwrap() = Some(e5_version(&value));
+    h.file_report(&report_on(subject), deadline())
+        .await
+        .unwrap();
+    assert_eq!(h.index.hidden_calls.lock().unwrap().len(), 1);
+    let stored: i64 =
+        sqlx::query_scalar("SELECT count(*) FROM subject_snapshot WHERE uri = $1 AND cid = $2")
+            .bind(&repost)
+            .bind(cid_of(&value))
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    assert_eq!(stored, 1, "the version E5 served is stored");
+    only_posts(&h);
+    assert!(
+        !h.appview.uris.lock().unwrap().iter().any(|u| u == &repost),
+        "the AppView was asked"
+    );
+
+    // To a public labeler: the reposter's account, the repost attached.
+    let (labelers, background) = (labelers(), Index::default());
+    let calls = h.index.hidden_calls.lock().unwrap().len();
+    let report = super::hidden::HiddenReport {
+        labeler_id: crate::model::labeler::PRIMARY,
+        hidden: crate::model::subject::HiddenUri::parse(&repost).unwrap(),
+        cid: None,
+        reporter: REPORTER.to_owned(),
+        reason_type: REASON.to_owned(),
+        reason: None,
+    };
+    let emitted = h
+        .file_hidden_account_report(&report, &labelers, &background, deadline())
+        .await
+        .unwrap();
+    let (kind, did, path): (String, String, String) = sqlx::query_as(
+        "SELECT subject_type, subject_did, subject_record_path FROM moderation_event WHERE id = $1",
+    )
+    .bind(emitted.event_id)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(
+        (kind.as_str(), did.as_str(), path.as_str()),
+        ("account", AUTHOR, "")
+    );
+    let evidence: String =
+        sqlx::query_scalar("SELECT uri FROM hidden_evidence WHERE event_id = $1")
+            .bind(emitted.event_id)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    assert_eq!(evidence, repost);
+    assert_eq!(h.index.hidden_calls.lock().unwrap().len(), calls);
+    assert!(background.hidden_calls.lock().unwrap().is_empty());
+}
+
 /// While hidden-post reads are off, an event on a hidden post and a report
 /// carrying one as evidence are refused `HiddenPostsUnavailable` before
 /// anything is read or written; evidence on any other event type is a bug

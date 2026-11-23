@@ -483,6 +483,20 @@ post, and every report, flag or event that names one is refused
 - An account takedown at a public labeler leaves the author's hidden posts
   out of what it captures.
 
+**Hidden reposts** (`tools.umbrae.repost`, always in the reposted post's
+own Umbrae) are subjects too, under every rule above: read from prism only,
+reported, flagged and acted on as hidden posts are, and filed on the
+reposter's account at a public labeler. Umbrae takes labels on hidden posts
+only, so a label on a repost is refused (`400 SubjectOutOfScope`); label
+the reposted post, or flag the account. Every other Umbrae record (likes,
+lists, profiles, follows, gates) is not a subject.
+
+**Quotes and reposted posts.** A hidden post's subject screen shows the
+hidden post it quotes (always one in its own Umbrae), and a repost's shows
+the post it reposts, read from prism and shown to the moderation team,
+once the subject has an event of its own in cairn's log or on its author's
+account.
+
 A build without Umbrae support can't parse a hidden post: a report naming
 one is refused (`400 UnknownCollection`).
 

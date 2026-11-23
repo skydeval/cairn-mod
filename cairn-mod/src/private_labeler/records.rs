@@ -150,7 +150,7 @@ pub fn profile(p: &Profile<'_>, created_at: &str) -> Value {
 /// The `tools.umbrae.labelerPolicies` record: the label values and their
 /// definitions, as the public service record carries them, and the report
 /// lists. A moderation labeler takes reports on accounts and records, on
-/// the public collections apps report and on hidden posts; a labels-only
+/// the public collections apps report and on hidden posts and reposts; a labels-only
 /// labeler's three lists are present and empty. No `labelKey`: Umbrae
 /// labels carry no signature.
 pub fn policies(kind: Kind, reasons: &ReasonList, labels: &LabelValues, created_at: &str) -> Value {
@@ -160,7 +160,7 @@ pub fn policies(kind: Kind, reasons: &ReasonList, labels: &LabelValues, created_
             vec!["account", "record"],
             PUBLIC_MODERABLE
                 .into_iter()
-                .chain([umbrae_lexicons::POST])
+                .chain([umbrae_lexicons::POST, umbrae_lexicons::REPOST])
                 .collect(),
         ),
         Kind::LabelsOnly => (Vec::new(), Vec::new(), Vec::new()),

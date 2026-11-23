@@ -380,9 +380,11 @@ async fn stored_parent(pool: &sqlx::PgPool, uri: &str) -> Result<Option<String>,
                 .map(str::to_owned)
         })
         .filter(|p| match crate::model::subject::read_tier(p) {
-            // A hidden parent is read as hidden posts are (E5 alone).
+            // A hidden parent is read as hidden posts are (E5 alone); only a
+            // hidden post is a parent, never a repost.
             crate::model::subject::ReadTier::Hidden => {
-                crate::model::subject::Subject::hidden(p).is_ok()
+                crate::model::subject::HiddenUri::parse_post(p).is_some()
+                    && crate::model::subject::Subject::hidden(p).is_ok()
             }
             crate::model::subject::ReadTier::Public | crate::model::subject::ReadTier::Private => {
                 crate::model::subject::Subject::record(p).is_ok_and(|s| {

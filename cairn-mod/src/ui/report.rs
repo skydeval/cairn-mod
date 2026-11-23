@@ -711,10 +711,11 @@ pub async fn report(
     let Ok((panel, viewers)) = rendered else {
         return XrpcError::internal().into_response();
     };
-    let reveal = match super::context::section_for(&st.pool, &s, &subject).await {
-        Ok(c) => c,
-        Err(e) => return e.into_response(),
-    };
+    let reveal =
+        match super::context::section_for(&st.pool, st.service.as_deref(), &s, &subject).await {
+            Ok(c) => c,
+            Err(e) => return e.into_response(),
+        };
     let mut resolve = String::new();
     let actions = if detail.actionable {
         let action_panel = match ActionPanel::gather(&st.pool, &st.panel, &s, &subject).await {
