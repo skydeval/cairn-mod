@@ -527,7 +527,16 @@ pub struct Offer {
     /// member confirm (a divert's service, blob count and private-post
     /// line); empty for the others.
     pub confirm: Vec<String>,
+    /// The words beside the confirmation's required checkbox ("Send them"
+    /// for a divert, "Revoke them" for a revocation); empty when there is
+    /// no confirmation.
+    pub confirm_check: &'static str,
 }
+
+/// A divert's confirmation checkbox.
+pub const DIVERT_CHECK: &str = "Send them";
+/// A credential revocation's confirmation checkbox.
+pub const REVOKE_CHECK: &str = "Revoke them";
 
 /// The report a case is anchored on: the one its actions post to.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -656,6 +665,7 @@ impl Build<'_> {
             fields,
             choices,
             confirm: Vec::new(),
+            confirm_check: "",
         });
     }
 
@@ -1031,6 +1041,7 @@ pub fn offers(
             Vec::new(),
         );
         if let Some(o) = b.out.last_mut() {
+            o.confirm_check = DIVERT_CHECK;
             o.confirm.push(panel.divert_confirm.clone());
             if !panel.divert_private.is_empty() {
                 o.confirm.push(panel.divert_private.clone());
@@ -1060,6 +1071,7 @@ pub fn offers(
             Vec::new(),
         );
         if let Some(o) = b.out.last_mut() {
+            o.confirm_check = REVOKE_CHECK;
             o.confirm.push(super::actions::REVOKE_CONFIRM.to_owned());
         }
     }

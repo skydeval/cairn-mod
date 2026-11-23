@@ -58,6 +58,7 @@ use super::{InboxLabeler, access, cursor, ids, internal, list_scope};
 use crate::error::{Error, XrpcError};
 use crate::model::inbox::action::{PUBLIC_EVENTS_SQL, action_type};
 use crate::model::inbox::appeal::{self, APPEAL_REPORT_SQL, AppealState};
+use crate::model::inbox::start;
 use crate::model::labels::identity::kind_for_uri;
 use crate::model::labels::{LabelerKind, active_rows};
 use crate::model::subject::{self as subj, StatusKey, SubjectKind, SubjectType, sql};
@@ -371,8 +372,9 @@ pub async fn public_events(
                 "SELECT id, action, create_label_vals, negate_label_vals, duration_in_hours,
                         target_services, created_at, policies
                  FROM moderation_event
-                 WHERE labeler_id = $1 AND action IN {PUBLIC_EVENTS_SQL} AND {}
+                 WHERE labeler_id = $1 AND action IN {PUBLIC_EVENTS_SQL} AND {} AND {}
                  ORDER BY created_at DESC, id DESC LIMIT $2",
+                start::visible_sql("created_at"),
                 p.render(3)
             ))
             .bind(labeler_id)
@@ -400,7 +402,8 @@ async fn action_count(
                AND (action <> 'modEventLabel'
                     OR EXISTS (SELECT 1 FROM unnest(create_label_vals || negate_label_vals) v
                                WHERE btrim(v) <> '' AND v NOT IN ('!takedown', '!suspend')))
-               AND {}",
+               AND {} AND {}",
+            start::visible_sql("created_at"),
             p.render(2)
         ))
         .bind(labeler_id),
@@ -553,18 +556,20 @@ fn listed_sql() -> String {
              FROM moderation_event e
              WHERE {} AND e.subject_type IN ('account', 'record')
                AND e.labeler_id = s.labeler_id
-               AND e.action IN {PUBLIC_EVENTS_SQL}
+               AND e.action IN {PUBLIC_EVENTS_SQL} AND {}
          ) x ON x.created IS NOT NULL
          LEFT JOIN LATERAL (
              SELECT r.id, r.status, r.created_at, r.updated_at, r.closed_at FROM report r
-             WHERE {} AND r.labeler_id = s.labeler_id
+             WHERE {} AND r.labeler_id = s.labeler_id AND {}
              ORDER BY (r.status = 'closed'), CASE WHEN r.status <> 'closed' THEN r.id END DESC,
                       r.closed_at DESC NULLS FIRST, r.id DESC
              LIMIT 1
          ) t ON true
          WHERE {} AND s.labeler_id = ANY(",
         sql::status_event_join("s", "e"),
+        start::visible_sql("e.created_at"),
         sql::inbox_ticket_join("s", "r"),
+        start::visible_sql("r.created_at"),
         sql::account_or_record_status_sql("s")
     )
 }
@@ -824,7 +829,8 @@ pub async fn reports_summary(
                 "SELECT array_agg(DISTINCT report_type ORDER BY report_type),
                         date_trunc('day', min(created_at), 'UTC'),
                         date_trunc('day', max(created_at), 'UTC')
-                 FROM report WHERE labeler_id = $1 AND NOT ({APPEAL_REPORT_SQL}) AND {}",
+                 FROM report WHERE labeler_id = $1 AND NOT ({APPEAL_REPORT_SQL}) AND {} AND {}",
+                start::visible_sql("created_at"),
                 p.render(2)
             ))
             .bind(labeler_id),

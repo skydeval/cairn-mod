@@ -414,13 +414,17 @@ pub async fn check(
     now: DateTime<Utc>,
 ) -> Result<AppealPlan, XrpcError> {
     let db = |e: sqlx::Error| crate::error::Error::from(e).to_xrpc();
+    let mut c = pool.acquire().await.map_err(db)?;
+    // 0. The inbox has started (`[inbox] start_at`).
+    if !super::start::started_in(&mut c, now).await.map_err(db)? {
+        return Err(super::start::not_started());
+    }
     // 1. The token the inbox files is a configured reason.
     if !reasons.accepts(INBOX_APPEAL_REASON) {
         return Err(not_appealable());
     }
     // 2. The subject, in a moderable collection.
     let (input_subject, input_cid) = input.subject.clone().ok_or_else(not_appealable)?;
-    let mut c = pool.acquire().await.map_err(db)?;
     // 3. Resolve.
     let resolved = match &input.action {
         Some(a) => Some(
@@ -441,6 +445,13 @@ pub async fn check(
         }
         if !window_open(r.created_at, window_months, now) {
             return Err(window_expired());
+        }
+        // Only an action taken at or after the inbox start.
+        if !super::start::started_in(&mut c, r.created_at)
+            .await
+            .map_err(db)?
+        {
+            return Err(super::start::before_start());
         }
     }
     // 5. The appealed subject.

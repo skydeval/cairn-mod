@@ -327,8 +327,10 @@ pub struct ActionView {
     /// The short form's text fields.
     pub texts: Vec<TextField>,
     /// What the short form says before its submit, behind a required
-    /// confirmation (a divert's); empty for the others.
+    /// confirmation (a divert's, a revocation's); empty for the others.
     pub confirm: Vec<String>,
+    /// The words beside that confirmation's checkbox, the offer's own.
+    pub confirm_check: &'static str,
     /// Destructive.
     pub danger: bool,
     /// A link to the next case of the same layout: swapped in, no load.
@@ -507,6 +509,7 @@ impl Actions {
                         Vec::new()
                     },
                     confirm: o.confirm.clone(),
+                    confirm_check: o.confirm_check,
                     danger: o.def.danger,
                     swap: o.method == Method::Get && registry::is_work(&o.path),
                 }

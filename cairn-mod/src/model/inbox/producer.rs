@@ -25,6 +25,10 @@
 //! `closeActivity` and `reopenActivity` the report layer writes, in the same transaction.
 //! Escalation, routing, claims, queue moves and notes write none.
 //!
+//! **Before the inbox start** (`[inbox] start_at`, [`super::start`]) neither
+//! producer writes anything, and the report-activity producer writes
+//! nothing for a report filed before it.
+//!
 //! **An Umbrae labeler notifies no one**: neither producer writes anything
 //! for an event or a report whose labeler has an Umbrae id (read from the
 //! labeler row, in every build). The check is here, not in the insert.
@@ -135,6 +139,10 @@ pub async fn after_event(
         .await?
         .is_some()
     {
+        return Ok(0);
+    }
+    // Nothing before the inbox has started.
+    if !super::start::started_in(conn, now).await? {
         return Ok(0);
     }
     if let Some(t) = action_type(
@@ -252,6 +260,13 @@ pub async fn after_activity(
     if umbrae_gate::umbrae_id_of(conn, r.labeler_id)
         .await?
         .is_some()
+    {
+        return Ok(0);
+    }
+    // Nothing before the inbox has started, and nothing of a report filed
+    // before it.
+    if !super::start::started_in(conn, activity.created_at).await?
+        || !super::start::started_in(conn, r.created_at).await?
     {
         return Ok(0);
     }

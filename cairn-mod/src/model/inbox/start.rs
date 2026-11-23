@@ -1,0 +1,133 @@
+//! The inbox start time, `[inbox] start_at` (Ozone's
+//! `OZONE_INBOX_START_AT`).
+//!
+//! `cairn serve` copies the configured time into `service_state`
+//! (`inbox_start_at`) at every start ([`publish`]), and removes it when the
+//! key is absent, so the readers, the producer and the appeal path, which
+//! run in SQL and in the event transaction, all read one value:
+//!
+//! - **Before the time** the inbox has not started: every reader answers
+//!   empty (every item it could show was created before the time), the
+//!   producer writes no notification ([`started_in`]), and an appeal is
+//!   refused ([`not_started`]).
+//! - **After it**, the notifications, reports and actions created before it
+//!   are left out ([`visible_sql`]), and an appeal is accepted only on an
+//!   action created at or after it.
+//!
+//! With no key set nothing changes: the bound is `-infinity`.
+
+use chrono::{DateTime, Utc};
+use sqlx::{PgConnection, PgPool};
+
+use crate::error::XrpcError;
+
+/// The `service_state` key holding the configured start time.
+pub const START_KEY: &str = "inbox_start_at";
+
+/// The start time, as SQL (`-infinity` with none set).
+pub const START_SQL: &str = "(SELECT coalesce(max((value #>> '{}')::timestamptz), '-infinity')
+      FROM service_state WHERE key = 'inbox_start_at')";
+
+/// `<col>` is at or after the inbox start: the condition every inbox read
+/// adds on the time its item was created.
+pub fn visible_sql(col: &str) -> String {
+    format!("{col} >= {START_SQL}")
+}
+
+/// Copy the configured start time into `service_state`, or remove it when
+/// none is configured: once at `cairn serve`'s start.
+///
+/// # Errors
+///
+/// A database error.
+pub async fn publish(pool: &PgPool, start: Option<DateTime<Utc>>) -> Result<(), sqlx::Error> {
+    match start {
+        Some(t) => {
+            sqlx::query(
+                "INSERT INTO service_state (key, value, updated_at)
+                 VALUES ($1, to_jsonb($2::timestamptz), clock_timestamp())
+                 ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value,
+                                                 updated_at = EXCLUDED.updated_at",
+            )
+            .bind(START_KEY)
+            .bind(t)
+            .execute(pool)
+            .await?;
+        }
+        None => {
+            sqlx::query("DELETE FROM service_state WHERE key = $1")
+                .bind(START_KEY)
+                .execute(pool)
+                .await?;
+        }
+    }
+    Ok(())
+}
+
+/// Whether the inbox has started at `now` (the caller's clock read).
+///
+/// # Errors
+///
+/// A database error.
+pub async fn started_in(conn: &mut PgConnection, now: DateTime<Utc>) -> Result<bool, sqlx::Error> {
+    sqlx::query_scalar(&format!("SELECT $1::timestamptz >= {START_SQL}"))
+        .bind(now)
+        .fetch_one(conn)
+        .await
+}
+
+/// `400 InvalidRequest`: an appeal before the inbox has started (Ozone's
+/// refusal).
+pub fn not_started() -> XrpcError {
+    XrpcError::invalid_request("Inbox has not started yet")
+}
+
+/// `400 InvalidRequest`: an appeal on an action from before the inbox
+/// started.
+pub fn before_start() -> XrpcError {
+    XrpcError::invalid_request("This action was taken before the inbox started")
+}
+
+#[cfg(test)]
+mod tests {
+    use chrono::TimeDelta;
+    use sqlx::PgPool;
+
+    use super::*;
+
+    /// A start in the future: not started, and a notification written
+    /// before it is not listed; with none set, everything is as before.
+    #[crate::testing::cairn_test]
+    async fn the_start_bounds_the_inbox(pool: PgPool) {
+        let did = "did:plc:startzaaaaaaaaaaaaaaaaaa";
+        let now = Utc::now();
+        sqlx::query(
+            "INSERT INTO inbox_notification
+                 (recipient_did, reason, section, target, source_key, created_at, labeler_id)
+             VALUES ($1, 'actionTaken', 'subjects', '{}', 'start-test', $2, 1)",
+        )
+        .bind(did)
+        .bind(now)
+        .execute(&pool)
+        .await
+        .unwrap();
+        let p = crate::xrpc::moderation::Params::parse(None);
+        let listed = |v: serde_json::Value| v["notifications"].as_array().unwrap().len();
+        let v = crate::xrpc::inbox::notifications::list(&pool, &[1], did, &p)
+            .await
+            .unwrap();
+        assert_eq!(listed(v), 1);
+        publish(&pool, Some(now + TimeDelta::hours(1)))
+            .await
+            .unwrap();
+        let mut c = pool.acquire().await.unwrap();
+        assert!(!started_in(&mut c, now).await.unwrap());
+        assert!(started_in(&mut c, now + TimeDelta::hours(2)).await.unwrap());
+        let v = crate::xrpc::inbox::notifications::list(&pool, &[1], did, &p)
+            .await
+            .unwrap();
+        assert_eq!(listed(v), 0, "made before the start");
+        publish(&pool, None).await.unwrap();
+        assert!(started_in(&mut c, now).await.unwrap());
+    }
+}

@@ -36,6 +36,7 @@ use super::{
     PUT_NOTIFICATION_PREFERENCES, UPDATE_SEEN, access, cursor, ids, internal, list_scope,
 };
 use crate::error::{Error, XrpcError};
+use crate::model::inbox::start;
 use crate::xrpc::AppState;
 use crate::xrpc::compat::db_now;
 use crate::xrpc::input::{DEFAULT_JSON_LIMIT, read_json};
@@ -91,6 +92,8 @@ pub async fn list(pool: &PgPool, labelers: &[i64], did: &str, p: &Params) -> Res
     qb.push_bind(labelers.to_vec())
         .push(") AND n.recipient_did = ")
         .push_bind(did.to_owned());
+    // None from before the inbox started.
+    qb.push(format!(" AND {}", start::visible_sql("n.created_at")));
     if let Some(s) = section {
         qb.push(" AND n.section = ").push_bind(s.as_str());
     }
@@ -148,8 +151,9 @@ pub async fn unread_counts(
 ) -> Result<(i64, i64, i64), sqlx::Error> {
     let rows: Vec<(String, i64)> = sqlx::query_as(&format!(
         "SELECT n.section, count(*) FROM inbox_notification n
-         WHERE n.recipient_did = $1 AND n.labeler_id = ANY($2) AND {UNREAD_SQL}
-         GROUP BY n.section"
+         WHERE n.recipient_did = $1 AND n.labeler_id = ANY($2) AND {UNREAD_SQL} AND {}
+         GROUP BY n.section",
+        start::visible_sql("n.created_at")
     ))
     .bind(did)
     .bind(labelers)

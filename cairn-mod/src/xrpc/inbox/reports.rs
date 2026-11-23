@@ -42,6 +42,7 @@ use super::{
 use crate::error::{Error, XrpcError};
 use crate::model::inbox::action::action_type_with;
 use crate::model::inbox::appeal::{APPEAL_REPORT_SQL, action_event_id, closing_activity};
+use crate::model::inbox::start;
 use crate::model::subject::keys::event_key_columns;
 use crate::model::subject::{EventKey, SubjectType};
 use crate::xrpc::AppState;
@@ -75,7 +76,8 @@ fn whose() -> String {
     format!(
         "FROM report r JOIN moderation_event e ON e.id = r.event_id
          WHERE NOT (r.{APPEAL_REPORT_SQL}) AND r.reporter_did = $1 AND e.created_by = $1
-           AND r.labeler_id = $3"
+           AND r.labeler_id = $3 AND {}",
+        start::visible_sql("r.created_at")
     )
 }
 
@@ -199,8 +201,9 @@ pub async fn list(
     let mut qb: QueryBuilder<Postgres> = QueryBuilder::new(format!(
         "SELECT {} FROM report r JOIN moderation_event e ON e.id = r.event_id
          WHERE NOT (r.{APPEAL_REPORT_SQL}) AND e.created_by = r.reporter_did
-           AND r.labeler_id = ANY(",
-        columns()
+           AND {} AND r.labeler_id = ANY(",
+        columns(),
+        start::visible_sql("r.created_at")
     ));
     qb.push_bind(ids(scope))
         .push(") AND r.reporter_did = ")

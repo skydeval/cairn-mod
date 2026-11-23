@@ -431,7 +431,14 @@ pub async fn derive(
     let (open, closed) = candidates(conn, labeler_id, &subject.report_key()).await?;
     let elig = eligibility(open.as_ref(), closed.as_ref());
     let ticket = open.or(closed);
-    let latest = latest_appealable_at(conn, labeler_id, &subject.event_key()).await?;
+    let mut latest = latest_appealable_at(conn, labeler_id, &subject.event_key()).await?;
+    // Only an action taken at or after the inbox start is appealable (the
+    // latest is before it only when every one is).
+    if let Some(t) = latest
+        && !super::start::started_in(conn, t).await?
+    {
+        latest = None;
+    }
     let until = latest.map(|t| window_end(t, window_months));
     let flag = flag_pending(conn, labeler_id, key).await?;
     let chat = match key.kind() {

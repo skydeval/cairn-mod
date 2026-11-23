@@ -839,6 +839,12 @@ where
         tracing::error!(event = "database_unreachable", error = %crate::error::Error::from(e));
         return ExitCode::from(exit::DATABASE);
     }
+    // `[inbox] start_at`, where the inbox's readers, producers and appeal
+    // path read it.
+    if let Err(e) = crate::model::inbox::start::publish(&pool, loaded.config.inbox.start_at).await {
+        tracing::error!(event = "database_unreachable", error = %crate::error::Error::from(e));
+        return ExitCode::from(exit::DATABASE);
+    }
     // The divert service's password, read once: a refused file is a
     // configuration error.
     let divert: Option<Arc<dyn crate::outside::divert::Diverter>> = match &loaded.config.blob_divert

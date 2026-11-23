@@ -1412,6 +1412,10 @@ fn the_revocation_is_offered_to_an_admin_on_an_account() {
     .unwrap();
     assert!(html.contains("name=\"comment\""), "{html}");
     assert!(html.contains("name=\"confirmed\" required"), "{html}");
+    assert!(
+        html.contains("Revoke them") && !html.contains("Send them"),
+        "{html}"
+    );
     assert!(offered(Role::Moderator, &account, &with_target).is_none());
     assert!(offered(Role::Admin, &post, &with_target).is_none());
     assert!(offered(Role::Admin, &account, &PanelConfig::default()).is_none());
