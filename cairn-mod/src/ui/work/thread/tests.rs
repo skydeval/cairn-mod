@@ -357,6 +357,7 @@ fn each_message_rows_actions_are_exactly_its_offers() {
                 ..Section::default()
             }],
             next: String::new(),
+            more: "",
         }
         .render()
         .unwrap(),
@@ -401,7 +402,30 @@ async fn the_lazy_partials_never_load_on_first_paint(pool: PgPool) {
         assert!(html.contains("stored words"));
         assert!(html.contains("data-action=\"open\""));
         assert!(html.contains("<div class=\"work work-thread\" data-layout=\"thread\">"));
+        // A public post's quotes are not listed: no trigger at all.
+        assert!(!html.contains(QUOTES_PATH), "{html}");
     }
+
+    // A private post's case: the quotes partial is only its trigger on
+    // first paint, and with no service it lists nothing.
+    let private_uri = private(AUTHOR, "q");
+    ReportFixture::new(&TestSubject::private_post(AUTHOR, "q"))
+        .insert(&pool)
+        .await;
+    let (s, html) = e.get(&case_link(&format!("r:{private_uri}")), &m).await;
+    assert_eq!(s, 200, "{html}");
+    let quotes = link(QUOTES_PATH, &[("uri", &private_uri)]);
+    assert!(
+        html.contains(&format!(
+            "hx-get=\"{quotes}\" hx-trigger=\"load\" hx-target=\"this\""
+        )),
+        "{html}"
+    );
+    assert!(!html.contains("class=\"thread-msg"), "no message yet");
+    let (s, html) = e.swap(&quotes, &m).await;
+    assert_eq!(s, 200, "{html}");
+    assert!(html.contains("cannot list the posts quoting it"), "{html}");
+    assert!(!html.contains("class=\"thread-msg"), "{html}");
 
     // The partial, with no appview to read: the stored post alone, marked,
     // with its actions back to this case.
@@ -427,4 +451,200 @@ async fn the_lazy_partials_never_load_on_first_paint(pool: PgPool) {
     let (s, html) = e.swap(&link(AUTHOR_PATH, &[("did", AUTHOR)]), &m).await;
     assert_eq!(s, 200);
     assert!(html.contains("cannot list the author's replies"), "{html}");
+}
+
+/// A private post's quotes come from E5 `quoteOf` with its URI only, never
+/// the appview, and only under the reveal basis: without one nothing is
+/// read and no row is listed. A public post's quotes read nothing at all.
+#[crate::testing::cairn_test]
+async fn quotes_come_from_e5_quote_of_under_the_basis(pool: PgPool) {
+    let anchor_uri = private(AUTHOR, "1");
+    let quoting = private(REPLIER, "2");
+    let svc = Recording {
+        listed: vec![
+            listed(&quoting, json!({})),
+            // The anchor itself and a public post are dropped.
+            listed(&anchor_uri, json!({})),
+            listed(&post(REPLIER, "3"), json!({})),
+        ],
+        ..Recording::default()
+    };
+    let dynsvc: &dyn UiService = &svc;
+    let mut conn = pool.acquire().await.unwrap();
+    let anchor = Subject::record(&anchor_uri).unwrap();
+
+    // No basis: refused before any upstream read.
+    let r = read_quotes(Some(dynsvc), &mut conn, &anchor, None).await;
+    assert!(
+        matches!(&r, Err(Error::Xrpc(x)) if x.body().error == "NotRevealable"),
+        "{r:?}"
+    );
+    assert!(svc.e5.lock().unwrap().is_empty());
+    assert!(svc.appview.lock().unwrap().is_empty());
+
+    // A public post: nothing read from any source.
+    let public = Subject::record(&post(AUTHOR, "9")).unwrap();
+    let f = read_quotes(Some(dynsvc), &mut conn, &public, None)
+        .await
+        .unwrap();
+    assert!(f.items.is_empty());
+    assert!(svc.e5.lock().unwrap().is_empty());
+    assert!(svc.appview.lock().unwrap().is_empty(), "never the appview");
+
+    // With a report on it: E5 quoteOf with its URI, never the appview.
+    ReportFixture::new(&TestSubject::private_post(AUTHOR, "1"))
+        .insert(&pool)
+        .await;
+    let f = read_quotes(Some(dynsvc), &mut conn, &anchor, Some("c1".to_owned()))
+        .await
+        .unwrap();
+    assert_eq!(
+        *svc.e5.lock().unwrap(),
+        [ListBy::QuoteOf(anchor_uri.clone())]
+    );
+    assert!(svc.appview.lock().unwrap().is_empty(), "never the appview");
+    assert!(f.stored, "private text only from cairn's copy");
+    let uris: Vec<(&str, &str)> = f
+        .items
+        .iter()
+        .map(|i| (i.uri.as_str(), i.author.as_str()))
+        .collect();
+    assert_eq!(uris, [(quoting.as_str(), REPLIER)]);
+}
+
+/// A hidden post's quotes: E5 `quoteOf` with its URI, under the reveal
+/// basis; only hidden posts in its own Umbrae are kept; each row shows the
+/// text cairn holds, its author the quoting post's own, and carries only a
+/// message row's offers.
+#[cfg(feature = "umbrae")]
+#[crate::testing::cairn_test]
+async fn a_hidden_posts_quotes_are_its_own_umbrae_s_posts(pool: PgPool) {
+    use crate::model::record::{check_version, encode_block, value_from_json};
+    use crate::testing::fixtures::EventFixture;
+
+    const OWNER: &str = "did:plc:threadownerzaaaaaaaaaaaa";
+    const AT: &str = "2026-11-15T10:00:00.000Z";
+    let in_group = |skey: &str, author: &str, rkey: &str| {
+        format!("at://{OWNER}/space/tools.umbrae.space/{skey}/{author}/tools.umbrae.post/{rkey}")
+    };
+    let anchor_uri = in_group("3kgroupaaaaa2", AUTHOR, "3kpostaaaaaa2");
+    let quoting = in_group("3kgroupaaaaa2", REPLIER, "3kpostaaaaaa3");
+    let elsewhere = in_group("3kgroupbbbbb2", REPLIER, "3kpostaaaaaa4");
+    let value = json!({
+        "$type": "tools.umbrae.post", "text": "the quoting words", "createdAt": AT,
+        "embed": {"$type": "app.bsky.embed.record",
+                  "record": {"uri": anchor_uri,
+                             "cid": "bafyreie5737gdxlw5i64vzichcalba3z2v5n6icifvx5xytvske7mr3hpm"}}
+    });
+    let cid = check_version(&value, None).unwrap().cid.canonical();
+    sqlx::query(
+        "INSERT INTO subject_snapshot
+             (uri, did, cid, value_cbor, source, cid_source, provenance, e5_fallback,
+              fetched_at, observed_at)
+         VALUES ($1, $2, $3, $4, 'prism_index', 'given', 'index', false,
+                 clock_timestamp(), clock_timestamp())",
+    )
+    .bind(&quoting)
+    .bind(REPLIER)
+    .bind(&cid)
+    .bind(encode_block(&value_from_json(&value).unwrap()).unwrap())
+    .execute(&pool)
+    .await
+    .unwrap();
+
+    let svc = Recording {
+        listed: vec![
+            listed(&quoting, json!({})),
+            // Another Umbrae's post and a private post are dropped.
+            listed(&elsewhere, json!({})),
+            listed(&private(REPLIER, "5"), json!({})),
+        ],
+        ..Recording::default()
+    };
+    let dynsvc: &dyn UiService = &svc;
+    let mut conn = pool.acquire().await.unwrap();
+    let anchor = Subject::hidden(&anchor_uri).unwrap();
+    assert!(has_quotes(&anchor));
+
+    // No basis: refused before any upstream read.
+    let r = read_quotes(Some(dynsvc), &mut conn, &anchor, None).await;
+    assert!(
+        matches!(&r, Err(Error::Xrpc(x)) if x.body().error == "NotRevealable"),
+        "{r:?}"
+    );
+    assert!(svc.e5.lock().unwrap().is_empty());
+
+    EventFixture::new("modEventLabel", &TestSubject::account(AUTHOR))
+        .insert(&pool)
+        .await;
+    let f = read_quotes(Some(dynsvc), &mut conn, &anchor, None)
+        .await
+        .unwrap();
+    assert_eq!(
+        *svc.e5.lock().unwrap(),
+        [ListBy::QuoteOf(anchor_uri.clone())]
+    );
+    assert!(svc.appview.lock().unwrap().is_empty(), "never the appview");
+    let uris: Vec<(&str, &str)> = f
+        .items
+        .iter()
+        .map(|i| (i.uri.as_str(), i.author.as_str()))
+        .collect();
+    assert_eq!(uris, [(quoting.as_str(), REPLIER)]);
+
+    // The rows, for a moderator: the held text, and a message row's offers.
+    let who = signed_in_as(&pool, MODERATOR, Role::Moderator).await;
+    let mut headers = HeaderMap::new();
+    headers.insert(
+        axum::http::header::COOKIE,
+        who.cookie.parse().expect("a cookie header"),
+    );
+    let s = crate::ui::session::current(&pool, &headers)
+        .await
+        .unwrap()
+        .expect("a session");
+    let rc = RowCtx::new(&pool, &mut conn, &s).await.unwrap();
+    let back = case_link(&format!("r:{anchor_uri}"));
+    let rows = rows_of(&rc, &mut conn, &f, None, Some(&back))
+        .await
+        .unwrap();
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0].0.did, REPLIER);
+    assert!(
+        rows[0].0.text.contains("the quoting words"),
+        "{:?}",
+        rows[0].0
+    );
+    let html = unescape(
+        &MessagesTemplate {
+            sections: vec![Section {
+                kind: "quotes",
+                rows,
+                ..Section::default()
+            }],
+            next: String::new(),
+            more: "More quotes",
+        }
+        .render()
+        .unwrap(),
+    );
+    let allowed: std::collections::HashSet<String> = crate::ui::registry::tests::matrix_offers()
+        .into_iter()
+        .flat_map(|(_, offers)| {
+            Actions::of(&row_offers(offers))
+                .list
+                .iter()
+                .map(|a| a.name.to_owned())
+                .collect::<Vec<_>>()
+        })
+        .collect();
+    let got = row_actions(&html);
+    assert_eq!(got.len(), 1, "{html}");
+    assert!(got[0].contains(&"open".to_owned()), "{html}");
+    for name in &got[0] {
+        assert!(
+            allowed.contains(name),
+            "{name} is not a message row's offer"
+        );
+    }
 }

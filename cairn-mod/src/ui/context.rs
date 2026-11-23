@@ -17,8 +17,8 @@
 //! versions name, as Umbrae's rules read them ([`hidden_named`]): a post's
 //! quote of a hidden post in its own Umbrae, or a repost's post. It is read
 //! from E5 alone, never a public source, and shown to the moderation team
-//! only. Its quoting posts are not listed: prism's `quoteOf` takes no
-//! hidden post.
+//! only. The posts quoting it are listed in the Thread lens's Quoted by
+//! section (E5 `quoteOf`), not here.
 //!
 //! **Private posts** (an account with the account basis): the private posts
 //! of the DID cairn holds, and `GET /ui/private-posts?did=D` pages, prism

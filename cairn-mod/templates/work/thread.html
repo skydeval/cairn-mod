@@ -14,7 +14,11 @@
 {% include "work/case_body.html" %}
 </div>
 {% endif %}</section>
-<section class="card thread-author" aria-label="The author's other replies">
+{% if !quotes.is_empty() %}<section class="card thread-quotes" aria-label="Quoted by">
+<h2>Quoted by</h2>
+<div class="thread-load" hx-get="{{ quotes }}" hx-trigger="load" hx-target="this" hx-swap="innerHTML"><p class="muted thread-loading">Loading the posts that quote it…</p></div>
+</section>
+{% endif %}<section class="card thread-author" aria-label="The author's other replies">
 <h2>The author's other replies</h2>
 <div class="thread-load" id="thread-author"><button type="button" class="secondary" hx-get="{{ author }}" hx-target="#thread-author" hx-swap="innerHTML">Review the author's other replies</button></div>
 </section>
