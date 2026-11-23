@@ -423,8 +423,16 @@ impl<'a> Managed<'a> {
         let id = self
             .pending("delete", Some(collection), Some(rkey), None)
             .await?;
-        let body = json!({"did": self.did, "collection": collection, "rkey": rkey,
-                          "swapRecord": swap});
+        let mut body = json!({"did": self.did, "collection": collection, "rkey": rkey,
+                              "swapRecord": swap});
+        // A record at a TID with no swap: no `swapRecord` at all (a null
+        // one would say the record must not exist).
+        if swap.is_none()
+            && rkey != SELF
+            && let Some(o) = body.as_object_mut()
+        {
+            o.remove("swapRecord");
+        }
         let bytes = serde_json::to_vec(&body).expect("json");
         let url = self.url(nsid::DELETE_LABELER_RECORD)?;
         self.send(

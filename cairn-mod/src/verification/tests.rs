@@ -237,7 +237,7 @@ async fn the_entryway_logs_in_and_the_documents_pds_takes_the_writes(pool: PgPoo
 
     // The revoke's delete goes to the PDS too.
     let r = v
-        .revoke(MEMBER, 1, &[uri.clone()], Some("test"))
+        .revoke(MEMBER, 1, std::slice::from_ref(&uri), Some("test"))
         .await
         .unwrap();
     assert_eq!(r.revoked, vec![uri.clone()], "{:?}", r.failed);
@@ -377,7 +377,10 @@ async fn the_managed_path_writes_each_grant_at_its_own_key(pool: PgPool) {
     assert!(refused.contains(write::ALREADY_EXISTS), "{refused}");
 
     // Revoking one leaves the other.
-    let r = v.revoke(MEMBER, 1, &[u1.clone()], None).await.unwrap();
+    let r = v
+        .revoke(MEMBER, 1, std::slice::from_ref(&u1), None)
+        .await
+        .unwrap();
     assert_eq!(r.revoked, vec![u1.clone()], "{:?}", r.failed);
     assert!(a.state()["records"].get(&u1).is_none());
     assert!(a.state()["records"][&u2].is_object());
@@ -606,7 +609,7 @@ fn the_section_takes_did_and_login_url_together() {
         format!(
             "[verification]\ndid = \"{did}\"\nlogin_url = \"https://bsky.social\"\nissuers_to_index = [\"x\"]\n"
         ),
-        format!("[verification]\ndid = \"nope\"\nlogin_url = \"https://bsky.social\"\n"),
+        "[verification]\ndid = \"nope\"\nlogin_url = \"https://bsky.social\"\n".to_owned(),
     ] {
         assert!(load(&bad).is_err(), "{bad}");
     }

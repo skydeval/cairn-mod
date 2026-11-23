@@ -267,7 +267,7 @@ impl<'a> Writer<'a> {
                                 Err(why) => Locus::Failed(why),
                             }
                         }
-                        Op::Delete { .. } => Locus::Done(String::new()),
+                        Op::Delete { .. } => Locus::Failed("the record changed at the PDS".into()),
                     };
                 }
                 Err(WriteError::Retry(w)) => last = w,
@@ -368,7 +368,7 @@ impl<'a> Writer<'a> {
         let mut relogged = false;
         let mut refreshed = false;
         loop {
-            let s = self.session(&mut *slot).await?;
+            let s = self.session(&mut slot).await?;
             let url = session::xrpc(s.pds.as_str(), nsid)
                 .ok_or_else(|| Fail::Item("the PDS URL is not usable".into()))?;
             let a = v
