@@ -726,7 +726,7 @@ pub fn query_labels_json(page: &QueryLabelsPage) -> serde_json::Value {
 /// One historical label row the import writes: its kept id (also its
 /// `seq`), the signed label exactly as stored, and the event matched to it.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct ImportedLabel {
+pub struct ImportedLabel {
     /// The source's id, kept as `id` and `seq`.
     pub id: i64,
     /// The label, `sig` set (the source's, or the re-sign's).

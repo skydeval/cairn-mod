@@ -433,6 +433,21 @@ pub enum Refusal {
     /// The private twin cannot be cairn's (exit 65).
     #[error("{0}")]
     TwinInvalid(String),
+    /// A source row no Ozone writer produces (exit 65): the row is named.
+    #[error("the source holds a row the import cannot carry: {0}")]
+    SourceInvalid(String),
+    /// An event type outside the ones cairn knows (exit 65).
+    #[error(
+        "the source has an event of type {0}, which this build does not know; it is a newer Ozone's"
+    )]
+    UnknownEventType(String),
+    /// An instance setting cairn's validator refuses (exit 65).
+    #[error("{0}")]
+    SettingInvalid(String),
+    /// The write pass disagreed with the plan pass, or the chain did not
+    /// verify: a bug; nothing is committed (exit 70).
+    #[error("the import's own check failed, so nothing was committed: {0}")]
+    SelfCheck(String),
 }
 
 fn encoding_message(bad: &[BadValue]) -> String {
@@ -507,6 +522,10 @@ impl Refusal {
             Self::LabelerMismatch(_) => "ImportLabelerMismatch",
             Self::PathExists(_) => "ImportPathExists",
             Self::TwinInvalid(_) => "ImportTwinInvalid",
+            Self::SourceInvalid(_) => "ImportSourceInvalid",
+            Self::UnknownEventType(_) => "ImportUnknownEventType",
+            Self::SettingInvalid(_) => "ImportSettingInvalid",
+            Self::SelfCheck(_) => "ImportSelfCheckFailed",
         }
     }
 
@@ -517,7 +536,10 @@ impl Refusal {
             Self::TargetUnreachable(_) | Self::SourceUnreachable(_) | Self::ResolveFailed(_) => {
                 EXIT_UNREACHABLE
             }
-            Self::InstanceLockLost(_) | Self::TargetDatabase(_) => EXIT_TARGET,
+            Self::InstanceLockLost(_) | Self::TargetDatabase(_) | Self::SelfCheck(_) => EXIT_TARGET,
+            Self::SourceInvalid(_) | Self::UnknownEventType(_) | Self::SettingInvalid(_) => {
+                EXIT_REFUSED
+            }
             Self::ConfigInvalid(_)
             | Self::InstanceBusy
             | Self::TargetIsSource { .. }

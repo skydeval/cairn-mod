@@ -890,7 +890,7 @@ pub async fn append_config_change(
 /// A chain's tip: the next `chain_seq` and the hash the next link chains
 /// to.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) struct Tip {
+pub struct Tip {
     /// The next `chain_seq` (one past the latest of every table).
     pub next_seq: i64,
     /// The chain's latest link's hash ([`GENESIS`] for an empty chain).
@@ -913,7 +913,7 @@ pub(crate) async fn chain_tip(conn: &mut PgConnection, chain: i64) -> Result<Tip
 /// One historical event the import writes: its kept id and time, and its
 /// content.
 #[derive(Debug, Clone, PartialEq)]
-pub(crate) struct ImportedEvent {
+pub struct ImportedEvent {
     /// The source's id, kept.
     pub id: i64,
     /// Its own `created_at`.
@@ -924,7 +924,7 @@ pub(crate) struct ImportedEvent {
 
 /// The columns of the import's `COPY moderation_event`, in the order
 /// [`imported_event_row`] encodes them.
-pub(crate) const IMPORTED_EVENT_COLUMNS: &[&str] = &[
+pub const IMPORTED_EVENT_COLUMNS: &[&str] = &[
     "id",
     "labeler_id",
     "action",
@@ -1062,7 +1062,7 @@ fn imported_event_row(
 /// The chain hashes of `rows` from `start`, in order: each row's
 /// `(chain_seq, prev_hash, hash)`, and the tip after the last. An event at
 /// or above `cutoff` hashes its `meta` canonically.
-pub(crate) fn chain_imported(
+pub fn chain_imported(
     start: Tip,
     cutoff: i64,
     rows: &[ImportedEvent],
