@@ -421,6 +421,7 @@ async fn screen(st: &UiState, s: &Session, q: &WallQuery) -> Result<Response, Er
                     panel
                         .add_divert(&mut conn, &st.panel, s.role, &subject)
                         .await?;
+                    panel.add_revoke(&st.panel, s.role, &subject);
                     offers_on(pool, s, c, &subject, st_of, &panel).await?
                 }
                 None => Vec::new(),

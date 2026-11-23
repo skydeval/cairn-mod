@@ -7,6 +7,7 @@ pub mod cid;
 pub mod context;
 pub mod events;
 pub mod expiring_tags;
+pub mod hosting;
 pub mod inbox;
 pub mod label_values;
 pub mod labeler;

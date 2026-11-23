@@ -61,7 +61,7 @@
 //! answer is `503 SubjectBusy` ([`busy_error`]), never a `500`.
 //!
 //! **After an outside call that cannot be undone** (an email's send, a
-//! divert's uploads) the event that records it runs under the recording
+//! divert's uploads, a credential revocation) the event that records it runs under the recording
 //! budget instead ([`RetryBudget::PostCall`]): its own deadline from its
 //! first run, more runs, connection failures retried, and every run first
 //! reading the call's intent row ([`crate::outside::intent`]) so a run after
@@ -87,7 +87,7 @@ use crate::db::OrderedTx;
 use crate::error::XrpcError;
 use crate::model::autotag::Feed;
 use crate::model::events::{
-    Event, EventType, TARGET_APPVIEW, appeal, check_external_id, check_taken_down, write_event,
+    Event, EventType, appeal, check_external_id, check_taken_down, write_event,
 };
 use crate::model::labeler::umbrae_gate;
 use crate::model::labels::{LabelError, Labelers, emit_for_event, emit_for_event_to};
@@ -307,15 +307,6 @@ pub struct Emitted {
     /// An email's send outcome, when it sent (the UI's `busy` is
     /// read from it; not a wire field).
     pub email: Option<Outcome>,
-}
-
-/// A takedown's `target_services` from its target match: `None` (`network`)
-/// when it writes or updates an enforcement outbox
-/// row (a designated PDS target matched, in any mode), else
-/// [`TARGET_APPVIEW`] (label-only: prism enforces it). Every takedown writer
-/// reaches it through [`Intake::emit`].
-pub fn target_services(target: &TargetMatch) -> Option<String> {
-    (!target.writes_rows()).then(|| TARGET_APPVIEW.to_owned())
 }
 
 /// Whether events of `kind` write labels, so the restore's label hold
@@ -598,6 +589,12 @@ where
         // ([`Self::emit_divert`]) writes one.
         if ev.kind == EventType::Divert {
             tracing::error!(event = "divert_misrouted", did = ev.subject.did());
+            return Err(XrpcError::internal());
+        }
+        // A revocation calls the PDS before it records: only its own path
+        // ([`Self::emit_revocation`]) writes one.
+        if ev.kind == EventType::RevokeAccountCredentials {
+            tracing::error!(event = "revocation_misrouted", did = ev.subject.did());
             return Err(XrpcError::internal());
         }
 
@@ -959,6 +956,39 @@ where
         }
     }
 
+    /// Where takedown `ev` is enforced, before any lock: the caller's
+    /// `targetServices` (absent or empty: both kinds) narrowed to what can
+    /// be enforced. The subject's PDS is resolved only when a PDS target
+    /// exists and the caller's set holds `pds` (otherwise the match is
+    /// [`TargetMatch::NoTargets`], no PDS row); the AppView targets are
+    /// every configured one when the set holds `appview`. Returns the PDS
+    /// match, the AppView targets and the stored `target_services`.
+    async fn takedown_targets(
+        &self,
+        ev: &Event,
+    ) -> Result<(TargetMatch, Vec<rows::Target>, Option<String>), XrpcError> {
+        let caller = rows::Services::of_caller(&ev.caller_services);
+        let target = if caller.pds {
+            rows::resolve_target(
+                &self.config.enforcement.pds,
+                &*self.resolver,
+                &self.pool,
+                ev.subject.did(),
+            )
+            .await?
+        } else {
+            TargetMatch::NoTargets
+        };
+        let configured = !self.config.enforcement.appview.is_empty();
+        let eff = caller.effective(&target, configured);
+        let appview = if eff.appview {
+            rows::appview_targets(&self.config.enforcement.appview)
+        } else {
+            Vec::new()
+        };
+        Ok((target, appview, eff.stored(configured)))
+    }
+
     /// A takedown: target, capture, transaction.
     async fn emit_takedown(
         &self,
@@ -966,19 +996,13 @@ where
         opts: &EmitOptions<'_, I>,
     ) -> Result<Emitted, XrpcError> {
         let did = ev.subject.did();
-        let target = rows::resolve_target(
-            &self.config.enforcement.pds,
-            &*self.resolver,
-            &self.pool,
-            did,
-        )
-        .await?;
-        // Where the takedown is
-        // enforced, decided from the match before the event row is inserted
-        // and never patched after; any caller `targetServices` is ignored.
+        // Where the takedown is enforced, decided before the event row is
+        // inserted and never patched after.
+        let (target, appview, stored) = self.takedown_targets(ev).await?;
         let mut ev = ev.clone();
-        ev.target_services = target_services(&target);
+        ev.target_services = stored;
         let ev = &ev;
+        let appview = &appview;
         let wrote = match record_uri(&ev.subject) {
             Some(uri) => {
                 let (reads, pre) = self
@@ -989,7 +1013,7 @@ where
                 let (reads, target, feed) = (&reads, &target, &feed);
                 self.run_tx(opts, vec![pre], |mut tx| async move {
                     let r = self
-                        .record_takedown(&mut tx, ev, reads, target, opts, feed, None)
+                        .record_takedown(&mut tx, ev, reads, target, appview, opts, feed, None)
                         .await;
                     (tx, r)
                 })
@@ -1010,7 +1034,7 @@ where
                 let (uris, target, feed) = (&uris, &target, &feed);
                 self.run_tx(opts, capture.pre_adds, |mut tx| async move {
                     let r = self
-                        .account_takedown(&mut tx, ev, uris, target, opts, feed)
+                        .account_takedown(&mut tx, ev, uris, target, appview, opts, feed)
                         .await;
                     (tx, r)
                 })
@@ -1038,6 +1062,7 @@ where
         ev: &Event,
         reads: &Reads,
         target: &TargetMatch,
+        appview: &[rows::Target],
         opts: &EmitOptions<'_, I>,
         feed: &Feed,
         after_divert: Option<i64>,
@@ -1084,6 +1109,7 @@ where
         let written_rows = rows::write_takedown_rows(
             tx,
             target,
+            appview,
             &Takedown {
                 labeler_id: ev.labeler_id,
                 subject: &subject,
@@ -1127,12 +1153,14 @@ where
 
     /// An account takedown's transaction (what its captures read is
     /// committed; their outcomes are written here).
+    #[allow(clippy::too_many_arguments)]
     async fn account_takedown(
         &self,
         tx: &mut OrderedTx,
         ev: &Event,
         captured: &[Captured],
         target: &TargetMatch,
+        appview: &[rows::Target],
         opts: &EmitOptions<'_, I>,
         feed: &Feed,
     ) -> Result<Wrote, XrpcError> {
@@ -1163,6 +1191,7 @@ where
         let written_rows = rows::write_takedown_rows(
             tx,
             target,
+            appview,
             &Takedown {
                 labeler_id: ev.labeler_id,
                 subject: &subject,
@@ -1631,7 +1660,9 @@ where
 }
 
 mod divert;
+mod revoke;
 pub use self::divert::{DIVERT_SIDE_EFFECT, divert_not_configured};
+pub use self::revoke::{CREDENTIALS_REVOKED_UNRECORDED, account_target, pds_not_configured};
 
 #[cfg(test)]
 mod tests;

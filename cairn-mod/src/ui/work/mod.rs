@@ -429,7 +429,8 @@ fn texts(o: &Offer) -> Vec<TextField> {
             label: "Note",
             long: true,
         }],
-        A::Comment => vec![TextField {
+        // The revocation's event requires its comment.
+        A::Comment | A::RevokeCredentials => vec![TextField {
             label: "Comment",
             ..COMMENT
         }],

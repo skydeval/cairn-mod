@@ -896,6 +896,11 @@ async fn relay_proof_backfill(loaded: &crate::config::Loaded) -> ExitCode {
         Ok(k) => k,
         Err(code) => return code,
     };
+    // The PDS targets' headers, read and refused as `cairn serve` does.
+    let headers = match super::serve::load_pds_headers(loaded, "cairn admin") {
+        Ok(h) => h,
+        Err(code) => return code,
+    };
     let pool = match super::connect(loaded).await {
         Ok(p) => p,
         Err(code) => return code,
@@ -903,7 +908,7 @@ async fn relay_proof_backfill(loaded: &crate::config::Loaded) -> ExitCode {
     let http = super::serve::upstream_http(loaded);
     let resolver = super::serve::upstream_resolver(loaded, http.clone());
     let signer = super::serve::outbound_signer(loaded, Arc::new(key), Arc::new(SystemClock));
-    let pds = PdsClient::new(http, signer, Arc::new(SystemClock));
+    let pds = PdsClient::new(http, signer, Arc::new(SystemClock), headers);
     let own = OwnTakedownRule::from_config(&loaded.config);
     match backfill::run(&pool, &resolver, &pds, &own).await {
         Ok(results) => {

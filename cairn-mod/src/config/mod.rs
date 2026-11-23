@@ -23,8 +23,14 @@
 //! - an `[[enforcement.pds]]` target or `previous` entry whose `url` is not
 //!   https or whose `did` is not a DID (never set aside: dropping an
 //!   identity would make cairn read its own takedowns as deletions);
-//! - two `[[enforcement.pds]]` targets sharing an identity;
-//! - an `[inbox] appeal_window_months` that is not an integer from 1 to 120;
+//! - the same for an `[[enforcement.appview]]` target; two targets of either
+//!   list sharing an identity (a URL or DID, current or `previous`); a PDS
+//!   target's `headers_file` that is not an absolute path; an `[enforcement]
+//!   admin_pds` that is not one PDS target's DID;
+//! - an `[inbox] appeal_window_months` that is not an integer from 1 to 120,
+//!   or a `start_at` that is not an RFC 3339 time;
+//! - a `[team] online_window_secs` that is not a positive integer, or an
+//!   `online_excluded_dids` entry that is not a DID;
 //! - a malformed `[strikes] suspension`, an `[inbox] policy_default_url` that
 //!   is not https, or a `[tags] report_tags_disabled` that is not a boolean;
 //! - a `[stats]` key that is not an integer, a `reporter_window_days` below
@@ -175,6 +181,8 @@ pub struct Config {
     pub assignments: AssignmentsConfig,
     /// `[inbox]`.
     pub inbox: InboxConfig,
+    /// `[team]`.
+    pub team: TeamConfig,
     /// `[strikes]`.
     pub strikes: StrikesConfig,
     /// `[tags]`.
@@ -506,6 +514,26 @@ pub struct EnforcementConfig {
     pub reversal_settle_secs: u32,
     /// The PDS targets.
     pub pds: Vec<PdsTarget>,
+    /// Each PDS target's `headers_file` (an absolute path), in the order of
+    /// [`Self::pds`]: the extra headers sent on every call to that target,
+    /// read at start ([`crate::clients::pds::headers`]).
+    pub pds_headers: Vec<Option<PathBuf>>,
+    /// The `[[enforcement.appview]]` targets: AppViews that take cairn's
+    /// account and blob takedowns.
+    pub appview: Vec<PdsTarget>,
+    /// `admin_pds`: the PDS target (by DID) the proxied hosting and
+    /// signature reads go to; absent, the first PDS target.
+    pub admin_pds: Option<Did>,
+}
+
+impl EnforcementConfig {
+    /// The PDS target the proxied reads go to: `admin_pds`, else the first.
+    pub fn admin_target(&self) -> Option<&PdsTarget> {
+        match &self.admin_pds {
+            Some(d) => self.pds.iter().find(|t| t.current.did == *d),
+            None => self.pds.first(),
+        }
+    }
 }
 
 /// `[blob_divert]`: where a divert sends a record's blobs. `url` and
@@ -565,6 +593,31 @@ pub struct InboxConfig {
     /// `OZONE_INBOX_POLICY_DEFAULT_URL`): an inbox policy's link when its
     /// entry has no usable `url`. Must be https, else exit 78.
     pub policy_default_url: NormalizedUrl,
+    /// `start_at` (Ozone's `OZONE_INBOX_START_AT`): an RFC 3339 time before
+    /// which the inbox has not started; absent, no bound. A bad value
+    /// fails the load (exit 78).
+    pub start_at: Option<chrono::DateTime<chrono::Utc>>,
+}
+
+/// `[team]`: the online-members window. Never set aside (Ozone asserts
+/// both).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TeamConfig {
+    /// `online_window_secs`: a member is online with activity this recent,
+    /// a positive integer, default 300 (Ozone's 5 minutes).
+    pub online_window_secs: u32,
+    /// `online_excluded_dids`: members never listed online, besides the
+    /// service DID; duplicates dropped.
+    pub online_excluded_dids: Vec<Did>,
+}
+
+impl Default for TeamConfig {
+    fn default() -> Self {
+        Self {
+            online_window_secs: 300,
+            online_excluded_dids: Vec::new(),
+        }
+    }
 }
 
 /// The default `[inbox] policy_default_url` (Ozone's).
@@ -575,6 +628,7 @@ impl Default for InboxConfig {
         Self {
             appeal_window_months: 6,
             policy_default_url: NormalizedUrl::https(DEFAULT_POLICY_URL).expect("default"),
+            start_at: None,
         }
     }
 }
@@ -685,13 +739,13 @@ pub enum ConfigError {
         /// What is wrong.
         problem: String,
     },
-    /// Two PDS targets share an identity.
-    #[error("[[enforcement.pds]] targets {first} and {second} share the identity {identity}")]
+    /// Two enforcement targets (of either list) share an identity.
+    #[error("the enforcement targets {first} and {second} share the identity {identity}")]
     SharedIdentity {
-        /// The first target's index.
-        first: usize,
-        /// The second target's index.
-        second: usize,
+        /// The first target's key (`enforcement.pds[0]`).
+        first: String,
+        /// The second target's key.
+        second: String,
         /// The shared URL or DID.
         identity: String,
     },

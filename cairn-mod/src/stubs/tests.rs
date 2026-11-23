@@ -756,6 +756,7 @@ async fn the_pds_stub_log_shows_cairns_read_order() {
             Arc::new(SystemClock),
         ),
         Arc::new(SystemClock),
+        Default::default(),
     );
     let record = RecordRef {
         did: "did:plc:azaaaaaaaaaaaaaaaaaaaaaa",

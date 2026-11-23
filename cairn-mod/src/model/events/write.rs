@@ -244,6 +244,24 @@ fn new_event(ev: &Event, created_at: DateTime<Utc>) -> NewEvent {
             serde_json::Value::String(d.service.clone()),
         );
     }
+    // A hosting event's fields, under Ozone's keys.
+    if let Some(h) = ev
+        .hosting
+        .as_ref()
+        .filter(|_| crate::model::hosting::is_hosting(ev.kind))
+    {
+        for (k, v) in h.entries() {
+            meta.insert(k.into(), v);
+        }
+    }
+    // A takedown's `targetServices` as the caller sent it, joined with `,`
+    // as Ozone stores it (the enforcement encoding is `target_services`).
+    if ev.kind == EventType::Takedown && !ev.caller_services.is_empty() {
+        meta.insert(
+            "targetServices".into(),
+            serde_json::Value::String(ev.caller_services.join(",")),
+        );
+    }
     NewEvent {
         action: ev.kind.action().to_owned(),
         subject_type: stored.subject_type.as_str().to_owned(),
@@ -465,6 +483,8 @@ pub async fn write_event(tx: &mut OrderedTx, ev: &Event) -> Result<Written, Even
     } else {
         let status = fold(current.as_ref(), ev, now);
         upsert_status(conn, ev.labeler_id, &status).await?;
+        // A hosting event's hosting columns, on the row just written.
+        crate::model::hosting::apply(conn, ev, now).await?;
         status
     };
     // A tag event's expiring-tag rows.

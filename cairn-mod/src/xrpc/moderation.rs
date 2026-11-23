@@ -888,8 +888,12 @@ fn event_object_whole(r: &EventRow) -> Value {
                 ev["policies"] = p.clone();
             }
             strike_fields(&mut ev, r);
-            // Where the takedown was enforced, when set.
-            if let Some(t) = &r.target_services {
+            // The caller's `targetServices` as sent (stored joined, as
+            // Ozone stores it), else where the takedown was enforced, when
+            // set.
+            if let Some(m) = r.meta.get("targetServices").and_then(Value::as_str) {
+                ev["targetServices"] = json!(m.split(',').collect::<Vec<_>>());
+            } else if let Some(t) = &r.target_services {
                 ev["targetServices"] = json!([t]);
             }
         }
@@ -954,6 +958,23 @@ fn event_object_whole(r: &EventRow) -> Value {
             ] {
                 if let Some(t) = t {
                     ev[k] = time(t).into();
+                }
+            }
+        }
+        // The hosting events' fields, from `meta` under Ozone's keys.
+        "accountEvent" | "identityEvent" | "recordEvent" => {
+            for k in [
+                "timestamp",
+                "active",
+                "status",
+                "handle",
+                "pdsHost",
+                "tombstone",
+                "op",
+                "cid",
+            ] {
+                if let Some(v) = r.meta.get(k) {
+                    ev[k] = v.clone();
                 }
             }
         }

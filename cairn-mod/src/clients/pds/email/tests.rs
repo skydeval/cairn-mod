@@ -32,6 +32,7 @@ async fn setup() -> (StubServer, PdsClient, Url) {
         }),
         signer,
         Arc::new(clock),
+        Default::default(),
     );
     let host = Url::parse(&stub.url()).unwrap();
     (stub, client, host)

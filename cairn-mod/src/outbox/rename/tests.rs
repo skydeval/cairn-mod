@@ -99,7 +99,7 @@ async fn a_did_web_rename_moves_rows_and_merges_collisions(pool: PgPool) {
         .insert(&pool)
         .await;
     set(&pool, new, "ref = 'CAIRN-TAKEDOWN-0-9'").await;
-    let r = rewrite(&pool, &renamed()).await.unwrap();
+    let r = rewrite(&pool, &renamed(), &[]).await.unwrap();
     assert_eq!((r.rewritten, r.merged, r.folded_away), (2, 1, 1));
     let rows = all(&pool).await;
     assert_eq!(rows.len(), 2);
@@ -120,7 +120,7 @@ async fn a_did_web_rename_moves_rows_and_merges_collisions(pool: PgPool) {
     assert!(logs.text().contains("outbox_target_merged"));
 
     assert_eq!(
-        rewrite(&pool, &renamed()).await.unwrap(),
+        rewrite(&pool, &renamed(), &[]).await.unwrap(),
         RewriteReport::default()
     );
     assert_eq!(all(&pool).await, rows, "idempotent");
@@ -166,7 +166,7 @@ async fn a_merge_revives_dead_rows_and_repoints_pending_negations(pool: PgPool) 
         .target(B_DID, B_URL)
         .insert(&pool)
         .await;
-    rewrite(&pool, &renamed()).await.unwrap();
+    rewrite(&pool, &renamed(), &[]).await.unwrap();
     let rows = all(&pool).await;
     let m = rows.iter().find(|r| r.id == r_new).unwrap();
     assert!(!m.dead && m.attempts == 0, "not dead");
@@ -221,7 +221,7 @@ async fn a_merge_unions_holders_and_parents(pool: PgPool) {
         &format!("parents = ARRAY['2 {}']", post("r").uri().unwrap()),
     )
     .await;
-    rewrite(&pool, &renamed()).await.unwrap();
+    rewrite(&pool, &renamed(), &[]).await.unwrap();
     let (holders, applied, reference): (Vec<i64>, bool, String) =
         sqlx::query_as("SELECT holders, applied, ref FROM enforcement_outbox WHERE id = $1")
             .bind(b)
@@ -256,7 +256,7 @@ async fn an_all_confirmed_merge_pushes_nothing(pool: PgPool) {
         .confirmed(2, true)
         .insert(&pool)
         .await;
-    rewrite(&pool, &renamed()).await.unwrap();
+    rewrite(&pool, &renamed(), &[]).await.unwrap();
     let rows = all(&pool).await;
     assert_eq!(rows.len(), 1);
     assert_eq!(rows[0].id, kept);
@@ -276,7 +276,7 @@ async fn a_url_only_rename_is_rewritten(pool: PgPool) {
         current: ident(B_URL, plc),
         previous: Vec::new(),
     }];
-    let r = rewrite(&pool, &targets).await.unwrap();
+    let r = rewrite(&pool, &targets, &[]).await.unwrap();
     assert_eq!(r.rewritten, 1);
     let rows = all(&pool).await;
     assert_eq!((rows[0].id, rows[0].target_url.as_str()), (id, B_URL));
@@ -352,7 +352,7 @@ async fn failure_flags_and_freezing_follow_the_desired_state(pool: PgPool) {
     .execute(&pool)
     .await
     .unwrap();
-    let r = rewrite(&pool, &renamed()).await.unwrap();
+    let r = rewrite(&pool, &renamed(), &[]).await.unwrap();
     assert_eq!(r.unconfigured, 1);
     assert!(logs.text().contains("outbox_target_unconfigured"));
     let rows = all(&pool).await;
@@ -374,4 +374,41 @@ async fn failure_flags_and_freezing_follow_the_desired_state(pool: PgPool) {
         .await
         .unwrap();
     assert_eq!(limits, vec![B_DID.to_owned()], "the rate limit merged");
+}
+
+/// A target whose rows were written as a PDS target's, now listed as an
+/// AppView, refuses the start before anything changes; listed back as a
+/// PDS target its rows are rewritten as before, and an AppView target's
+/// rows are not counted unconfigured.
+#[crate::testing::cairn_test]
+async fn a_target_moved_between_the_lists_refuses_the_start(pool: PgPool) {
+    let row = OutboxFixture::account(AUTHOR)
+        .target(A_DID, A_URL)
+        .insert(&pool)
+        .await;
+    let err = rewrite(&pool, &[], &renamed()).await.unwrap_err();
+    assert!(
+        matches!(
+            &err,
+            RewriteError::KindMoved {
+                stored: "pds",
+                configured: "appview",
+                ..
+            }
+        ),
+        "{err:?}"
+    );
+    assert_eq!(all(&pool).await[0].target_did, A_DID, "nothing changed");
+    let r = rewrite(&pool, &renamed(), &[]).await.unwrap();
+    assert_eq!((r.rewritten, r.unconfigured), (1, 0));
+    // An AppView target's own rows: rewritten by its list, never
+    // unconfigured.
+    set(&pool, row, "target_kind = 'appview'").await;
+    let appview = vec![PdsTarget {
+        current: ident("https://appview.example", "did:web:appview.example"),
+        previous: vec![ident(B_URL, B_DID)],
+    }];
+    let r = rewrite(&pool, &[], &appview).await.unwrap();
+    assert_eq!((r.rewritten, r.unconfigured), (1, 0));
+    assert_eq!(all(&pool).await[0].target_did, "did:web:appview.example");
 }

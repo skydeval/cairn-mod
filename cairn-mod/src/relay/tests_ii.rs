@@ -422,7 +422,7 @@ pub(super) async fn pds() -> Pds {
     );
     Pds {
         resolver,
-        client: PdsClient::new(http, signer, clock),
+        client: PdsClient::new(http, signer, clock, Default::default()),
         stub,
     }
 }

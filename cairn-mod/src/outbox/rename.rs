@@ -31,9 +31,14 @@
 //!   the merged desired state is `applied = false`.
 //! - The old identities' `enforcement_target` rows merge into the current
 //!   DID's with the latest `rate_limited_until`.
-//! - Rows whose stored target matches no configured identity are counted and
+//! - Rows whose stored target matches no configured identity of either list
+//!   (`[[enforcement.pds]]`, `[[enforcement.appview]]`) are counted and
 //!   logged `outbox_target_unconfigured`; they keep their stored target and
-//!   are still pushed there.
+//!   are still pushed there. Each target's rewrite reads the rows of its own
+//!   kind only.
+//! - **A target moved between the lists** refuses the start before anything
+//!   changes (`outbox_target_kind_moved`, exit 78): rows of one kind whose
+//!   stored URL or DID is an identity of the other list.
 //!
 //! The rewrite is idempotent: on a later start no row differs from its
 //! target's current pair. The stamps a merge once kept are gone: those
@@ -195,30 +200,106 @@ fn merge(rows: &[Row], kept: &Row) -> Merged {
     }
 }
 
-/// The startup rewrite and merge (module docs), in one transaction.
-///
-/// # Errors
-///
-/// A database error; nothing is changed.
-pub async fn rewrite(pool: &PgPool, targets: &[PdsTarget]) -> Result<RewriteReport, sqlx::Error> {
-    let mut tx = pool.begin().await?;
-    let mut report = RewriteReport::default();
-    let now: DateTime<Utc> = sqlx::query_scalar("SELECT clock_timestamp()")
-        .fetch_one(&mut *tx)
-        .await?;
-    for t in targets {
-        rewrite_target(&mut tx, t, now, &mut report).await?;
-    }
-    let urls: Vec<String> = targets
+/// Why the startup rewrite refused the start.
+#[derive(Debug, thiserror::Error)]
+pub enum RewriteError {
+    /// A database error; nothing is changed.
+    #[error(transparent)]
+    Db(#[from] sqlx::Error),
+    /// A row of one target kind has a stored URL or DID that is an identity
+    /// of the other list: the target was moved between
+    /// `[[enforcement.pds]]` and `[[enforcement.appview]]`. A service is a
+    /// PDS or an AppView; the remedy is to put it back in its list.
+    #[error(
+        "outbox rows of {identity} were written for an {stored} target, and it is now an {configured} target; put it back in its list"
+    )]
+    KindMoved {
+        /// The identity.
+        identity: String,
+        /// The rows' kind.
+        stored: &'static str,
+        /// The list it is in now.
+        configured: &'static str,
+    },
+}
+
+/// Every URL and DID of `targets`, current and `previous`.
+fn identities(targets: &[PdsTarget]) -> (Vec<String>, Vec<String>) {
+    let urls = targets
         .iter()
         .flat_map(PdsTarget::identities)
         .map(|i| i.url.as_str().to_owned())
         .collect();
-    let dids: Vec<String> = targets
+    let dids = targets
         .iter()
         .flat_map(PdsTarget::identities)
         .map(|i| i.did.as_str().to_owned())
         .collect();
+    (urls, dids)
+}
+
+/// The startup rewrite and merge (module docs), in one transaction, over
+/// both target lists: every target's rows of its own kind, and as
+/// unconfigured only the rows no identity of either list names. Before it
+/// changes anything it refuses a target moved between the lists
+/// ([`RewriteError::KindMoved`]): its rows would otherwise meet the new
+/// kind's on keys that hold no kind.
+///
+/// # Errors
+///
+/// [`RewriteError`]; nothing is changed.
+pub async fn rewrite(
+    pool: &PgPool,
+    pds: &[PdsTarget],
+    appview: &[PdsTarget],
+) -> Result<RewriteReport, RewriteError> {
+    let mut tx = pool.begin().await?;
+    let mut report = RewriteReport::default();
+    for (list, kind, other) in [(pds, "pds", "appview"), (appview, "appview", "pds")] {
+        let (urls, dids) = identities(list);
+        let moved: Option<String> = sqlx::query_scalar(
+            "SELECT CASE WHEN target_url = ANY($1) THEN target_url ELSE target_did END
+             FROM enforcement_outbox
+             WHERE target_kind = $3 AND (target_url = ANY($1) OR target_did = ANY($2))
+             LIMIT 1",
+        )
+        .bind(&urls)
+        .bind(&dids)
+        .bind(other)
+        .fetch_optional(&mut *tx)
+        .await?;
+        if let Some(identity) = moved {
+            let (stored, configured) = if kind == "pds" {
+                ("appview", "pds")
+            } else {
+                ("pds", "appview")
+            };
+            tracing::error!(
+                event = "outbox_target_kind_moved",
+                identity = %identity,
+                stored,
+                configured
+            );
+            return Err(RewriteError::KindMoved {
+                identity,
+                stored,
+                configured,
+            });
+        }
+    }
+    let now: DateTime<Utc> = sqlx::query_scalar("SELECT clock_timestamp()")
+        .fetch_one(&mut *tx)
+        .await?;
+    for t in pds {
+        rewrite_target(&mut tx, t, "pds", now, &mut report).await?;
+    }
+    for t in appview {
+        rewrite_target(&mut tx, t, "appview", now, &mut report).await?;
+    }
+    let (mut urls, mut dids) = identities(pds);
+    let (u, d) = identities(appview);
+    urls.extend(u);
+    dids.extend(d);
     report.unconfigured = sqlx::query_scalar(
         "SELECT count(*) FROM enforcement_outbox
          WHERE NOT (target_url = ANY($1) OR target_did = ANY($2))",
@@ -237,10 +318,11 @@ pub async fn rewrite(pool: &PgPool, targets: &[PdsTarget]) -> Result<RewriteRepo
     Ok(report)
 }
 
-/// One target's rows and its rate-limit row.
+/// One target's rows (of its `kind`) and its rate-limit row.
 async fn rewrite_target(
     conn: &mut PgConnection,
     t: &PdsTarget,
+    kind: &str,
     now: DateTime<Utc>,
     report: &mut RewriteReport,
 ) -> Result<(), sqlx::Error> {
@@ -256,11 +338,12 @@ async fn rewrite_target(
                     AS uncertain_until,
                 reconcile_attempts, reconcile_failed, restore_frozen
          FROM enforcement_outbox
-         WHERE target_url = ANY($1) OR target_did = ANY($2)
+         WHERE (target_url = ANY($1) OR target_did = ANY($2)) AND target_kind = $3
          ORDER BY id FOR UPDATE",
     )
     .bind(&urls)
     .bind(&dids)
+    .bind(kind)
     .fetch_all(&mut *conn)
     .await?;
     let mut groups: BTreeMap<RowKey, Vec<Row>> = BTreeMap::new();

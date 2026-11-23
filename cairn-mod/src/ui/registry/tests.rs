@@ -1338,3 +1338,61 @@ fn the_divert_is_offered_behind_its_confirmation() {
         assert!(html.contains("2 blobs will be sent to"), "{html}");
     }
 }
+
+/// The credential revocation is offered on an account to an admin when a
+/// PDS target is configured (what `add_revoke` reads), behind its
+/// confirmation and with a comment field; a moderator, a record and an
+/// instance with no target get none.
+#[test]
+fn the_revocation_is_offered_to_an_admin_on_an_account() {
+    use crate::ui::actions::{PanelConfig, REVOKE_CONFIRM};
+    let facts = labelers().remove(0).1;
+    let account = subjects().remove(0).1;
+    let post = subjects().remove(1).1;
+    let target = crate::config::PdsTarget {
+        current: crate::config::PdsIdentity {
+            url: crate::config::normalize_url("https://pds.example").unwrap(),
+            did: crate::config::Did::parse("did:web:pds.example").unwrap(),
+        },
+        previous: Vec::new(),
+    };
+    let with_target = PanelConfig {
+        targets: vec![target],
+        ..PanelConfig::default()
+    };
+    let offered = |role: Role, subject: &Subject, cfg: &PanelConfig| {
+        let role = Grants::built_in(role);
+        let mut panel = ActionPanel::flags(role, CSRF, subject, &facts);
+        panel.add_revoke(cfg, role, subject);
+        let ctx = CaseCtx {
+            subject,
+            me: ME,
+            csrf: CSRF,
+            report: None,
+            suggested: &[],
+            reporter: None,
+            return_to: Some(NEXT),
+        };
+        offers(&ctx, &panel, role, None)
+            .into_iter()
+            .find(|o| o.id == ActionId::RevokeCredentials)
+    };
+    let o = offered(Role::Admin, &account, &with_target).expect("an admin's");
+    assert!(o.def.danger && o.def.form == Form::Fields);
+    assert!(
+        o.fields
+            .iter()
+            .any(|(k, v)| k == "action" && v == "revokeAccountCredentialsEvent")
+    );
+    assert_eq!(o.confirm, [REVOKE_CONFIRM]);
+    let html = crate::ui::work::ActionsTemplate {
+        actions: &crate::ui::work::Actions::of(&[o]),
+    }
+    .render()
+    .unwrap();
+    assert!(html.contains("name=\"comment\""), "{html}");
+    assert!(html.contains("name=\"confirmed\" required"), "{html}");
+    assert!(offered(Role::Moderator, &account, &with_target).is_none());
+    assert!(offered(Role::Admin, &post, &with_target).is_none());
+    assert!(offered(Role::Admin, &account, &PanelConfig::default()).is_none());
+}

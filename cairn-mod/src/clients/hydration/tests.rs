@@ -43,7 +43,7 @@ fn pds_client() -> PdsClient {
         Arc::new(SigningKey::from_bytes([0x42; 32])),
         Arc::new(clock.clone()),
     );
-    PdsClient::new(http(), signer, Arc::new(clock))
+    PdsClient::new(http(), signer, Arc::new(clock), Default::default())
 }
 
 struct Chain {

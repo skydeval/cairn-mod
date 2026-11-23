@@ -81,6 +81,9 @@ pub enum ActionId {
     /// Send a record's media to the divert service, then take it down
     /// (never one press: its form confirms what goes where).
     Divert,
+    /// Revoke the account's credentials at its PDS (never one press: its
+    /// form confirms, and takes a comment).
+    RevokeCredentials,
     /// A note on the report (or a comment on the subject).
     Comment,
     /// Mute the reporter.
@@ -283,6 +286,17 @@ pub const DEFS: &[ActionDef] = &[
             None,
         )
     },
+    ActionDef {
+        danger: true,
+        ..def(
+            ActionId::RevokeCredentials,
+            "Revoke credentials…",
+            None,
+            Tier::More,
+            Form::Fields,
+            None,
+        )
+    },
     def(
         ActionId::Comment,
         "Comment",
@@ -406,6 +420,7 @@ impl ActionId {
             Self::Takedown => "takedown",
             Self::ReverseTakedown => "reverse-takedown",
             Self::Divert => "divert",
+            Self::RevokeCredentials => "revoke-credentials",
             Self::Comment => "comment",
             Self::MuteReporter => "mute-reporter",
             Self::Mute => "mute",
@@ -433,6 +448,7 @@ impl ActionId {
             | Self::Takedown
             | Self::ReverseTakedown
             | Self::Divert
+            | Self::RevokeCredentials
             | Self::Comment
             | Self::MuteReporter
             | Self::Mute
@@ -969,6 +985,32 @@ pub fn offers(
             if !panel.divert_private.is_empty() {
                 o.confirm.push(panel.divert_private.clone());
             }
+        }
+    }
+    // The credential revocation: an account, where a PDS target is
+    // configured and the member holds `credentials.revoke` (the panel's
+    // `revoke_credentials`). It posts to the subject's action form behind a
+    // confirmation, with the comment its event requires.
+    if live
+        && panel.revoke_credentials
+        && b.emits(EventType::RevokeAccountCredentials, subject, &[])
+    {
+        let mut extra: Vec<(String, String)> = b.subject_fields();
+        extra.push((
+            "action".to_owned(),
+            EventType::RevokeAccountCredentials.action().to_owned(),
+        ));
+        let extra = refs(&extra);
+        b.push(
+            ActionId::RevokeCredentials,
+            ActionId::RevokeCredentials.def().label.to_owned(),
+            Method::Post,
+            super::actions::ACTION_PATH.to_owned(),
+            &extra,
+            Vec::new(),
+        );
+        if let Some(o) = b.out.last_mut() {
+            o.confirm.push(super::actions::REVOKE_CONFIRM.to_owned());
         }
     }
     // Muting the reporter is an act on the reporter's account, by that

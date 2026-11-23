@@ -369,6 +369,21 @@ impl From<Labelers> for StartKeys {
     }
 }
 
+/// Read every PDS target's `headers_file` at start, or the exit-78 answer:
+/// logged `pds_headers_refused` and printed with the key, the path and the
+/// line, never a value ([`crate::clients::pds::headers`]).
+pub fn load_pds_headers(
+    loaded: &Loaded,
+    command: &str,
+) -> Result<crate::clients::pds::PdsHeaders, ExitCode> {
+    crate::clients::pds::headers::load(&loaded.config.enforcement).map_err(|e| {
+        tracing::error!(event = "pds_headers_refused", key = %e.key, path = %e.path,
+                        line = e.line.unwrap_or(0), error = %e.reason);
+        eprintln!("{command}: {e}");
+        ExitCode::from(exit::CONFIG)
+    })
+}
+
 /// Load the TOML keys leniently: a key that does
 /// not load is kept as its error, since the database decides whether it is
 /// needed. Two files holding the same key are still exit 78.
@@ -682,6 +697,11 @@ where
             return ExitCode::from(exit::CONFIG);
         }
     };
+    // The PDS targets' headers, under the key-file rules.
+    let pds_headers = match load_pds_headers(loaded, "cairn serve") {
+        Ok(h) => h,
+        Err(code) => return code,
+    };
 
     warn_if_relaxed(loaded);
     let url = &loaded.config.database.url.0;
@@ -709,6 +729,7 @@ where
         upstreams,
         shutdown,
         stop.clone(),
+        pds_headers,
     );
     let code = tokio::select! {
         code = held => code,
@@ -757,6 +778,7 @@ async fn serve_held<M, I>(
     upstreams: Upstreams<M, I>,
     shutdown: impl Future<Output = ()> + Send + 'static,
     stop: crate::outside::Stop,
+    pds_headers: crate::clients::pds::PdsHeaders,
 ) -> ExitCode
 where
     M: MembershipSource + 'static,
@@ -867,9 +889,22 @@ where
 
     // Renamed targets: every outbox row moves to its target's current
     // identity, under the instance lock, before anything is served or pushed.
-    if let Err(e) = crate::outbox::rename::rewrite(&pool, &loaded.config.enforcement.pds).await {
-        tracing::error!(event = "database_unreachable", error = %crate::error::Error::from(e));
-        return ExitCode::from(exit::DATABASE);
+    match crate::outbox::rename::rewrite(
+        &pool,
+        &loaded.config.enforcement.pds,
+        &loaded.config.enforcement.appview,
+    )
+    .await
+    {
+        Ok(_) => {}
+        Err(e @ crate::outbox::rename::RewriteError::KindMoved { .. }) => {
+            eprintln!("cairn serve: {e}");
+            return ExitCode::from(exit::CONFIG);
+        }
+        Err(crate::outbox::rename::RewriteError::Db(e)) => {
+            tracing::error!(event = "database_unreachable", error = %crate::error::Error::from(e));
+            return ExitCode::from(exit::DATABASE);
+        }
     }
     // No row is appended before the audit chain is one
     // chain per labeler (a single read once done).
@@ -1014,7 +1049,7 @@ where
         background.push(relay::start_worker(
             pool.clone(),
             relay_resolver,
-            PdsClient::new(http, signer, clock),
+            PdsClient::new(http, signer, clock, pds_headers.clone()),
             OwnTakedownRule::from_config(&loaded.config),
         ));
     }
@@ -1088,6 +1123,20 @@ where
         chat_gate,
         stop: stop.clone(),
         divert,
+        // The PDS targets' moderation-service calls, signed as the public
+        // labeler, with the targets' headers.
+        pds_calls: Some({
+            let http = upstream_http(loaded);
+            Arc::new(crate::outside::pds::HttpPdsCalls::new(
+                PdsClient::new(
+                    http.clone(),
+                    signer(Arc::new(SystemClock)),
+                    Arc::new(SystemClock),
+                    pds_headers.clone(),
+                ),
+                upstream_resolver(loaded, http),
+            )) as Arc<dyn crate::outside::pds::PdsCalls>
+        }),
         // The chat service's reads, signed as the public labeler.
         chat: loaded.config.chat.as_ref().and_then(|c| {
             let url = url::Url::parse(c.url.as_str()).ok()?;
@@ -1306,6 +1355,7 @@ where
             intake_http.clone(),
             signer(Arc::new(SystemClock)),
             Arc::new(SystemClock),
+            pds_headers.clone(),
         )),
         appview: Arc::new(AppviewClient::new(intake_http)),
         // The relay log's resolver (its cache), above.
@@ -1346,6 +1396,7 @@ where
                     http.clone(),
                     signer(Arc::new(SystemClock)),
                     Arc::new(SystemClock),
+                    pds_headers.clone(),
                 ),
                 upstream_resolver(loaded, http),
                 pool.clone(),
@@ -1508,6 +1559,7 @@ where
                 purge_http,
                 signer(Arc::new(SystemClock)),
                 Arc::new(SystemClock),
+                pds_headers.clone(),
             )),
         });
         {
@@ -1571,6 +1623,7 @@ where
             pusher_http,
             signer(Arc::new(SystemClock)),
             Arc::new(SystemClock),
+            pds_headers.clone(),
         )),
         clock: Arc::new(SystemClock),
         handle: pusher_handle,

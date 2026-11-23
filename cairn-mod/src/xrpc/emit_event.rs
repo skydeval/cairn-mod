@@ -10,16 +10,17 @@
 //!    `subjectBlobCids`, `externalId`, `modTool`; a
 //!    `durationInHours` that is negative or too large is `400
 //!    InvalidRequest`. `createdBy` is the verified caller, never the body's;
-//!    `targetServices` is ignored (cairn sets it from the target match);
+//!    a takedown's `targetServices` narrows where it is pushed and is
+//!    echoed as sent; a hosting event's fields are read;
 //! 3. **the role**: triage+ for report, acknowledge, escalate,
 //!    comment, tag and resolveAppeal; moderator+ for label, takedown,
 //!    reverseTakedown, mute and unmute; admin for a feed generator's
 //!    takedown and reversal, and for a `!` system label on one; `divert`
-//!    and the follow-up takedown's own gate for a divert. The types
-//!    cairn does not write yet have their gates here too:
-//!    `age_assurance.override`,
-//!    `age_assurance.purge`, `credentials.revoke`, and `cases.triage` for
-//!    the user flow's age-assurance event and the hosting events; past the
+//!    and the follow-up takedown's own gate for a divert;
+//!    `credentials.revoke` for a credential revocation; `cases.triage` for
+//!    the hosting events. The types cairn does not write yet have their
+//!    gates here too: `age_assurance.override`, `age_assurance.purge`, and
+//!    `cases.triage` for the user flow's age-assurance event; past the
 //!    gate they are refused `400 UnsupportedEvent` until they are written
 //!    live. A role failure is `401 AuthenticationRequired`, so it runs
 //!    before the value checks: a triage session's label naming `!takedown`
@@ -30,10 +31,12 @@
 //!    report's `reportType` must be listed (`400
 //!    InvalidReasonType`); a non-empty `subjectBlobCids` only on a record's
 //!    label, takedown, mute or unmute; no U+0000 in any string; a
-//!    well-formed `modTool`; a well-formed `reportAction`
+//!    well-formed `modTool`; a hosting event's subject and fields
+//!    ([`crate::model::hosting::check`]); a well-formed `reportAction`
 //!    (ids, types or all; no U+0000 in its note), parsed with
 //!    the body;
-//! 5. [`Intake::emit`] (a divert: [`Intake::emit_divert`]): the label hold,
+//! 5. [`Intake::emit`] (a divert: [`Intake::emit_divert`]; a credential
+//!    revocation: [`Intake::emit_revocation`]): the label hold,
 //!    scope, the pre-check, the reads and the event transaction. It runs in
 //!    a task on the stop's tracker that the handler awaits, so neither a
 //!    client that disconnects nor a server stop cuts it short
@@ -211,6 +214,26 @@ struct EventInput {
     content: Option<String>,
     #[serde(default)]
     is_delivered: Option<bool>,
+    // `modEventTakedown.targetServices`.
+    #[serde(default)]
+    target_services: Option<Vec<String>>,
+    // The hosting events.
+    #[serde(default)]
+    timestamp: Option<String>,
+    #[serde(default)]
+    active: Option<bool>,
+    #[serde(default)]
+    status: Option<String>,
+    #[serde(default)]
+    handle: Option<String>,
+    #[serde(default)]
+    pds_host: Option<String>,
+    #[serde(default)]
+    tombstone: Option<bool>,
+    #[serde(default)]
+    op: Option<String>,
+    #[serde(default)]
+    cid: Option<String>,
 }
 
 /// An optional datetime field at whole milliseconds; one
@@ -312,6 +335,21 @@ fn parse(input: Input, created_by: &str) -> Result<(Event, Vec<String>, Option<V
     match kind {
         EventType::Takedown => {
             ev.acknowledge_account_subjects = e.acknowledge_account_subjects.unwrap_or(false);
+            // The services the caller names, honoured and echoed.
+            ev.caller_services = e.target_services.clone().unwrap_or_default();
+        }
+        // The hosting events' fields (checked with the values).
+        EventType::Account | EventType::Identity | EventType::Record => {
+            ev.hosting = Some(crate::model::events::HostingMeta {
+                timestamp: e.timestamp.clone(),
+                active: e.active,
+                status: e.status.clone(),
+                handle: e.handle.clone(),
+                pds_host: e.pds_host.clone(),
+                tombstone: e.tombstone,
+                op: e.op.clone(),
+                cid: e.cid.clone(),
+            });
         }
         EventType::Acknowledge => {
             ev.acknowledge_account_subjects = e.acknowledge_account_subjects.unwrap_or(false);
@@ -469,6 +507,8 @@ fn check_values(
         }
     }
     ev.validate()?;
+    crate::model::hosting::check(ev)?;
+    check_no_nul_all("targetServices", &ev.caller_services)?;
     if let Some(r) = &ev.report_type {
         check_no_nul("reportType", r)?;
         reasons.check(r)?;
@@ -626,6 +666,10 @@ where
         let emitted = if ev.kind == EventType::Divert {
             st.intake
                 .emit_divert(&ev, &opts, st.app.divert.as_deref())
+                .await?
+        } else if ev.kind == EventType::RevokeAccountCredentials {
+            st.intake
+                .emit_revocation(&ev, &opts, st.app.pds_calls.as_deref())
                 .await?
         } else {
             st.intake.emit(&ev, &opts).await?

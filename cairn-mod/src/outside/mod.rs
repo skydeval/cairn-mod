@@ -1,5 +1,6 @@
-//! Outside calls that cannot be undone (a blob divert's uploads, an
-//! email's send), and the stop that waits for them.
+//! Outside calls that cannot be undone (a blob divert's uploads, a
+//! credential revocation, an email's send), and the stop that waits for
+//! them.
 //!
 //! Every such call runs every check cairn would refuse it with first, then
 //! writes an [`intent`] row in its own transaction, then makes the call,
@@ -27,6 +28,7 @@
 
 pub mod divert;
 pub mod intent;
+pub mod pds;
 
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, OnceLock};

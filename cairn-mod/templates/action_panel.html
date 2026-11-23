@@ -98,8 +98,13 @@
 <div class="strike-preview-slot" aria-live="polite"></div></div>{% endif %}
 {% if report.is_none() %}{% if !panel.cant_email.is_empty() %}<p class="email-warning auto-email-cant">{{ panel.cant_email }}</p>{% endif %}
 {% if !panel.auto_email_url.is_empty() %}<div class="auto-email-slot" hx-target="this" hx-get="{{ panel.auto_email_url }}" hx-trigger="change from:previous .strike-pickers" hx-include="previous .strike-pickers, #takedown-duration, #takedown-duration-custom" hx-swap="innerHTML"></div>{% endif %}{% endif %}
+{% if panel.push_choice %}<fieldset class="push-to"><legend>Push to</legend><input type="hidden" name="push_shown" value="1"><label><input type="checkbox" name="push" value="pds" checked> PDS</label> <label><input type="checkbox" name="push" value="appview" checked> AppView</label></fieldset>{% endif %}
 {% call comment_input() %}{% call report_fields(true, "types") %}<button class="danger">Take down</button></form></details>
 {% endif %}{% endif %}
+{% if panel.revoke_credentials %}<details class="drawer danger" id="drawer-revoke-credentials"><summary><span class="drawer-title">Revoke credentials</span><span class="drawer-hint">End the account's sessions at its PDS.</span></summary><form method="post" action="/ui/subject/action" class="action-revoke-credentials" hx-post="/ui/subject/action">{% call hidden("revokeAccountCredentialsEvent") %}
+<p class="action-confirm">{{ crate::ui::actions::REVOKE_CONFIRM }}</p>
+<label class="action-confirm-check"><input type="checkbox" name="confirmed" required> Revoke them</label>
+<label>Comment <textarea name="comment" required></textarea></label><button class="danger">Revoke credentials</button></form></details>{% endif %}
 {% if !panel.divert_service.is_empty() %}<details class="drawer danger" id="drawer-divert"><summary><span class="drawer-title">Divert and take down</span><span class="drawer-hint">Send the record's media to {{ panel.divert_service }}, then take the record down.</span></summary><form method="post" action="/ui/subject/action" class="action-divert" hx-post="/ui/subject/action">{% call hidden("modEventDivert") %}
 {% for c in panel.divert_cids %}<input type="hidden" name="blob" value="{{ c }}">{% endfor %}
 <p class="action-confirm">{{ panel.divert_confirm }}</p>

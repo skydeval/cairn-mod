@@ -60,6 +60,7 @@ async fn event(
         write_takedown_rows(
             &mut tx,
             t,
+            &[],
             &Takedown {
                 labeler_id: crate::model::labeler::PRIMARY,
                 subject: &crate::model::subject::Enforceable::from_enforcement_row(AUTHOR, None),
@@ -362,6 +363,7 @@ async fn timed_takedown(pool: &PgPool, subject: &Subject, flag_uri: &str) {
     write_takedown_rows(
         &mut tx,
         &matched(),
+        &[],
         &Takedown {
             labeler_id: crate::model::labeler::PRIMARY,
             subject: &crate::model::subject::Enforceable::from_enforcement_row(

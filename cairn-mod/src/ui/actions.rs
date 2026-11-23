@@ -116,6 +116,9 @@ pub struct PanelConfig {
     /// The blob divert service's origin (`[blob_divert] url`), when one is
     /// configured: the divert is offered only then.
     pub divert: Option<String>,
+    /// An `[[enforcement.appview]]` target is configured: the takedown form
+    /// asks where to push.
+    pub appview: bool,
 }
 
 impl Default for PanelConfig {
@@ -136,6 +139,7 @@ impl Default for PanelConfig {
             service_name: "cairn".to_owned(),
             horizon_url: None,
             divert: None,
+            appview: false,
         }
     }
 }
@@ -159,6 +163,7 @@ impl PanelConfig {
                 .blob_divert
                 .as_ref()
                 .map(|d| format!("{}://{}", d.url.scheme(), d.url.authority())),
+            appview: !c.enforcement.appview.is_empty(),
         }
     }
 }
@@ -245,6 +250,7 @@ pub(crate) async fn media_facts(
         "WITH may AS (
              SELECT kind, parents FROM enforcement_outbox
              WHERE did = $1 AND (kind = 'account' OR (kind = 'blob' AND blob_cid = $2))
+               AND target_kind = 'pds'
                AND (applied OR pushed_applied OR pushed_generation < generation
                     OR uncertain_until <> '-infinity' OR dead OR reconcile_failed))
          SELECT EXISTS (SELECT 1 FROM may),
@@ -441,7 +447,16 @@ pub struct ActionPanel {
     /// The private-post line the confirmation adds ([`DIVERT_PRIVATE`]),
     /// or empty.
     pub divert_private: String,
+    /// The member may revoke the account's credentials at its PDS
+    /// ([`Self::add_revoke`]).
+    pub revoke_credentials: bool,
+    /// The takedown form's "Push to: PDS / AppView" checkboxes (an AppView
+    /// target is configured), both ticked.
+    pub push_choice: bool,
 }
+
+/// The credential revocation's confirmation line.
+pub const REVOKE_CONFIRM: &str = "This ends every session of the account at its PDS, and the account must sign in again. It cannot be undone.";
 
 /// The divert confirmation's line for a private post; `{origin}` is the
 /// service's.
@@ -637,6 +652,19 @@ impl ActionPanel {
         Ok(())
     }
 
+    /// The credential revocation's part: on an account, on an open labeler
+    /// that takes things down, to a member holding `credentials.revoke`,
+    /// when a PDS target is configured (the only PDS that takes the call;
+    /// the server checks the account's PDS is one).
+    pub fn add_revoke(&mut self, cfg: &PanelConfig, role: Grants, subject: &Subject) {
+        self.revoke_credentials = matches!(subject.kind(), SubjectKind::Account)
+            && self.open()
+            && !self.umbrae
+            && !cfg.targets.is_empty()
+            && role.has(Permission::CredentialsRevoke);
+        self.push_choice = cfg.appview && self.can_takedown && !self.umbrae;
+    }
+
     /// The label choices: the labeler's active definitions `defs`, then the
     /// system values when `role` may apply them on `subject`.
     pub fn add_label_choices(&mut self, role: Grants, subject: &Subject, defs: Vec<LabelChoice>) {
@@ -704,6 +732,7 @@ impl ActionPanel {
         let did = subject.did();
         let mut p = Self::offer(&mut conn, s, subject).await?;
         p.add_divert(&mut conn, cfg, s.role, subject).await?;
+        p.add_revoke(cfg, s.role, subject);
         if p.umbrae && p.open() {
             super::flag::panel_parts(&mut conn, s, subject, &mut p).await?;
         }
@@ -1162,6 +1191,13 @@ pub(crate) fn build(f: &Fields, created_by: &str) -> Result<(Event, Vec<String>)
     match kind {
         EventType::Takedown | EventType::Acknowledge => {
             ev.acknowledge_account_subjects = !is_record && f.on("cascade");
+            // "Push to": the ticked services, when the form asked.
+            if kind == EventType::Takedown && f.on("push_shown") {
+                ev.caller_services = f.all("push");
+                if ev.caller_services.is_empty() {
+                    return Err("Pick where to push the takedown: the PDS, the AppView or both.");
+                }
+            }
         }
         EventType::Label => {
             // Checkboxes, one value each; a comma-separated

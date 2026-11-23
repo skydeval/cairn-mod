@@ -139,13 +139,7 @@ where
         // divert event's own prechecks.
         self.prelude(&td, opts, false).await?;
         self.precheck(ev, false).await?;
-        let target = rows::resolve_target(
-            &self.config.enforcement.pds,
-            &*self.resolver,
-            &self.pool,
-            did,
-        )
-        .await?;
+        let (target, appview, stored) = self.takedown_targets(&td).await?;
         let (reads, pre) = self
             .capture_read(&uri, did, opts.deadline)
             .await
@@ -291,8 +285,8 @@ where
 
         // 4. The follow-up takedown: its prelude again, now with the
         // taken-down check, then its transaction with step 1's reads.
-        td.target_services = target_services(&target);
-        let (tdr, reads, target_ref) = (&td, &reads, &target);
+        td.target_services = stored;
+        let (tdr, reads, target_ref, appview) = (&td, &reads, &target, &appview);
         let emitted = |outbox_changed: bool| Emitted {
             event_id: divert.event_id,
             created_at: divert.created_at,
@@ -315,7 +309,16 @@ where
         let taken = self
             .record(&rec, vec![pre], |mut tx: OrderedTx| async move {
                 let r = self
-                    .record_takedown(&mut tx, tdr, reads, target_ref, opts, feed, Some(divert_id))
+                    .record_takedown(
+                        &mut tx,
+                        tdr,
+                        reads,
+                        target_ref,
+                        appview,
+                        opts,
+                        feed,
+                        Some(divert_id),
+                    )
                     .await;
                 (tx, r)
             })

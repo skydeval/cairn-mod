@@ -59,6 +59,7 @@ async fn takedown(pool: &PgPool, subject: &Subject, target: &TargetMatch, durati
     write_takedown_rows(
         &mut tx,
         target,
+        &[],
         &Takedown {
             labeler_id: crate::model::labeler::PRIMARY,
             subject: &subject.enforceable().unwrap(),

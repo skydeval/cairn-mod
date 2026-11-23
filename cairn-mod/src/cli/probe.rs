@@ -686,7 +686,13 @@ fn failure_json(f: &ReadFailure) -> serde_json::Value {
 }
 
 fn pds_client(pds: &Pds, signer: ServiceSigner) -> PdsClient {
-    PdsClient::new(http(pds.allow_private), signer, Arc::new(SystemClock))
+    // The probe calls stubs: no target headers.
+    PdsClient::new(
+        http(pds.allow_private),
+        signer,
+        Arc::new(SystemClock),
+        crate::clients::pds::PdsHeaders::default(),
+    )
 }
 
 /// A signer that is never used to sign (for reads).

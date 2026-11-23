@@ -25,8 +25,10 @@ use crate::xrpc::tests::env;
 mod chat;
 mod divert;
 mod email;
+mod hosting;
 mod keys;
 mod policy;
+mod revoke;
 mod strikes;
 
 const PUB: &str = "did:web:mod.example";
@@ -1028,7 +1030,7 @@ fn the_types_not_written_yet_are_gated_then_refused() {
     use crate::model::subject::Subject;
     let account = Subject::account(AUTHOR).unwrap();
     let feedgen = Subject::record(&format!("at://{AUTHOR}/app.bsky.feed.generator/hot")).unwrap();
-    let cases: [(EventType, &Subject, &[Role]); 6] = [
+    let cases: [(EventType, &Subject, &[Role]); 3] = [
         (
             EventType::AgeAssuranceOverride,
             &account,
@@ -1040,26 +1042,36 @@ fn the_types_not_written_yet_are_gated_then_refused() {
             &[Role::Admin, Role::Moderator],
         ),
         (
-            EventType::RevokeAccountCredentials,
-            &account,
-            &[Role::Admin],
-        ),
-        (
             EventType::AgeAssurance,
             &account,
             &[Role::Admin, Role::Moderator, Role::Triage],
         ),
+    ];
+    // Written live: the credential revocation (`credentials.revoke`, an
+    // admin's) and the hosting events (`cases.triage`), gated the same way
+    // and then admitted.
+    let live: [(EventType, &[Role]); 4] = [
+        (EventType::RevokeAccountCredentials, &[Role::Admin]),
         (
             EventType::Account,
-            &account,
+            &[Role::Admin, Role::Moderator, Role::Triage],
+        ),
+        (
+            EventType::Identity,
             &[Role::Admin, Role::Moderator, Role::Triage],
         ),
         (
             EventType::Record,
-            &account,
             &[Role::Admin, Role::Moderator, Role::Triage],
         ),
     ];
+    for (kind, pass) in live {
+        let ev = Event::new(kind, account.clone(), MODERATOR);
+        for r in Role::ALL {
+            let got = authorize_live(Some(r.into()), &ev);
+            assert_eq!(got.is_ok(), pass.contains(&r), "{kind:?} as {r}");
+        }
+    }
     for (kind, subject, pass) in cases {
         let ev = Event::new(kind, subject.clone(), MODERATOR);
         for r in Role::ALL {

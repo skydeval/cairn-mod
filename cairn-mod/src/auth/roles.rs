@@ -815,6 +815,23 @@ pub const CALL_SITES: &[CallSite] = {
             &[A],
             P::CredentialsRevoke,
         ),
+        held(
+            "xrpc/pds_proxy.rs com.atproto.temp.revokeAccountCredentials (proxied, no event)",
+            &[A],
+            P::CredentialsRevoke,
+        ),
+        held(
+            "ui/registry.rs Revoke credentials (the account's danger section)",
+            &[A],
+            P::CredentialsRevoke,
+        ),
+        site("xrpc/pds_proxy.rs getAccountPreferences", M, P::Takedowns),
+        site(
+            "xrpc/pds_proxy.rs hosting.getAccountHistory, signature.findCorrelation, findRelatedAccounts, searchAccounts, admin.searchAccounts",
+            T,
+            P::CasesView,
+        ),
+        site("xrpc/team.rs deleteMember", A, P::TeamAssign),
         site(
             "xrpc/emit_event.rs authorize: ageAssuranceEvent, accountEvent, identityEvent, recordEvent",
             T,

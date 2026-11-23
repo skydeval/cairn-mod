@@ -163,6 +163,7 @@ async fn takedown(
     let rows = write_takedown_rows(
         &mut tx,
         target,
+        &[],
         &Takedown {
             labeler_id: labeler,
             subject: &crate::model::subject::Enforceable::from_enforcement_row(

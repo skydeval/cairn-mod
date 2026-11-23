@@ -656,9 +656,19 @@ async fn the_0019_migration_applies_over_earlier_rows(pool: PgPool) {
     // migration: modEventEmail, and the two scheduling types, which 0018 added and
     // 0019 re-creates the constraint over. (The types a later migration adds,
     // the divert's among them, 0030's, are not in 0019's CHECK.)
+    let later = [
+        "modEventDivert",
+        "ageAssuranceEvent",
+        "ageAssuranceOverrideEvent",
+        "ageAssurancePurgeEvent",
+        "revokeAccountCredentialsEvent",
+        "accountEvent",
+        "identityEvent",
+        "recordEvent",
+    ];
     for t in crate::model::events::EventType::ALL
         .into_iter()
-        .filter(|t| t.written_live() && *t != crate::model::events::EventType::Divert)
+        .filter(|t| t.written_live() && !later.contains(&t.action()))
     {
         sqlx::query("UPDATE moderation_event SET action = $2 WHERE id = $1")
             .bind(id)

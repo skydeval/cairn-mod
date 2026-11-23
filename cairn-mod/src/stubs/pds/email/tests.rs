@@ -40,6 +40,7 @@ async fn rig() -> Rig {
             Arc::new(clock.clone()),
         ),
         Arc::new(clock),
+        Default::default(),
     );
     Rig {
         pds: pds_ctl,

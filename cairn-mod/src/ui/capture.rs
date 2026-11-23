@@ -82,11 +82,13 @@ pub async fn own_basis(
     let (record, account): (bool, bool) = er
         .bind(
             sqlx::query_as(&format!(
-                "SELECT EXISTS (SELECT 1 FROM moderation_event er WHERE {}),
+                "SELECT EXISTS (SELECT 1 FROM moderation_event er WHERE {} AND {}),
                         EXISTS (SELECT 1 FROM moderation_event ea
-                                WHERE ea.subject_did = $1 AND {})",
+                                WHERE ea.subject_did = $1 AND {} AND {})",
                 er.render(2),
-                sql::account_event_sql("ea")
+                crate::model::hosting::not_hosting_sql("er"),
+                sql::account_event_sql("ea"),
+                crate::model::hosting::not_hosting_sql("ea"),
             ))
             .bind(subject.did()),
         )
@@ -354,8 +356,9 @@ async fn fetch_refusal(
 pub async fn account_basis(conn: &mut PgConnection, did: &str) -> Result<bool, sqlx::Error> {
     sqlx::query_scalar(&format!(
         "SELECT EXISTS (SELECT 1 FROM moderation_event
-                        WHERE subject_did = $1 AND {})",
-        sql::account_event_sql("")
+                        WHERE subject_did = $1 AND {} AND {})",
+        sql::account_event_sql(""),
+        crate::model::hosting::not_hosting_sql(""),
     ))
     .bind(did)
     .fetch_one(conn)

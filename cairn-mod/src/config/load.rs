@@ -72,6 +72,7 @@ pub fn load(text: &str, env: &dyn Fn(&str) -> Option<String>) -> Result<Loaded, 
     let labelers = load_labelers(Section::take(&mut root, "labelers", out), out);
     let assignments = load_assignments(Section::take(&mut root, "assignments", out), out);
     let inbox = load_inbox(Section::take(&mut root, "inbox", out), out)?;
+    let team = load_team(Section::take(&mut root, "team", out), out)?;
     let strikes = load_strikes(Section::take(&mut root, "strikes", out), out)?;
     let tags = load_tags(Section::take(&mut root, "tags", out), out)?;
     let stats = load_stats(Section::take(&mut root, "stats", out), out)?;
@@ -110,6 +111,7 @@ pub fn load(text: &str, env: &dyn Fn(&str) -> Option<String>) -> Result<Loaded, 
             labelers,
             assignments,
             inbox,
+            team,
             strikes,
             tags,
             stats,
@@ -542,10 +544,53 @@ fn load_inbox(mut s: Section, out: &mut Vec<SetAside>) -> Result<InboxConfig, Co
     let policy_default_url = s
         .strict_opt("policy_default_url", NormalizedUrl::https)?
         .unwrap_or_else(|| InboxConfig::default().policy_default_url);
+    let start_at = s.strict_opt("start_at", |v| {
+        chrono::DateTime::parse_from_rfc3339(v)
+            .map(|t| t.with_timezone(&chrono::Utc))
+            .map_err(|_| "expected an RFC 3339 time".to_owned())
+    })?;
     s.finish(out);
     Ok(InboxConfig {
         appeal_window_months: u32::try_from(months).unwrap_or(6),
         policy_default_url,
+        start_at,
+    })
+}
+
+/// `[team]`: never set aside, as Ozone asserts both. `online_window_secs` a
+/// positive integer, default 300; `online_excluded_dids` a list of DIDs,
+/// duplicates dropped.
+fn load_team(mut s: Section, out: &mut Vec<SetAside>) -> Result<TeamConfig, ConfigError> {
+    let online_window_secs = s
+        .strict_int("online_window_secs", 1..=i64::from(u32::MAX))?
+        .map_or(300, to_u32);
+    let online_excluded_dids = match s.raw("online_excluded_dids") {
+        None => Vec::new(),
+        Some(toml::Value::Array(items)) => {
+            let mut dids = Vec::with_capacity(items.len());
+            for (i, item) in items.iter().enumerate() {
+                let key = format!("{}[{i}]", s.path("online_excluded_dids"));
+                let d = item
+                    .as_str()
+                    .and_then(Did::parse)
+                    .ok_or_else(|| ConfigError::invalid(&key, "expected a DID"))?;
+                if !dids.contains(&d) {
+                    dids.push(d);
+                }
+            }
+            dids
+        }
+        Some(_) => {
+            return Err(ConfigError::invalid(
+                s.path("online_excluded_dids"),
+                "expected a list of DIDs",
+            ));
+        }
+    };
+    s.finish(out);
+    Ok(TeamConfig {
+        online_window_secs,
+        online_excluded_dids,
     })
 }
 
@@ -720,16 +765,35 @@ fn pds_identity(
     Ok(PdsIdentity { url, did })
 }
 
+/// One `[[enforcement.pds]]` target (`headers` true: its `headers_file`
+/// too, an absolute path, never set aside) or `[[enforcement.appview]]`
+/// target (which takes no headers file).
 fn load_pds_target(
     key: &str,
     entry: &toml::Value,
     out: &mut Vec<SetAside>,
     rules: UrlRules<'_>,
-) -> Result<PdsTarget, ConfigError> {
+    headers: bool,
+) -> Result<(PdsTarget, Option<PathBuf>), ConfigError> {
     let t = entry
         .as_table()
         .ok_or_else(|| ConfigError::invalid(key, "expected a table"))?;
     let current = pds_identity(key, t, rules)?;
+    let headers_file = match t.get("headers_file").filter(|_| headers) {
+        None => None,
+        Some(toml::Value::String(p)) if Path::new(p).is_absolute() => Some(PathBuf::from(p)),
+        Some(_) => {
+            return Err(ConfigError::invalid(
+                format!("{key}.headers_file"),
+                "expected an absolute path",
+            ));
+        }
+    };
+    let known: &[&str] = if headers {
+        &["url", "did", "previous", "headers_file"]
+    } else {
+        &["url", "did", "previous"]
+    };
     let mut previous = Vec::new();
     if let Some(prev) = t.get("previous") {
         let list = prev
@@ -746,13 +810,31 @@ fn load_pds_target(
             }
         }
     }
-    for k in t
-        .keys()
-        .filter(|k| !matches!(k.as_str(), "url" | "did" | "previous"))
-    {
+    for k in t.keys().filter(|k| !known.contains(&k.as_str())) {
         aside(out, format!("{key}.{k}"), "unknown key");
     }
-    Ok(PdsTarget { current, previous })
+    Ok((PdsTarget { current, previous }, headers_file))
+}
+
+/// The tables of `[[enforcement.<list>]]`.
+fn target_list(
+    list: &str,
+    value: Option<toml::Value>,
+    out: &mut Vec<SetAside>,
+    rules: UrlRules<'_>,
+) -> Result<Vec<(PdsTarget, Option<PathBuf>)>, ConfigError> {
+    let Some(value) = value else {
+        return Ok(Vec::new());
+    };
+    let key = format!("enforcement.{list}");
+    let entries = value
+        .as_array()
+        .ok_or_else(|| ConfigError::invalid(&key, format!("expected [[{key}]] tables")))?;
+    entries
+        .iter()
+        .enumerate()
+        .map(|(i, entry)| load_pds_target(&format!("{key}[{i}]"), entry, out, rules, list == "pds"))
+        .collect()
 }
 
 fn load_enforcement(
@@ -761,27 +843,36 @@ fn load_enforcement(
     rules: UrlRules<'_>,
 ) -> Result<EnforcementConfig, ConfigError> {
     let pds_value = s.raw("pds");
+    let appview_value = s.raw("appview");
     let reversal_settle_secs = to_u32(s.opt_int("reversal_settle_secs", 30..=3600, 120, out));
+    let admin_pds = s.strict_opt("admin_pds", |v| {
+        Did::parse(v).ok_or_else(|| "not a DID".to_owned())
+    })?;
     s.finish(out);
 
-    let mut pds = Vec::new();
-    if let Some(value) = pds_value {
-        let entries = value.as_array().ok_or_else(|| {
-            ConfigError::invalid("enforcement.pds", "expected [[enforcement.pds]] tables")
-        })?;
-        for (i, entry) in entries.iter().enumerate() {
-            pds.push(load_pds_target(
-                &format!("enforcement.pds[{i}]"),
-                entry,
-                out,
-                rules,
-            )?);
-        }
+    let (pds, pds_headers): (Vec<PdsTarget>, Vec<Option<PathBuf>>) =
+        target_list("pds", pds_value, out, rules)?
+            .into_iter()
+            .unzip();
+    let appview: Vec<PdsTarget> = target_list("appview", appview_value, out, rules)?
+        .into_iter()
+        .map(|(t, _)| t)
+        .collect();
+    check_shared_identities(&pds, &appview)?;
+    if let Some(d) = &admin_pds
+        && !pds.iter().any(|t| t.current.did == *d)
+    {
+        return Err(ConfigError::invalid(
+            "enforcement.admin_pds",
+            "must be the did of an [[enforcement.pds]] target",
+        ));
     }
-    check_shared_identities(&pds)?;
     Ok(EnforcementConfig {
         reversal_settle_secs,
         pds,
+        pds_headers,
+        appview,
+        admin_pds,
     })
 }
 
@@ -820,10 +911,21 @@ fn load_blob_divert(
     }))
 }
 
-/// Two targets may not share a URL or DID, current or `previous`.
-fn check_shared_identities(targets: &[PdsTarget]) -> Result<(), ConfigError> {
-    let mut seen: HashMap<String, usize> = HashMap::new();
-    for (i, target) in targets.iter().enumerate() {
+/// Two targets, of either list or of both, may not share a URL or DID,
+/// current or `previous`: the outbox's keys do not hold the target's kind.
+fn check_shared_identities(pds: &[PdsTarget], appview: &[PdsTarget]) -> Result<(), ConfigError> {
+    let mut seen: HashMap<String, String> = HashMap::new();
+    let all = pds
+        .iter()
+        .enumerate()
+        .map(|(i, t)| (format!("enforcement.pds[{i}]"), t))
+        .chain(
+            appview
+                .iter()
+                .enumerate()
+                .map(|(i, t)| (format!("enforcement.appview[{i}]"), t)),
+        );
+    for (i, target) in all {
         let mut own: Vec<String> = target
             .identities()
             .flat_map(|id| [id.url.as_str().to_owned(), id.did.as_str().to_owned()])
@@ -831,14 +933,14 @@ fn check_shared_identities(targets: &[PdsTarget]) -> Result<(), ConfigError> {
         own.sort();
         own.dedup();
         for identity in own {
-            if let Some(&first) = seen.get(&identity) {
+            if let Some(first) = seen.get(&identity) {
                 return Err(ConfigError::SharedIdentity {
-                    first,
+                    first: first.clone(),
                     second: i,
                     identity,
                 });
             }
-            seen.insert(identity, i);
+            seen.insert(identity, i.clone());
         }
     }
     Ok(())

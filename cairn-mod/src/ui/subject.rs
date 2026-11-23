@@ -739,9 +739,9 @@ async fn umbrae_labels(
     Ok(out)
 }
 
-/// The subject's rows at its PDS targets (the account's for an account,
-/// the record's for a record) and whether a takedown found no matching
-/// target.
+/// The subject's rows at its enforcement targets, PDS and AppView (the
+/// account's for an account, the record's for a record), and whether a
+/// takedown found no matching PDS target.
 async fn pds_state(
     conn: &mut PgConnection,
     subject: &Subject,
@@ -755,17 +755,20 @@ async fn pds_state(
         Enforceable::Account { did } => Pred::sql("kind = 'account' AND did = ").and_text(did),
         Enforceable::Record { uri, .. } => outbox::record_sql("", uri),
     };
-    type Row = (String, bool, bool, bool, bool, bool, bool, bool);
+    type Row = (String, bool, bool, bool, bool, bool, bool, bool, String);
+    // Every target's row, of both kinds, each naming its kind.
     let rows: Vec<Row> = rows_of
         .bind(sqlx::query_as(&format!(
             "SELECT target_url, applied, pushed_applied, pushed_generation >= generation,
-                    dead, reconcile_failed, restore_frozen, uncertain_until <> '-infinity'
+                    dead, reconcile_failed, restore_frozen, uncertain_until <> '-infinity',
+                    target_kind
              FROM enforcement_outbox WHERE {} ORDER BY id",
             rows_of.render(1)
         )))
         .fetch_all(&mut *conn)
         .await?;
-    for (url, applied, pushed, confirmed, dead, failed, frozen, uncertain) in rows {
+    for (url, applied, pushed, confirmed, dead, failed, frozen, uncertain, kind) in rows {
+        let kind = if kind == "appview" { "AppView" } else { "PDS" };
         let want = if applied { "taken down" } else { "lifted" };
         let state = if dead {
             "dead".to_owned()
@@ -781,7 +784,7 @@ async fn pds_state(
             "pending".to_owned()
         };
         v.pds_rows
-            .push(format!("at {url}: cairn wants it {want}; {state}"));
+            .push(format!("at {url} ({kind}): cairn wants it {want}; {state}"));
     }
     // The note stays after a reversal; the line shows only while the
     // subject is still taken down, naming the label it carries.

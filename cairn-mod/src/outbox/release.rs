@@ -133,7 +133,32 @@ pub async fn defer_or_negate(
     let mut entries = 0;
     {
         let conn = tx.after_chain_tip()?;
-        for c in rows.changed.iter().filter(|c| !c.blob) {
+        // The release waits for PDS rows only (prism reads the PDS, not an
+        // AppView); an AppView row is lifted beside it.
+        let ids: Vec<i64> = rows
+            .changed
+            .iter()
+            .filter(|c| !c.blob)
+            .map(|c| c.id)
+            .chain(rows.held.iter().copied())
+            .collect();
+        let pds_ids: Vec<i64> = sqlx::query_scalar(
+            "SELECT id FROM enforcement_outbox WHERE id = ANY($1) AND target_kind = 'pds'",
+        )
+        .bind(&ids)
+        .fetch_all(&mut *conn)
+        .await?;
+        let held: Vec<i64> = rows
+            .held
+            .iter()
+            .copied()
+            .filter(|id| pds_ids.contains(id))
+            .collect();
+        for c in rows
+            .changed
+            .iter()
+            .filter(|c| !c.blob && pds_ids.contains(&c.id))
+        {
             sqlx::query(
                 "INSERT INTO label_negation_pending
                      (kind, subject_did, subject_uri, reversal_event_id, outbox_row_id,
@@ -154,10 +179,10 @@ pub async fn defer_or_negate(
         // Rows another labeler still holds. prism keeps the
         // subject removed while a prism-removing takedown stands; otherwise
         // the negation waits for the row's lift.
-        if !rows.held.is_empty()
+        if !held.is_empty()
             && !crate::reindex::prism_removing_stands(conn, subject.label_uri(), Some(&src)).await?
         {
-            for id in &rows.held {
+            for id in &held {
                 sqlx::query(
                     "INSERT INTO label_negation_pending
                          (kind, subject_did, subject_uri, reversal_event_id, outbox_row_id,

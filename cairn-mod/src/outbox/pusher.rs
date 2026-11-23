@@ -105,6 +105,12 @@ pub struct Claimed {
     pub uncertain_until: Option<DateTime<Utc>>,
     /// The claim token.
     pub token: String,
+    /// `pds` or `appview`.
+    pub target_kind: String,
+    /// The target answers `getSubjectStatus` (`enforcement_target`, true
+    /// without a row): a reconcile-due row of one that does not is pushed
+    /// again instead.
+    pub reconcile_supported: bool,
 }
 
 /// Claim one row with work, skipping `skip` (rows this pass already
@@ -138,12 +144,28 @@ pub async fn claim(pool: &PgPool, skip: &[i64]) -> Result<Option<Claimed>, sqlx:
                    o.pushed_generation = o.generation AS reconcile,
                    CASE WHEN isfinite(o.uncertain_until) THEN o.uncertain_until END
                        AS uncertain_until,
-                   o.claim_token::text AS token",
+                   o.claim_token::text AS token, o.target_kind,
+                   coalesce((SELECT et.reconcile_supported FROM enforcement_target et
+                             WHERE et.target_did = o.target_did), true)
+                       AS reconcile_supported",
     )
     .bind(skip)
     .bind(LEASE_SECS)
     .fetch_optional(pool)
     .await
+}
+
+/// Whether a failed `getSubjectStatus` says the target has no such method:
+/// `501`, or `404 MethodNotImplemented`.
+fn no_status_method(f: &crate::clients::pds::ReadFailure) -> bool {
+    use crate::clients::pds::ReadFailure as F;
+    match f {
+        F::Status(501) => true,
+        F::Xrpc { status, error } => {
+            *status == 501 || (*status == 404 && error == "MethodNotImplemented")
+        }
+        _ => false,
+    }
 }
 
 /// The event id a ref names (`CAIRN-…-<epoch>-<eventId>`).
@@ -234,7 +256,9 @@ impl<P: PdsAdmin> Pusher<P> {
         let mut seen = Vec::new();
         while let Some(row) = claim(&self.pool, &seen).await? {
             seen.push(row.id);
-            let worked = if row.reconcile {
+            // A target with no `getSubjectStatus` relies on push
+            // confirmations: an uncertain push is pushed again.
+            let worked = if row.reconcile && row.reconcile_supported {
                 report.reconciled += 1;
                 self.reconcile(&row).await
             } else {
@@ -307,9 +331,13 @@ impl<P: PdsAdmin> Pusher<P> {
         };
         match outcome {
             PushOutcome::Success => {
+                // A re-push of an uncertain row (its target reads no status)
+                // settles the uncertainty too.
                 let done = sqlx::query(
                     "UPDATE enforcement_outbox
-                     SET pushed_generation = $3, pushed_applied = $4, pushed_confirmed_at = $5
+                     SET pushed_generation = $3, pushed_applied = $4, pushed_confirmed_at = $5,
+                         uncertain_until = CASE WHEN $6 THEN '-infinity'::timestamptz
+                                                ELSE uncertain_until END
                      WHERE id = $1 AND claim_token = $2::uuid AND generation = $3",
                 )
                 .bind(row.id)
@@ -317,6 +345,7 @@ impl<P: PdsAdmin> Pusher<P> {
                 .bind(row.generation)
                 .bind(row.applied)
                 .bind(self.clock.now())
+                .bind(row.reconcile)
                 .execute(&self.pool)
                 .await?;
                 Ok(done.rows_affected() == 1)
@@ -409,7 +438,20 @@ impl<P: PdsAdmin> Pusher<P> {
                 self.reconcile_miss(row, false).await?;
                 return Ok(false);
             }
-            StatusOutcome::Failed(_) => {
+            StatusOutcome::Failed(f) => {
+                // An AppView that has no `getSubjectStatus` is marked, and its
+                // rows rely on push confirmations from now on.
+                if row.target_kind == "appview" && no_status_method(&f) {
+                    sqlx::query(
+                        "INSERT INTO enforcement_target (target_did, reconcile_supported)
+                         VALUES ($1, false)
+                         ON CONFLICT (target_did) DO UPDATE SET reconcile_supported = false",
+                    )
+                    .bind(&row.target_did)
+                    .execute(&self.pool)
+                    .await?;
+                    tracing::info!(event = "outbox_reconcile_unsupported", target = %row.target_did);
+                }
                 self.reconcile_miss(row, false).await?;
                 return Ok(false);
             }

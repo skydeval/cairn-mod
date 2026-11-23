@@ -37,6 +37,9 @@
 //!   and the inbox `tools.ozone.inbox.*` ([`inbox`]);
 //! - the report layer, `tools.ozone.report.*` and `tools.ozone.queue.*`
 //!   ([`report`]);
+//! - the PDS-side methods: `com.atproto.temp.revokeAccountCredentials`,
+//!   `getAccountPreferences`, the proxied hosting and signature reads, and
+//!   `tools.ozone.server.getCapabilities` ([`pds_proxy`]);
 //! - link safety, `tools.ozone.safelink.*` ([`safelink`]);
 //! - `tools.ozone.moderation.listScheduledActions` and
 //!   `cancelScheduledActions` ([`scheduled`]);
@@ -86,6 +89,7 @@ pub mod labeler_notify;
 pub mod labeler_profile;
 pub mod labeler_team;
 pub mod moderation;
+pub mod pds_proxy;
 pub mod proxy;
 pub mod report;
 pub mod safelink;
@@ -200,6 +204,10 @@ pub struct AppState {
     pub stop: crate::outside::Stop,
     /// The blob divert's outside side, when `[blob_divert]` is set.
     pub divert: Option<Arc<dyn crate::outside::divert::Diverter>>,
+    /// The PDS targets' moderation-service calls (the credential
+    /// revocation, an account's preferences, the proxied reads); `None`
+    /// refuses them with `500` (a state that holds no client).
+    pub pds_calls: Option<Arc<dyn crate::outside::pds::PdsCalls>>,
 }
 
 /// A verified caller of one method.
@@ -624,7 +632,7 @@ pub fn router(state: AppState) -> Router {
                 )
             });
     let profile = profile_route(&state, state.origin.labeler_id);
-    let r = safelink::routes(report::routes(Router::new()))
+    let r = pds_proxy::routes(safelink::routes(report::routes(Router::new())))
         .route("/.well-known/ozone-metadata.json", get(ozone_metadata))
         .route(
             &format!("/xrpc/{}", server::GET_CONFIG),
@@ -666,6 +674,10 @@ pub fn router(state: AppState) -> Router {
         .route(
             &format!("/xrpc/{}", team::UPDATE_MEMBER),
             post(team::update_member),
+        )
+        .route(
+            &format!("/xrpc/{}", team::DELETE_MEMBER),
+            post(team::delete_member),
         )
         .route(
             &format!("/xrpc/{}", cairn_team::LIST_PERMISSIONS),

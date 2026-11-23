@@ -148,6 +148,7 @@ struct Row {
     dead: bool,
     reconcile_failed: bool,
     restore_frozen: bool,
+    target_kind: String,
 }
 
 impl Row {
@@ -173,7 +174,12 @@ impl Row {
             id: self.id,
             kind: self.kind.clone(),
             subject,
-            target: self.target_url.clone(),
+            // The target and its kind.
+            target: if self.target_kind == "appview" {
+                format!("{} (AppView)", self.target_url)
+            } else {
+                self.target_url.clone()
+            },
             wants: if self.applied { "taken down" } else { "lifted" }.to_owned(),
             mark,
             hint,
@@ -201,7 +207,7 @@ impl OutboxView {
             "SELECT id, kind, target_did, target_url, did, uri, blob_cid, applied,
                     pushed_generation >= generation AS confirmed,
                     isfinite(uncertain_until) AS uncertain,
-                    dead, reconcile_failed, restore_frozen
+                    dead, reconcile_failed, restore_frozen, target_kind
              FROM enforcement_outbox ORDER BY id",
         )
         .fetch_all(&mut *conn)

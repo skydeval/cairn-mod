@@ -171,7 +171,11 @@ impl EmailSender for PdsClient {
                 ));
             }
         };
-        match self.http.get(&url, HeaderMap::new(), EMAIL_LIMITS).await {
+        match self
+            .http
+            .get(&url, self.headers_for(&url, HeaderMap::new()), EMAIL_LIMITS)
+            .await
+        {
             Err(e) => DescribeOutcome::Failed(e.into()),
             Ok(a) if a.status == 200 => match serde_json::from_slice::<DescribeBody>(&a.body) {
                 Ok(b) => DescribeOutcome::Did(b.did),
@@ -205,7 +209,7 @@ impl EmailSender for PdsClient {
         let headers = self.auth_headers(aud_did, SEND_EMAIL);
         match self
             .http
-            .post_json(&url, headers, &body, EMAIL_LIMITS)
+            .post_json(&url, self.headers_for(&url, headers), &body, EMAIL_LIMITS)
             .await
         {
             Err(e) => SendEmailOutcome::Failed(e.into()),

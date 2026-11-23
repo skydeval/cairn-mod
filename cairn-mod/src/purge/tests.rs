@@ -863,6 +863,7 @@ async fn the_fresh_check_reads_plc_then_the_named_pds() {
                 Arc::new(SystemClock),
             ),
             Arc::new(SystemClock),
+            Default::default(),
         )),
     };
     let doc = json!({"id": DID, "service": [{"id": "#atproto_pds",

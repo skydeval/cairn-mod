@@ -4,11 +4,11 @@
 //! - [`EventType`]: the eleven base event types, the priority score,
 //!   reporter mute and unmute,
 //!   `scheduleTakedownEvent` and `cancelScheduledTakedownEvent` (logged
-//!   only), the email and the divert, which cairn writes; and the
-//!   age-assurance, credential-revocation and hosting types, which the log
-//!   holds and whose
-//!   writes are refused for now ([`EventType::written_live`]); any other
-//!   `$type` is `400 UnsupportedEvent`.
+//!   only), the email, the divert, the credential revocation and the
+//!   hosting events, which cairn writes; and the age-assurance types, which
+//!   the log holds and whose writes are refused for now
+//!   ([`EventType::written_live`]); any other `$type` is `400
+//!   UnsupportedEvent`.
 //! - [`Event`]: one event as cairn writes it, and [`Event::validate`], the
 //!   checks that need no stored state (the label value character rule, a
 //!   mute's required duration).
@@ -149,10 +149,9 @@ impl EventType {
     ];
 
     /// Whether cairn writes events of this type yet, from `emitEvent` and
-    /// the UI. The age-assurance, credential and hosting types are
-    /// stored and read (an imported history holds them), but their writes
-    /// are refused until their behaviour is in place, so none is logged
-    /// without it.
+    /// the UI. The age-assurance types are stored and read (an imported
+    /// history holds them), but their writes are refused until their
+    /// behaviour is in place, so none is logged without it.
     pub fn written_live(self) -> bool {
         match self {
             Self::Report
@@ -172,14 +171,12 @@ impl EventType {
             | Self::ScheduleTakedown
             | Self::CancelScheduledTakedown
             | Self::Email
-            | Self::Divert => true,
-            Self::AgeAssurance
-            | Self::AgeAssuranceOverride
-            | Self::AgeAssurancePurge
+            | Self::Divert
             | Self::RevokeAccountCredentials
             | Self::Account
             | Self::Identity
-            | Self::Record => false,
+            | Self::Record => true,
+            Self::AgeAssurance | Self::AgeAssuranceOverride | Self::AgeAssurancePurge => false,
         }
     }
 
@@ -352,6 +349,60 @@ pub struct Event {
     /// A divert's record of what was sent where (`meta.divertedCids` and
     /// `meta.divertService`); stored on a `modEventDivert` only.
     pub divert: Option<DivertMeta>,
+    /// A hosting event's fields (`accountEvent`, `identityEvent`,
+    /// `recordEvent`), stored in `meta` under Ozone's keys.
+    pub hosting: Option<HostingMeta>,
+    /// A takedown's `targetServices` as the caller sent it (empty: none
+    /// sent): stored joined with `,` in `meta.targetServices` when
+    /// non-empty, as Ozone stores it, and echoed by the event views.
+    pub caller_services: Vec<String>,
+}
+
+/// A hosting event's fields, each when given, under Ozone's `meta` keys:
+/// `accountEvent` `active`, `status`, `timestamp`; `identityEvent`
+/// `handle`, `pdsHost`, `tombstone`, `timestamp`; `recordEvent` `op`,
+/// `cid`, `timestamp`.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct HostingMeta {
+    /// `timestamp`, an atproto datetime, as given.
+    pub timestamp: Option<String>,
+    /// `accountEvent.active`.
+    pub active: Option<bool>,
+    /// `accountEvent.status`.
+    pub status: Option<String>,
+    /// `identityEvent.handle`.
+    pub handle: Option<String>,
+    /// `identityEvent.pdsHost`.
+    pub pds_host: Option<String>,
+    /// `identityEvent.tombstone`.
+    pub tombstone: Option<bool>,
+    /// `recordEvent.op`: `create`, `update` or `delete`.
+    pub op: Option<String>,
+    /// `recordEvent.cid`.
+    pub cid: Option<String>,
+}
+
+impl HostingMeta {
+    /// The `meta` entries, under Ozone's keys.
+    pub fn entries(&self) -> Vec<(&'static str, serde_json::Value)> {
+        let mut out = Vec::new();
+        let s = |v: &Option<String>| v.clone().map(serde_json::Value::String);
+        for (k, v) in [
+            ("timestamp", s(&self.timestamp)),
+            ("active", self.active.map(serde_json::Value::Bool)),
+            ("status", s(&self.status)),
+            ("handle", s(&self.handle)),
+            ("pdsHost", s(&self.pds_host)),
+            ("tombstone", self.tombstone.map(serde_json::Value::Bool)),
+            ("op", s(&self.op)),
+            ("cid", s(&self.cid)),
+        ] {
+            if let Some(v) = v {
+                out.push((k, v));
+            }
+        }
+        out
+    }
 }
 
 /// What a live divert sent, and to which service.
@@ -444,6 +495,8 @@ impl Event {
             email_is_delivered: false,
             labeler_id: crate::model::labeler::PRIMARY,
             divert: None,
+            hosting: None,
+            caller_services: Vec::new(),
         }
     }
 

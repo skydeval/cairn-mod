@@ -79,7 +79,7 @@ impl Env {
             Arc::new(SystemClock),
         );
         let env = Self {
-            pds: PdsClient::new(http, signer, Arc::new(SystemClock)),
+            pds: PdsClient::new(http, signer, Arc::new(SystemClock), Default::default()),
             resolver,
             repo,
             stub,

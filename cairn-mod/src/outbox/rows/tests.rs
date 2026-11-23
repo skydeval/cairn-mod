@@ -154,6 +154,7 @@ async fn takedown(
     let rows = write_takedown_rows(
         &mut tx,
         target,
+        &[],
         &Takedown {
             labeler_id: crate::model::labeler::PRIMARY,
             subject: &crate::model::subject::Enforceable::from_enforcement_row(AUTHOR, uri),
@@ -793,6 +794,7 @@ async fn outbox_rows_follow_the_lock_order(pool: PgPool) {
     let r = write_takedown_rows(
         &mut tx,
         &matched(),
+        &[],
         &Takedown {
             labeler_id: crate::model::labeler::PRIMARY,
             subject: &crate::model::subject::Enforceable::from_enforcement_row(AUTHOR, None),
@@ -952,6 +954,7 @@ async fn a_change_of_desired_state_resets_the_counters_and_keeps_the_claim(pool:
     write_takedown_rows(
         &mut tx,
         &matched(),
+        &[],
         &Takedown {
             labeler_id: crate::model::labeler::PRIMARY,
             subject: &crate::model::subject::Enforceable::from_enforcement_row(AUTHOR, None),

@@ -13,7 +13,7 @@
 {% if !view.other_cases.is_empty() %}<p class="other-cases">Also a case at: {% for o in view.other_cases %}{% if o.href.is_empty() %}{{ o.name }}{% else %}<a href="{{ o.href }}">{{ o.name }}</a>{% endif %}{% if !loop.last %}, {% endif %}{% endfor %}</p>{% endif %}
 {% if !view.pending.is_empty() %}<p class="pending">{{ view.pending }}</p>{% endif %}
 {% if !view.label_only.is_empty() %}<p class="label-only">Taken down as a label only (<code>{{ view.label_only }}</code>): cairn has no admin on this subject's PDS, so the PDS still serves it; apps and appviews that follow this labeler hide it.</p>{% endif %}
-{% if !view.pds_rows.is_empty() %}<h3>At the PDS</h3><ul>
+{% if !view.pds_rows.is_empty() %}<h3>At the enforcement targets</h3><ul>
 {% for r in view.pds_rows %}<li>{{ r }}</li>
 {% endfor %}</ul>{% endif %}
 </section>

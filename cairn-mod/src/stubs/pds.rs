@@ -62,6 +62,10 @@
 //! Every route is in the request log (`GET /_stub/log`), so a test can read
 //! the order of the reads and that no `getRecord` was sent.
 //!
+//! `requireHeader: {"name": "x-gate", "value": "k:1"}` answers every XRPC
+//! request that lacks that header with that value `401 MissingHeader`, as
+//! a PDS gated on a configured header does.
+//!
 //! **OAuth, PLC and listings.**
 //!
 //! - `com.atproto.sync.listRepos` (unauthenticated, paged): every DID in
@@ -570,6 +574,7 @@ pub fn router_linked(ctl: Ctl, links: Links) -> Router {
     let managed = locus::router(ctl.clone());
     let admin = admin::router(ctl.clone());
     let plc = plc_ops::router(ctl.clone(), links.plc, links.relays);
+    let gate = ctl.clone();
     Router::new()
         .route("/xrpc/com.atproto.repo.getRecord", get(get_record))
         .route("/xrpc/com.atproto.repo.listRecords", get(list_records))
@@ -594,4 +599,31 @@ pub fn router_linked(ctl: Ctl, links: Links) -> Router {
         .merge(managed)
         .merge(admin)
         .merge(plc)
+        .layer(axum::middleware::from_fn(
+            move |req: axum::extract::Request, next: axum::middleware::Next| {
+                let gate = gate.clone();
+                async move {
+                    if !require_header_ok(&gate.state(), req.uri().path(), req.headers()) {
+                        return xrpc_error(401, "MissingHeader");
+                    }
+                    next.run(req).await
+                }
+            },
+        ))
+}
+
+/// `requireHeader: {name, value}`: every XRPC request without that header
+/// and value answers `401 MissingHeader` (a PDS gated on a header).
+fn require_header_ok(st: &Value, path: &str, headers: &HeaderMap) -> bool {
+    let (Some(name), Some(value)) = (
+        st["requireHeader"]["name"].as_str(),
+        st["requireHeader"]["value"].as_str(),
+    ) else {
+        return true;
+    };
+    !path.starts_with("/xrpc/")
+        || headers
+            .get_all(name)
+            .iter()
+            .any(|v| v.to_str().ok() == Some(value))
 }

@@ -109,6 +109,25 @@ pub struct Target {
     pub did: String,
 }
 
+/// An outbox row's `target_kind`: the kind of service its target is.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TargetKind {
+    /// An `[[enforcement.pds]]` target.
+    Pds,
+    /// An `[[enforcement.appview]]` target.
+    Appview,
+}
+
+impl TargetKind {
+    /// The stored value.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Pds => "pds",
+            Self::Appview => "appview",
+        }
+    }
+}
+
 /// What the pre-chain-tip resolution found.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum TargetMatch {
@@ -331,7 +350,7 @@ pub fn check_caller_cids(cids: &[String], covered: &CoveredSet) -> Result<(), Xr
 }
 
 /// A takedown event's own `subjectBlobCids`: the covered set when it
-/// writes outbox rows, else `[]` (label-only; the fold keeps `blob_cids`).
+/// writes PDS rows, else `[]` (no PDS push; the fold keeps `blob_cids`).
 /// An account takedown passes an empty set.
 pub fn takedown_blob_cids(target: &TargetMatch, covered: &CoveredSet) -> Vec<String> {
     if target.writes_rows() {
@@ -339,6 +358,69 @@ pub fn takedown_blob_cids(target: &TargetMatch, covered: &CoveredSet) -> Vec<Str
     } else {
         Vec::new()
     }
+}
+
+/// The two kinds of service a takedown is pushed to.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Services {
+    /// The subject's PDS (an `[[enforcement.pds]]` target).
+    pub pds: bool,
+    /// Every `[[enforcement.appview]]` target.
+    pub appview: bool,
+}
+
+impl Services {
+    /// The caller's `targetServices`, as Ozone's `getTakedownServices` reads
+    /// it: absent or empty is both; otherwise each only when named, so a
+    /// list naming neither is label-only.
+    pub fn of_caller(caller: &[String]) -> Self {
+        if caller.is_empty() {
+            return Self {
+                pds: true,
+                appview: true,
+            };
+        }
+        Self {
+            pds: caller.iter().any(|s| s == "pds"),
+            appview: caller.iter().any(|s| s == "appview"),
+        }
+    }
+
+    /// The effective set: the caller's, `pds` only under a PDS match and
+    /// `appview` only with an AppView target configured.
+    pub fn effective(self, target: &TargetMatch, appview_targets: bool) -> Self {
+        Self {
+            pds: self.pds && target.writes_rows(),
+            appview: self.appview && appview_targets,
+        }
+    }
+
+    /// The stored `target_services`: `None` when PDS rows are written and,
+    /// with an AppView target configured, AppView rows too (`network`);
+    /// `pds` when only PDS rows are written while an AppView target is
+    /// configured; [`crate::model::events::TARGET_APPVIEW`] when no PDS row
+    /// is (AppView rows exactly when the set holds `appview`). So every row
+    /// written before AppView targets means what it meant.
+    pub fn stored(self, appview_targets: bool) -> Option<String> {
+        if !self.pds {
+            Some(crate::model::events::TARGET_APPVIEW.to_owned())
+        } else if appview_targets && !self.appview {
+            Some("pds".to_owned())
+        } else {
+            None
+        }
+    }
+}
+
+/// The AppView targets' current identities, in the config's order.
+pub fn appview_targets(targets: &[PdsTarget]) -> Vec<Target> {
+    targets
+        .iter()
+        .map(|t| Target {
+            url: t.current.url.as_str().to_owned(),
+            did: t.current.did.as_str().to_owned(),
+        })
+        .collect()
 }
 
 /// A blob row's `parents` entry for labeler `labeler_id`'s takedown of the
@@ -358,7 +440,7 @@ fn effective_holders(applied: bool, holders: &[i64]) -> Vec<i64> {
 }
 
 /// A record reversal's own `subjectBlobCids`: the CIDs of the blob
-/// rows, at every target, that list labeler `labeler_id`'s takedown of
+/// rows, at every PDS target, that list labeler `labeler_id`'s takedown of
 /// `uri`, deduplicated, in canonical order. Read in the
 /// event transaction before the event is written; empty when no row lists
 /// it (the event then carries no list).
@@ -372,9 +454,10 @@ pub async fn reversal_blob_cids(
     did: &str,
     uri: &str,
 ) -> Result<Vec<String>, sqlx::Error> {
+    // PDS rows only, so the list matches its takedown's.
     let cids: Vec<String> = sqlx::query_scalar(
         "SELECT blob_cid FROM enforcement_outbox
-         WHERE kind = 'blob' AND did = $1 AND $2 = ANY(parents)",
+         WHERE kind = 'blob' AND did = $1 AND $2 = ANY(parents) AND target_kind = 'pds'",
     )
     .bind(did)
     .bind(parent_pair(labeler_id, uri))
@@ -528,6 +611,7 @@ async fn lock_by_id(conn: &mut PgConnection, id: i64) -> Result<Existing, sqlx::
 async fn upsert_subject_row(
     tx: &mut OrderedTx,
     target: &Target,
+    kind: TargetKind,
     t: &Takedown<'_>,
     reference: &str,
     now: DateTime<Utc>,
@@ -538,8 +622,8 @@ async fn upsert_subject_row(
             let inserted: Option<(i64, i64)> = sqlx::query_as(
                 "INSERT INTO enforcement_outbox
                      (kind, target_did, target_url, did, uri, record_cid, ref, applied,
-                      created_at, updated_at, holders)
-                 VALUES ('account', $1, $2, $3, NULL, $4, $5, true, $6, $6, ARRAY[$7::bigint])
+                      created_at, updated_at, holders, target_kind)
+                 VALUES ('account', $1, $2, $3, NULL, $4, $5, true, $6, $6, ARRAY[$7::bigint], $8)
                  ON CONFLICT (target_did, did) WHERE kind = 'account' DO NOTHING
                  RETURNING id, generation",
             )
@@ -550,6 +634,7 @@ async fn upsert_subject_row(
             .bind(reference)
             .bind(now)
             .bind(t.labeler_id)
+            .bind(kind.as_str())
             .fetch_optional(&mut *conn)
             .await?;
             if let Some((id, generation)) = inserted {
@@ -672,6 +757,7 @@ async fn add_parent(
     tx: &mut OrderedTx,
     target_did: &str,
     target_url: &str,
+    kind: TargetKind,
     did: &str,
     cid: &str,
     pairs: &[String],
@@ -686,8 +772,8 @@ async fn add_parent(
     let inserted: Option<(i64, i64)> = sqlx::query_as(
         "INSERT INTO enforcement_outbox
              (kind, target_did, target_url, did, blob_cid, parents, ref, applied,
-              created_at, updated_at)
-         VALUES ('blob', $1, $2, $3, $4, $5::text[], $6, true, $7, $7)
+              created_at, updated_at, target_kind)
+         VALUES ('blob', $1, $2, $3, $4, $5::text[], $6, true, $7, $7, $8)
          ON CONFLICT (target_did, did, blob_cid) WHERE kind = 'blob' DO NOTHING
          RETURNING id, generation",
     )
@@ -698,6 +784,7 @@ async fn add_parent(
     .bind(pairs)
     .bind(reference)
     .bind(now)
+    .bind(kind.as_str())
     .fetch_optional(&mut *conn)
     .await?;
     if let Some((id, generation)) = inserted {
@@ -820,9 +907,22 @@ pub async fn notes(
 }
 
 /// Write a takedown's rows (module docs, 4), in its event transaction after
-/// the event is written. `Matched`: the account row, or the record row then
-/// one blob row per covered CID in ascending order. `Unmatched`: no row;
-/// `pds_target_unmatched` is logged and noted. `NoTargets`: nothing.
+/// the event is written, split by target kind.
+///
+/// - **PDS rows**, by `target`: `Matched`, the account row, or the record
+///   row and one blob row per covered CID; `Unmatched`, no PDS row
+///   (`pds_target_unmatched` is logged and noted); `NoTargets` (no PDS
+///   target, or the caller's `targetServices` names no `pds`), none.
+/// - **AppView rows**, for every target of `appview` (the configured
+///   `[[enforcement.appview]]` targets the caller's set allows), whatever
+///   the PDS match: an account's account row, or one blob row per CID of a
+///   record's blob set (its covered set); never a record row.
+///
+/// One pass writes every account and record row of both kinds, then the
+/// blob rows of both kinds in one ascending `(target_did, did, blob_cid)`
+/// sequence, the order [`OrderedTx::outbox_row`] keeps.
+/// [`RowsWritten::wrote`] counts PDS rows only (a takedown re-read is for
+/// a PDS cairn enforces at).
 ///
 /// # Errors
 ///
@@ -831,11 +931,12 @@ pub async fn notes(
 pub async fn write_takedown_rows(
     tx: &mut OrderedTx,
     target: &TargetMatch,
+    appview: &[Target],
     t: &Takedown<'_>,
 ) -> Result<RowsWritten, TxError> {
     let mut out = RowsWritten::default();
-    let target = match target {
-        TargetMatch::NoTargets => return Ok(out),
+    let pds = match target {
+        TargetMatch::NoTargets => None,
         TargetMatch::Unmatched { pds_url } => {
             let now = tx.db_now().await?;
             tracing::info!(
@@ -855,37 +956,59 @@ pub async fn write_takedown_rows(
             .bind(now)
             .execute(tx.after_chain_tip()?)
             .await?;
-            return Ok(out);
+            None
         }
-        TargetMatch::Matched(target) => target,
+        TargetMatch::Matched(target) => Some(target),
     };
+    if pds.is_none() && appview.is_empty() {
+        return Ok(out);
+    }
     // An outbox row is never written before the chain-tip lock.
     tx.after_chain_tip()?;
     let now = tx.db_now().await?;
     let epoch = restore_epoch(tx.conn()).await?;
     let suspend = t.suspend && matches!(t.subject, Enforceable::Account { .. });
     let reference = takedown_ref(&epoch, t.event_id, suspend);
-    out.wrote = true;
-    out.changed
-        .extend(upsert_subject_row(tx, target, t, &reference, now).await?);
+    // The account and record rows of both kinds.
+    if let Some(p) = pds {
+        out.wrote = true;
+        out.changed
+            .extend(upsert_subject_row(tx, p, TargetKind::Pds, t, &reference, now).await?);
+    }
+    if let Enforceable::Account { .. } = t.subject {
+        for a in appview {
+            out.changed
+                .extend(upsert_subject_row(tx, a, TargetKind::Appview, t, &reference, now).await?);
+        }
+    }
     if let Enforceable::Record { did, uri, .. } = t.subject {
-        // Each labeler's post takedown covers the post's
-        // blobs on its own, whether or not its record row push ran.
+        // Each labeler's post takedown covers the post's blobs on its own,
+        // whether or not its record row push ran; the blob rows of both
+        // kinds in one ascending sequence.
+        let mut blob_targets: Vec<(&Target, TargetKind)> = pds
+            .map(|p| (p, TargetKind::Pds))
+            .into_iter()
+            .chain(appview.iter().map(|a| (a, TargetKind::Appview)))
+            .collect();
+        blob_targets.sort_by(|a, b| a.0.did.cmp(&b.0.did));
         let pair = [parent_pair(t.labeler_id, uri)];
-        for cid in &t.covered.cids {
-            let added = add_parent(
-                tx,
-                &target.did,
-                &target.url,
-                did,
-                cid,
-                &pair,
-                &reference,
-                now,
-            )
-            .await?;
-            if let Added::Changed(c) = added {
-                out.changed.push(c);
+        for (target, kind) in blob_targets {
+            for cid in &t.covered.cids {
+                let added = add_parent(
+                    tx,
+                    &target.did,
+                    &target.url,
+                    kind,
+                    did,
+                    cid,
+                    &pair,
+                    &reference,
+                    now,
+                )
+                .await?;
+                if let Added::Changed(c) = added {
+                    out.changed.push(c);
+                }
             }
         }
     }
@@ -1128,8 +1251,19 @@ pub async fn join_uri(tx: &mut OrderedTx, uri: &str, did: &str) -> Result<usize,
     let now = tx.db_now().await?;
     let mut joined = 0;
     for (target_did, cid, target_url, reference, pairs) in todo {
-        let added =
-            add_parent(tx, target_did, target_url, did, cid, &pairs, reference, now).await?;
+        // A record row is a PDS target's: so is the blob row it joins.
+        let added = add_parent(
+            tx,
+            target_did,
+            target_url,
+            TargetKind::Pds,
+            did,
+            cid,
+            &pairs,
+            reference,
+            now,
+        )
+        .await?;
         if added == Added::Listed {
             continue;
         }

@@ -341,7 +341,53 @@ fn exit_78_cases() {
             with(
                 "[[enforcement.pds]]\nurl = \"https://pds.example\"\ndid = \"did:web:a.example\"\n[[enforcement.pds]]\nurl = \"HTTPS://PDS.example:443/\"\ndid = \"did:web:b.example\"\n",
             ),
-            |e| matches!(e, ConfigError::SharedIdentity { first: 0, second: 1, identity } if identity == "https://pds.example"),
+            |e| {
+                matches!(e, ConfigError::SharedIdentity { first, second, identity }
+                if first == "enforcement.pds[0]" && second == "enforcement.pds[1]" && identity == "https://pds.example")
+            },
+        ),
+        (
+            "a PDS and an AppView target share a did",
+            with(
+                "[[enforcement.pds]]\nurl = \"https://a.example\"\ndid = \"did:web:x.example\"\n[[enforcement.appview]]\nurl = \"https://b.example\"\ndid = \"did:web:x.example\"\n",
+            ),
+            |e| matches!(e, ConfigError::SharedIdentity { second, .. } if second == "enforcement.appview[0]"),
+        ),
+        (
+            "an AppView's previous url is a PDS target's",
+            with(
+                "[[enforcement.pds]]\nurl = \"https://a.example\"\ndid = \"did:web:a.example\"\n[[enforcement.appview]]\nurl = \"https://b.example\"\ndid = \"did:web:b.example\"\nprevious = [{ url = \"https://a.example\", did = \"did:web:old.example\" }]\n",
+            ),
+            |e| matches!(e, ConfigError::SharedIdentity { identity, .. } if identity == "https://a.example"),
+        ),
+        (
+            "a relative headers_file",
+            pds(
+                "url = \"https://pds.example\"\ndid = \"did:web:pds.example\"\nheaders_file = \"h.txt\"",
+            ),
+            |e| matches!(e, ConfigError::Invalid { key, .. } if key == "enforcement.pds[0].headers_file"),
+        ),
+        (
+            "an admin_pds naming no PDS target",
+            with(
+                "[enforcement]\nadmin_pds = \"did:web:other.example\"\n[[enforcement.pds]]\nurl = \"https://a.example\"\ndid = \"did:web:a.example\"\n",
+            ),
+            |e| matches!(e, ConfigError::Invalid { key, .. } if key == "enforcement.admin_pds"),
+        ),
+        (
+            "a zero online window",
+            set("team", "online_window_secs = 0"),
+            |e| matches!(e, ConfigError::Invalid { key, .. } if key == "team.online_window_secs"),
+        ),
+        (
+            "an excluded online member that is not a DID",
+            set("team", "online_excluded_dids = [\"alice\"]"),
+            |e| matches!(e, ConfigError::Invalid { key, .. } if key == "team.online_excluded_dids[0]"),
+        ),
+        (
+            "an inbox start that is not a time",
+            set("inbox", "start_at = \"soon\""),
+            |e| matches!(e, ConfigError::Invalid { key, .. } if key == "inbox.start_at"),
         ),
         (
             "two targets share a did",
@@ -1197,4 +1243,41 @@ fn the_divert_section_needs_its_url_and_password_together() {
         )),
         ConfigError::Invalid { .. }
     ));
+}
+
+/// The enforcement keys: a PDS target's `headers_file`, the AppView
+/// targets (which take no headers file), `admin_pds`, `[team]` and
+/// `[inbox] start_at`.
+#[test]
+fn the_appview_headers_team_and_inbox_keys_load() {
+    let l = ok(&with(
+        "[enforcement]\nadmin_pds = \"did:web:b.example\"\n\
+         [[enforcement.pds]]\nurl = \"https://a.example\"\ndid = \"did:web:a.example\"\n\
+         headers_file = \"/etc/cairn/a.headers\"\n\
+         [[enforcement.pds]]\nurl = \"https://b.example\"\ndid = \"did:web:b.example\"\n\
+         [[enforcement.appview]]\nurl = \"https://appview.example\"\ndid = \"did:web:appview.example\"\n\
+         headers_file = \"/etc/cairn/x.headers\"\n\
+         [team]\nonline_window_secs = 60\nonline_excluded_dids = [\"did:plc:azaaaaaaaaaaaaaaaaaaaaaa\", \"did:plc:azaaaaaaaaaaaaaaaaaaaaaa\"]\n",
+    ));
+    let e = &l.config.enforcement;
+    assert_eq!(
+        e.pds_headers,
+        [Some(std::path::PathBuf::from("/etc/cairn/a.headers")), None]
+    );
+    assert_eq!(e.appview.len(), 1);
+    assert_eq!(
+        e.admin_target().unwrap().current.did.as_str(),
+        "did:web:b.example"
+    );
+    assert!(set_aside_keys(&l).contains(&"enforcement.appview[0].headers_file"));
+    assert_eq!(l.config.team.online_window_secs, 60);
+    assert_eq!(l.config.team.online_excluded_dids.len(), 1);
+    let c = ok(&set("inbox", "start_at = \"2026-01-01T00:00:00Z\"")).config;
+    assert_eq!(
+        c.inbox.start_at.unwrap().to_rfc3339(),
+        "2026-01-01T00:00:00+00:00"
+    );
+    let d = ok(MINIMAL).config;
+    assert_eq!(d.team, TeamConfig::default());
+    assert!(d.enforcement.admin_target().is_none() && d.inbox.start_at.is_none());
 }

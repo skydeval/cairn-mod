@@ -50,6 +50,16 @@
 //! applied** (a timeout, a connection error after sending, `502`, `503`,
 //! `504`); **rate limited** (`429`, with `ratelimit-reset`); or failure.
 //!
+//! **Moderation-service calls**: `com.atproto.temp.revokeAccountCredentials`
+//! ([`PdsClient::revoke_account_credentials`], classified by
+//! [`revocation_outcome`]), `app.bsky.actor.getPreferences`
+//! ([`PdsClient::get_preferences`]) and the reads passed on to a PDS
+//! ([`PdsClient::proxy`]), each with a service JWT for the target.
+//!
+//! **Target headers.** Every request builds its headers through
+//! [`PdsClient::headers_for`], which adds a PDS target's `headers_file`
+//! entries when the URL has that target's origin ([`headers`]).
+//!
 //! No answer body is ever logged; record values are held in
 //! [`Redacted`].
 //!
@@ -57,6 +67,9 @@
 //! [`email`].
 
 pub mod email;
+pub mod headers;
+
+pub use self::headers::PdsHeaders;
 
 use std::future::Future;
 use std::time::Duration;
@@ -85,6 +98,10 @@ pub const SYNC_GET_RECORD: &str = "com.atproto.sync.getRecord";
 pub const UPDATE_SUBJECT_STATUS: &str = "com.atproto.admin.updateSubjectStatus";
 /// `com.atproto.admin.getSubjectStatus`.
 pub const GET_SUBJECT_STATUS: &str = "com.atproto.admin.getSubjectStatus";
+/// `com.atproto.temp.revokeAccountCredentials`.
+pub const REVOKE_ACCOUNT_CREDENTIALS: &str = "com.atproto.temp.revokeAccountCredentials";
+/// `app.bsky.actor.getPreferences`.
+pub const GET_PREFERENCES: &str = "app.bsky.actor.getPreferences";
 
 /// getRecord's limits.
 pub const RECORD_LIMITS: Limits = Limits {
@@ -496,6 +513,8 @@ pub struct PdsClient {
     http: HttpClient,
     signer: ServiceSigner,
     clock: std::sync::Arc<dyn Clock>,
+    /// The PDS targets' extra headers, by origin ([`headers`]).
+    headers: PdsHeaders,
 }
 
 #[derive(Deserialize)]
@@ -563,13 +582,26 @@ fn about(body: &RecordBody, record: &RecordRef<'_>) -> bool {
 
 impl PdsClient {
     /// A client signing its admin calls with `signer`, stamping send times
-    /// from `clock` (the process clock).
-    pub fn new(http: HttpClient, signer: ServiceSigner, clock: std::sync::Arc<dyn Clock>) -> Self {
+    /// from `clock` (the process clock), and sending each PDS target's
+    /// `headers` on every request to that target's origin.
+    pub fn new(
+        http: HttpClient,
+        signer: ServiceSigner,
+        clock: std::sync::Arc<dyn Clock>,
+        headers: PdsHeaders,
+    ) -> Self {
         Self {
             http,
             signer,
             clock,
+            headers,
         }
+    }
+
+    /// `base` with the extra headers of `url`'s origin, when it is a PDS
+    /// target's: every request this client makes builds its headers here.
+    pub fn headers_for(&self, url: &Url, base: HeaderMap) -> HeaderMap {
+        self.headers.apply(url, base)
     }
 
     fn xrpc_url(host: &Url, nsid: &str, query: &[(&str, &str)]) -> Result<Url, ReadFailure> {
@@ -604,7 +636,7 @@ impl PdsClient {
         let outcome = match Self::xrpc_url(host, nsid, query) {
             Ok(url) => self
                 .http
-                .get(&url, headers, limits)
+                .get(&url, self.headers_for(&url, headers), limits)
                 .await
                 .map_err(ReadFailure::from),
             Err(e) => Err(e),
@@ -775,6 +807,65 @@ impl PdsClient {
         }
     }
 
+    /// `com.atproto.temp.revokeAccountCredentials {account}` at the PDS
+    /// target `host` whose DID is `target_did`, with a service JWT for it:
+    /// the raw answer, which [`revocation_outcome`] classifies.
+    ///
+    /// # Errors
+    ///
+    /// The fetch's error.
+    pub async fn revoke_account_credentials(
+        &self,
+        host: &Url,
+        target_did: &str,
+        account: &str,
+    ) -> Result<Answer, FetchError> {
+        let url = Self::xrpc_url(host, REVOKE_ACCOUNT_CREDENTIALS, &[])
+            .map_err(|_| FetchError::BadUrl)?;
+        let headers = self.auth_headers(target_did, REVOKE_ACCOUNT_CREDENTIALS);
+        let body = serde_json::json!({ "account": account });
+        self.http
+            .post_json(&url, self.headers_for(&url, headers), &body, ADMIN_LIMITS)
+            .await
+    }
+
+    /// `app.bsky.actor.getPreferences` for `did` at the PDS target `host`
+    /// (DID `target_did`), with service auth and the `did` parameter a
+    /// moderation service sends: the raw answer.
+    ///
+    /// # Errors
+    ///
+    /// The fetch's error.
+    pub async fn get_preferences(
+        &self,
+        host: &Url,
+        target_did: &str,
+        did: &str,
+    ) -> Result<Answer, FetchError> {
+        self.proxy(host, target_did, GET_PREFERENCES, &[("did", did)])
+            .await
+    }
+
+    /// A read `nsid` passed on to the PDS target `host` (DID `target_did`)
+    /// with service auth and the caller's `query`: the raw answer.
+    ///
+    /// # Errors
+    ///
+    /// The fetch's error.
+    pub async fn proxy(
+        &self,
+        host: &Url,
+        target_did: &str,
+        nsid: &str,
+        query: &[(&str, &str)],
+    ) -> Result<Answer, FetchError> {
+        let url = Self::xrpc_url(host, nsid, query).map_err(|_| FetchError::BadUrl)?;
+        let headers = self.auth_headers(target_did, nsid);
+        self.http
+            .get(&url, self.headers_for(&url, headers), ADMIN_LIMITS)
+            .await
+    }
+
     /// The account check:
     /// `getRepoStatus`, then, only when it says active, `getLatestCommit`.
     /// Never sends `getRecord`.
@@ -875,9 +966,8 @@ pub(crate) enum On429 {
     /// The call may have been applied before the answer (a divert's upload,
     /// whose service has the whole blob by the time it answers).
     MayHaveApplied,
-    /// The server answered before acting (a PDS's rate limit). The
-    /// credential revocation's, which no caller writes yet.
-    #[allow(dead_code)]
+    /// The server answered before acting (a PDS's rate limit, which runs
+    /// before the method's handler): the credential revocation's.
     Refused,
 }
 
@@ -921,6 +1011,14 @@ pub(crate) fn divert_upload_outcome(result: Result<Answer, FetchError>) -> PushO
     irreversible_outcome(result, On429::MayHaveApplied)
 }
 
+/// A credential revocation's outcome: [`irreversible_outcome`] with a `429`
+/// refused, since a PDS's rate limiter answers before the method runs. Its
+/// [`PushOutcome::MayHaveApplied`] settles the intent `unknown`, its
+/// [`PushOutcome::Failure`] and [`PushOutcome::RateLimited`] `not_sent`.
+pub(crate) fn revocation_outcome(result: Result<Answer, FetchError>) -> PushOutcome {
+    irreversible_outcome(result, On429::Refused)
+}
+
 impl PdsAdmin for PdsClient {
     async fn update_subject_status(
         &self,
@@ -939,7 +1037,7 @@ impl PdsAdmin for PdsClient {
         let outcome = match Self::xrpc_url(host, UPDATE_SUBJECT_STATUS, &[]) {
             Ok(url) => push_outcome(
                 self.http
-                    .post_json(&url, headers, &body, ADMIN_LIMITS)
+                    .post_json(&url, self.headers_for(&url, headers), &body, ADMIN_LIMITS)
                     .await,
             ),
             Err(e) => PushOutcome::Failure(e.to_string()),
@@ -1029,6 +1127,7 @@ mod tests {
             }),
             signer,
             Arc::new(clock.clone()),
+            PdsHeaders::default(),
         );
         let host = Url::parse(&stub.url()).unwrap();
         (stub, client, clock, host)

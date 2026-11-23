@@ -70,6 +70,7 @@ pub(crate) async fn env_of(pool: &PgPool, config: crate::config::Config) -> Env 
         chat: None,
         stop: crate::outside::Stop::default(),
         divert: None,
+        pds_calls: None,
     };
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
@@ -565,9 +566,14 @@ async fn unlisted_methods_answer_501(pool: PgPool) {
         assert_eq!(body["error"], "MethodNotImplemented");
     }
     let (status, _) = e
-        .post("tools.ozone.team.deleteMember", &json!({}), None)
+        .post("tools.ozone.team.notAMethod", &json!({}), None)
         .await;
     assert_eq!(status, 501);
+    // `getCapabilities` takes no auth: Ozone's constant.
+    assert_eq!(
+        e.get("tools.ozone.server.getCapabilities", "", None).await,
+        (200, json!({"notifications": {"channels": ["inApp"]}}))
+    );
 }
 
 #[crate::testing::cairn_test]

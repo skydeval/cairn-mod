@@ -1,6 +1,7 @@
 //! `tools.ozone.team.*`: `listMembers`
-//! and `listOnlineMembers` (`cases.view`), `addMember` and `updateMember`
-//! (`team.assign`, then the hierarchy of [`crate::model::team`]), on the
+//! and `listOnlineMembers` (`cases.view`), `addMember`, `updateMember` and
+//! `deleteMember` (`team.assign`, then the hierarchy of
+//! [`crate::model::team`]), on the
 //! labeler of the origin the request arrived on ([`AppState::origin`]).
 //!
 //! Mirrors Ozone (`api/team/*.ts`, `team/index.ts`), with roles mapped to
@@ -20,9 +21,10 @@
 //!   last DID as the cursor;
 //! - `listOnlineMembers`: members with an effective assignment on the
 //!   labeler other than a moderation labeler's public DID (its "service
-//!   owner") whose latest event or latest non-automated report
-//!   activity is within the last 5 minutes (Ozone's
-//!   default window), latest first, `lastActive` the later of the two;
+//!   owner"), the service DID and `[team] online_excluded_dids`, whose
+//!   latest event or latest non-automated report activity is within the
+//!   last `[team] online_window_secs` (default 300, Ozone's 5 minutes),
+//!   latest first, `lastActive` the later of the two;
 //! - `addMember` assigns the token's wire default role on the labeler,
 //!   creating the roster row if needed; `400 MemberAlreadyExists` only when
 //!   the DID already has a role there (a row holding only the labeler's
@@ -56,9 +58,8 @@ pub const LIST_ONLINE_MEMBERS: &str = "tools.ozone.team.listOnlineMembers";
 pub const ADD_MEMBER: &str = "tools.ozone.team.addMember";
 /// `tools.ozone.team.updateMember`.
 pub const UPDATE_MEMBER: &str = "tools.ozone.team.updateMember";
-
-/// How recent a member's last event must be to count as online.
-pub const ONLINE_WINDOW_SECS: i64 = 5 * 60;
+/// `tools.ozone.team.deleteMember`.
+pub const DELETE_MEMBER: &str = "tools.ozone.team.deleteMember";
 
 /// A role token as its tier (the verifier role is not implemented).
 pub fn parse_role_token(token: &str) -> Option<Role> {
@@ -253,6 +254,14 @@ pub async fn list_online_members(
         Ok(l) => l,
         Err(e) => return e.into_response(),
     };
+    // `[team] online_excluded_dids`, beside the service DID.
+    let excluded: Vec<String> = st
+        .config
+        .team
+        .online_excluded_dids
+        .iter()
+        .map(|d| d.as_str().to_owned())
+        .collect();
     let rows: Result<Vec<(String, DateTime<Utc>)>, _> = sqlx::query_as(
         // The later of the member's latest event and latest non-automated
         // report activity in the window, on one
@@ -269,15 +278,17 @@ pub async fn list_online_members(
              WHERE created_by = m.did AND NOT is_automated AND created_at >= now.since
                AND labeler_id = $4
          ) a
-         WHERE m.labeler_id = $4 AND m.did <> $1 AND greatest(e.at, a.at) IS NOT NULL
+         WHERE m.labeler_id = $4 AND m.did <> $1 AND m.did <> ALL($5)
+           AND greatest(e.at, a.at) IS NOT NULL
            AND NOT EXISTS (SELECT 1 FROM labeler_identity i JOIN labeler l ON l.id = i.labeler_id
                            WHERE i.did = m.did AND i.side = 'public' AND l.kind = 'moderation')
          ORDER BY 2 DESC, m.did LIMIT $3",
     )
     .bind(st.config.service.did.as_str())
-    .bind(ONLINE_WINDOW_SECS as f64)
+    .bind(f64::from(st.config.team.online_window_secs))
     .bind(limit)
     .bind(st.origin.labeler_id)
+    .bind(excluded)
     .fetch_all(&st.pool)
     .await;
     match rows {
@@ -504,6 +515,72 @@ pub async fn update_member(
     .await;
     match r {
         Ok(()) => member_view(&st, &inp.did).await,
+        Err(e) => e.into_response(),
+    }
+}
+
+#[derive(Deserialize)]
+struct DeleteInput {
+    did: String,
+}
+
+/// `POST /xrpc/tools.ozone.team.deleteMember` (`team.assign`): the member's
+/// role on the origin's labeler removed and its `disabled` flag there
+/// cleared, under the hierarchy (never the caller, an owner or a member
+/// ranked at or above the caller). A member left with no role anywhere
+/// stays on the roster, as `cairn admin member remove-role` leaves one: the
+/// roster is the instance's, so a delete on one labeler's origin is that
+/// labeler's.
+pub async fn delete_member(
+    State(st): State<AppState>,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Response {
+    let by = match admitted(&st, &headers, DELETE_MEMBER, Permission::TeamAssign).await {
+        Ok(d) => d,
+        Err(r) => return r,
+    };
+    let inp: DeleteInput = match input(&body) {
+        Ok(i) => i,
+        Err(e) => return e.into_response(),
+    };
+    let r = async {
+        did_ok(&inp.did)?;
+        not_private_labeler(&st, &inp.did)?;
+        if inp.did == by {
+            return Err(XrpcError::bad_request(
+                "CannotDeleteSelf",
+                "You can not delete yourself from the team",
+            ));
+        }
+        let mut conn = st
+            .pool
+            .acquire()
+            .await
+            .map_err(|e| Error::from(e).to_xrpc())?;
+        let owner = inp.did == st.config.service.did.as_str()
+            || service::is_service_owner(&mut conn, &inp.did)
+                .await
+                .map_err(|e| Error::from(e).to_xrpc())?;
+        drop(conn);
+        if owner {
+            return Err(XrpcError::invalid_request("Can not delete service owner"));
+        }
+        change(
+            &st,
+            &by,
+            &inp.did,
+            LabelerChange {
+                role: Some(None),
+                disabled: Some(false),
+                create: false,
+            },
+        )
+        .await
+    }
+    .await;
+    match r {
+        Ok(()) => axum::http::StatusCode::OK.into_response(),
         Err(e) => e.into_response(),
     }
 }
