@@ -164,7 +164,11 @@ const ALLOW_S8: &[(&str, &str, &str)] = &[
     // The import reads Ozone's own `label` table on the source, keyed by
     // Ozone's `(src, uri, cid, val)`, never cairn's prefix keys.
     ("src/import/map/labels.rs", "stream_sql", "label.uri"),
-    ("src/import/map/statuses.rs", "actively_taken_down", "label.uri"),
+    (
+        "src/import/map/statuses.rs",
+        "actively_taken_down",
+        "label.uri",
+    ),
     (
         "src/model/snapshot/takedown_reread.rs",
         "clear_account",
