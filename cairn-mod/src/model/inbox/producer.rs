@@ -279,13 +279,13 @@ pub async fn after_activity(
                             WHERE a.subject_did = $2 AND a.subject_type IN ('account', 'record')
                               AND a.action IN {} AND a.action <> 'modEventReverseTakedown'
                               AND a.created_at >= {}
-                              AND a.subject_uri IS NOT DISTINCT FROM $3)",
+                              AND coalesce(a.subject_uri, a.subject_did) = $3)",
             super::action::PUBLIC_EVENTS_SQL,
             super::start::START_SQL
         ))
         .bind(super::start::START_KEY)
         .bind(&r.subject_did)
-        .bind(r.subject_uri.as_deref())
+        .bind(r.subject_uri.as_deref().unwrap_or(&r.subject_did))
         .fetch_one(&mut *conn)
         .await?;
         if !after_start {
