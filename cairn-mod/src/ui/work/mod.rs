@@ -397,6 +397,8 @@ fn picks(o: &Offer) -> Vec<Pick> {
             "policy" => ("Policy", false, true, "pick one"),
             "severity" => ("Severity (sets the strikes)", false, false, "none"),
             "duration" => ("Duration", false, false, ""),
+            "status" => ("Status", false, true, "pick one"),
+            "access" => ("Access", false, false, "leave unset"),
             other => (other, false, false, ""),
         };
         out.push(Pick {
@@ -444,6 +446,11 @@ fn texts(o: &Offer) -> Vec<TextField> {
         | A::Mute
         | A::MuteReporter
         | A::AppealReverse => vec![COMMENT],
+        // The lexicon requires the comment of both.
+        A::AgeOverride | A::AgePurge => vec![TextField {
+            label: "Comment (required)",
+            ..COMMENT
+        }],
         A::Label(_)
         | A::Dismiss
         | A::Escalate

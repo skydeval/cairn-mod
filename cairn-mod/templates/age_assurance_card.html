@@ -1,0 +1,9 @@
+<section class="card" id="age-assurance-card" hx-target="this">
+<h2>Age assurance</h2>
+<p class="age-state">State <span class="pill{% if !tone.is_empty() %} {{ tone }}{% endif %}">{{ state }}</span>, set by {{ set_by }}.</p>
+{% if lines.is_empty() %}<p class="empty">No age-assurance event on this labeler.</p>{% else %}
+<ul class="age-events">{% for l in lines %}<li class="age-event"><span class="when">{{ l.at }}</span> {% if l.kind == "attempt" %}{% if l.purged_by > 0 %}Attempt, details purged by event {{ l.purged_by }}.{% else %}Attempt: <code>{{ l.status }}</code>{% if !l.access.is_empty() %}, access <code>{{ l.access }}</code>{% endif %}{% if !l.attempt_id.is_empty() %}, attempt <code>{{ l.attempt_id }}</code>{% endif %}{% if !l.created_at.is_empty() %}, started {{ l.created_at }}{% endif %}
+{% if !l.private.is_empty() %}<details class="age-details"><summary>Show details</summary><dl>{% for (k, v) in l.private %}<dt>{{ k }}</dt><dd><code>{{ v }}</code></dd>{% endfor %}</dl></details>{% else if l.private_hidden %} <span class="muted">(IPs and user agents hidden: they need privacy.view)</span>{% endif %}{% endif %}{% else if l.kind == "override" %}Override by {{ l.by }}: <code>{{ l.status }}</code>{% if !l.access.is_empty() %}, access <code>{{ l.access }}</code>{% endif %}{% else %}Purge by {{ l.by }}{% endif %}{% if !l.comment.is_empty() %} <span class="muted">“{{ l.comment }}”</span>{% endif %}</li>
+{% endfor %}</ul>{% endif %}
+{% if can_override || can_purge %}<p class="muted"><a href="#action-panel">{% if can_override && can_purge %}Override or purge{% else if can_override %}Override{% else %}Purge{% endif %} in the Actions panel.</a></p>{% endif %}
+</section>

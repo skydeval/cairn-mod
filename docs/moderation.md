@@ -243,6 +243,56 @@ holding `chat.context` and the reported message alone otherwise. The same
 five methods are served to the stock Ozone UI on each moderation labeler's
 origin. Without `[chat]` they answer "No chat service configured".
 
+## Age assurance
+
+cairn takes Ozone's three age-assurance events on accounts, with Ozone's
+states (`unknown`, `pending`, `assured`, `reset`, `blocked`; any other value
+an outside caller sends is stored and shown as it is) and Ozone's rules:
+
+- **`ageAssuranceEvent`** is the user's own flow, written by an outside
+  caller holding `cases.triage` (in Bluesky's deployment, the AppView's
+  age-assurance flow). It sets the state, unless a moderator set the state
+  and has not reset it.
+- **Override** (`age_assurance.override`: owner, admin, moderator) sets the
+  state and, optionally, the access level, with a required comment.
+  Override with `reset` to hand the state back to the user's flow.
+- **Purge** (`age_assurance.purge`: owner, admin, moderator) deletes the
+  account's age-assurance details for good and sets the state back to
+  `unknown`, with a required comment.
+
+An attempt's IPs, user agents, attempt id and other details are not kept
+in the event itself but beside it, salted, with only a commitment in the
+audit chain. A purge deletes them, salt included, and the chain still
+verifies: what remains is that an attempt happened at that time, as with
+Ozone's own purge. `cairn admin audit verify` checks each detail that still
+exists against its commitment and counts the purged ones.
+
+**A purge acts on one labeler.** On a cairn with several moderation
+labelers, each keeps its own attempts of an account, and a purge on one
+removes that labeler's details only. To purge them everywhere, purge on each
+labeler in turn; a member whose instance role holds `age_assurance.purge`
+may do so on every labeler.
+
+Who reads what:
+
+- The state, the status, the access level and the attempt id: every member
+  (`cases.view`), on the wire and in the UI.
+- The IPs and user agents: members holding `privacy.view` (owner, admin,
+  moderator by default). Others get the same events without them. Ozone
+  shows them to every role.
+- After a purge, `queryEvents`, `getEvent` and the account timeline leave
+  the purged attempts out, as Ozone holds no row for them. cairn's own
+  Events screen and the account's screen list each one as "details purged
+  by event N".
+
+On an account's screen, the **Age assurance** card shows the state, who set
+it and the account's age-assurance events, the IPs and user agents behind
+"Show details" for `privacy.view` holders. Override and Purge are in the
+account's Actions panel, and among a case layout's actions on an account
+with no report. The Queue and Events screens filter by
+age-assurance state (`queryStatuses` and `queryEvents`' `ageAssuranceState`).
+An Umbrae labeler takes no age-assurance event.
+
 ## The inbox and appeals
 
 cairn serves Ozone's inbox (`tools.ozone.inbox.*`): a reporter sees the

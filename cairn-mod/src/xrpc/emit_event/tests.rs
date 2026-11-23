@@ -22,6 +22,7 @@ use crate::model::subject::POST_PRIVATE;
 use crate::workers::reverser::{Reverser, ReverserReport};
 use crate::xrpc::tests::env;
 
+mod age;
 mod chat;
 mod email;
 mod keys;
@@ -1021,28 +1022,13 @@ fn the_types_not_written_yet_are_gated_then_refused() {
     use crate::model::subject::Subject;
     let account = Subject::account(AUTHOR).unwrap();
     let feedgen = Subject::record(&format!("at://{AUTHOR}/app.bsky.feed.generator/hot")).unwrap();
-    let cases: [(EventType, &Subject, &[Role]); 8] = [
+    let cases: [(EventType, &Subject, &[Role]); 5] = [
         (EventType::Divert, &account, &[Role::Admin, Role::Moderator]),
         (EventType::Divert, &feedgen, &[Role::Admin]),
-        (
-            EventType::AgeAssuranceOverride,
-            &account,
-            &[Role::Admin, Role::Moderator],
-        ),
-        (
-            EventType::AgeAssurancePurge,
-            &account,
-            &[Role::Admin, Role::Moderator],
-        ),
         (
             EventType::RevokeAccountCredentials,
             &account,
             &[Role::Admin],
-        ),
-        (
-            EventType::AgeAssurance,
-            &account,
-            &[Role::Admin, Role::Moderator, Role::Triage],
         ),
         (
             EventType::Account,

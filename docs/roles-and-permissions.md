@@ -57,6 +57,8 @@ Ozone's verifier role is not implemented.
 | `takedowns` | takedowns and reversals, with strikes; a manual re-read of a record |
 | `takedowns.feedgen` | feed-generator takedowns and system labels, on top of `takedowns` or `labels.system` |
 | `mutes` | mute and unmute subjects and reporters |
+| `age_assurance.override` | override an account's age-assurance state (`ageAssuranceOverrideEvent`) |
+| `age_assurance.purge` | purge an account's age-assurance details on this labeler (`ageAssurancePurgeEvent`) |
 | `reindex.resolve` | resolve a re-index note |
 | `email` | cairn's email composer and the communication templates |
 | `email.send` | an email event (`modEventEmail`) through the Ozone API |

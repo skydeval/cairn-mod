@@ -679,6 +679,26 @@ fn the_registry_offers_nothing_classic_or_the_server_would_refuse() {
         Some(("open", true, None)),
         ActionId::AppealReverse
     ));
+    // An account alone: a moderator may override and purge its age
+    // assurance; triage may not; an Umbrae labeler holds none.
+    for id in [ActionId::AgeOverride, ActionId::AgePurge] {
+        assert!(
+            has("moderator", "moderation", "account", false, None, id),
+            "{id:?}"
+        );
+        assert!(
+            !has("triage", "moderation", "account", false, None, id),
+            "{id:?}"
+        );
+        assert!(
+            !has("moderator", "moderation", "post", false, None, id),
+            "{id:?}"
+        );
+        assert!(
+            !has("owner", "Umbrae", "account", false, None, id),
+            "{id:?}"
+        );
+    }
     // Triage: the triage actions, no label or takedown.
     assert!(has(
         "triage",

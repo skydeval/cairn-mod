@@ -216,6 +216,8 @@ fn actions_render_exactly_the_offers_they_are_given() {
         ActionId::MuteReporter,
         ActionId::Mute,
         ActionId::Tag,
+        ActionId::AgeOverride,
+        ActionId::AgePurge,
         ActionId::Assign,
         ActionId::Unassign,
         ActionId::Reopen,

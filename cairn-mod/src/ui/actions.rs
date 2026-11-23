@@ -356,6 +356,13 @@ pub struct ActionPanel {
     /// The member may take this subject down (`takedowns`; a feed
     /// generator also `takedowns.feedgen`).
     pub can_takedown: bool,
+    /// The member may override the account's age-assurance state
+    /// (`age_assurance.override`; an account on a public moderation
+    /// labeler).
+    pub can_age_override: bool,
+    /// The member may purge the account's age-assurance details
+    /// (`age_assurance.purge`; as the override).
+    pub can_age_purge: bool,
     /// The record takedown's media line ([`COVERS_MEDIA`]), or empty.
     pub covers_media: String,
     /// The covered set's clear-field CIDs.
@@ -500,6 +507,10 @@ impl ActionPanel {
             can_label: role.has(Permission::LabelsApply),
             can_mute: role.has(Permission::Mutes),
             can_takedown: roles::authorize_takedown(Some(role), subject).is_ok(),
+            can_age_override: matches!(subject.kind(), SubjectKind::Account)
+                && role.has(Permission::AgeAssuranceOverride),
+            can_age_purge: matches!(subject.kind(), SubjectKind::Account)
+                && role.has(Permission::AgeAssurancePurge),
             labeler_name: l.name.clone(),
             moderation: l.moderation,
             ..Self::default()
@@ -530,6 +541,9 @@ impl ActionPanel {
         if l.umbrae_id.is_some() {
             p.umbrae = true;
             p.can_takedown = false;
+            // An Umbrae labeler holds no age assurance.
+            p.can_age_override = false;
+            p.can_age_purge = false;
             if !l.loadable {
                 p.umbrae_unloadable = true;
                 p.can_label = false;
@@ -542,6 +556,8 @@ impl ActionPanel {
             p.can_label = false;
             p.can_mute = false;
             p.can_takedown = false;
+            p.can_age_override = false;
+            p.can_age_purge = false;
             return p;
         }
         let private = crate::model::labels::identity::kind_for_subject(subject)
@@ -1033,8 +1049,10 @@ pub(crate) fn pick_duration<'a>(select: &'a str, custom: &'a str) -> &'a str {
 // other type takes none, so those arms are a wildcard by intent.
 #[allow(clippy::wildcard_enum_match_arm)]
 pub(crate) fn build(f: &Fields, created_by: &str) -> Result<(Event, Vec<String>), &'static str> {
+    // A report is filed through its own forms; the user flow's own
+    // age-assurance event comes from outside, never from a member.
     let kind = EventType::from_action(f.get("action"))
-        .filter(|k| *k != EventType::Report && k.written_live())
+        .filter(|k| !matches!(k, EventType::Report | EventType::AgeAssurance) && k.written_live())
         .ok_or("Unknown action.")?;
     let subject = parse_subject_in(f.get("subject"), Some(f.get("convo")))
         .ok_or("Not a DID or a record at-URI.")?;
@@ -1096,6 +1114,17 @@ pub(crate) fn build(f: &Fields, created_by: &str) -> Result<(Event, Vec<String>)
         EventType::Tag => {
             ev.add_tags = f.list("add");
             ev.remove_tags = f.list("remove");
+        }
+        // The override's status (required) and access (optional).
+        EventType::AgeAssuranceOverride => {
+            let status = f.get("status").trim();
+            if status.is_empty() {
+                return Err("Pick the status to set.");
+            }
+            ev.age_override = Some(crate::model::age_assurance::Override {
+                status: status.to_owned(),
+                access: Some(f.get("access").trim().to_owned()).filter(|a| !a.is_empty()),
+            });
         }
         _ => {}
     }

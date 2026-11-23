@@ -4,7 +4,8 @@
 //! - [`EventType`]: the eleven base event types, the priority score,
 //!   reporter mute and unmute,
 //!   `scheduleTakedownEvent` and `cancelScheduledTakedownEvent` (logged
-//!   only) and the email, which cairn writes; and the divert, age-assurance,
+//!   only), the email and the three age-assurance types
+//!   ([`crate::model::age_assurance`]), which cairn writes; and the divert,
 //!   credential-revocation and hosting types, which the log holds and whose
 //!   writes are refused for now ([`EventType::written_live`]); any other
 //!   `$type` is `400 UnsupportedEvent`.
@@ -148,7 +149,7 @@ impl EventType {
     ];
 
     /// Whether cairn writes events of this type yet, from `emitEvent` and
-    /// the UI. The divert, age-assurance, credential and hosting types are
+    /// the UI. The divert, credential and hosting types are
     /// stored and read (an imported history holds them), but their writes
     /// are refused until their behaviour is in place, so none is logged
     /// without it.
@@ -170,11 +171,11 @@ impl EventType {
             | Self::UnmuteReporter
             | Self::ScheduleTakedown
             | Self::CancelScheduledTakedown
-            | Self::Email => true,
-            Self::Divert
+            | Self::Email
             | Self::AgeAssurance
             | Self::AgeAssuranceOverride
-            | Self::AgeAssurancePurge
+            | Self::AgeAssurancePurge => true,
+            Self::Divert
             | Self::RevokeAccountCredentials
             | Self::Account
             | Self::Identity
@@ -343,6 +344,12 @@ pub struct Event {
     /// `modEventEmail.isDelivered`: the send's outcome when `content` was
     /// sent, else the caller's value (`!!isDelivered`).
     pub email_is_delivered: bool,
+    /// An `ageAssuranceEvent`'s fields, stored in its detail row (required
+    /// on that type, ignored on every other).
+    pub age_attempt: Option<crate::model::age_assurance::Attempt>,
+    /// An `ageAssuranceOverrideEvent`'s `status` and `access`, stored in
+    /// `meta` (required on that type, ignored on every other).
+    pub age_override: Option<crate::model::age_assurance::Override>,
     /// The moderation labeler whose case space the event belongs to
     /// (`moderation_event.labeler_id`), and whose identity
     /// signs its labels. [`crate::model::labeler::PRIMARY`] unless
@@ -429,6 +436,8 @@ impl Event {
             email_subject_line: None,
             email_content: None,
             email_is_delivered: false,
+            age_attempt: None,
+            age_override: None,
             labeler_id: crate::model::labeler::PRIMARY,
         }
     }
@@ -516,6 +525,14 @@ impl Event {
         if self.kind == EventType::Email {
             self.validate_email()?;
         }
+        if matches!(
+            self.kind,
+            EventType::AgeAssurance
+                | EventType::AgeAssuranceOverride
+                | EventType::AgeAssurancePurge
+        ) {
+            self.validate_age_assurance()?;
+        }
         if self.kind == EventType::PriorityScore {
             match self.priority_score {
                 Some(s) if (0..=100).contains(&s) => {}
@@ -532,6 +549,62 @@ impl Event {
             }
         }
         Ok(())
+    }
+
+    /// An age-assurance event: an account subject, judged by the input's
+    /// kind (Ozone's `subject.isRepo()`); an attempt's `status`,
+    /// `createdAt` and `attemptId` and an override's `status` present; an
+    /// override's and a purge's `comment` non-empty (the lexicon's
+    /// `minLength: 1`); no U+0000 in any field.
+    fn validate_age_assurance(&self) -> Result<(), XrpcError> {
+        use crate::model::age_assurance::INVALID_SUBJECT;
+        if !matches!(self.subject.kind(), SubjectKind::Account) {
+            return Err(XrpcError::invalid_request(INVALID_SUBJECT));
+        }
+        let commented = self.comment.as_deref().is_some_and(|c| !c.is_empty());
+        match self.kind {
+            EventType::AgeAssurance => match &self.age_attempt {
+                Some(a) => a.check(),
+                None => Err(XrpcError::invalid_request(
+                    "an age-assurance event needs status, createdAt and attemptId",
+                )),
+            },
+            EventType::AgeAssuranceOverride => {
+                let Some(o) = &self.age_override else {
+                    return Err(XrpcError::invalid_request("an override needs status"));
+                };
+                if !commented {
+                    return Err(XrpcError::invalid_request("an override needs a comment"));
+                }
+                o.check()
+            }
+            EventType::AgeAssurancePurge if !commented => {
+                Err(XrpcError::invalid_request("a purge needs a comment"))
+            }
+            EventType::AgeAssurancePurge
+            | EventType::Report
+            | EventType::Acknowledge
+            | EventType::Escalate
+            | EventType::Takedown
+            | EventType::ReverseTakedown
+            | EventType::ResolveAppeal
+            | EventType::Mute
+            | EventType::Unmute
+            | EventType::Comment
+            | EventType::Tag
+            | EventType::Label
+            | EventType::PriorityScore
+            | EventType::MuteReporter
+            | EventType::UnmuteReporter
+            | EventType::ScheduleTakedown
+            | EventType::CancelScheduledTakedown
+            | EventType::Email
+            | EventType::Divert
+            | EventType::RevokeAccountCredentials
+            | EventType::Account
+            | EventType::Identity
+            | EventType::Record => Ok(()),
+        }
     }
 
     /// `subjectLine` present (may be empty), at most

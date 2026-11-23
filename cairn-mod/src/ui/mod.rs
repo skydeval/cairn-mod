@@ -91,6 +91,7 @@
 //! ([`assets::security_headers`]).
 
 pub mod actions;
+pub mod age_assurance;
 pub mod analytics;
 pub mod appearance;
 pub mod assets;

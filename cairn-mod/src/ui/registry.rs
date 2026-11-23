@@ -49,6 +49,7 @@ use super::nav;
 use super::report;
 use super::resolve::ResolveCard;
 use crate::auth::roles::{Grants, Permission};
+use crate::model::age_assurance as age;
 use crate::model::events::{Event, EventType};
 use crate::model::labeler::umbrae_gate;
 use crate::model::subject::{Subject, SubjectKind};
@@ -86,6 +87,10 @@ pub enum ActionId {
     Mute,
     /// Tag the subject.
     Tag,
+    /// Override an account's age-assurance state.
+    AgeOverride,
+    /// Purge an account's age-assurance details.
+    AgePurge,
     /// Claim the report for oneself.
     Assign,
     /// End one's claim.
@@ -302,6 +307,25 @@ pub const DEFS: &[ActionDef] = &[
         Some(Undo::Untag),
     ),
     def(
+        ActionId::AgeOverride,
+        "Override age assurance…",
+        None,
+        Tier::More,
+        Form::Fields,
+        None,
+    ),
+    ActionDef {
+        danger: true,
+        ..def(
+            ActionId::AgePurge,
+            "Purge age assurance…",
+            None,
+            Tier::More,
+            Form::Fields,
+            None,
+        )
+    },
+    def(
         ActionId::Assign,
         "Assign to me",
         Some("a"),
@@ -395,6 +419,8 @@ impl ActionId {
             Self::MuteReporter => "mute-reporter",
             Self::Mute => "mute",
             Self::Tag => "tag",
+            Self::AgeOverride => "age-override",
+            Self::AgePurge => "age-purge",
             Self::Assign => "assign",
             Self::Unassign => "unassign",
             Self::Reopen => "reopen",
@@ -421,6 +447,8 @@ impl ActionId {
             | Self::MuteReporter
             | Self::Mute
             | Self::Tag
+            | Self::AgeOverride
+            | Self::AgePurge
             | Self::Assign
             | Self::Unassign
             | Self::Reopen
@@ -916,6 +944,28 @@ pub fn offers(
             }
             if triage && live && b.emits(EventType::Tag, subject, &[]) {
                 b.panel_action(ActionId::Tag, EventType::Tag.action(), None, Vec::new());
+            }
+            // An account's age assurance, as the panel's own drawers.
+            if live && panel.can_age_override {
+                let choices = age::OVERRIDE_STATUSES
+                    .iter()
+                    .map(|v| ("status", (*v).to_owned()))
+                    .chain(age::ACCESS.iter().map(|v| ("access", (*v).to_owned())))
+                    .collect();
+                b.panel_action(
+                    ActionId::AgeOverride,
+                    EventType::AgeAssuranceOverride.action(),
+                    None,
+                    choices,
+                );
+            }
+            if live && panel.can_age_purge {
+                b.panel_action(
+                    ActionId::AgePurge,
+                    EventType::AgeAssurancePurge.action(),
+                    None,
+                    Vec::new(),
+                );
             }
         }
     }

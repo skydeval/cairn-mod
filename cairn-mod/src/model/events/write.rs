@@ -30,6 +30,7 @@ use super::{Event, EventType};
 use crate::db::audit::{self, NewEvent};
 use crate::db::txn::{LockOrderError, OrderedTx, RowLock, Step, TxError};
 use crate::error::XrpcError;
+use crate::model::age_assurance;
 use crate::model::inbox::producer;
 use crate::model::subject::{StatusKey, Subject, sql};
 
@@ -78,7 +79,7 @@ impl From<XrpcError> for EventError {
 const STATUS_COLUMNS: &str = "did, record_path, convo_id, record_cid, blob_cids, review_state, comment, \
      mute_until, suspend_until, last_reviewed_by, last_reviewed_at, last_reported_at, \
      last_appealed_at, takendown, appealed, tags, created_at, updated_at, mute_reporting_until, \
-     priority_score";
+     priority_score, age_assurance_state, age_assurance_updated_by";
 
 #[derive(sqlx::FromRow)]
 struct StatusRow {
@@ -101,6 +102,8 @@ struct StatusRow {
     updated_at: DateTime<Utc>,
     mute_reporting_until: Option<DateTime<Utc>>,
     priority_score: i32,
+    age_assurance_state: String,
+    age_assurance_updated_by: Option<String>,
 }
 
 fn from_row(r: StatusRow) -> Result<Status, sqlx::Error> {
@@ -125,6 +128,8 @@ fn from_row(r: StatusRow) -> Result<Status, sqlx::Error> {
         updated_at: r.updated_at,
         mute_reporting_until: r.mute_reporting_until,
         priority_score: r.priority_score,
+        age_assurance_state: r.age_assurance_state,
+        age_assurance_updated_by: r.age_assurance_updated_by,
     })
 }
 
@@ -210,8 +215,21 @@ pub async fn muted_now(
 // The columns a type sets are listed by type; every other type, a new one
 // included, leaves them unset.
 #[allow(clippy::wildcard_enum_match_arm)]
-fn new_event(ev: &Event, created_at: DateTime<Utc>) -> NewEvent {
+fn new_event(
+    ev: &Event,
+    created_at: DateTime<Utc>,
+    detail_commitment: Option<Vec<u8>>,
+) -> NewEvent {
     let mut meta = serde_json::Map::new();
+    // An override's `status` and `access`, as Ozone keeps them; an
+    // attempt's fields are in its detail row, behind the commitment.
+    if let Some(o) = ev
+        .age_override
+        .as_ref()
+        .filter(|_| ev.kind == EventType::AgeAssuranceOverride)
+    {
+        o.meta(&mut meta);
+    }
     if ev.sticky {
         meta.insert("sticky".into(), serde_json::Value::Bool(true));
     }
@@ -311,7 +329,7 @@ fn new_event(ev: &Event, created_at: DateTime<Utc>) -> NewEvent {
         subject_convo_id: stored.convo_id,
         // A `modTool` the data model refuses, kept as sent.
         mod_tool_json: ev.mod_tool_json.clone(),
-        detail_commitment: None,
+        detail_commitment,
     }
 }
 
@@ -435,7 +453,17 @@ pub async fn write_event(tx: &mut OrderedTx, ev: &Event) -> Result<Written, Even
         ev
     };
 
-    let appended = match audit::append_event(tx, &new_event(ev, now)).await {
+    // An attempt's fields go to its detail row with a fresh salt; the event
+    // carries the commitment, which the chain hashes.
+    let detail = ev
+        .age_attempt
+        .as_ref()
+        .filter(|_| ev.kind == EventType::AgeAssurance)
+        .map(|a| (age_assurance::fresh_salt(), a.payload()));
+    let commitment = detail
+        .as_ref()
+        .map(|(salt, payload)| age_assurance::commitment(salt, payload).to_vec());
+    let appended = match audit::append_event(tx, &new_event(ev, now, commitment)).await {
         Ok(a) => a,
         Err(TxError::Db(e)) if is_external_id_conflict(&e) => {
             return Err(duplicate_external_id().into());
@@ -444,9 +472,18 @@ pub async fn write_event(tx: &mut OrderedTx, ev: &Event) -> Result<Written, Even
     };
     debug_assert_eq!(appended.created_at, now);
 
+    let conn = tx.after_chain_tip()?;
+    if let Some((salt, payload)) = &detail {
+        age_assurance::insert_detail(conn, appended.id, ev.labeler_id, did, salt, payload).await?;
+    }
+    // A purge, in its own event's transaction: the details of the DID on
+    // this labeler deleted, their events marked.
+    if ev.kind == EventType::AgeAssurancePurge {
+        age_assurance::purge(conn, ev.labeler_id, did, appended.id).await?;
+    }
+
     // The producer, step 1: standing before the fold, under the
     // chain-tip lock, at the event's clock read.
-    let conn = tx.after_chain_tip()?;
     let before = producer::standing_before(conn, ev, now).await?;
 
     let status = if ev.reporter_muted {
@@ -556,9 +593,10 @@ async fn upsert_status(
                      mute_until = $6, suspend_until = $7, last_reviewed_by = $8,
                      last_reviewed_at = $9, last_reported_at = $10, last_appealed_at = $11,
                      takendown = $12, appealed = $13, tags = $14, updated_at = $15,
-                     mute_reporting_until = $16, priority_score = $17
+                     mute_reporting_until = $16, priority_score = $17,
+                     age_assurance_state = $18, age_assurance_updated_by = $19
                  WHERE labeler_id = $1 AND {}",
-                key.render(18)
+                key.render(20)
             ))
             .bind(labeler_id)
             .bind(&s.record_cid)
@@ -576,7 +614,9 @@ async fn upsert_status(
             .bind(&s.tags)
             .bind(s.updated_at)
             .bind(s.mute_reporting_until)
-            .bind(s.priority_score),
+            .bind(s.priority_score)
+            .bind(&s.age_assurance_state)
+            .bind(&s.age_assurance_updated_by),
         )
         .execute(&mut *conn)
         .await?
@@ -588,7 +628,7 @@ async fn upsert_status(
     sqlx::query(&format!(
         "INSERT INTO moderation_subject_status ({STATUS_COLUMNS}, labeler_id)
          VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17,
-                 $18, $19, $20, $21)"
+                 $18, $19, $20, $21, $22, $23)"
     ))
     .bind(did)
     .bind(path)
@@ -610,6 +650,8 @@ async fn upsert_status(
     .bind(s.updated_at)
     .bind(s.mute_reporting_until)
     .bind(s.priority_score)
+    .bind(&s.age_assurance_state)
+    .bind(&s.age_assurance_updated_by)
     .bind(labeler_id)
     .execute(conn)
     .await?;
