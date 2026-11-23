@@ -158,15 +158,15 @@ pub fn line_of(e: &StoredEvent, privacy: Privacy) -> CardLine {
 /// A database error.
 pub async fn card_for(st: &UiState, s: &Session, did: &str) -> Result<String, Error> {
     let mut conn = st.pool.acquire().await?;
-    let facts = super::actions::LabelerFacts::read(&mut *conn, s.labeler_id).await?;
+    let facts = super::actions::LabelerFacts::read(&mut conn, s.labeler_id).await?;
     if !facts.moderation || facts.umbrae_id.is_some() {
         return Ok(String::new());
     }
     let Ok(account) = Subject::account(did) else {
         return Ok(String::new());
     };
-    let status = read_status(&mut *conn, s.labeler_id, &account).await?;
-    let events = age::events_of(&mut *conn, s.labeler_id, did).await?;
+    let status = read_status(&mut conn, s.labeler_id, &account).await?;
+    let events = age::events_of(&mut conn, s.labeler_id, did).await?;
     let can_override = s.role.has(Permission::AgeAssuranceOverride);
     let can_purge = s.role.has(Permission::AgeAssurancePurge);
     let (state, updated_by) = status.map_or_else(

@@ -587,7 +587,10 @@ async fn refusals_before_the_event_path_write_nothing(pool: PgPool) {
         (
             "an unsupported type",
             &m,
-            body(event("ageAssuranceEvent", json!({})), account(AUTHOR)),
+            body(
+                event("revokeAccountCredentialsEvent", json!({"comment": "c"})),
+                account(AUTHOR),
+            ),
             (400, "UnsupportedEvent"),
         ),
         (
