@@ -219,7 +219,7 @@ fn the_view() {
         execution_event_id: None,
         labeler_id: 1,
     };
-    let v = view(&r);
+    let v = view(&r, crate::auth::privacy::Privacy::Shown);
     assert_eq!(v["executeAt"], "2030-03-17T17:46:40.123Z");
     for k in [
         "executeAfter",

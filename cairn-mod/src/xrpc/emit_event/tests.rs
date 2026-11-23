@@ -1020,8 +1020,7 @@ async fn a_labels_blob_cids_are_checked_against_the_record(pool: PgPool) {
 fn the_types_not_written_yet_are_gated_then_refused() {
     use crate::model::subject::Subject;
     let account = Subject::account(AUTHOR).unwrap();
-    let feedgen =
-        Subject::record(&format!("at://{AUTHOR}/app.bsky.feed.generator/hot")).unwrap();
+    let feedgen = Subject::record(&format!("at://{AUTHOR}/app.bsky.feed.generator/hot")).unwrap();
     let cases: [(EventType, &Subject, &[Role]); 8] = [
         (EventType::Divert, &account, &[Role::Admin, Role::Moderator]),
         (EventType::Divert, &feedgen, &[Role::Admin]),
@@ -1035,7 +1034,11 @@ fn the_types_not_written_yet_are_gated_then_refused() {
             &account,
             &[Role::Admin, Role::Moderator],
         ),
-        (EventType::RevokeAccountCredentials, &account, &[Role::Admin]),
+        (
+            EventType::RevokeAccountCredentials,
+            &account,
+            &[Role::Admin],
+        ),
         (
             EventType::AgeAssurance,
             &account,

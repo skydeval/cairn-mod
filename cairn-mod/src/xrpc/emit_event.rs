@@ -63,9 +63,9 @@ use super::AppState;
 use super::create_report::parse_subject;
 use super::input::{DEFAULT_JSON_LIMIT, read_json};
 use super::moderation::{event_rows_by_ids, event_view};
+use crate::auth::privacy::Privacy;
 #[cfg(test)]
 use crate::auth::roles::Role;
-use crate::auth::privacy::Privacy;
 use crate::auth::roles::{self, Grants};
 use crate::clients::pds::RecordSource;
 use crate::communication::send::Mailer;

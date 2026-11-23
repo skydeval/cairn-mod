@@ -268,7 +268,11 @@ fn a_divert_needs_its_takedown_and_the_context_window_its_permission() {
     assert_eq!(status(authorize_divert(m, &feedgen())), 401);
     assert_eq!(status(authorize_divert(a, &feedgen())), 200);
     for r in [Role::Triage, Role::Verifier] {
-        assert_eq!(status(authorize_divert(Some(r.into()), &post())), 401, "{r}");
+        assert_eq!(
+            status(authorize_divert(Some(r.into()), &post())),
+            401,
+            "{r}"
+        );
     }
     // `divert` without `takedowns`, and `takedowns` without `divert`.
     let only_divert = Grants {

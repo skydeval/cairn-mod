@@ -159,7 +159,10 @@ mod tests {
         // Another type's fields of the same names are not these.
         let mut comment = json!({"comment": "c", "content": "x", "initIp": "y"});
         redact_event_object(Privacy::Hidden, "modEventComment", &mut comment);
-        assert_eq!(comment, json!({"comment": "c", "content": "x", "initIp": "y"}));
+        assert_eq!(
+            comment,
+            json!({"comment": "c", "content": "x", "initIp": "y"})
+        );
 
         let data = json!({"emailSubject": "S", "emailContent": "body", "comment": "c"});
         let mut hidden = data.clone();

@@ -196,6 +196,101 @@ async fn the_stub_ozone_starts_is_seeded_and_read_through_its_api() {
     stop_ozone();
 }
 
+/// `getConfig.viewer.role` as the real Ozone answers it, for a member of
+/// each Ozone role cairn has, against cairn's own answer for the same role;
+/// `listMembers` keeps the verifier's own token.
+#[tokio::test]
+#[ignore = "runs once tests/fixtures/ozone/IMAGES pins the Ozone image digests"]
+async fn get_config_viewer_role_matches_ozone() {
+    use crate::auth::roles::Role;
+    use crate::auth::service::tests::{Issuer, doc};
+
+    drop(sandbox::session());
+    start_ozone("latest").await;
+    let client = reqwest::Client::new();
+    let members: Vec<(Role, Issuer, String)> = Role::ALL
+        .iter()
+        .enumerate()
+        .map(|(i, r)| {
+            let tag = ["b", "c", "d", "e"][i];
+            let did = format!("did:plc:sandboxrole{tag}zaaaaaaaaaaa");
+            let (issuer, mb) = Issuer::k256(&did);
+            (*r, issuer, mb)
+        })
+        .collect();
+    let docs: serde_json::Map<String, Value> = members
+        .iter()
+        .map(|(_, i, mb)| (i.did.clone(), doc(&i.did, mb)))
+        .collect();
+    let r = client
+        .patch(format!("{}/_stub/state", stub_url(2)))
+        .json(&json!({"docs": docs}))
+        .send()
+        .await
+        .expect("the PLC stub");
+    assert!(r.status().is_success(), "{}", r.status());
+
+    for (role, issuer, _) in &members {
+        let r = client
+            .post(format!("{}/xrpc/tools.ozone.team.addMember", ozone_url()))
+            .header("authorization", admin_auth())
+            .json(&json!({"did": issuer.did, "role": role.token()}))
+            .send()
+            .await
+            .expect("addMember");
+        assert_eq!(
+            r.status(),
+            200,
+            "{role}: {}",
+            r.text().await.unwrap_or_default()
+        );
+    }
+
+    for (role, issuer, _) in &members {
+        let nsid = "tools.ozone.server.getConfig";
+        let token = issuer.token(|_, c| {
+            c.aud = SERVER_DID.into();
+            c.lxm = nsid.into();
+        });
+        let v: Value = client
+            .get(format!("{}/xrpc/{nsid}", ozone_url()))
+            .bearer_auth(token)
+            .send()
+            .await
+            .expect("getConfig")
+            .json()
+            .await
+            .expect("JSON");
+        assert_eq!(
+            v["viewer"]["role"],
+            crate::xrpc::server::role_token(*role),
+            "{role}: {v}"
+        );
+    }
+
+    let listed: Value = client
+        .get(format!("{}/xrpc/tools.ozone.team.listMembers", ozone_url()))
+        .header("authorization", admin_auth())
+        .send()
+        .await
+        .expect("listMembers")
+        .json()
+        .await
+        .expect("JSON");
+    let verifier = members
+        .iter()
+        .find(|(r, _, _)| *r == Role::Verifier)
+        .expect("a verifier");
+    let row = listed["members"]
+        .as_array()
+        .expect("members")
+        .iter()
+        .find(|m| m["did"] == verifier.1.did.as_str())
+        .unwrap_or_else(|| panic!("{listed}"));
+    assert_eq!(row["role"], Role::Verifier.token(), "{listed}");
+    stop_ozone();
+}
+
 #[tokio::test]
 async fn reset_gives_a_fresh_stub_ozone() {
     drop(sandbox::session());

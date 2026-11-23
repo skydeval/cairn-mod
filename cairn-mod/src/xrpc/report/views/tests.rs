@@ -96,7 +96,11 @@ async fn every_view(e: &Env, reports: &[i64], activities: &[i64], q: i32) -> Vec
     let mut out = Vec::new();
     for id in reports {
         let r = report_by_id(pool, 1, *id).await.unwrap().unwrap();
-        out.push(report_view(&e.state, &r, Some(Privacy::Shown)).await.unwrap());
+        out.push(
+            report_view(&e.state, &r, Some(Privacy::Shown))
+                .await
+                .unwrap(),
+        );
         out.push(report_view(&e.state, &r, None).await.unwrap());
     }
     for id in activities {
@@ -272,7 +276,9 @@ async fn report_view_fields(pool: PgPool) {
     let q = queue(&pool, "q").await;
     let id = report(&pool, s.events[2], &s.public, q).await;
     let r = report_by_id(&pool, 1, id).await.unwrap().unwrap();
-    let v = report_view(&e.state, &r, Some(Privacy::Shown)).await.unwrap();
+    let v = report_view(&e.state, &r, Some(Privacy::Shown))
+        .await
+        .unwrap();
     assert_eq!(v["id"], id);
     assert_eq!(v["eventId"], s.events[2]);
     assert_eq!(v["status"], "open");
@@ -318,7 +324,9 @@ async fn report_view_fields(pool: PgPool) {
     )
     .await;
     let r = report_by_id(&pool, 1, id).await.unwrap().unwrap();
-    let v = report_view(&e.state, &r, Some(Privacy::Shown)).await.unwrap();
+    let v = report_view(&e.state, &r, Some(Privacy::Shown))
+        .await
+        .unwrap();
     assert_eq!(v["resolutionTimeSec"], 90);
     assert_eq!(v["priorityTargetMet"], false);
     assert_eq!(v["priorityLevel"], "high");
