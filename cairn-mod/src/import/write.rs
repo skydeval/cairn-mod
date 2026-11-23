@@ -184,7 +184,7 @@ pub async fn write(
     let current = ctx.key.did_key();
     ctx.current_key_id = keys.iter().find(|(_, k)| *k == current).map(|(id, _)| *id);
     for (k, id) in &mut ctx.older_keys {
-        *id = keys.iter().find(|(_, p)| p == k).map(|(i, _)| *i);
+        *id = keys.iter().find(|(_, p)| *p == *k).map(|(i, _)| *i);
     }
     // Every imported event is hashed canonically: the cutoff is written
     // before the first event, on the empty target.

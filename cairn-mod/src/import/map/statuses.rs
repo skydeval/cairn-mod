@@ -620,7 +620,7 @@ pub async fn run(ctx: &mut Ctx<'_>, out: &mut Out<'_>) -> Result<(), Refusal> {
                     json!({}),
                 ));
             }
-            let mut time = |c: &str, items: &mut Vec<DataItem>| -> Result<Field, Refusal> {
+            let time = |c: &str, items: &mut Vec<DataItem>| -> Result<Field, Refusal> {
                 Ok(Field::time_opt(opt_time(&r, c, T, &sid, items)?))
             };
             let hosting = bounded(

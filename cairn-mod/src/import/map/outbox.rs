@@ -41,7 +41,7 @@ use super::super::read::{Col, SrcRow, Ty, select, strings};
 use super::super::refusal::Refusal;
 use super::statuses::{Takedown, WALK_COLS, Walk, Walked};
 use super::util::Stream;
-use super::{CHAT_CONVO, Ctx, Out, fragment, live_did};
+use super::{CHAT_CONVO, Ctx, Out, fragment};
 use crate::config::PdsTarget;
 use crate::db::copy::{Batch, Field};
 use crate::outbox::rename::{Row as MergeRow, merge};
@@ -420,7 +420,6 @@ async fn status_read(net: &Net, t: &PdsTarget, did: &str) -> Result<Status, Stri
                     })
                     .min(MAX_WAIT);
                 tokio::time::sleep(wait).await;
-                return Err("429".into());
             }
             Ok(a) if not_held(a.status, &a.body) => return Ok(Status::NotHeld),
             Ok(a) => return Err(format!("status {}", a.status)),
@@ -1517,7 +1516,6 @@ fn record_row(
         "outbox_record_added",
         json!({"uri": uri}),
     ));
-    let _ = live_did;
 }
 
 #[cfg(test)]

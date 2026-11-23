@@ -1034,15 +1034,15 @@ async fn write_steps(
         .after_connect(|c, _| {
             Box::pin(async move {
                 use sqlx::Executor as _;
-                c.execute("SET statement_timeout = 0").await?;
-                c.execute("SET idle_in_transaction_session_timeout = 0")
+                (&mut *c).execute("SET statement_timeout = 0").await?;
+                (&mut *c).execute("SET idle_in_transaction_session_timeout = 0")
                     .await?;
                 let v: i32 =
                     sqlx::query_scalar("SELECT current_setting('server_version_num')::int")
                         .fetch_one(&mut *c)
                         .await?;
                 if v >= 170_000 {
-                    c.execute("SET transaction_timeout = 0").await?;
+                    (&mut *c).execute("SET transaction_timeout = 0").await?;
                 }
                 Ok(())
             })
@@ -1072,7 +1072,7 @@ async fn write_steps(
             origin: &plan.public_url,
             pds_url: plan.document.pds_url.as_ref(),
             repo_key: plan.document.repo_key.as_deref(),
-            key: Some(&plan.key),
+            key: Some(&*plan.key),
             uuid: None,
             handle: plan.document.handle.as_deref(),
             did_document_base: Some(&plan.document.base),
@@ -1083,7 +1083,7 @@ async fn write_steps(
             origin: &plan.twin.origin,
             pds_url: plan.twin.pds_url.as_ref(),
             repo_key: plan.twin.repo_key.as_deref(),
-            key: Some(twin_key),
+            key: Some(&**twin_key),
             uuid: None,
             handle: None,
             did_document_base: None,
