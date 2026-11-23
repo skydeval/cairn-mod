@@ -82,9 +82,10 @@ fn each_banner_renders_from_its_state() {
         ..StatusView::default()
     };
     let h = header_of(&scoped);
-    assert!(h.contains("Mode <strong>community</strong>"));
-    assert!(h.contains("confirmed 2026-11-02T12:00:00Z"));
-    assert!(h.contains("ceiling full"));
+    assert!(
+        !h.contains("banner ok mode") && !h.contains("ceiling"),
+        "{h}"
+    );
     for class in [
         "unscoped",
         "clamped",

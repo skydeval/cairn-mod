@@ -33,7 +33,7 @@ async fn every_ui_answer_carries_the_csp_and_the_security_headers(pool: PgPool) 
         ("/ui/outbox", &t),
         ("/ui/configure/safelink", &a),
         ("/ui/configure/safelink/events", &t),
-        ("/ui/appearance", &t),
+        ("/ui/preferences", &t),
     ] {
         let r = e
             .http

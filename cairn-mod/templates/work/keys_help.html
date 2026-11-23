@@ -1,0 +1,5 @@
+<dialog id="keys-help" class="keys-help" aria-labelledby="keys-help-title">
+<h2 id="keys-help-title">Keyboard shortcuts</h2>
+<dl>{% for k in frame.keys %}<div><dt><kbd>{{ k.key }}</kbd></dt><dd>{{ k.what }}</dd></div>{% endfor %}</dl>
+<form method="dialog"><button type="submit" class="secondary">Close</button></form>
+</dialog>

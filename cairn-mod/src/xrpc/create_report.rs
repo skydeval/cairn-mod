@@ -13,7 +13,9 @@
 //!    `com.atproto.repo.strongRef` (a moderable collection, a record CID),
 //!    `chat.bsky.convo.defs#messageRef` or `#convoRef` subject (a chat
 //!    subject answers `503 ContractPending` until the contract step has
-//!    run), and an optional `modTool` (kept losslessly by
+//!    run; a subject naming an Umbrae hidden post is `400
+//!    HiddenPostReportDirect`, since those go to cairn directly,
+//!    [`super::direct_report`]), and an optional `modTool` (kept losslessly by
 //!    [`crate::model::events::mod_tool::parse_wire`], stored on the event);
 //! 3. for an appeal reason, the reporter is the subject's DID (`403
 //!    Forbidden`); then the reason against the configured
@@ -181,7 +183,7 @@ pub(crate) fn parse_subject(v: &Value) -> Result<(Subject, Option<String>), Xrpc
 /// The report's subject as Ozone echoes it: the event's subject as an event
 /// view renders it (a conversation with convo id `''`, and a message stored
 /// as the account, as a `repoRef`).
-fn subject_json(subject: &Subject, cid: Option<&str>) -> Value {
+pub(crate) fn subject_json(subject: &Subject, cid: Option<&str>) -> Value {
     let stored = subject.storage();
     let mut meta = serde_json::Map::new();
     if let Some(c) = stored.convo_id.as_deref().filter(|c| !c.is_empty()) {
@@ -220,7 +222,7 @@ pub async fn reporter_taken_down(
     .await
 }
 
-fn account_takedown() -> XrpcError {
+pub(crate) fn account_takedown() -> XrpcError {
     XrpcError::new(
         StatusCode::FORBIDDEN,
         "AccountTakedown",
@@ -289,6 +291,11 @@ where
         )?;
     }
     let input: Input = read_json(body, DEFAULT_JSON_LIMIT)?;
+    // A hidden post is reported only directly to cairn, never through a
+    // PDS.
+    if super::direct_report::names_hidden_post(&input.subject) {
+        return Err(super::direct_report::hidden_post_report_direct());
+    }
     let (subject, cid) = parse_subject(&input.subject)?;
     st.app.chat_gate.check(&subject)?;
     // The labeler reported to, and its identity for
@@ -303,6 +310,9 @@ where
             return Err(invalid("reason is too long"));
         }
         check_no_nul("reason", r)?;
+        // This labeler is public (it has an origin): its moderators read the
+        // reason through their PDS, so it must not name a hidden post.
+        crate::model::labeler::umbrae_gate::check_public_text([r.as_str()])?;
     }
     // `modTool` is checked with the body, before any read.
     let (mod_tool, mod_tool_json) = input

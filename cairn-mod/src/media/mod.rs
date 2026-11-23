@@ -6,8 +6,11 @@
 //! - [`kind`]: the type allowlist, from magic numbers;
 //! - [`private`]: what the private path serves for a DID (held and decoded
 //!   refs of its stored private posts);
-//! - [`gate`]: the routes `/ui/media/private/<did>/<cid>` and
-//!   `/ui/media/public/<did>/<cid>`, their gates and the response headers;
+//! - [`gate`]: the routes `/ui/media/private/<did>/<cid>`,
+//!   `/ui/media/public/<did>/<cid>` and `/ui/media/hidden/<did>/<cid>`,
+//!   their gates and the response headers;
+//! - [`hidden`]: what the hidden path serves (an Umbrae hidden post's
+//!   blobs, fetched from prism alone);
 //! - [`fetch`]: the sources, the head, video streaming with the withheld
 //!   tail and the check at the end, and range responses;
 //! - [`image`]: the image check's block copy and its bounded send;
@@ -23,6 +26,7 @@ pub mod check;
 pub mod facts;
 pub mod fetch;
 pub mod gate;
+pub mod hidden;
 pub mod image;
 pub mod kind;
 pub mod limits;
@@ -54,6 +58,9 @@ pub enum PathKind {
     Public,
     /// `/ui/media/private/<did>/<cid>`.
     Private,
+    /// `/ui/media/hidden/<did>/<cid>`: an Umbrae hidden post's media,
+    /// through prism alone ([`hidden`]).
+    Hidden,
 }
 
 /// A media request that passed its gate. Its `Debug` prints no CID.
@@ -113,6 +120,9 @@ impl Serve for NoSources {
 pub struct Media {
     /// What serves a gated request.
     pub serve: Arc<dyn Serve>,
+    /// Where a hidden post's media comes from (prism alone; nothing by
+    /// default).
+    pub hidden: Arc<dyn hidden::HiddenBlobs>,
     /// `[dev] media_allow_http10` (a `stubs` build only): answer
     /// HTTP/1.0 on `/ui/media/` instead of `505`, for a positive control
     /// test. Off by default.
@@ -145,8 +155,16 @@ impl Media {
     pub fn new(serve: Arc<dyn Serve>) -> Self {
         Self {
             serve,
+            hidden: Arc::new(hidden::NoHiddenBlobs),
             #[cfg(feature = "stubs")]
             allow_http10: false,
         }
+    }
+
+    /// The same state with hidden-post media from `hidden`.
+    #[must_use]
+    pub fn with_hidden(mut self, hidden: Arc<dyn hidden::HiddenBlobs>) -> Self {
+        self.hidden = hidden;
+        self
     }
 }

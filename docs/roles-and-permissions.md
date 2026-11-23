@@ -27,8 +27,8 @@ UI and the Ozone API see only Ozone's three role tokens, mapped from them.
 |---|---|---|---|
 | `owner` | 0 | all, always; can't be edited, renamed, reordered or deleted | `roleAdmin` |
 | `admin` | 1 | all but `instance.labelers`, `instance.roles` and `horizon.reveal` | `roleAdmin` |
-| `moderator` | 2 | `cases.view`, `cases.triage`, `reports.manage`, `labels.apply`, `labels.system`, `takedowns`, `mutes`, `reindex.resolve`, `email`, `email.send`, `scheduled`, `sets`, `safelink`, `stats`, `stats.refresh` | `roleModerator` |
-| `triage` | 3 | `cases.view`, `cases.triage`, `email.send`, `stats` | `roleTriage` |
+| `moderator` | 2 | `cases.view`, `cases.triage`, `reports.manage`, `labels.apply`, `labels.system`, `takedowns`, `mutes`, `reindex.resolve`, `email`, `email.send`, `scheduled`, `sets`, `safelink`, `stats`, `stats.refresh`, `horizon.hidden_posts` | `roleModerator` |
+| `triage` | 3 | `cases.view`, `cases.triage`, `email.send`, `stats`, `horizon.hidden_posts` | `roleTriage` |
 
 `admin`, `moderator` and `triage` can be edited like any role you create.
 Ozone's verifier role is not implemented.
@@ -73,6 +73,7 @@ Ozone's verifier role is not implemented.
 | `labeler.setup` | identity, private twin, reporting settings, accounts |
 | `labeler.publish` | publish the labeler's records |
 | `horizon.reveal` | use Reveal in Horizon (through prism) on this labeler's private posts |
+| `horizon.hidden_posts` | read Umbrae hidden posts in Horizon (through prism); counts on moderation labelers only |
 
 Two choices differ from stock Ozone on purpose: muting needs `mutes`
 (Ozone lets triage mute, and a mute hides a subject from the queue), and a
@@ -146,4 +147,20 @@ where prism shows a moderator a private post's placeholder. prism reads
 the holder list from each moderation labeler
 (`tools.cairn.team.getRevealHolders`, prism's token only) and keeps a copy,
 so Reveal keeps working while cairn is down. Only `owner` holds it by
-default; to grant it, make a role that includes it.
+default; to grant it, make a role that includes it. On an Umbrae
+moderation labeler it works the same way, through
+`tools.cairn.umbrae.getRevealHolders`.
+
+`horizon.hidden_posts` decides who may read Umbrae hidden posts in Horizon.
+prism reads one list for the whole instance
+(`tools.cairn.team.getHiddenPostReaders`, prism's token only): every member
+who holds it on any moderation labeler, public or Umbrae, through a role
+there or an instance role. A role on a labels-only labeler doesn't count.
+The built-in `owner`, `admin`, `moderator` and `triage` hold it by default,
+and a new role has it ticked. Inside cairn it changes nothing: as with private posts, every
+member of the moderation team can read a hidden post in a cairn workflow.
+See [Labelers](labelers.md#hidden-posts).
+
+On an Umbrae labeler, takedowns, scheduled takedowns, email and the other
+actions an Umbrae labeler doesn't take are refused whatever the role holds.
+See [Labelers](labelers.md#what-each-kind-does).

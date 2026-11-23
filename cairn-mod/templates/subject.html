@@ -2,7 +2,7 @@
 {% block title %}subject{% endblock %}
 {% block nav %}{% let current = "subject" %}{% include "nav.html" %}{% endblock %}
 {% block banners %}{% include "status.html" %}{% endblock %}
-{% block eyebrow %}{% if view.is_record %}<a href="{{ crate::ui::nav::subject_href(view.did) }}">{% if view.handle.is_empty() %}{{ view.did }}{% else %}{{ view.handle }}{% endif %}</a> · Record{% else %}{% let from = crate::ui::nav::came_from("/ui/queue", "Queue") %}<a href="{{ from.href }}">{{ from.label }}</a> · {% if view.handle.is_empty() %}{{ view.did }}{% else %}{{ view.handle }}{% endif %}{% endif %}{% endblock %}
+{% block eyebrow %}{% if view.is_record %}<a href="{{ crate::ui::nav::subject_href(view.did) }}">{{ view.did }}</a> · Record{% else %}{% let from = crate::ui::nav::came_from("/ui/queue", "Queue") %}<a href="{{ from.href }}">{{ from.label }}</a> · {{ view.did }}{% endif %}{% endblock %}
 {% block content %}
 {% if view.is_record %}{% let from = crate::ui::nav::came_from(crate::ui::nav::subject_href(view.did), "The account") %}<p class="back"><a href="{{ from.href }}">← {{ from.label }}</a></p>{% else %}{% let from = crate::ui::nav::came_from("/ui/queue", "Queue") %}<p class="back"><a href="{{ from.href }}">← {{ from.label }}</a></p>{% endif %}
 <h1>Subject</h1>

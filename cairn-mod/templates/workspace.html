@@ -12,7 +12,7 @@
 <form method="post" action="{{ paths.batch }}" class="inline" hx-post="{{ paths.batch }}">{% call csrf_input() %}<input type="hidden" name="batch" value=""><button class="secondary">Regenerate</button></form>
 <form method="post" action="{{ paths.clear }}" class="inline" hx-confirm="Clear the workspace?" hx-post="{{ paths.clear }}">{% call csrf_input() %}<button class="danger">Clear workspace</button></form>
 </section>
-<form method="post" action="{{ paths.add }}" class="inline" hx-post="{{ paths.add }}">{% call csrf_input() %}<label>Add a subject <input name="subject" placeholder="did:plc:… or at://…"></label> <button class="secondary">Add</button></form>
+<form method="post" action="{{ paths.add }}" class="inline" hx-post="{{ paths.add }}">{% call csrf_input() %}<label>Add a subject <input name="subject" placeholder="a handle, did:plc:… or at://…"></label> <button class="secondary">Add</button></form>
 {% if items.is_empty() %}<p class="empty">The workspace is empty. Add subjects here or from the Queue, Events and Subject screens.</p>{% else %}
 <form id="workspace-form" method="post" action="{{ paths.submit }}" class="stack" hx-post="{{ paths.submit }}" hx-target="#workspace-results" hx-swap="innerHTML" data-quiet>
 {% call csrf_input() %}
@@ -35,7 +35,7 @@
 {% if enforce %}<fieldset><legend>Takedown</legend>
 <label class="check"><input type="radio" name="mode" value="permanent" checked> Permanent</label>
 <label class="check"><input type="radio" name="mode" value="suspension"> Suspension, for the duration above</label>
-{% if all_accounts %}<label class="check"><input type="radio" name="mode" value="scheduled"> Scheduled</label>
+{% if umbrae %}{% else if all_accounts %}<label class="check"><input type="radio" name="mode" value="scheduled"> Scheduled</label>
 <label>Runs <select name="days">{% for d in days %}<option value="{{ d.value }}">{{ d.text }}</option>{% endfor %}</select></label>
 <label class="check"><input type="checkbox" name="randomize" checked> Randomize execution time by +8 hours</label>{% else %}<p class="muted">Scheduled is offered when every listed subject is an account.</p>{% endif %}
 {% if !policies.is_empty() %}<label>Policy <select name="policy"><option value="">pick one</option>{% for p in policies %}<option value="{{ p }}">{{ p }}</option>{% endfor %}</select></label>{% endif %}

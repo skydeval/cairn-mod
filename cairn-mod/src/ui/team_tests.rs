@@ -457,3 +457,39 @@ async fn roster_routes_refuse_before_reading_the_target(pool: PgPool) {
     }
     assert_eq!(changes(&pool).await, before, "no rows on refusal");
 }
+
+/// The roster lists a member by verified handle, the DID kept as the
+/// tooltip and in every form; a handle only stored, never verified, is not
+/// shown: the DID is.
+#[crate::testing::cairn_test]
+async fn the_roster_shows_members_by_verified_handle(pool: PgPool) {
+    const SHOWN: &str = "did:plc:teamhandleshownzaaaaaaaa";
+    const STORED: &str = "did:plc:teamhandlestoredzaaaaaaa";
+    let e = env(&pool).await;
+    add_member(&pool, ADMIN, Role::Admin).await.unwrap();
+    add_member(&pool, SHOWN, Role::Moderator).await.unwrap();
+    add_member(&pool, STORED, Role::Moderator).await.unwrap();
+    sqlx::query("UPDATE member SET handle = 'unverified.test' WHERE did = $1")
+        .bind(STORED)
+        .execute(&pool)
+        .await
+        .unwrap();
+    super::super::handles::names().note(SHOWN, Some("shown.test".to_owned()));
+    let admin = session_of(&pool, ADMIN).await;
+    let (code, page) = e.get(&admin, "/ui/team").await;
+    assert_eq!(code, 200);
+    assert!(
+        page.contains(&format!(
+            "<code class=\"did\"><span class=\"acct\" title=\"{SHOWN}\">@shown.test</span></code>"
+        )),
+        "{page}"
+    );
+    assert!(page.contains(&format!(
+        "<input type=\"hidden\" name=\"did\" value=\"{SHOWN}\">"
+    )));
+    assert!(
+        page.contains(&format!("<code class=\"did\">{STORED}</code>")),
+        "{page}"
+    );
+    assert!(!page.contains("unverified.test"), "{page}");
+}

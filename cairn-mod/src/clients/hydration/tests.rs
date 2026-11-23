@@ -466,7 +466,6 @@ async fn read(
         parsed.did(),
         rp.collection(),
         rp.rkey(),
-        false,
         public_sources,
     );
     input.pds_host = Some(&host);

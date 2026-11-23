@@ -41,9 +41,13 @@
 
 pub mod capture;
 pub mod emit;
+pub mod flag;
+pub mod hidden;
 pub mod reveal_fetch;
 pub mod wording;
 
+#[cfg(test)]
+mod hidden_tests;
 #[cfg(test)]
 pub(crate) mod tests;
 
@@ -67,7 +71,7 @@ use crate::model::snapshot::chain::{
 };
 use crate::model::snapshot::e5::{InstanceClock, e5_cap, fallback_open};
 use crate::model::snapshot::{deletion_stands, insert_report_row};
-use crate::model::subject::{Subject, SubjectKind};
+use crate::model::subject::{ReadTier, Subject, SubjectKind};
 use crate::outbox::own_takedown::OwnTakedownRule;
 use crate::relay::TrackedSet;
 
@@ -173,8 +177,8 @@ pub struct Reads {
     pub uri: String,
     /// The author's DID.
     pub did: String,
-    /// Whether the URI is a `postPrivate`.
-    pub private: bool,
+    /// The URI's read tier ([`crate::model::subject::read_tier`]).
+    pub tier: ReadTier,
     /// The chain's answers.
     pub outcome: ReadOutcome,
     /// The author's DID document, when resolved.
@@ -193,14 +197,7 @@ impl Reads {
 
     fn input<'a>(&'a self, public_sources: &'a [PublicSource]) -> ChainInput<'a> {
         let (collection, rkey) = self.collection_rkey();
-        ChainInput::new(
-            &self.uri,
-            &self.did,
-            collection,
-            rkey,
-            self.private,
-            public_sources,
-        )
+        ChainInput::new(&self.uri, &self.did, collection, rkey, public_sources)
     }
 }
 
@@ -235,10 +232,12 @@ fn event_error(e: EventError) -> XrpcError {
     }
 }
 
-/// A record subject's URI; `None` for every other kind.
+/// A record subject's URI, or a hidden post's (the lock key, the URI read
+/// and the tracked-set entry); `None` for every other kind.
 pub(crate) fn record_uri(subject: &Subject) -> Option<String> {
     match subject.kind() {
         SubjectKind::Record(r) => Some(format!("at://{}/{}", subject.did(), r.path())),
+        SubjectKind::Hidden(h) => Some(h.as_bind().to_owned()),
         SubjectKind::Account | SubjectKind::Message { .. } | SubjectKind::Convo { .. } => None,
     }
 }
@@ -247,7 +246,7 @@ pub(crate) fn record_uri(subject: &Subject) -> Option<String> {
 pub(crate) fn is_chat(subject: &Subject) -> bool {
     match subject.kind() {
         SubjectKind::Message { .. } | SubjectKind::Convo { .. } => true,
-        SubjectKind::Account | SubjectKind::Record(_) => false,
+        SubjectKind::Account | SubjectKind::Record(_) | SubjectKind::Hidden(_) => false,
     }
 }
 
@@ -341,7 +340,9 @@ where
         let feed_subject = match subject.kind() {
             SubjectKind::Account => true,
             SubjectKind::Record(_) => record_uri(subject) == Some(profile_uri(subject.did())),
-            SubjectKind::Message { .. } | SubjectKind::Convo { .. } => false,
+            SubjectKind::Message { .. } | SubjectKind::Convo { .. } | SubjectKind::Hidden(_) => {
+                false
+            }
         };
         if !feed_subject {
             return Ok(None);
@@ -448,9 +449,9 @@ where
         let did = subject.did();
         // A record's own URI, else the account's profile (a chat subject
         // never comes here: `reads_for`).
-        let (uri, private) = match record_uri(subject) {
-            Some(u) => (u, subject.is_private_post()),
-            None => (profile_uri(did), false),
+        let (uri, tier) = match record_uri(subject) {
+            Some(u) => (u, subject.read_tier()),
+            None => (profile_uri(did), ReadTier::Public),
         };
         let (open, stands, e5_sent_at) = {
             let mut c = self.pool.acquire().await?;
@@ -468,7 +469,7 @@ where
         let mut reads = Reads {
             uri,
             did: did.to_owned(),
-            private,
+            tier,
             outcome: ReadOutcome {
                 answers: Vec::new(),
                 completed: false,
@@ -546,7 +547,8 @@ where
             .public_sources
             .iter()
             .any(|s| matches!(s, PublicSource::Pds));
-        if !input.private && !pds_listed {
+        // A hidden post is never read from a PDS.
+        if input.tier == ReadTier::Hidden || (input.tier == ReadTier::Public && !pds_listed) {
             return;
         }
         let Some(host) = outcome.pds_host.clone() else {

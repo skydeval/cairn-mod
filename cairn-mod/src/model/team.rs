@@ -271,6 +271,17 @@ pub fn member_not_found() -> XrpcError {
 const SELF: &str = "you cannot change your own roles or disabled flags";
 const RANK: &str = "you can act only on members and roles ranked below you";
 
+/// Where a team change comes from, which decides what "the member exists"
+/// means. Rank always counts every role, wherever the change comes from.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Surface {
+    /// cairn's UI and the operator CLI: the full standing.
+    Ui,
+    /// The PDS-proxied XRPC (`/xrpc/`): the public standing. A member whose
+    /// only roles are on Umbrae labelers is not found there, as a stranger.
+    Wire,
+}
+
 /// A member's roles and flags, whatever their state.
 #[derive(Debug, Clone, Default)]
 struct Standing {
@@ -279,9 +290,25 @@ struct Standing {
     instance: Option<RoleRow>,
     /// `(labeler, role, disabled)`.
     on: Vec<(i64, Option<RoleRow>, bool)>,
+    /// The labelers of `on` that are Umbrae labelers.
+    umbrae: Vec<i64>,
 }
 
 impl Standing {
+    /// Whether the member exists as `surface` sees it: on the wire, only
+    /// with an instance role or a row on a labeler that is not an Umbrae
+    /// labeler.
+    fn exists_on(&self, surface: Surface) -> bool {
+        match surface {
+            Surface::Ui => self.exists,
+            Surface::Wire => {
+                self.exists
+                    && (self.instance.is_some()
+                        || self.on.iter().any(|(l, _, _)| !self.umbrae.contains(l)))
+            }
+        }
+    }
+
     fn row_on(&self, labeler: i64) -> Option<&(i64, Option<RoleRow>, bool)> {
         self.on.iter().find(|(l, _, _)| *l == labeler)
     }
@@ -333,26 +360,33 @@ async fn standing(conn: &mut PgConnection, did: &str) -> Result<Standing, sqlx::
         Some(id) => role_by_id(conn, id).await?,
         None => None,
     };
-    let rows: Vec<(i64, Option<i64>, bool)> = sqlx::query_as(
-        "SELECT labeler_id, role_id, disabled FROM member_role WHERE member_did = $1
-         ORDER BY labeler_id",
+    let rows: Vec<(i64, Option<i64>, bool, bool)> = sqlx::query_as(
+        "SELECT mr.labeler_id, mr.role_id, mr.disabled, l.umbrae_id IS NOT NULL
+         FROM member_role mr JOIN labeler l ON l.id = mr.labeler_id
+         WHERE mr.member_did = $1
+         ORDER BY mr.labeler_id",
     )
     .bind(did)
     .fetch_all(&mut *conn)
     .await?;
     let mut on = Vec::with_capacity(rows.len());
-    for (l, r, d) in rows {
+    let mut umbrae = Vec::new();
+    for (l, r, d, u) in rows {
         let role = match r {
             Some(id) => role_by_id(conn, id).await?,
             None => None,
         };
         on.push((l, role, d));
+        if u {
+            umbrae.push(l);
+        }
     }
     Ok(Standing {
         exists: true,
         disabled,
         instance,
         on,
+        umbrae,
     })
 }
 
@@ -553,15 +587,32 @@ pub async fn set_labeler(
     labeler: i64,
     change: LabelerChange,
 ) -> Result<(), TeamError> {
+    set_labeler_on(tx, Surface::Ui, actor, target, labeler, change).await
+}
+
+/// [`set_labeler`] from `surface`.
+///
+/// # Errors
+///
+/// As [`set_labeler`].
+pub async fn set_labeler_on(
+    tx: &mut OrderedTx,
+    surface: Surface,
+    actor: Actor<'_>,
+    target: &str,
+    labeler: i64,
+    change: LabelerChange,
+) -> Result<(), TeamError> {
     let conn = tx.after_chain_tip()?;
     let held = may_assign(conn, actor, labeler).await?;
-    let known: bool = sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM labeler WHERE id = $1)")
-        .bind(labeler)
-        .fetch_one(&mut *conn)
-        .await?;
-    if !known {
+    let found: Option<bool> =
+        sqlx::query_scalar("SELECT umbrae_id IS NOT NULL FROM labeler WHERE id = $1")
+            .bind(labeler)
+            .fetch_optional(&mut *conn)
+            .await?;
+    let Some(on_umbrae) = found else {
         return Err(XrpcError::invalid_request("no such labeler").into());
-    }
+    };
     let t = standing(conn, target).await?;
     let given = match change.role {
         Some(Some(id)) => Some(
@@ -571,7 +622,7 @@ pub async fn set_labeler(
         ),
         _ => None,
     };
-    if !(t.exists || change.create && given.is_some()) {
+    if !(t.exists_on(surface) || change.create && given.is_some()) {
         return Err(member_not_found().into());
     }
     refuse_identity(conn, target).await?;
@@ -618,10 +669,11 @@ pub async fn set_labeler(
             .execute(&mut *conn)
             .await?;
     } else {
+        // `created_at` is the first grant's: the update leaves it.
         sqlx::query(
             "INSERT INTO member_role (member_did, labeler_id, role_id, disabled, granted_by,
-                                      granted_at)
-             VALUES ($1, $2, $3, $4, $5, clock_timestamp())
+                                      granted_at, created_at)
+             VALUES ($1, $2, $3, $4, $5, clock_timestamp(), clock_timestamp())
              ON CONFLICT (member_did, labeler_id) DO UPDATE
                SET role_id = EXCLUDED.role_id, disabled = EXCLUDED.disabled,
                    granted_by = EXCLUDED.granted_by, granted_at = EXCLUDED.granted_at",
@@ -634,7 +686,11 @@ pub async fn set_labeler(
         .execute(&mut *conn)
         .await?;
     }
-    touch(conn, target, actor).await?;
+    // The roster row's times are read on the PDS-proxied member views, so
+    // an Umbrae labeler's change leaves them.
+    if !on_umbrae {
+        touch(conn, target, actor).await?;
+    }
     let kind = if role_changed {
         if new_role_id.is_some() {
             "assignment_set"
@@ -681,6 +737,22 @@ pub async fn set_instance_role(
     role: Option<i64>,
     create: bool,
 ) -> Result<(), TeamError> {
+    set_instance_role_on(tx, Surface::Ui, actor, target, role, create).await
+}
+
+/// [`set_instance_role`] from `surface`.
+///
+/// # Errors
+///
+/// As [`set_instance_role`].
+pub async fn set_instance_role_on(
+    tx: &mut OrderedTx,
+    surface: Surface,
+    actor: Actor<'_>,
+    target: &str,
+    role: Option<i64>,
+    create: bool,
+) -> Result<(), TeamError> {
     let conn = tx.after_chain_tip()?;
     let held = may_manage_members(conn, actor).await?;
     let t = standing(conn, target).await?;
@@ -692,7 +764,7 @@ pub async fn set_instance_role(
         ),
         None => None,
     };
-    if !(t.exists || create && given.is_some()) {
+    if !(t.exists_on(surface) || create && given.is_some()) {
         return Err(member_not_found().into());
     }
     refuse_identity(conn, target).await?;
@@ -771,10 +843,25 @@ pub async fn set_disabled(
     target: &str,
     disabled: bool,
 ) -> Result<(), TeamError> {
+    set_disabled_on(tx, Surface::Ui, actor, target, disabled).await
+}
+
+/// [`set_disabled`] from `surface`.
+///
+/// # Errors
+///
+/// As [`set_disabled`].
+pub async fn set_disabled_on(
+    tx: &mut OrderedTx,
+    surface: Surface,
+    actor: Actor<'_>,
+    target: &str,
+    disabled: bool,
+) -> Result<(), TeamError> {
     let conn = tx.after_chain_tip()?;
     may_manage_members(conn, actor).await?;
     let t = standing(conn, target).await?;
-    if !t.exists {
+    if !t.exists_on(surface) {
         return Err(member_not_found().into());
     }
     if let Actor::Member(me) = actor {

@@ -4,7 +4,9 @@
 //! the order follows the member across devices.
 //!
 //! - **A page** ([`Page`]) names its layout key and its cards in their
-//!   default order. Only the report screen ([`REPORT`]) uses one so far.
+//!   default order: the report screen ([`REPORT`]) and the one-case
+//!   screens of the case layouts ([`FOCUS`], [`INBOX_PANE`], [`THUMB`]),
+//!   each its own key, so a member's order on one never moves another's.
 //! - **Reading** ([`order`]): the saved keys the page still has, in their
 //!   saved order, each card the saved list does not name placed right after
 //!   its predecessor in the default order ([`resolve`]). An unknown key is ignored, so removing or
@@ -95,6 +97,60 @@ pub const REPORT: Page = Page {
         },
     ],
 };
+
+/// The case's cards on a one-case screen, in the default order.
+const CASE_CARDS: &[Card] = &[
+    Card {
+        key: "post",
+        label: "Post",
+    },
+    Card {
+        key: "reports",
+        label: "Reports",
+    },
+    Card {
+        key: "story",
+        label: "History",
+    },
+];
+
+/// The Focus layout's case cards.
+pub const FOCUS: Page = Page {
+    key: "focus",
+    cards: CASE_CARDS,
+};
+
+/// The Inbox layout's open case (its pane beside the list).
+pub const INBOX_PANE: Page = Page {
+    key: "inbox_pane",
+    cards: CASE_CARDS,
+};
+
+/// The Thumb-zone case's cards; the history and the thread fold away.
+pub const THUMB: Page = Page {
+    key: "thumb",
+    cards: &[
+        Card {
+            key: "post",
+            label: "Post",
+        },
+        Card {
+            key: "reports",
+            label: "Reports",
+        },
+        Card {
+            key: "story",
+            label: "History",
+        },
+        Card {
+            key: "thread",
+            label: "Thread",
+        },
+    ],
+};
+
+/// Every page with a card layout.
+pub const PAGES: &[Page] = &[REPORT, FOCUS, INBOX_PANE, THUMB];
 
 /// The page's cards in the order `saved` gives: the keys it has, in saved
 /// order (unknown and repeated ones ignored); each card `saved` does not
@@ -323,6 +379,20 @@ mod tests {
                 "subject", "post", "resolve", "summary", "actions", "claim", "activity", "reassign"
             ]
         );
+    }
+
+    #[test]
+    fn each_page_has_its_own_key_and_distinct_cards() {
+        let mut pages: Vec<&str> = PAGES.iter().map(|p| p.key).collect();
+        pages.sort_unstable();
+        pages.dedup();
+        assert_eq!(pages.len(), PAGES.len());
+        for p in PAGES {
+            let mut cards = keys(p.cards);
+            cards.sort_unstable();
+            cards.dedup();
+            assert_eq!(cards.len(), p.cards.len(), "{}", p.key);
+        }
     }
 
     #[test]

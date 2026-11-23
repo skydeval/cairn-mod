@@ -122,6 +122,12 @@ pub(crate) struct Index {
     /// The listing's scripted page (failing when unset) and its calls.
     pub(crate) list: Mutex<Option<ListAnswer>>,
     pub(crate) list_calls: Mutex<Vec<ListBy>>,
+    /// Every URI asked by `GET` (`getRecordVersions`).
+    pub(crate) uris: Mutex<Vec<String>>,
+    /// Hidden-post reads are on (`[prism] hidden_posts = "read"`), and each
+    /// hidden post asked by `POST`.
+    pub(crate) hidden: Mutex<bool>,
+    pub(crate) hidden_calls: Mutex<Vec<String>>,
 }
 
 impl PrivateListing for Index {
@@ -136,8 +142,25 @@ impl PrivateListing for Index {
 }
 
 impl IndexSource for Index {
+    fn hidden_reads(&self) -> bool {
+        *self.hidden.lock().unwrap()
+    }
+
+    async fn get_hidden_versions(&self, uri: &crate::model::subject::HiddenUri) -> IndexAnswer {
+        self.hidden_calls
+            .lock()
+            .unwrap()
+            .push(uri.as_bind().to_owned());
+        self.answer
+            .lock()
+            .unwrap()
+            .clone()
+            .unwrap_or(IndexAnswer::Failed("unscripted".into()))
+    }
+
     async fn get_record_versions(&self, uri: &str) -> IndexAnswer {
         *self.calls.lock().unwrap() += 1;
+        self.uris.lock().unwrap().push(uri.to_owned());
         let watch = self.watch.lock().unwrap().clone();
         if let Some(t) = watch {
             *self.seen.lock().unwrap() = Some(t.uri_class(uri));
@@ -164,6 +187,8 @@ pub(crate) struct Records {
     /// The `listRecords` page (failing when unset) and its calls.
     pub(crate) page: Mutex<Option<RecordPage>>,
     pub(crate) list_calls: Mutex<usize>,
+    /// Every `getRecord` asked, as `host did/collection/rkey`.
+    pub(crate) refs: Mutex<Vec<String>>,
 }
 
 impl RecordLister for Records {
@@ -193,10 +218,14 @@ impl RecordSource for Records {
     async fn get_record(
         &self,
         host: &Url,
-        _r: &RecordRef<'_>,
+        r: &RecordRef<'_>,
         _cid: Option<&str>,
     ) -> Read<RecordAnswer> {
         *self.get_calls.lock().unwrap() += 1;
+        self.refs
+            .lock()
+            .unwrap()
+            .push(format!("{host} {}/{}/{}", r.did, r.collection, r.rkey));
         let d = *self.delay.lock().unwrap();
         pause(d).await;
         Read {
@@ -233,11 +262,14 @@ pub(crate) struct Appview {
     pub(crate) calls: Mutex<usize>,
     pub(crate) feeds: Mutex<Vec<(String, Vec<Vec<String>>)>>,
     pub(crate) feed_calls: Mutex<Vec<(String, String)>>,
+    /// Every record URI asked.
+    pub(crate) uris: Mutex<Vec<String>>,
 }
 
 impl AppviewSource for Appview {
-    async fn get_record(&self, _host: &Url, _uri: &str) -> AppviewAnswer {
+    async fn get_record(&self, _host: &Url, uri: &str) -> AppviewAnswer {
         *self.calls.lock().unwrap() += 1;
+        self.uris.lock().unwrap().push(uri.to_owned());
         AppviewAnswer::Failed("no appview".into())
     }
 

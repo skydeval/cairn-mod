@@ -570,7 +570,11 @@ pub async fn rules_filtered(
         Ok(x) => x,
         Err(r) => return r,
     };
-    let rf = RuleFilter::parse(&f);
+    let mut rf = RuleFilter::parse(&f);
+    // A handle as the author: its DID, resolved both ways.
+    if let Some(did) = super::handles::account_input(&st.flows, &rf.created_by).await {
+        rf.created_by = did;
+    }
     let q = rf.query(None);
     if let Err(e) = q.lexicon() {
         return refusal(&e);

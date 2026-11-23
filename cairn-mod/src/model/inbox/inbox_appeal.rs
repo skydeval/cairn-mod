@@ -224,11 +224,12 @@ fn parse_action(a: &Value) -> Result<ActionRef, XrpcError> {
     }
 }
 
-/// Whether `s` is a kind an inbox appeal takes: an account or a record.
+/// Whether `s` is a kind an inbox appeal takes: an account or a record. A
+/// hidden post has no author items, so no appeal.
 pub fn appealable_kind(s: &Subject) -> bool {
     match s.kind() {
         SubjectKind::Account | SubjectKind::Record(_) => true,
-        SubjectKind::Message { .. } | SubjectKind::Convo { .. } => false,
+        SubjectKind::Message { .. } | SubjectKind::Convo { .. } | SubjectKind::Hidden(_) => false,
     }
 }
 
@@ -611,6 +612,10 @@ pub async fn select_queue(
     let mine = tags.get(did).unwrap_or(&none);
     let (kind, collection) = match subject.kind() {
         SubjectKind::Record(r) => (SubjectType::Record, Some(r.collection().to_owned())),
+        SubjectKind::Hidden(_) => (
+            SubjectType::Record,
+            Some(crate::model::subject::HIDDEN_POST_COLLECTION.to_owned()),
+        ),
         SubjectKind::Account | SubjectKind::Message { .. } | SubjectKind::Convo { .. } => {
             (SubjectType::Account, None)
         }

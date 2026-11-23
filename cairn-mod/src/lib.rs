@@ -35,6 +35,8 @@ pub mod model;
 pub mod outbox;
 #[cfg(all(test, feature = "ozone-sandbox"))]
 mod ozone_sandbox;
+#[cfg(feature = "umbrae")]
+pub mod private_labeler;
 pub mod process;
 pub mod purge;
 pub mod reindex;

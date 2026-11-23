@@ -1,0 +1,33 @@
+{% extends "work/frame.html" %}
+{% block title %}media wall{% endblock %}
+{% block work %}<div class="wall">
+{% if !queue_name.is_empty() %}<p class="wall-queue muted">In {{ queue_name }} · <a href="{{ all_queues }}" hx-get="{{ all_queues }}" hx-push-url="true">every queue</a></p>
+{% endif %}{% if !similar_line.is_empty() %}<div class="wall-similar"><p>{{ similar_line }} <a href="{{ clear }}" hx-get="{{ clear }}" hx-push-url="true">Untick all</a></p>
+{% if !by_links.is_empty() %}<p class="wall-by muted">Select by: {% for b in by_links %}<a href="{{ b.href }}" hx-get="{{ b.href }}" hx-push-url="true"{% if b.current %} aria-current="true"{% endif %}>{{ b.name }}</a>{% if !loop.last %} · {% endif %}{% endfor %}</p>
+{% endif %}</div>
+{% endif %}{% if tiles.is_empty() %}<p class="empty wall-empty">{{ empty }}</p>
+{% if others > 0 %}<p class="muted wall-others">{{ others }} other cases in this list have no media or are appeals. Work them in another layout.</p>{% endif %}
+{% else %}<form method="post" action="{{ act_path }}" class="wall-form" hx-disabled-elt="find button">
+<input type="hidden" name="csrf" value="{{ csrf }}">
+{% if !queue.is_empty() %}<input type="hidden" name="queue" value="{{ queue }}">
+{% endif %}<div class="wall-bar" role="group" aria-label="Act on the ticked cases">
+<button type="submit" name="show" value="1" class="secondary wall-show">Show the actions for the ticked cases</button>
+<span class="wall-bar-for">{{ bar_for }}</span>
+{% if bar.is_empty() %}<span class="muted wall-bar-none">No action is offered on all of them. Untick some, or open a case to act on it alone.</span>
+{% else %}{% for b in bar %}<button type="submit" name="act" value="{{ b.key }}" class="wall-act" data-batch="{{ b.key }}">{{ b.label }}</button>
+{% endfor %}{% endif %}</div>
+<ul class="wall-grid" aria-label="Cases with media">
+{% for t in tiles %}<li class="wall-tile{% if t.ticked %} ticked{% endif %}{% if t.overdue %} overdue{% endif %}" data-case="{{ t.key }}" data-key-scope{% if t.current %} aria-current="true"{% endif %}>
+<div class="wall-media n{{ t.media.len() }}">{% for m in t.media %}<figure class="wall-thumb">{% if t.restricted %}{% include "media_restricted.html" %}{% else %}<div class="veil">{% include "media_veil.html" %}{% if m.video %}<video controls preload="none" src="{{ m.src }}"></video>{% else %}<img src="{{ m.src }}" alt="{{ m.alt }}" loading="lazy">{% endif %}</div>{% endif %}</figure>{% endfor %}</div>
+<div class="wall-info">
+<label class="wall-pick"><input type="checkbox" name="case" value="{{ t.key }}"{% if t.ticked %} checked{% endif %}> <span class="wall-who">{{ t.did }}</span></label>
+<p class="wall-meta">{% if t.overdue %}<span class="chip overdue">Overdue</span> {% endif %}{% if !t.reason.is_empty() %}<span class="chip reason">{{ t.reason }}</span> {% endif %}<span class="chip age">{{ t.age }}</span></p>
+{% if !t.why.is_empty() %}<p class="wall-why">{% for w in t.why %}<span class="chip similar">{{ w }}</span> {% endfor %}</p>
+{% endif %}{% if !t.text.is_empty() %}<p class="wall-text">{{ t.text }}</p>
+{% endif %}<p class="wall-links"><a href="{{ t.similar }}" hx-get="{{ t.similar }}" hx-push-url="true" data-key="shift+a" data-form="nav">Select similar</a> · <a href="{{ t.open }}">Open the case</a></p>
+</div>
+</li>
+{% endfor %}</ul>
+</form>
+{% if others > 0 %}<p class="muted wall-others">{{ others }} other cases in this list are not on the wall: no media, appeals, or past these.</p>{% endif %}
+{% endif %}</div>{% endblock %}

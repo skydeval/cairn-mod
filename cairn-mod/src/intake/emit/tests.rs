@@ -47,6 +47,7 @@ async fn takedown_target_services_follow_the_target_match(pool: PgPool) {
     let background = Index::default();
     let labelers = labelers();
     let opts = EmitOptions {
+        hidden_evidence: None,
         labelers: &labelers,
         deadline: Instant::now() + std::time::Duration::from_secs(10),
         interactive_first: 0,
@@ -55,6 +56,7 @@ async fn takedown_target_services_follow_the_target_match(pool: PgPool) {
         caller: None,
         scheduled: None,
         mailer: None,
+        audience: None,
     };
     let stored = |id: i64| {
         let pool = pool.clone();
@@ -123,6 +125,7 @@ async fn a_background_account_takedown(pool: PgPool) {
     let background = Index::default();
     let labelers = labelers();
     let opts = EmitOptions {
+        hidden_evidence: None,
         labelers: &labelers,
         deadline: Instant::now() + std::time::Duration::from_secs(10),
         interactive_first: 0,
@@ -131,6 +134,7 @@ async fn a_background_account_takedown(pool: PgPool) {
         caller: None,
         scheduled: None,
         mailer: None,
+        audience: None,
     };
     // An open record of the author, to show the cascade does not run.
     let post = Subject::record(&format!("at://{AUTHOR}/app.bsky.feed.post/1")).unwrap();
@@ -247,6 +251,7 @@ async fn wait_for_lock(pool: &PgPool, like: &str) {
 /// A moderator's options (no scheduler row).
 fn moderator_opts<'a>(labelers: &'a Labelers, background: &'a Index) -> EmitOptions<'a, Index> {
     EmitOptions {
+        hidden_evidence: None,
         labelers,
         deadline: Instant::now() + std::time::Duration::from_secs(10),
         interactive_first: 8,
@@ -255,6 +260,7 @@ fn moderator_opts<'a>(labelers: &'a Labelers, background: &'a Index) -> EmitOpti
         caller: None,
         scheduled: None,
         mailer: None,
+        audience: None,
     }
 }
 

@@ -12,10 +12,15 @@ Its moderation API is compatible with Ozone, so existing tools keep working.
 - **Roles.** Operator-defined roles with per-permission grants.
 - **Private posts.** Moderation labelers can have a private twin for
   kryphocron private content; the team reads it decoded.
+- **Umbrae labelers.** Optionally, labelers with no public presence at all,
+  whose labels only Horizon's members (or a chosen audience of them) see,
+  and moderation of Umbrae hidden posts. Off by default; it needs a build
+  with the `umbrae` feature.
 - **Evidence.** cairn follows relays for the subjects it tracks and keeps
   signature-checked versions of reported records, so the team sees what
   was actually posted, even after an edit or delete.
-- **Integrations.** Horizon, Aurora Locus community PDSes, and prism.
+- **Integrations.** Horizon, Aurora Locus community PDSes, prism, and
+  Umbrae.
 
 Status: 0.1, early. It runs a live service, but expect rough edges.
 

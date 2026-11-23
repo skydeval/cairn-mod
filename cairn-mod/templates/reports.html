@@ -4,7 +4,7 @@
 {% block banners %}{% include "status.html" %}{% endblock %}
 {% block eyebrow %}Moderation · Reports{% endblock %}
 {% block content %}
-<h1>Reports</h1>
+<div class="page-head"><h1>Reports</h1>{% if crate::ui::work::offered() %}{% let switch_from = "classic" %}{% include "layout_switch.html" %}{% endif %}</div>
 <nav class="tabs" aria-label="Report status">{% for t in tabs %}<a href="{{ t.href }}"{% if t.current %} aria-current="page"{% endif %}>{{ t.status }}</a>{% endfor %}</nav>
 <form method="get" action="/ui/reports" class="filters" hx-get="/ui/reports" hx-target="#reports-results" hx-swap="outerHTML" hx-push-url="true">
 <input type="hidden" name="status" value="{{ filter.status() }}">

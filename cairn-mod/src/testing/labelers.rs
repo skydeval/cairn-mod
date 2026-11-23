@@ -200,6 +200,57 @@ pub async fn second_moderation_labeler(pool: &PgPool) -> i64 {
     id
 }
 
+/// The test Umbrae labeler's name, which no answer to a member who does not
+/// see it may carry.
+pub const UMBRAE_NAME: &str = "Hidden Umbrae Circle";
+
+/// An active Umbrae labeler of `kind` named [`UMBRAE_NAME`] with id
+/// `umbrae_id`, written as a row (no identity, as every Umbrae labeler).
+/// Returns its id.
+pub async fn umbrae_labeler(pool: &PgPool, kind: Kind, slug: &str, umbrae_id: &str) -> i64 {
+    sqlx::query_scalar(
+        "INSERT INTO labeler (slug, display_name, kind, state, created_at, created_by,
+                              activated_at, umbrae_id)
+         VALUES ($1, $2, $3, 'active', clock_timestamp(), 'operator', clock_timestamp(), $4)
+         RETURNING id",
+    )
+    .bind(slug)
+    .bind(UMBRAE_NAME)
+    .bind(match kind {
+        Kind::Moderation => "moderation",
+        Kind::LabelsOnly => "labels_only",
+    })
+    .bind(umbrae_id)
+    .fetch_one(pool)
+    .await
+    .unwrap()
+}
+
+/// Give `did` the built-in role `built_in` on labeler `labeler_id`, creating
+/// its roster row if needed.
+pub async fn assign(pool: &PgPool, did: &str, labeler_id: i64, built_in: &str) {
+    sqlx::query(
+        "INSERT INTO member (did, disabled, last_updated_by, created_at, updated_at)
+         VALUES ($1, false, 'operator', clock_timestamp(), clock_timestamp())
+         ON CONFLICT (did) DO NOTHING",
+    )
+    .bind(did)
+    .execute(pool)
+    .await
+    .unwrap();
+    sqlx::query(
+        "INSERT INTO member_role (member_did, labeler_id, role_id, disabled, granted_by, granted_at)
+         SELECT $1, $2, id, false, 'operator', clock_timestamp() FROM role WHERE built_in = $3
+         ON CONFLICT (member_did, labeler_id) DO UPDATE SET role_id = EXCLUDED.role_id",
+    )
+    .bind(did)
+    .bind(labeler_id)
+    .bind(built_in)
+    .execute(pool)
+    .await
+    .unwrap();
+}
+
 /// `labelers` with labeler `id`'s keys loaded as [`second_moderation_labeler`]
 /// wrote them.
 pub fn with_second(

@@ -1,0 +1,12 @@
+<section class="inbox-pane" id="pane" hx-target="this" aria-label="The open case">
+{% if !note.is_empty() %}<p class="banner inbox-note" role="status">{{ note }}</p>
+{% endif %}{% if let Some(view) = view %}<article class="case" data-key-scope aria-current="true">
+{% include "work/case_head.html" %}
+{% include "work/case_body.html" %}
+{% if !comments.is_empty() %}<ul class="inbox-comments" aria-label="What the reporters wrote">{% for c in comments %}<li><span class="inbox-reporter">{{ c.reporter }}</span> {{ c.text }}</li>{% endfor %}</ul>
+{% endif %}{% include "work/actions.html" %}
+{% if !view.story.is_empty() %}<h2 class="inbox-story">What happened</h2>
+{% include "work/story.html" %}{% endif %}
+</article>
+{% else %}<p class="empty inbox-empty">{{ empty }}</p>
+{% endif %}</section>

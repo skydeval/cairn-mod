@@ -67,6 +67,9 @@ pub mod chat_gate;
 pub mod communication;
 pub mod compat;
 pub mod create_report;
+pub mod direct;
+pub mod direct_moderation;
+pub mod direct_report;
 pub mod discovery;
 pub mod emit_event;
 pub mod get_subjects;
@@ -794,4 +797,8 @@ pub(crate) mod compat_tests;
 #[cfg(test)]
 mod hosts_tests;
 #[cfg(test)]
+mod privacy_tests;
+#[cfg(test)]
 pub(crate) mod tests;
+#[cfg(test)]
+mod umbrae_public_tests;

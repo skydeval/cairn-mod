@@ -234,6 +234,8 @@ struct Found {
     verdicts: Vec<Verdict>,
     lost: LostHosts,
     header: KeyHeader,
+    /// Every Umbrae labeler this build loads, with its Umbrae id.
+    umbrae: Vec<(i64, String)>,
 }
 
 #[derive(Debug, Clone)]
@@ -246,6 +248,7 @@ struct Slot {
 struct State {
     slots: HashMap<String, Slot>,
     identities: Vec<IdentityRow>,
+    umbrae: Vec<(i64, String)>,
     rotated_away: BTreeMap<String, String>,
     header: KeyHeader,
     dir_unusable_logged: Option<String>,
@@ -391,6 +394,15 @@ impl KeyRing {
         )
         .fetch_all(&mut *conn)
         .await?;
+        // Umbrae labelers have no identity and no key; the routing labelers
+        // learn their ids here, beside the identities. A build without Umbrae
+        // support loads none.
+        let umbrae: Vec<(i64, String)> = sqlx::query_as(
+            "SELECT id, umbrae_id FROM labeler
+             WHERE umbrae_id IS NOT NULL AND state <> 'deleted' ORDER BY id",
+        )
+        .fetch_all(&mut *conn)
+        .await?;
         drop(conn);
         if unreadable.is_none()
             && dir.access() == &Access::Unset
@@ -409,7 +421,13 @@ impl KeyRing {
             .unwrap_or_else(PoisonError::into_inner)
             .rotated_away
             .clone();
-        let mut found = Found::default();
+        let mut found = Found {
+            umbrae: umbrae
+                .into_iter()
+                .filter(|(_, u)| super::umbrae_gate::loadable(Some(u)))
+                .collect(),
+            ..Found::default()
+        };
         for identity in &identities {
             let own: Vec<KeyRow> = rows
                 .iter()
@@ -513,6 +531,7 @@ impl KeyRing {
             }
             st.slots = slots;
             st.identities = found.verdicts.iter().map(|v| v.identity.clone()).collect();
+            st.umbrae.clone_from(&found.umbrae);
             if found.header.dir_unusable != st.dir_unusable_logged {
                 if let Some(why) = &found.header.dir_unusable {
                     tracing::warn!(
@@ -535,6 +554,7 @@ impl KeyRing {
             .clone();
         if let Some(l) = live {
             l.refresh_others(&self.other_keys());
+            l.refresh_umbrae(&found.umbrae);
         }
         if !changed_can_sign.is_empty() {
             let (ids, can): (Vec<i64>, Vec<bool>) = changed_can_sign.into_iter().unzip();
@@ -668,6 +688,14 @@ impl KeyRing {
         let labelers = Labelers::new(public_did, key(public_did), private_did, key(private_did))
             .with_ring(self.clone());
         labelers.refresh_others(&self.other_keys());
+        labelers.refresh_umbrae(
+            &self
+                .0
+                .state
+                .read()
+                .unwrap_or_else(PoisonError::into_inner)
+                .umbrae,
+        );
         *self
             .0
             .live

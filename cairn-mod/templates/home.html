@@ -3,4 +3,4 @@
 {% block nav %}{% let current = "home" %}{% include "nav.html" %}{% endblock %}
 {% block banners %}{% include "status.html" %}{% endblock %}
 {% block eyebrow %}cairn · Home{% endblock %}
-{% block content %}<p>Signed in.</p>{% endblock %}
+{% block content %}{% include "work/lanes.html" %}{% endblock %}

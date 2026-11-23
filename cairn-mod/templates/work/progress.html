@@ -1,0 +1,2 @@
+{% if let Some(p) = frame.progress %}<div class="work-progress" id="work-progress" data-oob><progress max="{{ p.total() }}" value="{{ p.done }}"></progress> <span class="muted">{{ p.done }} done today · {{ p.remaining }} left</span></div>
+{% endif %}

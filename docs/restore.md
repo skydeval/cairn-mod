@@ -349,6 +349,13 @@ re-filed; the author can appeal again. The takedowns and reversals you
 re-issue notify their authors again, as new notifications. Until step 8, an
 expired suspension still reads as taken down.
 
+**Umbrae labelers' work after the backup is lost for good.** The replay
+works through each labeler's public host, and an Umbrae labeler has none,
+so its labels, audiences, profile changes, reports and flags from after the
+backup aren't replayed. prism notices the restore at its next pull (its
+cursor is ahead of cairn's, `400 CursorAhead`), pulls everything again, and
+drops what the backup doesn't hold. Redo what matters by hand.
+
 ## What stays at risk until step 6 is done
 
 - **Takedowns pushed to a PDS after the backup** have no outbox row. They

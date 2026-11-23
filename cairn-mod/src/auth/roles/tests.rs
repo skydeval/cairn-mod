@@ -14,17 +14,39 @@ fn status(r: Result<Grants, XrpcError>) -> u16 {
 
 const ROLES: [Role; 3] = [Role::Triage, Role::Moderator, Role::Admin];
 
-/// Every call site gives each built-in role the answer its role got before
-/// roles became rows.
+/// The gate matrix: every call site gives each built-in role, the verifier
+/// included, the answer its column states (the three original roles the
+/// answer they got before roles became rows), and the owner passes every
+/// one.
 #[test]
 fn the_built_in_roles_reproduce_every_call_site() {
     for c in CALL_SITES {
-        for r in ROLES {
-            let before = r >= c.before;
+        for r in Role::ALL {
+            let want = c.passes.built_in(r, c.permission);
             let now = require(Some(Grants::from(r)), c.permission).is_ok();
-            assert_eq!(now, before, "{} as {r}", c.site);
+            assert_eq!(now, want, "{} as {r}", c.site);
         }
+        assert!(
+            require(Some(Grants::owner()), c.permission).is_ok(),
+            "{} as owner",
+            c.site
+        );
         assert_eq!(status(require(None, c.permission)), 401, "{}", c.site);
+    }
+    // Each of the seven permissions that came with the verifier role is held
+    // by exactly the built-ins its sites list.
+    for p in [
+        Permission::VerificationManage,
+        Permission::PrivacyView,
+        Permission::Divert,
+        Permission::AgeAssuranceOverride,
+        Permission::AgeAssurancePurge,
+        Permission::CredentialsRevoke,
+        Permission::ChatContext,
+    ] {
+        for c in CALL_SITES.iter().filter(|c| c.permission == p) {
+            assert!(matches!(c.passes, Passes::Held(_)), "{}", c.site);
+        }
     }
     // And on the labeler alone (a built-in held as a labeler role, no
     // instance role): the labeler-scope permissions are the same.
@@ -110,7 +132,7 @@ fn the_viewer_token_is_admin_moderator_or_triage() {
 
 #[test]
 fn the_permission_list_is_fixed_and_cases_view_is_labeler_scope() {
-    assert_eq!(Permission::ALL.len(), 36);
+    assert_eq!(Permission::ALL.len(), 37);
     for p in Permission::ALL {
         assert_eq!(Permission::parse(p.id()), Some(*p));
         assert!(!p.description().is_empty());
@@ -148,6 +170,33 @@ fn horizon_reveal_is_the_owners_alone_by_default() {
         assert!(!built_in_perms(r).has(p), "{r}");
     }
     assert!(CALL_SITES.iter().all(|c| c.permission != p));
+}
+
+/// `horizon.hidden_posts` is per labeler, held by every built-in but
+/// `verifier` and ticked for a new role, and gates nothing in cairn.
+#[test]
+fn horizon_hidden_posts_is_every_moderation_roles_by_default() {
+    let p = Permission::HorizonHiddenPosts;
+    assert_eq!(p.id(), "horizon.hidden_posts");
+    assert_eq!(p.scope(), Scope::Labeler);
+    assert!(OWNER_PERMS.has(p));
+    for r in ROLES {
+        assert!(built_in_perms(r).has(p), "{r}");
+    }
+    assert!(!built_in_perms(Role::Verifier).has(p));
+    assert!(NEW_ROLE_PERMS.has(p));
+    assert!(CALL_SITES.iter().all(|c| c.permission != p));
+    // The lexicon lists every permission, this one included.
+    let defs: serde_json::Value =
+        serde_json::from_str(include_str!("../../../lexicons/tools/cairn/team/defs.json")).unwrap();
+    let known: Vec<&str> = defs["defs"]["permission"]["knownValues"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(serde_json::Value::as_str)
+        .collect();
+    let ids: Vec<&str> = Permission::ALL.iter().map(|p| p.id()).collect();
+    assert_eq!(known, ids);
 }
 
 #[test]
@@ -206,6 +255,43 @@ fn feed_generator_takedowns_need_takedowns_feedgen() {
         status(authorize_takedown(Some(only_feedgen), &feedgen())),
         401
     );
+}
+
+/// A divert needs `divert` and then what its takedown needs, so a
+/// moderator may not divert a feed generator's blobs; `chat.context` alone
+/// opens `getMessageContext`'s window, capped at five.
+#[test]
+fn a_divert_needs_its_takedown_and_the_context_window_its_permission() {
+    let m = Some(Grants::from(Role::Moderator));
+    let a = Some(Grants::from(Role::Admin));
+    assert_eq!(status(authorize_divert(m, &post())), 200);
+    assert_eq!(status(authorize_divert(m, &feedgen())), 401);
+    assert_eq!(status(authorize_divert(a, &feedgen())), 200);
+    for r in [Role::Triage, Role::Verifier] {
+        assert_eq!(
+            status(authorize_divert(Some(r.into()), &post())),
+            401,
+            "{r}"
+        );
+    }
+    // `divert` without `takedowns`, and `takedowns` without `divert`.
+    let only_divert = Grants {
+        perms: Perms::of(&[Permission::CasesView, Permission::Divert]),
+        token: Role::Moderator,
+    };
+    assert_eq!(status(authorize_divert(Some(only_divert), &post())), 401);
+    let only_takedowns = Grants {
+        perms: Perms::of(&[Permission::CasesView, Permission::Takedowns]),
+        token: Role::Moderator,
+    };
+    assert_eq!(status(authorize_divert(Some(only_takedowns), &post())), 401);
+    assert_eq!(status(authorize_divert(None, &post())), 401);
+
+    assert_eq!(message_context_window(Role::Moderator.into(), 3), 3);
+    assert_eq!(message_context_window(Role::Admin.into(), 50), 5);
+    assert_eq!(message_context_window(Grants::owner(), 50), 5);
+    assert_eq!(message_context_window(Role::Triage.into(), 3), 0);
+    assert_eq!(message_context_window(Role::Verifier.into(), 3), 0);
 }
 
 #[test]

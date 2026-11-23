@@ -479,3 +479,132 @@ async fn the_status_key_tells_every_kind_apart(pool: PgPool) {
     .unwrap();
     assert_eq!(accounts, 1);
 }
+
+/// A hidden post's URI: a `tools.umbrae.post` by [`AUTHOR_H`] in a group
+/// [`OWNER_H`] owns.
+const OWNER_H: &str = "did:plc:ownerzaaaaaaaaaaaaaaaaaa";
+const AUTHOR_H: &str = "did:plc:authorzaaaaaaaaaaaaaaaaa";
+
+fn hidden() -> String {
+    format!(
+        "at://{OWNER_H}/space/tools.umbrae.space/3kgroupaaaaa2/{AUTHOR_H}/tools.umbrae.post/3kpostaaaaaa2"
+    )
+}
+
+#[test]
+fn read_tier_answers_hidden_for_well_formed_and_malformed_hidden_uris() {
+    assert_eq!(read_tier(&hidden()), ReadTier::Hidden);
+    for malformed in [
+        format!("at://{OWNER_H}/space"),
+        format!("at://{OWNER_H}/space/"),
+        format!("at://{OWNER_H}/space/x"),
+        format!("at://{OWNER_H}/space/tools.umbrae.space/3k/{AUTHOR_H}/tools.umbrae.post/a$b"),
+        format!("at://{OWNER_H}/space/tools.umbrae.space/3k/handle.example/tools.umbrae.post/3k"),
+        format!("{}?x=1", hidden()),
+    ] {
+        assert_eq!(read_tier(&malformed), ReadTier::Hidden, "{malformed}");
+        assert!(HiddenUri::parse(&malformed).is_none(), "{malformed}");
+    }
+    assert_eq!(
+        read_tier(&format!("at://{DID}/{POST_PRIVATE}/3k")),
+        ReadTier::Private
+    );
+    for public in [
+        format!("at://{DID}/app.bsky.feed.post/3k"),
+        format!("at://{DID}/space.example.thing/3k"),
+        format!("at://{DID}/spacex.example.thing/3k"),
+        DID.to_owned(),
+    ] {
+        assert_eq!(read_tier(&public), ReadTier::Public, "{public}");
+    }
+}
+
+#[test]
+fn a_hidden_uri_is_never_a_record_or_a_read_side_parameter() {
+    let uri = hidden();
+    assert_eq!(Subject::record(&uri), Err(SubjectError::UnknownCollection));
+    assert!(Subject::parse_stored(&uri).is_err());
+    assert!(keys::ReportKey::from_param(&uri).is_err());
+}
+
+#[test]
+fn hidden_uri_debug_prints_no_uri() {
+    let h = HiddenUri::from_stored(&hidden(), AUTHOR_H);
+    assert_eq!(format!("{h:?}"), "HiddenUri(…)");
+    let s = Subject::hidden_screen(&hidden()).unwrap();
+    assert!(!format!("{s:?}").contains("3kpostaaaaaa2"), "{s:?}");
+    assert!(!format!("{:?}", s.kind()).contains("space"));
+}
+
+#[test]
+fn a_hidden_subject_is_keyed_by_its_author_and_full_uri_and_never_enforced() {
+    let uri = hidden();
+    let s = Subject::hidden_screen(&uri).unwrap();
+    assert_eq!(s.did(), AUTHOR_H);
+    assert_eq!(s.status_key(), StatusKey::new(AUTHOR_H, &uri, ""));
+    assert_eq!(s.report_key(), ReportKey::record(AUTHOR_H, &uri));
+    let st = s.storage();
+    assert_eq!(st.subject_type, SubjectType::Record);
+    assert_eq!(st.record_path, uri);
+    assert_eq!(st.uri.as_deref(), Some(uri.as_str()));
+    assert!(s.enforceable().is_none());
+    assert!(!s.is_private_post());
+    assert_eq!(s.read_tier(), ReadTier::Hidden);
+    // The stored row reads back as the hidden post.
+    let back = Subject::from_stored(SubjectType::Record, AUTHOR_H, &uri, Some(&uri), None, None);
+    assert_eq!(back, s);
+    // Open (labelled at its own URI) only in a build with Umbrae support;
+    // closed everywhere else, and every live parse refuses it.
+    let open = cfg!(feature = "umbrae");
+    assert_eq!(s.hidden_uri().unwrap().is_open(), open);
+    assert_eq!(s.label_target(), open.then(|| uri.clone()));
+    assert_eq!(Subject::hidden(&uri).is_ok(), open);
+    assert_eq!(Subject::parse_live(&uri, None).is_ok(), open);
+    // A stored path whose author is not the row's DID is closed.
+    let other = Subject::from_stored(SubjectType::Record, DID, &uri, Some(&uri), None, None);
+    assert!(!other.hidden_uri().unwrap().is_open());
+    assert!(other.label_target().is_none());
+}
+
+#[cfg(feature = "umbrae")]
+#[test]
+fn only_a_post_in_an_umbrae_group_is_moderable() {
+    let like = hidden().replace("tools.umbrae.post", "tools.umbrae.like");
+    assert_eq!(Subject::hidden(&like), Err(SubjectError::UnknownCollection));
+    let group = hidden().replace("tools.umbrae.space", "app.example.group");
+    assert_eq!(
+        Subject::hidden(&group),
+        Err(SubjectError::UnknownCollection)
+    );
+    // The family test agrees with Umbrae's own.
+    for u in [
+        hidden(),
+        like,
+        group,
+        format!("at://{DID}/app.bsky.feed.post/3k"),
+    ] {
+        assert_eq!(is_hidden_uri(&u), umbrae_core::uri::is_space_uri(&u), "{u}");
+    }
+}
+
+#[crate::testing::cairn_test]
+async fn hidden_uri_sql_is_the_family_test(pool: PgPool) {
+    for (uri, want) in [
+        (hidden(), true),
+        (format!("at://{OWNER_H}/space"), true),
+        (format!("at://{DID}/app.bsky.feed.post/3k"), false),
+        (format!("at://{DID}/{POST_PRIVATE}/3k"), false),
+        (format!("at://{DID}/space.example.thing/3k"), false),
+        (DID.to_owned(), false),
+    ] {
+        let got: bool = sqlx::query_scalar(&format!(
+            "SELECT {HIDDEN_URI_SQL} FROM (SELECT $1::text AS uri) t"
+        ))
+        .bind(&uri)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert_eq!(got, want, "{uri}");
+        assert_eq!(is_hidden_uri(&uri), want, "{uri}");
+    }
+}

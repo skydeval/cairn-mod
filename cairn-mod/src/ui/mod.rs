@@ -39,7 +39,17 @@
 //! - [`live`]: live editing, a saved change updating its section in place;
 //! - [`nav`]: the trail and back link on every screen, where each action
 //!   lands, and the check on every return path;
-//! - [`appearance`]: the Appearance screen and the theme on every page.
+//! - [`appearance`]: the look (the Preferences screen's Look section) and
+//!   the theme on every page;
+//! - [`prefs`]: each member's preferences (the Preferences screen and the
+//!   case layouts' switcher), the team's defaults and the sections hidden
+//!   from the menu;
+//! - [`work`]: the case layouts, under `/ui/work`, and `/ui/work` itself,
+//!   which opens the member's own;
+//! - [`visibility`]: the labeler gate, which answers a member who does not
+//!   see a labeler as for an unknown id;
+//! - [`handles`]: every account on every screen shown by its verified
+//!   handle, the DID as its tooltip.
 //!
 //! **Look:** the Aurora Locus admin layout: a sidebar
 //! menu beside the page (`nav.html`), the status lines as banners at the top
@@ -55,7 +65,8 @@
 //!
 //! Routes: `GET /ui/login` and `POST /ui/login` (start a sign-in),
 //! `GET /ui/oauth/callback`, the client metadata and JWKS documents,
-//! `POST /ui/logout`, `GET /ui` (signed in), `GET /ui/partials/status`,
+//! `POST /ui/logout`, `GET /ui` (signed in: the home screen, [`mod@home`]) with
+//! `GET /ui/home/lanes`, `GET /ui/partials/status`,
 //! `GET /ui/queue`, `GET /ui/reports`, `GET /ui/reports/{id}` with its
 //! `claim`, `unclaim`, `view`, `viewers`, `activity`, `reassign`, `action`,
 //! `resolve` and `no-action` routes, `POST /ui/subject/resolve`, `GET /ui/queues` with its `create`, `update`,
@@ -82,11 +93,15 @@ pub mod appearance;
 pub mod assets;
 pub mod automated;
 pub mod capture;
+pub mod case;
 pub mod communication;
 pub mod compose;
 pub mod configure;
 pub mod context;
 pub mod email;
+pub mod flag;
+pub mod handles;
+pub mod home;
 pub mod inbox;
 pub mod labelers;
 pub mod labels;
@@ -96,10 +111,12 @@ pub mod live;
 pub mod nav;
 pub mod oauth;
 pub mod outbox;
+pub mod prefs;
 pub mod preview;
 pub mod profile;
 pub mod publish;
 pub mod queues;
+pub mod registry;
 pub mod relay_words;
 pub mod report;
 pub mod report_actions;
@@ -118,7 +135,11 @@ pub mod status;
 pub mod strikes;
 pub mod subject;
 pub mod team;
+#[cfg(feature = "umbrae")]
+pub mod umbrae_audiences;
+pub mod visibility;
 pub mod who;
+pub mod work;
 pub mod workspace;
 
 use std::sync::Arc;
@@ -190,20 +211,6 @@ struct MessageTemplate<'a> {
 #[derive(Template)]
 #[template(path = "login.html")]
 struct LoginTemplate;
-
-/// The signed-in home screen.
-#[derive(Template)]
-#[template(path = "home.html")]
-pub struct HomeTemplate<'a> {
-    /// The header.
-    pub status: &'a StatusView,
-    /// The member.
-    pub did: &'a str,
-    /// Its role.
-    pub role: &'a str,
-    /// The CSRF token for the sign-out form.
-    pub csrf: &'a str,
-}
 
 /// A page or fragment as HTML; one that loads a script is marked for
 /// [`assets::security_headers`] (askama escapes `<` in any text it carries,
@@ -483,19 +490,12 @@ async fn home(State(st): State<UiState>, headers: HeaderMap) -> Response {
         Ok(s) => s,
         Err(r) => return r,
     };
-    let status = match StatusView::gather(&st.pool, &st.status).await {
-        Ok(v) => v,
-        Err(e) => return crate::error::Error::from(e).into_response(),
-    };
-    no_store(render(
-        StatusCode::OK,
-        &HomeTemplate {
-            status: &status,
-            did: &s.did,
-            role: s.role.as_str(),
-            csrf: &s.csrf,
-        },
-    ))
+    // The member's landing screen, when it is not this one.
+    if let Some(to) = prefs::current().landing.redirect() {
+        return no_store(see_other(to));
+    }
+    // What needs the member ([`home`]).
+    home::page(&st, &s, &headers).await
 }
 
 async fn status_partial(State(st): State<UiState>, headers: HeaderMap) -> Response {
@@ -508,9 +508,27 @@ async fn status_partial(State(st): State<UiState>, headers: HeaderMap) -> Respon
     }
 }
 
-/// The UI routes.
+/// The UI routes, behind the labeler gate ([`visibility`]).
 pub fn router(state: UiState) -> Router {
-    compose::routes(Router::new())
+    let pool = state.pool.clone();
+    let inner = routes(state);
+    let ungated = inner.clone();
+    inner.layer(axum::middleware::from_fn(
+        move |req: axum::extract::Request, next: axum::middleware::Next| {
+            visibility::gate(pool.clone(), ungated.clone(), req, next)
+        },
+    ))
+}
+
+/// The UI routes themselves.
+fn routes(state: UiState) -> Router {
+    let base = compose::routes(Router::new());
+    let base = prefs::routes(base);
+    let base = work::routes(base);
+    // An Umbrae labeler's Audiences page, in a build with Umbrae support.
+    #[cfg(feature = "umbrae")]
+    let base = umbrae_audiences::routes(base);
+    base
         // The templates screen.
         .route(communication::TEMPLATES_PATH, get(communication::list))
         .route(
@@ -530,6 +548,7 @@ pub fn router(state: UiState) -> Router {
             axum::routing::post(communication::delete),
         )
         .route("/ui", get(home))
+        .route(home::LANES_PATH, get(home::lanes_partial))
         .route("/ui/partials/status", get(status_partial))
         .route("/ui/queue", get(screens::queue))
         .route(reports::REPORTS_PATH, get(reports::reports))
@@ -639,6 +658,7 @@ pub fn router(state: UiState) -> Router {
         .route(standing::STANDING_PATH, get(standing::standing))
         .route(inbox::APPEAL_PATH, axum::routing::post(inbox::appeal))
         .route(actions::ACTION_PATH, axum::routing::post(actions::action))
+        .route(flag::FLAG_PATH, axum::routing::post(flag::flag))
         .route(
             resolve::SUBJECT_RESOLVE_PATH,
             axum::routing::post(resolve::subject_resolve),
@@ -696,6 +716,10 @@ pub fn router(state: UiState) -> Router {
         .route(
             "/ui/media/public/{did}/{cid}",
             get(crate::media::gate::public_route).head(crate::media::gate::method_refused),
+        )
+        .route(
+            "/ui/media/hidden/{did}/{cid}",
+            get(crate::media::gate::hidden_route).head(crate::media::gate::method_refused),
         )
         // Configure → Labelers, a labeler's pages and
         // the new-labeler wizard.
@@ -786,10 +810,25 @@ pub fn router(state: UiState) -> Router {
         .route(JWKS_PATH, get(jwks))
         .route(
             appearance::APPEARANCE_PATH,
-            get(appearance::appearance).post(appearance::save),
+            get(appearance::moved).post(appearance::save),
         )
+        .route(appearance::LOOK_PATH, axum::routing::post(appearance::save))
         .layer(axum::middleware::from_fn(live::layer))
+        // Every account shown by its handle, on whatever live editing sends.
+        .layer(axum::middleware::from_fn({
+            let (pool, private) = (state.pool.clone(), state.private_labeler_did.clone());
+            move |req: axum::extract::Request, next: axum::middleware::Next| {
+                handles::layer(pool.clone(), private.clone(), req, next)
+            }
+        }))
         .layer(axum::middleware::from_fn(nav::scope))
+        // The member's preferences, for `<html>` and the menu.
+        .layer(axum::middleware::from_fn({
+            let pool = state.pool.clone();
+            move |req: axum::extract::Request, next: axum::middleware::Next| {
+                prefs::scope(pool.clone(), req, next)
+            }
+        }))
         .layer(axum::middleware::from_fn(appearance::scope))
         .layer(axum::middleware::from_fn(assets::security_headers))
         .with_state(state)
@@ -999,6 +1038,40 @@ mod proxy_template_tests {
         assert!(n.matches("proxy_set_header Host $host;").count() >= 2);
         assert!(!n.contains("log_format"));
         assert!(!n.to_ascii_lowercase().contains("$http_authorization"));
+    }
+
+    /// The media routes whose paths name a private or hidden post's blob.
+    const UNLOGGED_MEDIA: [&str; 2] = [
+        crate::media::private::PRIVATE_PREFIX,
+        crate::media::hidden::HIDDEN_PREFIX,
+    ];
+
+    #[test]
+    fn caddy_keeps_private_and_hidden_media_out_of_the_access_log() {
+        let c = read("Caddyfile");
+        let public = block(&c, "{$CAIRN_DOMAIN} {");
+        for p in UNLOGGED_MEDIA {
+            let rule = format!("log_skip {p}*");
+            assert_eq!(
+                public.lines().filter(|l| l.trim() == rule).count(),
+                1,
+                "{rule}: {public}"
+            );
+        }
+    }
+
+    #[test]
+    fn nginx_keeps_private_and_hidden_media_out_of_the_access_log() {
+        let n = read("nginx/cairn.conf");
+        let media = block(&n, "location /ui/media/ {");
+        for p in UNLOGGED_MEDIA {
+            // Nested in /ui/media/ so it keeps the media settings, with its
+            // own handler, and no access log.
+            let loc = block(media, &format!("location {p} {{"));
+            assert!(loc.contains("proxy_pass http://cairn;"), "{loc}");
+            assert!(loc.contains("access_log off;"), "{loc}");
+            assert_eq!(n.matches(&format!("location {p} {{")).count(), 1);
+        }
     }
 }
 

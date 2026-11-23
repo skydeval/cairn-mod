@@ -304,7 +304,7 @@ pub async fn image(
 }
 
 /// The text, trimmed, within `(graphemes, bytes)`; empty is `None`.
-fn checked(
+pub(crate) fn checked(
     what: &str,
     text: &str,
     (graphemes, bytes): (usize, usize),

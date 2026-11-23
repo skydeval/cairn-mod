@@ -33,6 +33,7 @@ use sqlx::{Postgres, QueryBuilder};
 use super::views::{REPORT_COLUMNS, REPORT_FROM, ReportRow, report_by_id, report_view};
 use crate::auth::roles::{Grants, Permission, require};
 use crate::error::{Error, XrpcError};
+use crate::model::events::APPEAL_REASONS;
 use crate::model::queues::QueueAccess;
 use crate::model::subject::{ReportKey, sql};
 use crate::xrpc::moderation::{Params, cursor, parse_cursor};
@@ -68,6 +69,17 @@ fn like_escape(s: &str) -> String {
     s.replace('\\', "\\\\")
         .replace('%', "\\%")
         .replace('_', "\\_")
+}
+
+/// Narrow a query over report rows `alias` to one reason class: appeals
+/// (`appeals`, the reasons [`crate::model::reports::is_appeal`] takes) or
+/// every other reason. The UI's case lists use it; `queryReports` takes no
+/// such parameter.
+pub fn push_reason_class(qb: &mut QueryBuilder<'_, Postgres>, alias: &str, appeals: bool) {
+    let not = if appeals { "" } else { "NOT " };
+    qb.push(format!(" AND {not}{alias}.report_type = ANY("))
+        .push_bind(APPEAL_REASONS.map(str::to_owned).to_vec())
+        .push(")");
 }
 
 /// The report rows `queryReports` answers for `p` in labeler `labeler_id`'s
@@ -223,7 +235,7 @@ pub async fn query_reports_page(
     let (rows, next) = query_report_rows(&st.pool, st.origin.labeler_id, p).await?;
     let mut reports = Vec::with_capacity(rows.len());
     for r in &rows {
-        reports.push(report_view(st, r, false).await?);
+        reports.push(report_view(st, r, None).await?);
     }
     let mut body = json!({"reports": reports});
     if let Some(c) = next {
@@ -247,10 +259,12 @@ pub async fn get_report_view(
     role: impl Into<Grants>,
     id: i64,
 ) -> Result<Value, Error> {
+    let role: Grants = role.into();
     let report = report_by_id(&st.pool, st.origin.labeler_id, id).await?;
     let access = QueueAccess::for_caller(&st.pool, did, role).await?;
+    let privacy = crate::auth::privacy::Privacy::of(Some(role));
     match report {
-        Some(r) if access.can_access(r.queue_id) => Ok(report_view(st, &r, true).await?),
+        Some(r) if access.can_access(r.queue_id) => Ok(report_view(st, &r, Some(privacy)).await?),
         _ => Err(not_found(format!("Report not found: {id}")).into()),
     }
 }
@@ -306,7 +320,7 @@ pub async fn latest_report_view(st: &AppState) -> Result<Value, Error> {
     .fetch_optional(&st.pool)
     .await?;
     match row {
-        Some(r) => Ok(json!({"report": report_view(st, &r, false).await?})),
+        Some(r) => Ok(json!({"report": report_view(st, &r, None).await?})),
         None => Err(not_found("No report found".to_owned()).into()),
     }
 }

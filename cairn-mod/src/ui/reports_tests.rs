@@ -676,3 +676,30 @@ async fn a_former_members_claim_is_marked(pool: PgPool) {
         ]
     );
 }
+
+/// A reporter whose handle verified is listed by `@handle`, the DID as its
+/// tooltip; one whose handle is not known stays its DID.
+#[crate::testing::cairn_test]
+async fn the_list_shows_reporters_by_verified_handle(pool: PgPool) {
+    const SHOWN: &str = "did:plc:reportshandleshownzaaaaa";
+    const UNKNOWN: &str = "did:plc:reportshandleunknownzaaa";
+    let e = env(&pool, false).await;
+    let t = signed_in_as(&pool, TRIAGE, Role::Triage).await;
+    let post = TestSubject::public_post("did:plc:azaaaaaaaaaaaaaaaaaaaaaa", "1");
+    for reporter in [SHOWN, UNKNOWN] {
+        ReportFixture {
+            reporter: reporter.to_owned(),
+            ..ReportFixture::new(&post)
+        }
+        .insert(&pool)
+        .await;
+    }
+    super::handles::names().note(SHOWN, Some("reporter.test".to_owned()));
+    let (_, html) = e.get("/ui/reports", &t).await;
+    let mut reporters = column(&html, 3);
+    reporters.sort();
+    assert_eq!(reporters, ["@reporter.test", UNKNOWN], "{html}");
+    assert!(html.contains(&format!(
+        "<span class=\"acct\" title=\"{SHOWN}\">@reporter.test</span>"
+    )));
+}

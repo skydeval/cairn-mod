@@ -3,6 +3,8 @@
 <div class="fact"><span class="l">Executes</span><span class="v">{{ c.when }}{% if !c.distance.is_empty() %} ({{ c.distance }}){% endif %}</span></div>
 <div class="fact"><span class="l">Created by</span><span class="v"><code>{{ c.created_by }}</code></span></div>
 {% if !c.comment.is_empty() %}<div class="fact"><span class="l">Comment</span><span class="v">{{ c.comment }}</span></div>{% endif %}
+{% if !c.email_subject.is_empty() %}<div class="fact"><span class="l">Email subject</span><span class="v">{{ c.email_subject }}</span></div>{% endif %}
+{% if !c.email.is_empty() %}<div class="fact"><span class="l">Email</span><span class="v email-content">{{ c.email }}</span></div>{% endif %}
 {% if !c.deferred.is_empty() %}<p class="banner">{{ c.deferred }}</p>{% endif %}
 {% if can_cancel %}<form method="post" action="{{ cancel_path }}" class="inline" hx-post="{{ cancel_path }}"><input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="did" value="{{ c.did }}"><input type="hidden" name="back" value="{{ back }}"><label>Comment <input name="comment"></label> <button class="danger">Cancel scheduled takedown</button></form>{% endif %}
 </section>{% when None %}{% endmatch %}

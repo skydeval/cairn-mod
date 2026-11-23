@@ -65,6 +65,10 @@ pub enum LabelError {
         /// Why.
         blocked: Blocked,
     },
+    /// An Umbrae labeler's label was refused (an unknown audience), or its
+    /// record failed its check: nothing is written.
+    #[error("{0}")]
+    Refused(XrpcError),
 }
 
 impl From<sqlx::Error> for LabelError {
@@ -383,6 +387,9 @@ async fn negate_on(
 /// every account. A blob is never a label subject: a label event naming
 /// blobs labels the record, so it routes with the record.
 ///
+/// An Umbrae labeler's labels are its own records instead
+/// ([`emit_for_event_to`]); none is written here.
+///
 /// # Errors
 ///
 /// The chain-tip lock is not held; the labeler has no identity for the
@@ -393,7 +400,36 @@ pub async fn emit_for_event(
     ev: &Event,
     written: &Written,
 ) -> Result<Vec<StoredLabel>, LabelError> {
+    emit_for_event_to(tx, labelers, ev, written, None).await
+}
+
+/// [`emit_for_event`] with the audience the event's labels are restricted
+/// to (`Intake::emit` passes [`crate::intake::emit::EmitOptions::audience`];
+/// every other caller none). An Umbrae labeler's event writes its labels as
+/// its own records, never into `label`, unsigned and unsequenced; an audience
+/// on any other labeler's event is refused.
+///
+/// # Errors
+///
+/// As [`emit_for_event`]; an unknown audience, or an audience on a public
+/// labeler's event.
+pub async fn emit_for_event_to(
+    tx: &mut OrderedTx,
+    labelers: &Labelers,
+    ev: &Event,
+    written: &Written,
+    audience: Option<&str>,
+) -> Result<Vec<StoredLabel>, LabelError> {
     tx.after_chain_tip()?;
+    if let Some(id) = labelers.umbrae_id(ev.labeler_id) {
+        crate::model::labeler::umbrae_gate::emit_labels(tx, &id, ev, written, audience).await?;
+        return Ok(Vec::new());
+    }
+    if audience.is_some() {
+        return Err(LabelError::Refused(
+            crate::model::labeler::umbrae_gate::audience_not_umbrae(),
+        ));
+    }
     // A message is no label subject (its label events are refused before
     // here); a conversation labels its DID.
     let Some(uri) = ev.subject.label_target() else {

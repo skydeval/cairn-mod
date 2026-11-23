@@ -423,6 +423,113 @@ async fn email_events_show_as_text_with_their_badges(pool: PgPool) {
     assert!(!only.contains(&cell(logged)));
 }
 
+/// The email bodies are for `privacy.view` holders on every screen: the
+/// subject screen, the Events screen and the Scheduled actions screen show a
+/// moderator the email event's and the scheduled takedown's bodies, and show
+/// triage their lengths instead; both see the subject lines. The work
+/// layouts' case history names the email and quotes neither body, for
+/// either role.
+#[crate::testing::cairn_test]
+async fn the_email_bodies_are_shown_to_privacy_view_holders_only(pool: PgPool) {
+    const BODY: &str = "PRIVATE-BODY-MARK-83";
+    const SCHEDULED: &str = "SCHEDULED-BODY-MARK-91";
+    let e = env(&pool, &["pds.example"]).await;
+    let (m, _) = sign_in(&pool, MODERATOR, Role::Moderator).await;
+    let (t, _) = sign_in(&pool, TRIAGE, Role::Triage).await;
+    let mut ev = Event::new(
+        EventType::Email,
+        Subject::account(AUTHOR).unwrap(),
+        MODERATOR,
+    );
+    ev.email_subject_line = Some("Subj-line".into());
+    ev.email_content = Some(BODY.into());
+    ev.email_is_delivered = true;
+    let mut tx = crate::db::OrderedTx::begin(&pool).await.unwrap();
+    crate::model::events::write_event(&mut tx, &ev)
+        .await
+        .unwrap();
+    tx.commit().await.unwrap();
+    sqlx::query(
+        "INSERT INTO scheduled_action
+             (action, event_data, did, execute_at, created_by, created_at, updated_at, status)
+         VALUES ('takedown', $1, $2, clock_timestamp() + interval '1 day', $3,
+                 clock_timestamp(), clock_timestamp(), 'pending')",
+    )
+    .bind(serde_json::json!({
+        "$type": crate::model::scheduled::TAKEDOWN_TYPE,
+        "emailSubject": "Sched-line",
+        "emailContent": SCHEDULED,
+    }))
+    .bind(AUTHOR)
+    .bind(MODERATOR)
+    .execute(&pool)
+    .await
+    .unwrap();
+    // An open report, so the account has a case.
+    crate::testing::fixtures::ReportFixture::new(&crate::testing::fixtures::TestSubject::account(
+        AUTHOR,
+    ))
+    .insert(&pool)
+    .await;
+    let body_note = crate::auth::privacy::hidden_note(BODY);
+    let scheduled_note = crate::auth::privacy::hidden_note(SCHEDULED);
+
+    type Screen<'a> = (&'a str, Vec<(&'a str, &'a str)>, bool, bool);
+    let screens: [Screen; 3] = [
+        ("/ui/subject", vec![("subject", AUTHOR)], true, true),
+        ("/ui/events", vec![], true, false),
+        ("/ui/scheduled-actions", vec![], false, true),
+    ];
+    for (path, query, email, scheduled) in &screens {
+        let (s, page) = e.get(&m, path, query).await;
+        assert_eq!(s, 200, "{path}: {page}");
+        let page = unescape(&page);
+        if *email {
+            assert!(page.contains(BODY), "{path}: {page}");
+            assert!(page.contains("Subj-line"), "{path}");
+        }
+        if *scheduled {
+            assert!(page.contains(SCHEDULED), "{path}: {page}");
+            assert!(page.contains("Sched-line"), "{path}");
+        }
+        assert!(
+            !page.contains(&body_note) && !page.contains(&scheduled_note),
+            "{path}"
+        );
+
+        let (s, page) = e.get(&t, path, query).await;
+        assert_eq!(s, 200, "{path}: {page}");
+        let page = unescape(&page);
+        assert!(
+            !page.contains(BODY) && !page.contains(SCHEDULED),
+            "{path}: {page}"
+        );
+        if *email {
+            assert!(page.contains(&body_note), "{path}: {page}");
+            assert!(page.contains("Subj-line"), "{path}");
+        }
+        if *scheduled {
+            assert!(page.contains(&scheduled_note), "{path}: {page}");
+            assert!(page.contains("Sched-line"), "{path}");
+        }
+    }
+
+    // The work layouts' case history.
+    for who in [&m, &t] {
+        let (s, page) = e
+            .get(
+                who,
+                crate::ui::work::focus::CASE_PATH,
+                &[("subject", AUTHOR)],
+            )
+            .await;
+        assert_eq!(s, 200, "{page}");
+        let page = unescape(&page);
+        assert!(page.contains("emailed the account"), "{page}");
+        assert!(!page.contains(BODY) && !page.contains(SCHEDULED), "{page}");
+    }
+}
+
 /// Triage gets no templates screen; a moderator creates a template
 /// (the note and placeholders shown), sees a duplicate refused on the form,
 /// edits it keeping its language, and deletes it once confirmed.

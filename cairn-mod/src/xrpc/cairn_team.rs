@@ -23,7 +23,9 @@ use super::input::{DEFAULT_JSON_LIMIT, read_json};
 use super::moderation::Params;
 use crate::auth::roles::{self, PRIMARY, Permission, Perms, Role, require};
 use crate::error::{Error, XrpcError};
-use crate::model::team::{self as service, Actor, LabelerChange, NewRole, RolePatch, RoleRow};
+use crate::model::team::{
+    self as service, Actor, LabelerChange, NewRole, RolePatch, RoleRow, Surface,
+};
 
 /// `tools.cairn.team.listPermissions`.
 pub const LIST_PERMISSIONS: &str = "tools.cairn.team.listPermissions";
@@ -71,8 +73,11 @@ fn answer(r: Result<Value, XrpcError>) -> Response {
     }
 }
 
-/// The verified caller of `nsid`, when it is a member (an effective
-/// assignment on some labeler), on the primary's origin only.
+/// The verified caller of `nsid`, when it is a member on this surface
+/// ([`roles::wire_member`]: an instance role, or an effective assignment on
+/// a labeler with a public identity), on the primary's origin only. Anyone
+/// else, a member whose only roles are on Umbrae labelers included, gets a
+/// stranger's `401`.
 async fn member(st: &AppState, headers: &HeaderMap, nsid: &str) -> Result<String, XrpcError> {
     if st.origin.labeler_id != PRIMARY {
         return Err(XrpcError::new(
@@ -89,7 +94,7 @@ async fn member(st: &AppState, headers: &HeaderMap, nsid: &str) -> Result<String
         .verify_header(authorization, nsid)
         .await
         .map_err(|e| e.to_xrpc())?;
-    if roles::can_sign_in(&st.pool, &verified.iss)
+    if roles::wire_member(&st.pool, &verified.iss)
         .await
         .map_err(db)?
     {
@@ -103,11 +108,16 @@ fn time(t: DateTime<Utc>) -> String {
     t.to_rfc3339_opts(SecondsFormat::Millis, true)
 }
 
+/// Each role's holders on this surface: instance roles, and assignments on
+/// labelers with a public identity (an Umbrae labeler has none).
 async fn counts(pool: &PgPool) -> Result<Vec<(i64, i64)>, sqlx::Error> {
     sqlx::query_as(
         "SELECT r.id, (SELECT count(DISTINCT d) FROM (
              SELECT m.did AS d FROM member m WHERE m.instance_role_id = r.id
-             UNION SELECT mr.member_did FROM member_role mr WHERE mr.role_id = r.id) x)
+             UNION SELECT mr.member_did FROM member_role mr
+                   JOIN labeler_identity i ON i.labeler_id = mr.labeler_id
+                                          AND i.side = 'public'
+                   WHERE mr.role_id = r.id) x)
          FROM role r",
     )
     .fetch_all(pool)
@@ -337,6 +347,8 @@ pub async fn list_assignments(
                 }
             }
             // Instance roles have no labeler (key 0); labeler roles their id.
+            // Only labelers with a public identity are named here, so an
+            // Umbrae labeler's assignments never appear.
             let rows: Vec<AssignmentRow> = sqlx::query_as(
                 "WITH a AS (
                      SELECT m.did AS member, NULL::text AS labeler, m.instance_role_id AS role,
@@ -346,8 +358,8 @@ pub async fn list_assignments(
                      SELECT mr.member_did, i.did, mr.role_id, mr.disabled, mr.granted_by,
                             mr.granted_at, mr.labeler_id
                      FROM member_role mr
-                     LEFT JOIN labeler_identity i ON i.labeler_id = mr.labeler_id
-                                                  AND i.side = 'public')
+                     JOIN labeler_identity i ON i.labeler_id = mr.labeler_id
+                                             AND i.side = 'public')
                  SELECT member, labeler, role, disabled, by, at,
                         member || ' ' || lpad(lid::text, 20, '0') AS key
                  FROM a
@@ -437,8 +449,9 @@ pub async fn set_assignment(
                         (None, None) => Some(None),
                         (None, Some(_)) => None,
                     };
-                    service::set_labeler(
+                    service::set_labeler_on(
                         &mut tx,
+                        Surface::Wire,
                         me,
                         &i.member,
                         l,
@@ -452,18 +465,36 @@ pub async fn set_assignment(
                 }
                 None => match (i.role, i.disabled) {
                     (Some(r), d) => {
-                        let first =
-                            service::set_instance_role(&mut tx, me, &i.member, Some(r), true).await;
+                        let first = service::set_instance_role_on(
+                            &mut tx,
+                            Surface::Wire,
+                            me,
+                            &i.member,
+                            Some(r),
+                            true,
+                        )
+                        .await;
                         match (first, d) {
                             (Ok(()), Some(d)) => {
-                                service::set_disabled(&mut tx, me, &i.member, d).await
+                                service::set_disabled_on(&mut tx, Surface::Wire, me, &i.member, d)
+                                    .await
                             }
                             (other, _) => other,
                         }
                     }
-                    (None, Some(d)) => service::set_disabled(&mut tx, me, &i.member, d).await,
+                    (None, Some(d)) => {
+                        service::set_disabled_on(&mut tx, Surface::Wire, me, &i.member, d).await
+                    }
                     (None, None) => {
-                        service::set_instance_role(&mut tx, me, &i.member, None, false).await
+                        service::set_instance_role_on(
+                            &mut tx,
+                            Surface::Wire,
+                            me,
+                            &i.member,
+                            None,
+                            false,
+                        )
+                        .await
                     }
                 },
             };
@@ -559,3 +590,7 @@ pub async fn get_viewer(State(st): State<AppState>, headers: HeaderMap) -> Respo
 #[cfg(test)]
 #[path = "cairn_team_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "cairn_team_umbrae_tests.rs"]
+mod umbrae_tests;

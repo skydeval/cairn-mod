@@ -1,6 +1,7 @@
-//! The Appearance screen: a member's own look of the UI, light, dark
-//! or the device's choice, a colour scheme and a font. Ported from Aurora
-//! Locus's appearance page (MIT OR Apache-2.0, as cairn).
+//! The look of the UI, a member's own: light, dark or the device's choice,
+//! a colour scheme and a font. Ported from Aurora Locus's appearance page
+//! (MIT OR Apache-2.0, as cairn); it is now the Look section of the
+//! Preferences screen ([`super::prefs`]).
 //!
 //! - **Kept per device**, in the [`COOKIE`] cookie (`HttpOnly; Secure;
 //!   SameSite=Lax; Path=/ui`, a year), as `<mode>.<scheme>.<font>`; no
@@ -10,21 +11,27 @@
 //!   draws in its colours and font from the first paint, with no script and
 //!   no inline style. [`scope`] reads the cookie once per `/ui` request, and
 //!   `base.html` asks [`html_class`] for it; no screen passes it along.
-//! - **Routes:** `GET /ui/appearance` ([`APPEARANCE_PATH`], signed in, any
-//!   role) and its `POST`, with the session's CSRF token.
+//! - **Routes:** `POST` [`LOOK_PATH`] (signed in, any role, with the
+//!   session's CSRF token) saves the Look section and goes back to it. The
+//!   old screen's path, [`APPEARANCE_PATH`], answers a `GET` with a `308` to
+//!   the Preferences screen ([`moved`]) and still takes the old form's
+//!   `POST`, which lands there too.
 
 use axum::body::Bytes;
-use axum::extract::{Query, Request, State};
+use axum::extract::{Request, State};
 use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
 use axum::middleware::Next;
-use axum::response::{IntoResponse, Response};
-use serde::Deserialize;
+use axum::response::{IntoResponse, Redirect, Response};
 
-use super::status::StatusView;
-use super::{UiState, csrf_field, csrf_refusal, no_store, page, render, see_other, signed_in};
+use super::{UiState, csrf_field, csrf_refusal, no_store, page, see_other, signed_in};
 
-/// The screen's path (its form posts here too).
+/// The old Appearance screen's path: a `GET` is redirected to the
+/// Preferences screen; a `POST` saves, as [`LOOK_PATH`] does.
 pub const APPEARANCE_PATH: &str = "/ui/appearance";
+/// Where the Preferences screen's Look section posts.
+pub const LOOK_PATH: &str = "/ui/preferences/look";
+/// Where a save of the look lands: the Look section, saved.
+pub const SAVED_PATH: &str = "/ui/preferences?saved=look#look";
 /// The cookie that keeps the choice.
 pub const COOKIE: &str = "cairn_theme";
 /// The cookie's lifetime: a year.
@@ -271,20 +278,9 @@ pub struct Choice {
     pub checked: bool,
 }
 
-/// The Appearance screen.
-#[derive(askama::Template)]
-#[template(path = "appearance.html")]
-pub struct AppearanceTemplate<'a> {
-    /// The header.
-    pub status: &'a StatusView,
-    /// The member.
-    pub did: &'a str,
-    /// Its role.
-    pub role: &'a str,
-    /// The CSRF token (sign-out and the form).
-    pub csrf: &'a str,
-    /// Just saved.
-    pub saved: bool,
+/// The Look section's choices, the current ones checked.
+#[derive(Debug)]
+pub struct Look {
     /// The modes.
     pub modes: Vec<Choice>,
     /// The colour schemes.
@@ -293,35 +289,11 @@ pub struct AppearanceTemplate<'a> {
     pub fonts: Vec<Choice>,
 }
 
-/// The screen's query: `saved` after a save.
-#[derive(Debug, Deserialize)]
-pub struct AppearanceQuery {
-    saved: Option<String>,
-}
-
-/// `GET /ui/appearance`.
-pub async fn appearance(
-    State(st): State<UiState>,
-    headers: HeaderMap,
-    Query(q): Query<AppearanceQuery>,
-) -> Response {
-    let s = match signed_in(&st.pool, &headers).await {
-        Ok(s) => s,
-        Err(r) => return r,
-    };
-    let status = match StatusView::gather(&st.pool, &st.status).await {
-        Ok(v) => v,
-        Err(e) => return crate::error::Error::from(e).into_response(),
-    };
-    let t = Theme::from_cookie(&headers);
-    no_store(render(
-        StatusCode::OK,
-        &AppearanceTemplate {
-            status: &status,
-            did: &s.did,
-            role: s.role.as_str(),
-            csrf: &s.csrf,
-            saved: q.saved.is_some(),
+impl Look {
+    /// The choices, with `t`'s checked.
+    #[must_use]
+    pub fn of(t: Theme) -> Self {
+        Self {
             modes: Mode::ALL
                 .iter()
                 .map(|m| Choice {
@@ -346,12 +318,19 @@ pub async fn appearance(
                     checked: *m == t.font,
                 })
                 .collect(),
-        },
-    ))
+        }
+    }
 }
 
-/// `POST /ui/appearance`: `csrf`, `mode`, `scheme`, `font`. Sets the cookie
-/// and goes back to the screen; an unknown name is refused.
+/// `GET /ui/appearance`: a `308` to the Preferences screen, so an old
+/// bookmark still opens it.
+pub async fn moved() -> Response {
+    no_store(Redirect::permanent(super::prefs::PREFS_PATH).into_response())
+}
+
+/// `POST /ui/preferences/look` (and the old `POST /ui/appearance`): `csrf`,
+/// `mode`, `scheme`, `font`. Sets the cookie and goes back to the Look
+/// section; an unknown name is refused. It touches no other preference.
 pub async fn save(State(st): State<UiState>, headers: HeaderMap, body: Bytes) -> Response {
     let s = match signed_in(&st.pool, &headers).await {
         Ok(s) => s,
@@ -378,7 +357,7 @@ pub async fn save(State(st): State<UiState>, headers: HeaderMap, body: Bytes) ->
         ));
     };
     let theme = Theme { mode, scheme, font };
-    let mut r = see_other(&format!("{APPEARANCE_PATH}?saved=1"));
+    let mut r = see_other(SAVED_PATH);
     r.headers_mut().insert(
         header::SET_COOKIE,
         HeaderValue::from_str(&theme.set_cookie()).expect("a cookie value"),

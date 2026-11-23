@@ -34,7 +34,7 @@ use crate::intake::{AuthorResolver, Intake};
 use crate::model::scope::MembershipSource;
 use crate::model::snapshot::chain::{self, AppviewSource, ChainInput, IndexSource};
 use crate::model::snapshot::{deletion_stands, takedown_reread};
-use crate::model::subject::POST_PRIVATE;
+use crate::model::subject::{ReadTier, read_tier};
 
 /// One due URI, as selected.
 #[derive(Debug, Clone, PartialEq, Eq, sqlx::FromRow)]
@@ -145,7 +145,8 @@ where
     async fn takedown_reread_one(&self, row: &FlaggedRow) -> Result<bool, TxError> {
         let (uri, did) = (row.uri.as_str(), row.did.as_str());
         let (collection, rkey) = split(uri);
-        let private = collection == POST_PRIVATE;
+        let tier = read_tier(uri);
+        let private = tier == ReadTier::Private;
         let stands = {
             let mut c = self.pool.acquire().await?;
             deletion_stands(&mut c, uri).await?
@@ -159,7 +160,13 @@ where
         } else {
             &self.config.snapshot.public_sources
         };
-        let mut read = ChainInput::new(uri, did, collection, rkey, false, sources);
+        let mut read = ChainInput::new(uri, did, collection, rkey, sources);
+        // A private post is read as an ordinary public reading of its
+        // author's PDS; a hidden post keeps its tier, which with E5 absent
+        // reads nothing at all.
+        if private {
+            read.tier = ReadTier::Public;
+        }
         read.e5_absent = true;
         read.deletion_stands = stands;
         read.deadline = Some(Instant::now() + READ_BUDGET);
@@ -179,7 +186,6 @@ where
             did,
             collection,
             rkey,
-            private,
             &self.config.snapshot.public_sources,
         );
         let mut tx = OrderedTx::begin(&self.pool).await?;

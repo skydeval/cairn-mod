@@ -1,0 +1,2 @@
+{% if !view.story.is_empty() %}<ol class="case-story">{% for l in view.story %}<li><time datetime="{{ l.at.to_rfc3339() }}">{{ l.at.format("%b %-d, %H:%M") }}</time> {{ l.text }}</li>{% endfor %}</ol>
+{% endif %}

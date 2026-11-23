@@ -1,0 +1,32 @@
+//! Umbrae labelers: labelers with no network presence, whose labels and
+//! records exist only between cairn, prism and Horizon.
+//!
+//! This module exists only with the `umbrae` cargo feature. Code shared with
+//! the default build asks [`crate::model::labeler::umbrae_gate`] whether a
+//! labeler is an Umbrae labeler, and never names this module outside a
+//! `#[cfg(feature = "umbrae")]` item.
+//!
+//! An Umbrae labeler's records are Umbrae's own labeler record types, built
+//! here ([`records`]), converted to Umbrae's data model ([`lex::to_drisl`]),
+//! and checked with Umbrae's rules before anything stores them
+//! ([`check::check`]). cairn's own reads of its labels use Umbrae's
+//! current-label rule ([`labels`]). Every write of one is in [`store`],
+//! under the chain-tip lock, and the settings saves (profile, audiences) in
+//! [`settings`]; what an Umbrae labeler refuses is in [`refuse`].
+//!
+//! The Umbrae crates are `umbrae`, `umbrae_core` and `umbrae_lexicons`. No
+//! cairn module is named `umbrae`, so a path never resolves two ways.
+
+pub mod check;
+pub mod labels;
+pub mod lex;
+pub mod records;
+pub mod refuse;
+pub mod settings;
+pub mod store;
+pub mod subject;
+
+#[cfg(test)]
+mod flow_tests;
+#[cfg(test)]
+mod tests;

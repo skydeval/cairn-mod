@@ -34,7 +34,8 @@
 //! - **Every form is live**, a filter too (`hx-get`, the results section
 //!   swapped and the address bar set), except the ones that are a real
 //!   navigation by nature: sign-in and sign-out, the labeler switcher, the
-//!   Appearance form (the page draws in the new theme), publish and
+//!   Preferences forms and the layout switcher (the page draws in the new
+//!   theme, the menu or the new layout), publish and
 //!   unpublish (they leave for the account's OAuth), Add and Recreate
 //!   account (the whole Publish screen changes), a reveal of private
 //!   content (its own `no-store` page, kept out of htmx's history with

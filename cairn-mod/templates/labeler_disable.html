@@ -14,7 +14,7 @@
 {% if primary %}<p class="muted primary-fixed">{{ primary_why }}</p>
 <section class="card" id="unpublish"><h2>Unpublish</h2>
 <p class="muted">Removes its labeler profile and report reasons from its account, so apps stop offering it, and puts the account's profile back as it was. Its labels, identity and everything in cairn stay. Publish again from the <a href="/ui/labelers/{{ id }}/publish">Publish</a> tab whenever you like.</p>
-{% for i in identities %}<div class="unpublish" id="unpublish-{{ i.side }}"><p>{{ i.side }} identity <code>{{ i.did }}</code>: {% if i.published.is_empty() %}nothing published.{% else %}published: {% for c in i.published %}<code>{{ c }}</code>{% if !loop.last %}, {% endif %}{% endfor %}.{% endif %}</p>
+{% for i in identities %}<div class="unpublish" id="unpublish-{{ i.side }}"><p>{{ i.side }} identity <code data-did-raw>{{ i.did }}</code>: {% if i.published.is_empty() %}nothing published.{% else %}published: {% for c in i.published %}<code>{{ c }}</code>{% if !loop.last %}, {% endif %}{% endfor %}.{% endif %}</p>
 {% if can_unpublish && i.blocked.is_empty() %}<form method="post" action="/ui/labelers/{{ id }}/publish/unpublish" class="unpublish-form inline">{% call csrf_input() %}<input type="hidden" name="identity" value="{{ i.did }}"><input type="hidden" name="plan" value="{{ i.hash }}"><button class="danger">Unpublish</button></form>{% else %}{% if !i.blocked.is_empty() && !i.blocked.starts_with("nothing") %}<p class="blocked muted">{{ i.blocked }}</p>{% endif %}{% endif %}</div>
 {% endfor %}
 <form method="post" action="/ui/labelers/{{ id }}/disable" class="inline" data-quiet hx-post="/ui/labelers/{{ id }}/disable">{% call csrf_input() %}<input type="hidden" name="op" value="refresh"><button class="secondary">Check again</button></form>
@@ -33,8 +33,8 @@
 {% if confirm == "delete" %}<section class="card confirm" id="confirm-delete"><h2>Delete {{ name }} for good?</h2>
 <p>This is permanent. It removes everything cairn holds about {{ name }}: the labels it published and their history, its reports, moderation actions and audit log, its settings, team roles, label definitions and report reasons, and its identities and signing keys.</p>
 <p>Its DID document stops being served, so its labels can no longer be verified, and its DIDs and hosts become free to use again.</p>
-{% for a in locus %}<p>Its Locus account <code>{{ a.did }}</code> at <code>{{ a.pds }}</code>, which cairn created, is deleted there too.</p>
-{% endfor %}{% for a in elsewhere %}<p>Its account <code>{{ a.did }}</code> at <code>{{ a.pds }}</code> was not created by cairn through the Locus trust link, so it will remain: delete it there.</p>
+{% for a in locus %}<p>Its Locus account <code data-did-raw>{{ a.did }}</code> at <code>{{ a.pds }}</code>, which cairn created, is deleted there too.</p>
+{% endfor %}{% for a in elsewhere %}<p>Its account <code data-did-raw>{{ a.did }}</code> at <code>{{ a.pds }}</code> was not created by cairn through the Locus trust link, so it will remain: delete it there.</p>
 {% endfor %}<p>This cannot be undone.</p>
 <form method="post" action="/ui/labelers/{{ id }}/disable" class="inline" hx-post="/ui/labelers/{{ id }}/disable">{% call csrf_input() %}<input type="hidden" name="op" value="delete"><input type="hidden" name="confirm" value="yes"><button class="danger">Yes, delete {{ name }}</button></form> <a href="/ui/labelers/{{ id }}/disable">Cancel</a></section>{% endif %}
 
@@ -44,7 +44,7 @@
 
 <h3>1. Unpublish its records</h3>
 <p class="muted">cairn signs in as the labeler account and deletes its labeler profile and report reasons from the account's repo, so apps stop offering it. Use the password from setup; cairn forgets the sign-in right after.</p>
-{% for i in identities %}<div class="unpublish" id="unpublish-{{ i.side }}"><p>{{ i.side }} identity <code>{{ i.did }}</code>: {% if i.published.is_empty() %}nothing published.{% else %}published: {% for c in i.published %}<code>{{ c }}</code>{% if !loop.last %}, {% endif %}{% endfor %}.{% endif %}</p>
+{% for i in identities %}<div class="unpublish" id="unpublish-{{ i.side }}"><p>{{ i.side }} identity <code data-did-raw>{{ i.did }}</code>: {% if i.published.is_empty() %}nothing published.{% else %}published: {% for c in i.published %}<code>{{ c }}</code>{% if !loop.last %}, {% endif %}{% endfor %}.{% endif %}</p>
 {% if can_unpublish && i.blocked.is_empty() %}<form method="post" action="/ui/labelers/{{ id }}/publish/unpublish" class="unpublish-form inline">{% call csrf_input() %}<input type="hidden" name="identity" value="{{ i.did }}"><input type="hidden" name="plan" value="{{ i.hash }}"><button class="danger">Unpublish</button></form>{% else %}{% if !i.blocked.is_empty() && !i.blocked.starts_with("nothing") %}<p class="blocked muted">{{ i.blocked }}</p>{% endif %}{% endif %}</div>
 {% endfor %}
 <form method="post" action="/ui/labelers/{{ id }}/disable" class="inline" data-quiet hx-post="/ui/labelers/{{ id }}/disable">{% call csrf_input() %}<input type="hidden" name="op" value="refresh"><button class="secondary">Check again</button></form>

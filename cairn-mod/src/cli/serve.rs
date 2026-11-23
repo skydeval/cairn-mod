@@ -239,12 +239,15 @@ pub fn prism_upstreams_with(
         loaded.config.prism.did.as_str(),
         loaded.config.prism.url.clone(),
     ));
+    // Hidden posts are read only under `[prism] hidden_posts = "read"`.
+    let hidden = loaded.config.prism.hidden_posts == crate::config::HiddenPosts::Read;
+    let e5 = |class| Arc::new(E5Client::new(prism.clone(), class).with_hidden_reads(hidden));
     Upstreams {
         e1: Arc::new(E1Client::new(prism.clone())),
-        e5_probe: Arc::new(E5Client::new(prism.clone(), CallClass::Exempt)),
-        e5: Arc::new(E5Client::new(prism.clone(), CallClass::Interactive)),
-        e5_background: Arc::new(E5Client::new(prism.clone(), CallClass::Background)),
-        e5_scheduler: Arc::new(E5Client::new(prism.clone(), CallClass::BackgroundNow)),
+        e5_probe: e5(CallClass::Exempt),
+        e5: e5(CallClass::Interactive),
+        e5_background: e5(CallClass::Background),
+        e5_scheduler: e5(CallClass::BackgroundNow),
         prism: Some(prism),
     }
 }
@@ -1115,12 +1118,14 @@ where
     };
     // The publish sessions, in memory only, and their
     // sweeper (it revokes what a timed-out session holds).
-    let publisher = Arc::new(
-        ui::publish::Publisher::new(pool.clone(), registry.clone(), scope.clone())
-            .with_key_dir(loaded.config.labelers.key_dir.clone())
-            .with_labelers(labelers.clone())
-            .with_signer(trust.clone()),
-    );
+    let mut publisher = ui::publish::Publisher::new(pool.clone(), registry.clone(), scope.clone())
+        .with_key_dir(loaded.config.labelers.key_dir.clone())
+        .with_labelers(labelers.clone())
+        .with_signer(trust.clone());
+    if loaded.config.umbrae.enabled {
+        publisher = publisher.with_umbrae(loaded.config.service.public_url.authority());
+    }
+    let publisher = Arc::new(publisher);
     let flows = Flows::new(
         Arc::new(Client::new(&loaded.config, oauth_key)),
         ui_http.clone(),
@@ -1130,6 +1135,12 @@ where
     let sweeper_task = tokio::spawn(publisher.run_sweeper(flows.clone()));
     // The sidebar's member line verifies handles through these flows.
     ui::who::install(flows.clone());
+    // A hidden post's media: prism's `getHiddenBlob` alone, only while
+    // hidden-post reads are on.
+    let hidden_blobs = Arc::new(crate::media::hidden::PrismHiddenBlobs::new(
+        upstreams.prism.clone(),
+        loaded.config.prism.hidden_posts == crate::config::HiddenPosts::Read,
+    ));
     let mut ui_state = UiState {
         pool: pool.clone(),
         flows,
@@ -1150,7 +1161,7 @@ where
         panel: Arc::new(ui::actions::PanelConfig::from_config(&loaded.config)),
         // Media: the author's PDS and `[media] sources`, through
         // the SSRF client rebuilt HTTP/1.1-only.
-        media: ui_media(loaded, Arc::new(media_fetcher.clone())),
+        media: ui_media(loaded, Arc::new(media_fetcher.clone())).with_hidden(hidden_blobs),
     };
     // Report intake: its own E5 class, the author's PDS, the public
     // record sources and DID resolution, under the shared own-takedown rule.
@@ -1257,6 +1268,18 @@ where
             },
         )
     };
+    // Horizon's member methods on the direct surface, over the same intake.
+    let direct_reports = xrpc::direct_report::routes(xrpc::direct_report::DirectReportRoute {
+        app: state.clone(),
+        intake: emit_route.intake.clone(),
+        background: emit_route.background.clone(),
+    });
+    // Horizon's moderation methods write through the same emitEvent path as
+    // the UI's action panels.
+    let direct_moderation =
+        xrpc::direct_moderation::routes(xrpc::direct_moderation::DirectModerationRoute {
+            emit: emit_route.clone(),
+        });
     let emit = xrpc::emit_event::routes(emit_route);
     // The snapshot worker: its passes every 15 s, the retry
     // pass reading on the background E5 class.
@@ -1469,7 +1492,9 @@ where
     let pusher_task = tokio::spawn(pusher.run());
     // One origin per identity, told apart by `Host`:
     // the host map picks the identity; every unknown host is the primary's
-    // public origin, which alone carries the UI and `/metrics`.
+    // public origin, which alone carries the UI, `/metrics` and the direct
+    // surface (`/direct/xrpc/`: prism's Umbrae methods and Horizon's member
+    // methods).
     let public = metrics
         .router()
         .merge(xrpc::router(state.clone()))
@@ -1477,6 +1502,9 @@ where
         .merge(appeals)
         .merge(emit)
         .merge(schedule)
+        .merge(xrpc::direct::router(state.clone()))
+        .merge(direct_reports)
+        .merge(direct_moderation)
         .merge(ui::router(ui_state));
     let verifier: xrpc::Verifier = {
         let resolver = upstream_resolver(loaded, upstream_http(loaded));

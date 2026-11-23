@@ -1,0 +1,32 @@
+{
+  "lexicon": 1,
+  "id": "tools.cairn.umbrae.listLabelers",
+  "defs": {
+    "main": {
+      "type": "query",
+      "description": "The Umbrae labelers prism serves to Horizon's members: every active one, and every retired one that was once active. Drafts, disabled drafts and deleted labelers are left out. Served on the primary's origin only, under /direct/xrpc/. prism only: a service JWT whose iss is cairn's configured prism DID and whose aud is exactly cairn's service DID. With Umbrae labelers off, the list is empty.",
+      "output": {
+        "encoding": "application/json",
+        "schema": {
+          "type": "object",
+          "required": ["labelers"],
+          "properties": {
+            "labelers": { "type": "array", "items": { "type": "ref", "ref": "#labeler" } }
+          }
+        }
+      },
+      "errors": [
+        { "name": "AuthenticationRequired", "description": "Not prism's service JWT for this method." }
+      ]
+    },
+    "labeler": {
+      "type": "object",
+      "required": ["id", "kind", "state"],
+      "properties": {
+        "id": { "type": "string", "format": "did", "description": "The labeler's Umbrae id: DID-shaped, never resolved. Its labels' src." },
+        "kind": { "type": "string", "knownValues": ["moderation", "labels_only"] },
+        "state": { "type": "string", "knownValues": ["active", "retired"], "description": "A retired labeler's labels still show to members; it takes no reports." }
+      }
+    }
+  }
+}

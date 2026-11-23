@@ -319,15 +319,18 @@ pub async fn section_for(st: &UiState, s: &Session, subject: &Subject) -> Result
         ("limit".to_owned(), "25".to_owned()),
     ]);
     let (rows, _) = crate::xrpc::moderation::query_event_rows(&st.pool, s.labeler_id, &p).await?;
+    let privacy = crate::auth::privacy::Privacy::of(Some(s.role));
     let emails: Vec<(String, EmailLine)> = rows
         .iter()
-        .filter_map(|r| email_line(r).map(|l| (when(Some(r.created_at)), l)))
+        .filter_map(|r| email_line(r, privacy).map(|l| (when(Some(r.created_at)), l)))
         .collect();
     let last = emails
         .first()
         .filter(|(_, l)| !l.logged_only && !l.delivered)
         .map_or("", |_| LAST_NOT_DELIVERED);
-    let composer = if may_email(s.role) {
+    // An Umbrae labeler sends no email (the server refuses it).
+    let umbrae = crate::model::labeler::umbrae_gate::is_umbrae_id(&st.pool, s.labeler_id).await;
+    let composer = if may_email(s.role) && !umbrae {
         let draft = Draft {
             did: did.to_owned(),
             ..Draft::default()
@@ -353,7 +356,10 @@ pub async fn section_for(st: &UiState, s: &Session, subject: &Subject) -> Result
 ///
 /// A database error.
 pub async fn panel_for(st: &UiState, s: &Session, subject: &Subject) -> Result<String, Error> {
-    if !matches!(subject.kind(), SubjectKind::Account) || !may_email(s.role) {
+    if !matches!(subject.kind(), SubjectKind::Account)
+        || !may_email(s.role)
+        || crate::model::labeler::umbrae_gate::is_umbrae_id(&st.pool, s.labeler_id).await
+    {
         return Ok(String::new());
     }
     let draft = Draft {

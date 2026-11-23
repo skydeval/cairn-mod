@@ -31,6 +31,15 @@
 //! **Not moderation**: no event, status row, tracking, reveal basis or
 //! notification is written, and only a labels-only labeler's labels are
 //! written here (a moderation labeler's go through its events).
+//!
+//! **An Umbrae labeler** has no identity: nothing is routed, and each label
+//! is one of its own `tools.umbrae.label` records, never a `label` row,
+//! whose `seq` is the `label_action` row's `label_id`. An apply writes a
+//! record whenever the value is in force after it (a re-apply with another
+//! audience then takes effect), restricted to the audience chosen; a remove
+//! or an expiry writes a negation as for any labeler, and every record
+//! written is audited. Restore is refused (`400 InvalidRequest`): the holding
+//! keeps no audience, so a restored label would lose its own.
 
 use chrono::{DateTime, TimeDelta, Utc};
 use proto_blue::syntax::{AtUri, Did};
@@ -132,6 +141,13 @@ pub enum HoldError {
     /// Remove or restore of a value the subject has no holding for.
     #[error("this subject holds no such label")]
     NotHeld,
+    /// Restore on an Umbrae labeler (the holding keeps no audience).
+    #[error("an Umbrae labeler's label is applied again, not restored")]
+    UmbraeRestore,
+    /// An audience that is not one of the Umbrae labeler's live audiences, or
+    /// any audience on a public labeler.
+    #[error("the audience is not one of this labeler's audiences")]
+    UnknownAudience,
     /// The labeler has no identity for the subject, or its keys are not
     /// loaded.
     #[error(transparent)]
@@ -205,8 +221,11 @@ pub struct Written {
     /// The holding after the write.
     pub holding: Holding,
     /// The label row written, when the label came into or went out of
-    /// force.
+    /// force (`None` on an Umbrae labeler, which writes no `label` row).
     pub label: Option<StoredLabel>,
+    /// On an Umbrae labeler, the `seq` of the label record written, when one
+    /// was.
+    pub umbrae_seq: Option<i64>,
 }
 
 /// Apply `value` to `subject` by hand as labeler `labeler_id`, for the member
@@ -224,6 +243,29 @@ pub async fn apply(
     hours: Option<u32>,
     actor: &str,
 ) -> Result<Written, HoldError> {
+    apply_to(
+        pool, labelers, labeler_id, subject, value, hours, None, actor,
+    )
+    .await
+}
+
+/// [`apply`], on an Umbrae labeler restricted to `audience` (one of its live
+/// audiences) when given; a public labeler takes no audience.
+///
+/// # Errors
+///
+/// Any [`HoldError`]; nothing is written.
+#[allow(clippy::too_many_arguments)]
+pub async fn apply_to(
+    pool: &PgPool,
+    labelers: &Labelers,
+    labeler_id: i64,
+    subject: &HoldSubject,
+    value: &str,
+    hours: Option<u32>,
+    audience: Option<&str>,
+    actor: &str,
+) -> Result<Written, HoldError> {
     if hours.is_some_and(|h| h == 0 || h > MAX_EXP_HOURS) {
         return Err(HoldError::BadExpiry);
     }
@@ -234,6 +276,7 @@ pub async fn apply(
         subject,
         value,
         Op::Apply { hours },
+        audience,
         actor,
     )
     .await?
@@ -260,6 +303,7 @@ pub async fn remove(
         subject,
         value,
         Op::Remove,
+        None,
         actor,
     )
     .await?
@@ -286,6 +330,7 @@ pub async fn restore(
         subject,
         value,
         Op::Restore,
+        None,
         actor,
     )
     .await?
@@ -294,6 +339,7 @@ pub async fn restore(
 
 /// The one write path. `None` when the holding does not exist (remove,
 /// restore, expire).
+#[allow(clippy::too_many_arguments)]
 async fn write(
     pool: &PgPool,
     labelers: &Labelers,
@@ -301,24 +347,43 @@ async fn write(
     subject: &HoldSubject,
     value: &str,
     op: Op,
+    audience: Option<&str>,
     actor: &str,
 ) -> Result<Option<Written>, HoldError> {
     if value.starts_with('!') {
         return Err(HoldError::UnknownValue);
     }
     let uri = subject.label_uri();
-    // Routing first, before any read or lock.
-    labelers.route_uri(labeler_id, uri)?;
+    // Routing first, before any read or lock. An Umbrae labeler routes
+    // nowhere: its labels are its own records.
+    let umbrae = labelers.umbrae_id(labeler_id);
+    match &umbrae {
+        None => {
+            labelers.route_uri(labeler_id, uri)?;
+            if audience.is_some() {
+                return Err(HoldError::UnknownAudience);
+            }
+        }
+        Some(_) if op == Op::Restore => return Err(HoldError::UmbraeRestore),
+        Some(_) => {}
+    }
     let mut tx = OrderedTx::begin(pool).await?;
-    let labeler: Option<(String, String, bool)> =
-        sqlx::query_as("SELECT kind, state, labels_suppressed FROM labeler WHERE id = $1")
-            .bind(labeler_id)
-            .fetch_optional(tx.conn())
-            .await?;
-    let Some((kind, state, labeler_suppressed)) = labeler else {
+    let labeler: Option<(String, String, bool, Option<String>)> = sqlx::query_as(
+        "SELECT kind, state, labels_suppressed, umbrae_id FROM labeler WHERE id = $1",
+    )
+    .bind(labeler_id)
+    .fetch_optional(tx.conn())
+    .await?;
+    let Some((kind, state, labeler_suppressed, stored_umbrae)) = labeler else {
         return Err(HoldError::NotLabelsOnly);
     };
-    if kind != "labels_only" {
+    // The retirement's "negate every label in force" reads `label`, which
+    // holds no Umbrae label, so it is not an Umbrae labeler's option: its
+    // labels are its records alone.
+    let labeler_suppressed = labeler_suppressed && stored_umbrae.is_none();
+    // The row and the routing labelers agree, or nothing is written (an
+    // Umbrae labeler's label is never written as a public one).
+    if kind != "labels_only" || stored_umbrae != umbrae {
         return Err(HoldError::NotLabelsOnly);
     }
     if matches!(op, Op::Apply { .. } | Op::Restore) && state != "active" {
@@ -404,37 +469,74 @@ async fn write(
     .execute(tx.conn())
     .await?;
     let after = in_force(&sources, suppressed, labeler_suppressed);
-    let label = if before == after {
-        None
-    } else {
-        let identity = labelers.route_uri(labeler_id, uri)?;
-        let l = store::write_plain(&mut tx, identity.labeler(), uri, value, !after, now).await?;
-        audit::append_label_action(
-            &mut tx,
-            &NewLabelAction {
-                labeler_id,
-                subject_did: subject.did.clone(),
-                subject_uri: subject.uri.clone(),
-                identifier: value.to_owned(),
-                neg: !after,
-                exp: if after { manual_exp } else { None },
-                source: MANUAL.to_owned(),
-                actor: actor.to_owned(),
-                label_id: l.id,
-            },
-        )
-        .await?;
-        Some(l)
+    let action = |label_id: i64| NewLabelAction {
+        labeler_id,
+        subject_did: subject.did.clone(),
+        subject_uri: subject.uri.clone(),
+        identifier: value.to_owned(),
+        neg: !after,
+        exp: if after { manual_exp } else { None },
+        source: MANUAL.to_owned(),
+        actor: actor.to_owned(),
+        label_id,
+    };
+    let mut umbrae_seq = None;
+    let label = match &umbrae {
+        // An apply writes whenever the value is in force after it, so a
+        // re-apply with another audience takes effect.
+        Some(id) => {
+            let writes = match op {
+                Op::Apply { .. } => after,
+                Op::Remove | Op::Restore | Op::Expire => before != after,
+            };
+            if writes {
+                let audience = audience.filter(|_| after);
+                if let Some(a) = audience {
+                    let conn = tx.after_chain_tip().map_err(TxError::from)?;
+                    if !crate::model::labeler::umbrae_gate::audience_live(conn, labeler_id, a)
+                        .await?
+                    {
+                        tx.rollback().await?;
+                        return Err(HoldError::UnknownAudience);
+                    }
+                }
+                let seq = crate::model::labeler::umbrae_gate::write_label(
+                    &mut tx, labeler_id, id, uri, value, !after, now, audience,
+                )
+                .await?;
+                audit::append_label_action(&mut tx, &action(seq)).await?;
+                umbrae_seq = Some(seq);
+            }
+            None
+        }
+        None if before == after => None,
+        None => {
+            let identity = labelers.route_uri(labeler_id, uri)?;
+            let l =
+                store::write_plain(&mut tx, identity.labeler(), uri, value, !after, now).await?;
+            audit::append_label_action(&mut tx, &action(l.id)).await?;
+            Some(l)
+        }
     };
     tx.commit().await?;
-    tracing::info!(
-        event = "labels_only_write",
-        labeler_id,
-        uri,
-        value,
-        op = ?op,
-        wrote = label.as_ref().map(|l| if l.label.neg { "negation" } else { "label" }),
-    );
+    let wrote = label
+        .as_ref()
+        .map(|l| l.label.neg)
+        .or(umbrae_seq.map(|_| !after))
+        .map(|neg| if neg { "negation" } else { "label" });
+    if umbrae.is_some() {
+        // An Umbrae labeler's line: DEBUG, its numeric id only.
+        tracing::debug!(event = "labels_only_write", labeler_id, op = ?op, wrote);
+    } else {
+        tracing::info!(
+            event = "labels_only_write",
+            labeler_id,
+            uri,
+            value,
+            op = ?op,
+            wrote,
+        );
+    }
     Ok(Some(Written {
         holding: Holding {
             identifier: value.to_owned(),
@@ -444,6 +546,7 @@ async fn write(
             in_force: after,
         },
         label,
+        umbrae_seq,
     }))
 }
 
@@ -473,12 +576,16 @@ pub async fn expire_due(pool: &PgPool, labelers: &Labelers) -> Result<usize, sql
             &subject,
             &value,
             Op::Expire,
+            None,
             EXPIRY_ACTOR,
         )
         .await
         {
             Ok(Some(_)) => n += 1,
             Ok(None) => {}
+            Err(e) if labelers.umbrae_id(labeler_id).is_some() => {
+                tracing::debug!(event = "labels_only_expiry_failed", labeler_id, error = %e);
+            }
             Err(e) => tracing::warn!(
                 event = "labels_only_expiry_failed",
                 labeler_id,

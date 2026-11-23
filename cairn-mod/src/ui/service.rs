@@ -14,6 +14,7 @@ use tokio::time::Instant;
 
 use super::context::{E5_PAGE, PDS_PAGE, PdsListing};
 use crate::auth::roles::Grants;
+use crate::clients::appview::{AuthorPage, ThreadItem};
 use crate::clients::pds::{AccountState, AccountStep, RecordLister, RecordSource};
 use crate::clients::prism::e5::{ListAnswer, ListBy, PrivateListing};
 use crate::error::XrpcError;
@@ -47,6 +48,24 @@ pub trait UiService: Send + Sync + 'static {
         ev: Event,
         raw_cids: Vec<String>,
     ) -> BoxFuture<'_, Result<i64, XrpcError>>;
+
+    /// [`Self::emit`] with the audience a label event's labels are
+    /// restricted to (an Umbrae labeler's action panel). A service that does
+    /// not override it takes no audience.
+    fn emit_to(
+        &self,
+        role: Grants,
+        ev: Event,
+        raw_cids: Vec<String>,
+        audience: Option<String>,
+    ) -> BoxFuture<'_, Result<i64, XrpcError>> {
+        match audience {
+            None => self.emit(role, ev, raw_cids),
+            Some(_) => {
+                Box::pin(async { Err(crate::model::labeler::umbrae_gate::audience_not_umbrae()) })
+            }
+        }
+    }
 
     /// [`Self::emit`] for a `modEventEmail`, with the
     /// send's outcome when it sent (the composer's `busy` is read from it;
@@ -108,6 +127,24 @@ pub trait UiService: Send + Sync + 'static {
         Box::pin(async { ListAnswer::Failed("no listing source".into()) })
     }
 
+    /// The public thread around the post `uri` from the hydration appviews
+    /// in order (`[hydration] appview_url`, then `fallback_appview_url`), the
+    /// first answer kept; `None` when none answered. Display data only, for
+    /// the Thread lens; a service without appviews reads none.
+    fn appview_thread<'a>(&'a self, _uri: &'a str) -> BoxFuture<'a, Option<Vec<ThreadItem>>> {
+        Box::pin(async { None })
+    }
+
+    /// One page of `did`'s public replies from `cursor`, from the hydration
+    /// appviews in order as [`Self::appview_thread`]. Display data only.
+    fn appview_author_replies<'a>(
+        &'a self,
+        _did: &'a str,
+        _cursor: Option<String>,
+    ) -> BoxFuture<'a, Option<AuthorPage>> {
+        Box::pin(async { None })
+    }
+
     /// One page of `did`'s `postPrivate` records from the author's PDS:
     /// steps 1–2 of "Reading the author's PDS" first, then `listRecords` (5
     /// per page) only for an active repo. Display data only.
@@ -149,6 +186,16 @@ pub trait UiService: Send + Sync + 'static {
     fn labelers(&self) -> Option<crate::model::labels::Labelers> {
         None
     }
+
+    /// An Umbrae moderation labeler's flag to a public moderation labeler,
+    /// checked by the caller ([`Intake::file_flag`]). A service without
+    /// source clients cannot flag.
+    fn flag(
+        &self,
+        _flag: crate::intake::flag::Flag,
+    ) -> BoxFuture<'_, Result<crate::intake::flag::Flagged, XrpcError>> {
+        Box::pin(async { Err(XrpcError::internal()) })
+    }
 }
 
 impl<M, I, R, A, D> UiService for EmitRoute<M, I, R, A, D>
@@ -168,13 +215,24 @@ where
     fn emit(
         &self,
         role: Grants,
+        ev: Event,
+        raw_cids: Vec<String>,
+    ) -> BoxFuture<'_, Result<i64, XrpcError>> {
+        self.emit_to(role, ev, raw_cids, None)
+    }
+
+    fn emit_to(
+        &self,
+        role: Grants,
         mut ev: Event,
         raw_cids: Vec<String>,
+        audience: Option<String>,
     ) -> BoxFuture<'_, Result<i64, XrpcError>> {
         Box::pin(async move {
             let deadline = RequestBudget::start().deadline();
             emit_event::admit_parsed(self, Some(role), &mut ev, &raw_cids)?;
-            let emitted = emit_event::run_emit(self.clone(), ev, role, deadline).await?;
+            let emitted =
+                emit_event::run_emit_to(self.clone(), ev, role, deadline, audience).await?;
             Ok(emitted.event_id)
         })
     }
@@ -244,6 +302,37 @@ where
         })
     }
 
+    fn appview_thread<'a>(&'a self, uri: &'a str) -> BoxFuture<'a, Option<Vec<ThreadItem>>> {
+        Box::pin(async move {
+            for host in appview_hosts(&self.intake.config.hydration) {
+                if let Some(t) = self.intake.appview.post_thread(&host, uri).await {
+                    return Some(t);
+                }
+            }
+            None
+        })
+    }
+
+    fn appview_author_replies<'a>(
+        &'a self,
+        did: &'a str,
+        cursor: Option<String>,
+    ) -> BoxFuture<'a, Option<AuthorPage>> {
+        Box::pin(async move {
+            for host in appview_hosts(&self.intake.config.hydration) {
+                if let Some(p) = self
+                    .intake
+                    .appview
+                    .author_reply_feed(&host, did, cursor.as_deref())
+                    .await
+                {
+                    return Some(p);
+                }
+            }
+            None
+        })
+    }
+
     fn list_pds<'a>(&'a self, did: &'a str, cursor: Option<String>) -> BoxFuture<'a, PdsListing> {
         Box::pin(async move {
             let deadline = RequestBudget::start().deadline();
@@ -307,6 +396,28 @@ where
     fn labelers(&self) -> Option<crate::model::labels::Labelers> {
         Some(self.app.labelers.clone())
     }
+
+    fn flag(
+        &self,
+        flag: crate::intake::flag::Flag,
+    ) -> BoxFuture<'_, Result<crate::intake::flag::Flagged, XrpcError>> {
+        Box::pin(async move {
+            let deadline = RequestBudget::start().deadline();
+            self.intake
+                .file_flag(&flag, &self.app.labelers, &*self.background, deadline)
+                .await
+        })
+    }
+}
+
+/// The hydration appviews, in the order they are asked: `appview_url`, then
+/// `fallback_appview_url`.
+fn appview_hosts(h: &crate::config::HydrationConfig) -> Vec<url::Url> {
+    h.appview_url
+        .iter()
+        .chain(std::iter::once(&h.fallback_appview_url))
+        .filter_map(|u| url::Url::parse(u.as_str()).ok())
+        .collect()
 }
 
 /// The once-per-5-minutes gate of the subject screen's refresh, per

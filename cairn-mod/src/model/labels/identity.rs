@@ -59,10 +59,13 @@ pub fn kind_for_subject(subject: &Subject) -> LabelerKind {
         SubjectKind::Record(r) if r.collection().starts_with(PRIVATE_COLLECTION_PREFIX) => {
             LabelerKind::Private
         }
+        // A hidden post never routes ([`Labelers::route`] refuses it); it
+        // reads as public here, for the readers that only name a side.
         SubjectKind::Record(_)
         | SubjectKind::Account
         | SubjectKind::Message { .. }
-        | SubjectKind::Convo { .. } => LabelerKind::Public,
+        | SubjectKind::Convo { .. }
+        | SubjectKind::Hidden(_) => LabelerKind::Public,
     }
 }
 
@@ -73,13 +76,22 @@ pub fn kind_for_subject(subject: &Subject) -> LabelerKind {
 /// # Errors
 ///
 /// [`RouteError::OutOfScope`] for a URI whose first path segment is
-/// [`SPACE_SEGMENT`]: it never routes to the public identity.
+/// [`SPACE_SEGMENT`]: it never routes to the public identity. A build with
+/// Umbrae support also asks Umbrae's own subject rule, after the private-post
+/// test (that rule reads a `tools.kryphocron.*` URI as a public record), and
+/// refuses whatever it reads as a hidden post.
 pub fn kind_for_uri(uri: &str) -> Result<LabelerKind, RouteError> {
     let collection = uri
         .strip_prefix("at://")
         .and_then(|rest| rest.split(['/', '?', '#']).nth(1));
+    if collection.is_some_and(|c| c.starts_with(PRIVATE_COLLECTION_PREFIX)) {
+        return Ok(LabelerKind::Private);
+    }
+    #[cfg(feature = "umbrae")]
+    if crate::private_labeler::subject::is_hidden_post(uri) {
+        return Err(RouteError::OutOfScope);
+    }
     match collection {
-        Some(c) if c.starts_with(PRIVATE_COLLECTION_PREFIX) => Ok(LabelerKind::Private),
         Some(SPACE_SEGMENT) => Err(RouteError::OutOfScope),
         _ => Ok(LabelerKind::Public),
     }
@@ -226,6 +238,10 @@ pub struct Labelers {
     pub private: LabelerIdentity,
     /// Every further labeler, by `labeler.id`.
     others: Live<BTreeMap<i64, LabelerPair>>,
+    /// Every Umbrae labeler's Umbrae id, by `labeler.id`: a labeler with no
+    /// identity, whose labels are its own records (never routed, signed or
+    /// sequenced).
+    umbrae: Live<BTreeMap<i64, String>>,
 }
 
 impl Labelers {
@@ -252,7 +268,34 @@ impl Labelers {
                 ring: None,
             },
             others: Live::new(BTreeMap::new()),
+            umbrae: Live::new(BTreeMap::new()),
         }
+    }
+
+    /// Labeler `labeler_id`'s Umbrae id, when it is an Umbrae labeler. Always
+    /// `None` in a build without Umbrae support, which loads none: such a
+    /// labeler then routes nowhere, so nothing is written for it.
+    pub fn umbrae_id(&self, labeler_id: i64) -> Option<String> {
+        if !crate::model::labeler::umbrae_gate::SUPPORTED {
+            return None;
+        }
+        self.umbrae.get().get(&labeler_id).cloned()
+    }
+
+    /// Replace every Umbrae labeler's id, for every clone of these labelers
+    /// (the key ring's reload).
+    pub fn refresh_umbrae(&self, ids: &[(i64, String)]) {
+        self.umbrae.set(Arc::new(ids.iter().cloned().collect()));
+    }
+
+    /// These labelers plus the Umbrae labeler `labeler_id` with Umbrae id
+    /// `umbrae_id` (a slot of their own: earlier clones do not see it).
+    #[must_use]
+    pub fn with_umbrae(mut self, labeler_id: i64, umbrae_id: &str) -> Self {
+        let mut map = (*self.umbrae.get()).clone();
+        map.insert(labeler_id, umbrae_id.to_owned());
+        self.umbrae = Live::new(map);
+        self
     }
 
     fn pair(
@@ -344,6 +387,12 @@ impl Labelers {
     ///
     /// As [`Labelers::route_uri`].
     pub fn route(&self, labeler_id: i64, subject: &Subject) -> Result<LabelerIdentity, RouteError> {
+        // A hidden post, open or closed, never routes to an identity: no
+        // labeler identity serves it (and a closed one has no label URI, so
+        // it must not fall back to its author's DID).
+        if subject.hidden_uri().is_some() {
+            return Err(RouteError::OutOfScope);
+        }
         // A chat subject routes as its DID: public.
         let uri = subject
             .label_target()
@@ -567,7 +616,10 @@ mod tests {
         let k = Arc::new(SigningKey::from_bytes([1; 32]));
         let l = Labelers::new("did:web:a", k.clone(), "did:web:b", k);
         assert_eq!(l.for_subject(&private).did, "did:web:b");
-        assert_eq!(l.did_for_uri(&public.label_target().unwrap()), Ok("did:web:a"));
+        assert_eq!(
+            l.did_for_uri(&public.label_target().unwrap()),
+            Ok("did:web:a")
+        );
         assert_eq!(l.did_for_uri(did), Ok("did:web:a"));
     }
 

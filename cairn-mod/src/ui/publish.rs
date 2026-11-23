@@ -248,6 +248,8 @@ pub struct Publisher {
     /// The Locus trust link's signer (the account step's trusted-PDS probe,
     /// a managed account's writes), when attached.
     signer: Option<TrustLink>,
+    /// The host Umbrae ids name, when Umbrae labelers are on.
+    umbrae_host: Option<String>,
     inner: Mutex<Inner>,
     /// Test builds only: every secret a session held (the verifier, the
     /// code, the tokens, the PLC code), for the no-stored-secret greps.
@@ -298,10 +300,27 @@ impl Publisher {
             key_dir: None,
             labelers: None,
             signer: None,
+            umbrae_host: None,
             inner: Mutex::default(),
             #[cfg(test)]
             seen: Mutex::default(),
         }
+    }
+
+    /// This store with Umbrae labelers on (`[umbrae] enabled` in a build
+    /// with Umbrae support): the wizard offers a private (Umbrae) labeler,
+    /// whose id names `host` (`[service] public_url`'s, port included).
+    #[must_use]
+    pub fn with_umbrae(mut self, host: impl Into<String>) -> Self {
+        if crate::model::labeler::umbrae_gate::SUPPORTED {
+            self.umbrae_host = Some(host.into());
+        }
+        self
+    }
+
+    /// The host Umbrae ids name, when Umbrae labelers are on.
+    pub fn umbrae_host(&self) -> Option<&str> {
+        self.umbrae_host.as_deref()
     }
 
     /// This store with `[labelers] key_dir` (the setup screens generate

@@ -670,7 +670,7 @@ async fn an_edit_then_delete_stays_deleted_against_a_lagging_e5(pool: PgPool) {
     // A lagging E5 serving the edit with a newer live.at leaves it deleted.
     let edit = priv_value(2);
     let the_uri = priv_uri("p");
-    let input = ChainInput::new(&the_uri, DID, PRIV, "p", true, &[]);
+    let input = ChainInput::new(&the_uri, DID, PRIV, "p", &[]);
     let outcome = ReadOutcome {
         answers: vec![crate::model::snapshot::chain::Answer::Index(
             IndexAnswer::Versions {

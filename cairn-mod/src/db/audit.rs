@@ -1591,7 +1591,7 @@ mod tests {
             .unwrap();
         let views: Vec<serde_json::Value> = rows
             .iter()
-            .map(crate::xrpc::moderation::event_view)
+            .map(|r| crate::xrpc::moderation::event_view(r, crate::auth::privacy::Privacy::Shown))
             .collect();
         assert!(views[0]["event"].get("targetServices").is_none());
         assert_eq!(
@@ -1696,7 +1696,7 @@ mod tests {
             .unwrap();
         let views: Vec<serde_json::Value> = rows
             .iter()
-            .map(crate::xrpc::moderation::event_view)
+            .map(|r| crate::xrpc::moderation::event_view(r, crate::auth::privacy::Privacy::Shown))
             .collect();
         let e = &views[0]["event"];
         assert_eq!(e["$type"], "tools.ozone.moderation.defs#modEventEmail");

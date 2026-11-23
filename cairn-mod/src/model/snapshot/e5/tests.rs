@@ -386,7 +386,7 @@ async fn the_probe(pool: PgPool) {
 fn input<'a>(u: &'a str, host: &'a Url) -> ChainInput<'a> {
     ChainInput {
         pds_host: Some(host),
-        ..ChainInput::new(u, DID, POST_PRIVATE, "3kp", true, &[])
+        ..ChainInput::new(u, DID, POST_PRIVATE, "3kp", &[])
     }
 }
 

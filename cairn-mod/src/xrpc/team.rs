@@ -46,7 +46,7 @@ use serde_json::{Value, json};
 use super::{AppState, caller};
 use crate::auth::roles::{PRIMARY, Permission, Role, require};
 use crate::error::{Error, XrpcError};
-use crate::model::team::{self as service, Actor, LabelerChange};
+use crate::model::team::{self as service, Actor, LabelerChange, Surface};
 
 /// `tools.ozone.team.listMembers`.
 pub const LIST_MEMBERS: &str = "tools.ozone.team.listMembers";
@@ -83,7 +83,10 @@ type MemberRow = (
 /// One row per roster member on labeler `$1`: the DID, its token tier name
 /// (the stronger of the instance role's and the labeler role's), whether it
 /// is disabled there (the labeler's flag or the roster-wide one), and
-/// whether it is listed (a role there, an instance role, or the flag).
+/// whether it is listed (a role there, an instance role, or the flag). Its
+/// times and `last_updated_by` are its row on the labeler's (`createdAt` the
+/// first grant's), and the roster row's only for a member listed by an
+/// instance role alone: the roster row moves on a change on any labeler.
 const MEMBER_VIEW: &str = "
     SELECT m.did,
            CASE greatest(
@@ -100,7 +103,13 @@ const MEMBER_VIEW: &str = "
              WHEN 4 THEN 'admin' WHEN 3 THEN 'moderator' WHEN 2 THEN 'triage'
              WHEN 1 THEN 'verifier' END AS role,
            m.disabled OR coalesce(mr.disabled, false) AS disabled,
-           m.handle, m.display_name, m.last_updated_by, m.created_at, m.updated_at,
+           m.handle, m.display_name,
+           CASE WHEN mr.member_did IS NULL THEN m.last_updated_by ELSE mr.granted_by END
+             AS last_updated_by,
+           CASE WHEN mr.member_did IS NULL THEN m.created_at ELSE mr.created_at END
+             AS created_at,
+           CASE WHEN mr.member_did IS NULL THEN m.updated_at ELSE mr.granted_at END
+             AS updated_at,
            (mr.role_id IS NOT NULL OR m.instance_role_id IS NOT NULL
             OR coalesce(mr.disabled, false)) AS listed
     FROM member m
@@ -253,11 +262,12 @@ pub async fn list_online_members(
          CROSS JOIN now
          CROSS JOIN LATERAL (
              SELECT max(created_at) AS at FROM moderation_event
-             WHERE created_by = m.did AND created_at >= now.since
+             WHERE created_by = m.did AND created_at >= now.since AND labeler_id = $4
          ) e
          CROSS JOIN LATERAL (
              SELECT max(created_at) AS at FROM report_activity
              WHERE created_by = m.did AND NOT is_automated AND created_at >= now.since
+               AND labeler_id = $4
          ) a
          WHERE m.labeler_id = $4 AND m.did <> $1 AND greatest(e.at, a.at) IS NOT NULL
            AND NOT EXISTS (SELECT 1 FROM labeler_identity i JOIN labeler l ON l.id = i.labeler_id
@@ -382,7 +392,15 @@ async fn change(st: &AppState, by: &str, did: &str, c: LabelerChange) -> Result<
     let mut tx = service::begin(&st.pool)
         .await
         .map_err(service::TeamError::to_xrpc)?;
-    let r = service::set_labeler(&mut tx, Actor::Member(by), did, st.origin.labeler_id, c).await;
+    let r = service::set_labeler_on(
+        &mut tx,
+        Surface::Wire,
+        Actor::Member(by),
+        did,
+        st.origin.labeler_id,
+        c,
+    )
+    .await;
     service::finish(tx, r)
         .await
         .map_err(service::TeamError::to_xrpc)

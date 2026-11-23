@@ -52,6 +52,39 @@ them:
   computer first ran. Recompute the days you want. See
   [Statistics](statistics.md#filling-in-past-days).
 
+## Upgrading to Umbrae labelers
+
+The version with Umbrae labelers adds migration `0031_umbrae`: the tables
+for Umbrae records, profile images, flags and hidden-post evidence, a
+first-granted time on each labeler role, and the `horizon.hidden_posts`
+permission. It applies in every build, with or without Umbrae support, and
+needs no `cairn migrate --contract`.
+
+The rule is restore-only: **stop, back up, migrate, start.**
+
+1. **Stop `cairn serve`.**
+2. **Back up the database.**
+3. **Run `cairn migrate`.** The image's entrypoint does this itself before
+   `cairn serve`.
+4. **Start the new `cairn serve`.**
+
+**Going back** means restoring the step 2 backup and running the old
+binary. An older `cairn migrate` refuses a database with `0031` applied
+(exit 70, "previously applied but is missing"), and so does the older
+image, before it serves. **Never run an older `cairn serve` by itself
+against the migrated database:** it doesn't know Umbrae labelers, and would
+treat them as ordinary labelers, visible to the whole team.
+
+**The new permission.** The migration adds `horizon.hidden_posts` to the
+built-in `owner`, `admin`, `moderator` and `triage` roles, but only where
+the role still holds every permission it shipped with, so a built-in you
+narrowed keeps your choice. Roles you made, and built-ins you took a
+permission from, don't get it: add it where you want it. A new role has it ticked by default. See
+[Roles and permissions](roles-and-permissions.md#private-content).
+
+Turning Umbrae labelers on is a separate step, any time later: see
+[Labelers](labelers.md#turning-them-on).
+
 ## Upgrading to many labelers
 
 This upgrade moves labelers from the configuration file into the database.

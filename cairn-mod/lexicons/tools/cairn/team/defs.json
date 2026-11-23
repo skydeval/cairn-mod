@@ -11,9 +11,9 @@
         "labels.system", "takedowns", "takedowns.feedgen", "mutes", "reindex.resolve", "email",
         "email.send", "scheduled", "settings", "settings.admin", "sets", "safelink", "stats",
         "stats.moderators", "stats.refresh", "team.assign", "labeler.definitions",
-        "labeler.setup", "labeler.publish", "horizon.reveal", "verification.manage",
-        "privacy.view", "divert", "age_assurance.override", "age_assurance.purge",
-        "credentials.revoke", "chat.context"
+        "labeler.setup", "labeler.publish", "horizon.reveal", "horizon.hidden_posts",
+        "verification.manage", "privacy.view", "divert", "age_assurance.override",
+        "age_assurance.purge", "credentials.revoke", "chat.context"
       ]
     },
     "permissionView": {

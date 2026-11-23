@@ -11,6 +11,11 @@
 //!
 //! In this order, every refusal writing no row:
 //!
+//! 0. **The labeler**: a public labeler's identity for the subject (`400
+//!    SubjectOutOfScope`), no audience, and no hidden post named in the
+//!    comment, tags or `reportAction` note (`400 HiddenPostUriInText`); an
+//!    Umbrae labeler's refusals instead (no takedown, email, chat, age
+//!    assurance or private post) and a live audience;
 //! 1. **The label hold**: a takedown, reverseTakedown or label event
 //!    while labels are held after a restore is `503 LabelsHeldAfterRestore`,
 //!    before any read or lock; and such an event whose subject's labeler is
@@ -76,10 +81,12 @@ use crate::model::autotag::Feed;
 use crate::model::events::{
     Event, EventType, TARGET_APPVIEW, appeal, check_external_id, check_taken_down, write_event,
 };
-use crate::model::labels::{LabelError, Labelers, emit_for_event};
+use crate::model::labeler::umbrae_gate;
+use crate::model::labels::{LabelError, Labelers, emit_for_event, emit_for_event_to};
 use crate::model::scope::{self, MembershipSource};
 use crate::model::snapshot::chain::{self, AppviewSource, IndexSource};
 use crate::model::snapshot::{insert_report_row, takedown_reread};
+use crate::model::subject::HiddenUri;
 use crate::outbox::rows::{self, CoveredSet, Takedown, TargetMatch, TargetResolver};
 use crate::outbox::{release, restore};
 use crate::relay::PreAdd;
@@ -122,6 +129,80 @@ pub struct EmitOptions<'a, I> {
     /// through. `None` (a caller that sends no email) refuses such an
     /// email with `500` before anything is written.
     pub mailer: Option<&'a dyn Mailer>,
+    /// The audience (an Umbrae audience record's id) a label event's labels
+    /// are restricted to: the action panel's audience field, on an Umbrae
+    /// labeler only. Never part of the event, so nothing hashed changes.
+    pub audience: Option<&'a str>,
+    /// A hidden post carried as evidence on this `modEventReport` (its URI
+    /// and CID): written as a `hidden_evidence` row keyed by the event's
+    /// id, in the event's own transaction. `None` for every other caller;
+    /// set on any other event type it is refused before the transaction,
+    /// as a bug.
+    pub hidden_evidence: Option<(HiddenUri, Option<String>)>,
+}
+
+/// `400 HiddenPostsUnavailable`: hidden-post reads are off (`[prism]
+/// hidden_posts = "off"`), so no write may name a hidden post.
+pub fn hidden_posts_unavailable() -> XrpcError {
+    XrpcError::bad_request(
+        "HiddenPostsUnavailable",
+        "hidden posts are not available on this instance",
+    )
+}
+
+/// The hidden-post refusals, before any read, lock or write: a write that
+/// names a hidden post (its subject or its evidence) while hidden-post
+/// reads are off; a hidden subject this build cannot parse; a takedown or
+/// its reversal on one (a hidden post is never taken down); evidence on an
+/// event that is not a report.
+pub(super) fn check_hidden(
+    ev: &Event,
+    evidence: Option<&(HiddenUri, Option<String>)>,
+    reads: crate::config::HiddenPosts,
+) -> Result<(), XrpcError> {
+    if evidence.is_some() && ev.kind != EventType::Report {
+        tracing::error!(event = "hidden_evidence_misused", kind = ?ev.kind);
+        return Err(XrpcError::internal());
+    }
+    let off = reads == crate::config::HiddenPosts::Off;
+    if evidence.is_some() && off {
+        return Err(hidden_posts_unavailable());
+    }
+    let Some(h) = ev.subject.hidden_uri() else {
+        return Ok(());
+    };
+    if off {
+        return Err(hidden_posts_unavailable());
+    }
+    if !h.is_open() {
+        return Err(XrpcError::invalid_request(
+            "this hidden post cannot be acted on here",
+        ));
+    }
+    if matches!(ev.kind, EventType::Takedown | EventType::ReverseTakedown) {
+        return Err(XrpcError::invalid_request(
+            "a hidden post is never taken down",
+        ));
+    }
+    Ok(())
+}
+
+/// Write `evidence` for the report event `event_id`, in its transaction
+/// after the event.
+pub(super) async fn write_hidden_evidence(
+    tx: &mut OrderedTx,
+    event_id: i64,
+    evidence: &(HiddenUri, Option<String>),
+) -> Result<(), XrpcError> {
+    let conn = tx.after_chain_tip().map_err(|e| tx_error(e.into()))?;
+    sqlx::query("INSERT INTO hidden_evidence (event_id, uri, cid) VALUES ($1, $2, $3)")
+        .bind(event_id)
+        .bind(evidence.0.as_bind())
+        .bind(evidence.1.as_deref())
+        .execute(conn)
+        .await
+        .map_err(db_error)?;
+    Ok(())
 }
 
 /// A scope answer older than this (elapsed on the monotonic clock) is
@@ -194,6 +275,18 @@ pub fn event_writes_labels(ev: &Event) -> bool {
             && matches!(ev.kind, EventType::Takedown | EventType::ReverseTakedown))
 }
 
+/// The texts of `ev` that public moderators read through their PDS
+/// (`queryEvents`, the activity lists): its comment, its tags, and its
+/// `reportAction` note.
+pub(super) fn public_texts(ev: &Event) -> impl Iterator<Item = &str> {
+    ev.comment
+        .as_deref()
+        .into_iter()
+        .chain(ev.add_tags.iter().map(String::as_str))
+        .chain(ev.remove_tags.iter().map(String::as_str))
+        .chain(ev.report_action.as_ref().and_then(|r| r.note.as_deref()))
+}
+
 /// How many times a caller-sent event's transaction runs when it fails in a
 /// way a new run can clear ([`crate::error::retryable_sqlstate`]).
 pub const TX_ATTEMPTS: u32 = 6;
@@ -215,7 +308,7 @@ pub fn busy_error() -> XrpcError {
 
 /// End one run of an event transaction: commit `result`'s work, or roll it
 /// back.
-async fn commit(tx: OrderedTx, result: Result<Wrote, XrpcError>) -> Result<Wrote, XrpcError> {
+async fn commit<T>(tx: OrderedTx, result: Result<T, XrpcError>) -> Result<T, XrpcError> {
     match result {
         Ok(w) => {
             tx.commit().await.map_err(db_error)?;
@@ -237,6 +330,7 @@ fn label_error(e: LabelError) -> XrpcError {
         }
         LabelError::Route(r) => r.to_xrpc(),
         LabelError::Unable { did, blocked } => blocked.to_xrpc(&did),
+        LabelError::Refused(e) => e,
     }
 }
 
@@ -307,13 +401,43 @@ where
     // Event types outside the arms take the common path.
     #[allow(clippy::wildcard_enum_match_arm)]
     pub async fn emit(&self, ev: &Event, opts: &EmitOptions<'_, I>) -> Result<Emitted, XrpcError> {
+        check_hidden(
+            ev,
+            opts.hidden_evidence.as_ref(),
+            self.config.prism.hidden_posts,
+        )?;
         // 0. The event's labeler must have an identity for
         // the subject (a private post needs its twin), before any read or
-        // lock: `400 SubjectOutOfScope`.
-        let identity = opts
-            .labelers
-            .route(ev.labeler_id, &ev.subject)
-            .map_err(crate::model::labels::RouteError::to_xrpc)?;
+        // lock: `400 SubjectOutOfScope`. An Umbrae labeler has none: it
+        // runs its refusals instead, and its labels are its own records. A
+        // public labeler's text that public moderators read must not name a
+        // hidden post.
+        let identity = match opts.labelers.umbrae_id(ev.labeler_id) {
+            Some(_) => {
+                umbrae_gate::admit_event(ev)?;
+                if let Some(a) = opts.audience.filter(|_| ev.kind == EventType::Label) {
+                    let mut c = self.pool.acquire().await.map_err(db_error)?;
+                    if !umbrae_gate::audience_live(&mut c, ev.labeler_id, a)
+                        .await
+                        .map_err(db_error)?
+                    {
+                        return Err(umbrae_gate::unknown_audience());
+                    }
+                }
+                None
+            }
+            None => {
+                let identity = opts
+                    .labelers
+                    .route(ev.labeler_id, &ev.subject)
+                    .map_err(crate::model::labels::RouteError::to_xrpc)?;
+                if opts.audience.is_some() {
+                    return Err(umbrae_gate::audience_not_umbrae());
+                }
+                umbrae_gate::check_public_text(public_texts(ev))?;
+                Some(identity)
+            }
+        };
         // 1. The label hold, before any read or lock.
         if event_writes_labels(ev) {
             let mut c = self.pool.acquire().await.map_err(db_error)?;
@@ -323,7 +447,9 @@ where
             // The identity it signs as unable to sign,
             // before any read or lock (the label store checks again under
             // the chain-tip lock).
-            if let Err(blocked) = identity.can_sign() {
+            if let Some(identity) = &identity
+                && let Err(blocked) = identity.can_sign()
+            {
                 return Err(blocked.to_xrpc(&identity.did));
             }
         }
@@ -442,15 +568,15 @@ where
     /// commits, the answer is [`busy_error`], never a `500`. A
     /// scheduler's run (`opts.scheduled`) runs once and returns the error as
     /// it is: the scheduler leaves the row pending.
-    async fn run_tx<F, Fut>(
+    pub(super) async fn run_tx<T, F, Fut>(
         &self,
         opts: &EmitOptions<'_, I>,
         pre: Vec<PreAdd>,
         mut body: F,
-    ) -> Result<Wrote, XrpcError>
+    ) -> Result<T, XrpcError>
     where
         F: FnMut(OrderedTx) -> Fut,
-        Fut: Future<Output = (OrderedTx, Result<Wrote, XrpcError>)>,
+        Fut: Future<Output = (OrderedTx, Result<T, XrpcError>)>,
     {
         let attempts = if opts.scheduled.is_some() {
             1
@@ -752,15 +878,26 @@ where
         let (reads, feed) = (reads.as_ref(), &feed);
         let wrote = self
             .run_tx(opts, vec![pre], |mut tx| async move {
-                let r = self
+                let r = match self
                     .write_report_event(&mut tx, ev, reads, false, feed)
                     .await
-                    .map(|f: Filed| Wrote {
-                        event_id: f.event_id,
-                        created_at: f.created_at,
-                        outbox_changed: false,
-                        snapshot: f.snapshot,
-                    });
+                {
+                    // The evidence row beside its event, written again
+                    // with it on a retried run.
+                    Ok(f) => match &opts.hidden_evidence {
+                        Some(e) => write_hidden_evidence(&mut tx, f.event_id, e)
+                            .await
+                            .map(|()| f),
+                        None => Ok(f),
+                    },
+                    Err(e) => Err(e),
+                }
+                .map(|f: Filed| Wrote {
+                    event_id: f.event_id,
+                    created_at: f.created_at,
+                    outbox_changed: false,
+                    snapshot: f.snapshot,
+                });
                 (tx, r)
             })
             .await?;
@@ -1001,7 +1138,7 @@ where
         let mut outbox_changed = false;
         match ev.kind {
             EventType::Label => {
-                emit_for_event(tx, opts.labelers, &ev, &written)
+                emit_for_event_to(tx, opts.labelers, &ev, &written, opts.audience)
                     .await
                     .map_err(label_error)?;
             }

@@ -28,7 +28,7 @@ use super::kind::MediaType;
 use crate::config::MediaConfig;
 use crate::model::cid::BlobCid;
 use crate::model::record::{Declared, blob_refs};
-use crate::model::subject::POST_PRIVATE;
+use crate::model::subject::{ReadTier, read_tier};
 
 /// One `subject_blob` row.
 #[derive(Debug, Clone, Default, PartialEq, Eq, sqlx::FromRow)]
@@ -61,9 +61,15 @@ impl Row {
 /// The clear-field blob refs of a stored value: every ref of a public
 /// record; for a `postPrivate`, every ref outside its gated `text`,
 /// `facets` and `embed` (and `encodedContent`, which the walk never
-/// enters).
+/// enters); for an Umbrae hidden post, none, so no `subject_blob` row is
+/// written and the blob check never fetches its media from a PDS or a
+/// `[media] sources` host (its media is served only through prism).
 pub fn clear_refs(uri: &str, value: &LexValue) -> std::collections::BTreeMap<BlobCid, Declared> {
-    let private = uri.contains(&format!("/{POST_PRIVATE}/"));
+    let tier = read_tier(uri);
+    if tier == ReadTier::Hidden {
+        return std::collections::BTreeMap::new();
+    }
+    let private = tier == ReadTier::Private;
     match value {
         LexValue::Map(m) if private => {
             let mut clear = m.clone();

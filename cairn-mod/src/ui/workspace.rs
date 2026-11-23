@@ -388,8 +388,12 @@ pub struct WorkspaceTemplate<'a> {
     pub enforce: bool,
     /// Every listed subject is an account (Scheduled is offered).
     pub all_accounts: bool,
-    /// The member may send email (moderator+).
+    /// The member may send email (moderator+), on a labeler that is not an
+    /// Umbrae labeler.
     pub email: bool,
+    /// The session's labeler is an Umbrae labeler: no Scheduled mode (it
+    /// schedules no takedown).
+    pub umbrae: bool,
     /// [`EMAIL_WARNING`].
     pub email_warning: &'a str,
     /// The paths.
@@ -477,7 +481,13 @@ pub async fn screen(
                 && let Some(r) =
                     crate::model::scheduled::pending_for(&st.pool, s.labeler_id, &subject).await?
             {
-                let c = super::scheduled::card(&st.pool, &r, now, None);
+                // Only the time and distance are shown, never the email.
+                let c = super::scheduled::card(
+                    &st.pool,
+                    &r,
+                    now,
+                    crate::auth::privacy::Privacy::of(Some(s.role)),
+                );
                 scheduled = format!("scheduled takedown {} ({})", c.when, c.distance);
             }
             list.push(Item {
@@ -504,6 +514,9 @@ pub async fn screen(
         )
         .await?;
         let next = more.then(|| format!("{WORKSPACE_PATH}?page={}", page_no + 1));
+        // An Umbrae labeler schedules nothing and sends no email; the server
+        // refuses both, so neither is offered.
+        let umbrae = crate::model::labeler::umbrae_gate::is_umbrae_id(&st.pool, s.labeler_id).await;
         Ok::<_, Error>(no_store(render(
             StatusCode::OK,
             &WorkspaceTemplate {
@@ -536,7 +549,8 @@ pub async fn screen(
                 severities,
                 enforce: s.role.has(Permission::Takedowns),
                 all_accounts,
-                email: may_email(s.role),
+                email: may_email(s.role) && !umbrae,
+                umbrae,
                 email_warning: EMAIL_WARNING,
                 paths: PATHS,
             },
@@ -1105,7 +1119,7 @@ pub fn needs_handle(content: &str) -> bool {
 ///
 /// A database error.
 pub async fn recipient_handle(st: &UiState, did: &str) -> Result<Option<String>, Error> {
-    if let Some((handle, _)) = crate::xrpc::compat::stored_identity(&st.pool, did).await? {
+    if let Some((handle, _)) = crate::xrpc::compat::stored_identity_any(&st.pool, did).await? {
         return Ok(handle.filter(|h| !h.is_empty()));
     }
     Ok(match &st.service {

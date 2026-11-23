@@ -530,6 +530,68 @@ async fn deleting_a_role_removes_its_assignments(pool: PgPool) {
     tx.rollback().await.unwrap();
 }
 
+/// A member's `created_at` on a labeler is the first grant's: a role edit,
+/// a flag and the operator's re-add move `granted_at` and leave it.
+#[crate::testing::cairn_test]
+async fn a_role_edit_keeps_the_rows_created_at(pool: PgPool) {
+    team(&pool).await;
+    let first = chrono::DateTime::parse_from_rfc3339("2020-01-02T03:04:05Z")
+        .unwrap()
+        .with_timezone(&chrono::Utc);
+    sqlx::query(
+        "UPDATE member_role SET created_at = $2, granted_at = $2
+         WHERE member_did = $1 AND labeler_id = 1",
+    )
+    .bind(TRIAGE)
+    .bind(first)
+    .execute(&pool)
+    .await
+    .unwrap();
+    type Times = (chrono::DateTime<chrono::Utc>, chrono::DateTime<chrono::Utc>);
+    let times = || {
+        let pool = pool.clone();
+        async move {
+            sqlx::query_as::<_, Times>(
+                "SELECT created_at, granted_at FROM member_role
+                 WHERE member_did = $1 AND labeler_id = 1",
+            )
+            .bind(TRIAGE)
+            .fetch_one(&pool)
+            .await
+            .unwrap()
+        }
+    };
+    let moderator_role = id_of(&pool, "moderator").await;
+    on_labeler(&pool, Actor::Operator, TRIAGE, give(moderator_role))
+        .await
+        .unwrap();
+    let (created, granted) = times().await;
+    assert_eq!(created, first, "a role edit");
+    assert!(granted > first, "the edit is a new grant");
+    on_labeler(&pool, Actor::Operator, TRIAGE, flag(true))
+        .await
+        .unwrap();
+    assert_eq!(times().await.0, first, "a flag");
+    add_member(&pool, TRIAGE, Role::Triage).await.unwrap();
+    assert_eq!(times().await.0, first, "the operator's re-add");
+    // A new row takes its insert time.
+    let before: chrono::DateTime<chrono::Utc> = sqlx::query_scalar("SELECT clock_timestamp()")
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    add_member(&pool, "did:plc:newzaaaaaaaaaaaaaaaaaaaa", Role::Triage)
+        .await
+        .unwrap();
+    let created: chrono::DateTime<chrono::Utc> = sqlx::query_scalar(
+        "SELECT created_at FROM member_role WHERE member_did = $1 AND labeler_id = 1",
+    )
+    .bind("did:plc:newzaaaaaaaaaaaaaaaaaaaa")
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert!(created >= before);
+}
+
 fn refusal_of(r: Result<(), TeamError>) -> XrpcError {
     match r.unwrap_err() {
         TeamError::Refused(e) => e,
