@@ -877,7 +877,7 @@ async fn import_in_writes_the_imports_values_and_the_account_command_edits_them(
             PUBLIC,
             "https://pds.example",
             &repo,
-            Some("Mod.Example")
+            Some("Mod.Example.com")
         )
         .await,
         ExitCode::SUCCESS
@@ -893,7 +893,7 @@ async fn import_in_writes_the_imports_values_and_the_account_command_edits_them(
         (
             Some("https://pds.example"),
             Some(repo.as_str()),
-            Some("mod.example")
+            Some("mod.example.com")
         )
     );
     let kinds: Vec<String> = sqlx::query_scalar("SELECT kind FROM config_change ORDER BY id")
