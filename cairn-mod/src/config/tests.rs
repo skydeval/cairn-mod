@@ -1124,6 +1124,20 @@ fn empty_relay_list_disables_the_log() {
     assert!(l.config.relays.urls.is_empty());
 }
 
+/// `[relays] hosting_events` is on by default, takes `false`, and fails the
+/// load on anything but a boolean.
+#[test]
+fn the_hosting_events_switch() {
+    assert!(ok(MINIMAL).config.relays.hosting_events);
+    let off = ok(&set("relays", "hosting_events = false"));
+    assert!(off.set_aside.is_empty());
+    assert!(!off.config.relays.hosting_events);
+    assert!(matches!(
+        err(&set("relays", "hosting_events = \"no\"")),
+        ConfigError::Invalid { key, .. } if key == "relays.hosting_events"
+    ));
+}
+
 #[test]
 fn the_database_url_never_prints() {
     let l = ok(MINIMAL);

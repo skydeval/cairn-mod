@@ -53,10 +53,9 @@ impl PdsCalls for FakeCalls {
     fn get_preferences<'a>(
         &'a self,
         _host: &'a url::Url,
-        _target_did: &'a str,
         _did: &'a str,
-    ) -> BoxFut<'a, Result<Answer, FetchError>> {
-        Box::pin(async { Err(FetchError::Connect) })
+    ) -> BoxFut<'a, Result<Answer, String>> {
+        Box::pin(async { Err("unscripted".to_owned()) })
     }
 
     fn proxy<'a>(

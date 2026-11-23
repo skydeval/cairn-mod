@@ -136,6 +136,19 @@ fn fold_time(h: &HostingMeta, created_at: DateTime<Utc>) -> DateTime<Utc> {
         .map_or(created_at, |t| t.with_timezone(&Utc))
 }
 
+/// The `hosting_status` an `accountEvent` with `status` and `active` folds a
+/// row holding `current` to: [`apply`]'s `CASE`, in Rust, for a writer that
+/// must know before the write whether the event changes the status.
+pub fn folded_account_status(current: &str, status: Option<&str>, active: bool) -> String {
+    if let Some(s @ ("deleted" | "deactivated")) = status {
+        return s.to_owned();
+    }
+    if current == "deactivated" && active {
+        return "active".to_owned();
+    }
+    status.unwrap_or(current).to_owned()
+}
+
 /// Fold hosting event `ev` into its status row's hosting columns (module
 /// docs), in the event's transaction after the row is written. Any other
 /// type changes nothing.
@@ -215,6 +228,34 @@ mod tests {
         let mut e = Event::new(kind, subject, "did:plc:modzaaaaaaaaaaaaaaaaaaaa");
         e.hosting = Some(h);
         e
+    }
+
+    /// The Rust fold of the account status agrees with the SQL `CASE`'s
+    /// branches, in its order.
+    #[test]
+    fn the_account_status_fold() {
+        assert_eq!(
+            folded_account_status("active", Some("deleted"), false),
+            "deleted"
+        );
+        assert_eq!(
+            folded_account_status("deactivated", Some("deactivated"), true),
+            "deactivated"
+        );
+        assert_eq!(folded_account_status("deactivated", None, true), "active");
+        assert_eq!(
+            folded_account_status("deactivated", Some("takendown"), true),
+            "active"
+        );
+        assert_eq!(
+            folded_account_status("deactivated", None, false),
+            "deactivated"
+        );
+        assert_eq!(
+            folded_account_status("active", Some("takendown"), false),
+            "takendown"
+        );
+        assert_eq!(folded_account_status("unknown", None, true), "unknown");
     }
 
     #[test]

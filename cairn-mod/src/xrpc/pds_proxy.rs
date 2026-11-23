@@ -11,7 +11,8 @@
 //! - `tools.ozone.moderation.getAccountPreferences?did=` (`takedowns`, since
 //!   it reads private settings; Ozone serves any member): the account's
 //!   `app.bsky.actor.getPreferences` at its PDS, only when that PDS is a
-//!   configured target;
+//!   configured target, with service auth for the DID the PDS's
+//!   `describeServer` names (Ozone's rule);
 //! - `tools.ozone.hosting.getAccountHistory`,
 //!   `tools.ozone.signature.findCorrelation`, `findRelatedAccounts`,
 //!   `searchAccounts` and `com.atproto.admin.searchAccounts` (`cases.view`):
@@ -36,7 +37,7 @@ use serde_json::json;
 
 use super::{AppState, caller};
 use crate::auth::roles::{Permission, require};
-use crate::clients::http::{Answer, FetchError};
+use crate::clients::http::Answer;
 use crate::clients::pds::{PushOutcome, xrpc_error_name};
 use crate::error::XrpcError;
 use crate::intake::emit::{account_target, pds_not_configured};
@@ -74,7 +75,7 @@ fn upstream(why: impl std::fmt::Display) -> XrpcError {
 
 /// A PDS's answer as the caller's: a `200` JSON body as it is, a PDS's XRPC
 /// error with its status and body, anything else `502`.
-fn pass_on(answer: Result<Answer, FetchError>) -> Response {
+fn pass_on<E: std::fmt::Display>(answer: Result<Answer, E>) -> Response {
     match answer {
         Ok(a) if a.status == 200 => match serde_json::from_slice::<serde_json::Value>(&a.body) {
             Ok(v) => axum::Json(v).into_response(),
@@ -157,8 +158,10 @@ async fn get_account_preferences(
             .filter(|d| crate::config::Did::parse(d).is_some())
             .ok_or_else(|| XrpcError::invalid_request("did must be a DID"))?;
         let calls = calls(&st)?;
-        let (host, target) = account_target(calls, &st.config.enforcement.pds, &did).await?;
-        Ok::<_, XrpcError>(calls.get_preferences(&host, &target.did, &did).await)
+        // Only a configured target trusts cairn; the token is for the DID
+        // the PDS names itself (`describeServer`), as Ozone addresses it.
+        let (host, _) = account_target(calls, &st.config.enforcement.pds, &did).await?;
+        Ok::<_, XrpcError>(calls.get_preferences(&host, &did).await)
     }
     .await;
     match r {

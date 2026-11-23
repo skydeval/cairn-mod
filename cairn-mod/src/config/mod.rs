@@ -413,6 +413,11 @@ pub struct RelaysConfig {
     /// DID-document fetches each relay may cause per minute for commit
     /// verification. Default 60.
     pub verify_fetches_per_minute: u32,
+    /// Whether the relay log's account, identity and tracked-record rows
+    /// are turned into hosting events (`accountEvent`, `identityEvent`,
+    /// `recordEvent`) for the subjects a moderation labeler holds a status
+    /// for. Default true; a value that is not a boolean fails the load.
+    pub hosting_events: bool,
 }
 
 /// `[retention]`.

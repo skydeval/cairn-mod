@@ -212,6 +212,9 @@ pub struct AppState {
     /// revocation, an account's preferences, the proxied reads); `None`
     /// refuses them with `500` (a state that holds no client).
     pub pds_calls: Option<Arc<dyn crate::outside::pds::PdsCalls>>,
+    /// The `[hydration]` AppView's public client (`searchRepos`' actor
+    /// search); `None` answers such a search `500`.
+    pub appview: Option<crate::clients::appview::AppviewClient>,
 }
 
 /// A verified caller of one method.
@@ -750,6 +753,10 @@ pub fn router(state: AppState) -> Router {
         .route(
             &format!("/xrpc/{}", moderation::GET_REPOS),
             get(moderation::get_repos),
+        )
+        .route(
+            &format!("/xrpc/{}", moderation::SEARCH_REPOS),
+            get(moderation::search_repos),
         )
         .route(
             &format!("/xrpc/{}", moderation::QUERY_STATUSES),

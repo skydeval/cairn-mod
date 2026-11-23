@@ -71,6 +71,7 @@ pub(crate) async fn env_of(pool: &PgPool, config: crate::config::Config) -> Env 
         stop: crate::outside::Stop::default(),
         divert: None,
         pds_calls: None,
+        appview: None,
     };
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
@@ -569,6 +570,19 @@ async fn unlisted_methods_answer_501(pool: PgPool) {
         .post("tools.ozone.team.notAMethod", &json!({}), None)
         .await;
     assert_eq!(status, 501);
+    // `searchRepos`: no query, or a `did:` query that is not a DID, is no
+    // repo, as Ozone answers.
+    let t = e
+        .member("did:plc:searcherzaaaaaaaaaaaaaaa", Role::Triage)
+        .await;
+    for q in ["", "q=did:nope", "term=did:"] {
+        assert_eq!(
+            e.get("tools.ozone.moderation.searchRepos", q, Some(&t))
+                .await,
+            (200, json!({"repos": []})),
+            "{q}"
+        );
+    }
     // `getCapabilities` takes no auth: Ozone's constant.
     assert_eq!(
         e.get("tools.ozone.server.getCapabilities", "", None).await,

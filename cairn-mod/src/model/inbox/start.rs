@@ -28,10 +28,64 @@ pub const START_KEY: &str = "inbox_start_at";
 pub const START_SQL: &str = "(SELECT coalesce(max((value #>> '{}')::timestamptz), '-infinity')
       FROM service_state WHERE key = 'inbox_start_at')";
 
-/// `<col>` is at or after the inbox start: the condition every inbox read
-/// adds on the time its item was created.
+/// The inbox has started (Ozone's `inboxHasStarted`): the clock is at or
+/// after the start, so a future cutover stays closed even over stored rows
+/// with future times.
+pub const STARTED_SQL: &str =
+    "clock_timestamp() >= (SELECT coalesce(max((value #>> '{}')::timestamptz), '-infinity')
+      FROM service_state WHERE key = 'inbox_start_at')";
+
+/// The inbox has started and `<col>` is at or after its start: the
+/// condition every inbox read adds on the time its item was created.
 pub fn visible_sql(col: &str) -> String {
-    format!("{col} >= {START_SQL}")
+    format!("({STARTED_SQL} AND {col} >= {START_SQL})")
+}
+
+/// A notification `<n>` the inbox shows (Ozone's `notificationVisibility`):
+/// the inbox has started and the notification is from after its start, and
+/// what it points at is too: a `reportRef`'s report (a non-appeal report the
+/// recipient filed, from after the start); a `subjectRef`'s subject, with a
+/// public action (no reversal) on it from after the start, and for an
+/// `appealResolved` its appeal report from after the start; a
+/// `standingRef` always; any other target never.
+pub fn notification_visible_sql(n: &str) -> String {
+    format!(
+        "({started} AND {n}.created_at >= {s} AND CASE {n}.target->>'$type'
+           WHEN 'tools.ozone.inbox.defs#reportRef' THEN EXISTS (
+             SELECT 1 FROM report vr JOIN moderation_event ve ON ve.id = vr.event_id
+             WHERE vr.id = CASE WHEN {n}.target->>'reportId' ~ '^[1-9][0-9]{{0,9}}$'
+                             THEN ({n}.target->>'reportId')::bigint END
+               AND vr.created_at >= {s} AND NOT (vr.{appeal})
+               AND ve.created_by = {n}.recipient_did AND ve.action = 'modEventReport')
+           WHEN 'tools.ozone.inbox.defs#subjectRef' THEN EXISTS (
+             SELECT 1 FROM moderation_event va
+             WHERE va.subject_did = {n}.recipient_did AND va.created_at >= {s}
+               AND va.subject_type IN ('account', 'record')
+               AND va.action IN {public} AND va.action <> 'modEventReverseTakedown'
+               AND coalesce(va.subject_uri, va.subject_did)
+                   = coalesce({n}.target->'subject'->>'uri', {n}.target->'subject'->>'did'))
+             AND ({n}.reason <> 'appealResolved' OR EXISTS (
+               SELECT 1 FROM report_activity vp JOIN report vq ON vq.id = vp.report_id
+               WHERE vp.id = CASE WHEN {n}.source_key ~ '^report-activity:[1-9][0-9]{{0,9}}:appealResolved$'
+                               THEN split_part({n}.source_key, ':', 2)::bigint END
+                 AND vq.{appeal} AND vq.created_at >= {s}))
+           WHEN 'tools.ozone.inbox.defs#standingRef' THEN true
+           ELSE false
+         END)",
+        started = STARTED_SQL,
+        s = START_SQL,
+        appeal = super::appeal::APPEAL_REPORT_SQL,
+        public = super::action::PUBLIC_EVENTS_SQL,
+    )
+}
+
+/// [`notification_visible_sql`] only when a start is set: with none, every
+/// notification is visible, as Ozone applies the rule only with `startAt`.
+pub fn notification_filter_sql(n: &str) -> String {
+    format!(
+        "(NOT EXISTS (SELECT 1 FROM service_state WHERE key = 'inbox_start_at') OR {})",
+        notification_visible_sql(n)
+    )
 }
 
 /// Copy the configured start time into `service_state`, or remove it when

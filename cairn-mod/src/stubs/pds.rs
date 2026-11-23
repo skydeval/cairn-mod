@@ -64,7 +64,9 @@
 //!
 //! `requireHeader: {"name": "x-gate", "value": "k:1"}` answers every XRPC
 //! request that lacks that header with that value `401 MissingHeader`, as
-//! a PDS gated on a configured header does.
+//! a PDS gated on a configured header does. `watchHeader: "x-gate"` counts
+//! the requests that carry that header, whatever its value, in
+//! `watchHeaderSeen` (so a test can see a header never arrived).
 //!
 //! **OAuth, PLC and listings.**
 //!
@@ -603,7 +605,16 @@ pub fn router_linked(ctl: Ctl, links: Links) -> Router {
             move |req: axum::extract::Request, next: axum::middleware::Next| {
                 let gate = gate.clone();
                 async move {
-                    if !require_header_ok(&gate.state(), req.uri().path(), req.headers()) {
+                    let st = gate.state();
+                    if let Some(name) = st["watchHeader"].as_str()
+                        && req.headers().contains_key(name)
+                    {
+                        gate.update(|s| {
+                            let n = s["watchHeaderSeen"].as_u64().unwrap_or(0);
+                            s["watchHeaderSeen"] = json!(n + 1);
+                        });
+                    }
+                    if !require_header_ok(&st, req.uri().path(), req.headers()) {
                         return xrpc_error(401, "MissingHeader");
                     }
                     next.run(req).await

@@ -69,6 +69,8 @@ pub const GET_RECORDS: &str = "tools.ozone.moderation.getRecords";
 pub const GET_REPO: &str = "tools.ozone.moderation.getRepo";
 /// `tools.ozone.moderation.getRepos`.
 pub const GET_REPOS: &str = "tools.ozone.moderation.getRepos";
+/// `tools.ozone.moderation.searchRepos`.
+pub const SEARCH_REPOS: &str = "tools.ozone.moderation.searchRepos";
 /// `tools.ozone.moderation.queryStatuses`.
 pub const QUERY_STATUSES: &str = "tools.ozone.moderation.queryStatuses";
 /// `tools.ozone.moderation.queryEvents`.
@@ -386,6 +388,108 @@ pub async fn get_repos(
         }
     }
     axum::Json(json!({"repos": repos})).into_response()
+}
+
+/// `repoView` for `did`, from the stored identity, else from a DID
+/// resolution; `None` when neither knows it.
+async fn repo_view_of(st: &AppState, did: &str) -> Result<Option<Value>, Error> {
+    let (handle, indexed_at) =
+        match compat::stored_identity(&st.pool, st.origin.labeler_id, did).await? {
+            Some((handle, at)) => (handle, at),
+            None => match st.auth.resolver().resolve(did, Freshness::Cached).await {
+                Ok(doc) => (
+                    doc.handle().map(str::to_owned),
+                    compat::db_now(&st.pool).await?,
+                ),
+                Err(_) => return Ok(None),
+            },
+        };
+    Ok(Some(
+        compat::repo_view(
+            &st.pool,
+            st.origin.labeler_id,
+            did,
+            handle.as_deref(),
+            indexed_at,
+        )
+        .await?,
+    ))
+}
+
+/// The `searchRepos` answer (Ozone's `searchRepos.ts`): `q`, else the
+/// deprecated `term`. A `did:` query is an exact lookup (a malformed DID,
+/// or one nothing knows, is no repo); any other query is
+/// `app.bsky.actor.searchActors` at the `[hydration]` AppView with the
+/// caller's parameters, its actors mapped to repo views in order (an
+/// unknown one left out) with its cursor. No query is no repo.
+///
+/// # Errors
+///
+/// The AppView's failure (`502`), or a database error.
+pub async fn search_repos_body(st: &AppState, p: &Params) -> Result<Value, Error> {
+    let Some(query) = p.one("q").or_else(|| p.one("term")) else {
+        return Ok(json!({"repos": []}));
+    };
+    if query.starts_with("did:") {
+        if crate::config::Did::parse(query).is_none() {
+            return Ok(json!({"repos": []}));
+        }
+        let found = repo_view_of(st, query).await?;
+        return Ok(json!({"repos": found.into_iter().collect::<Vec<_>>()}));
+    }
+    let limit = p.limit(50, 100)?.to_string();
+    let mut params: Vec<(&str, &str)> = vec![("q", query), ("limit", &limit)];
+    if let Some(c) = p.one("cursor") {
+        params.push(("cursor", c));
+    }
+    // A stated divergence: Ozone signs this search with a service token
+    // for its AppView; cairn's AppView client is unauthenticated, so the
+    // search reads as the public does.
+    let client = st.appview.as_ref().ok_or_else(|| {
+        tracing::error!(event = "appview_client_missing");
+        XrpcError::internal()
+    })?;
+    let h = &st.config.hydration;
+    let host = url::Url::parse(
+        h.appview_url
+            .as_ref()
+            .unwrap_or(&h.fallback_appview_url)
+            .as_str(),
+    )
+    .map_err(|_| XrpcError::internal())?;
+    let (dids, cursor) = client.search_actors(&host, &params).await.map_err(|e| {
+        XrpcError::new(
+            axum::http::StatusCode::BAD_GATEWAY,
+            "UpstreamFailure",
+            Some(e),
+        )
+    })?;
+    let mut repos = Vec::with_capacity(dids.len());
+    for did in &dids {
+        if let Some(v) = repo_view_of(st, did).await? {
+            repos.push(v);
+        }
+    }
+    let mut body = json!({"repos": repos});
+    if let Some(c) = cursor {
+        body["cursor"] = c.into();
+    }
+    Ok(body)
+}
+
+/// `GET /xrpc/tools.ozone.moderation.searchRepos` (`cases.view`).
+pub async fn search_repos(
+    State(st): State<AppState>,
+    headers: HeaderMap,
+    RawQuery(q): RawQuery,
+) -> Response {
+    if let Err(r) = viewer(&st, &headers, SEARCH_REPOS).await {
+        return r;
+    }
+    match search_repos_body(&st, &Params::parse(q.as_deref())).await {
+        Ok(v) => axum::Json(v).into_response(),
+        Err(e) => internal(e),
+    }
 }
 
 /// `GET /xrpc/app.bsky.actor.getProfile`: `{did, handle}` from the identity
