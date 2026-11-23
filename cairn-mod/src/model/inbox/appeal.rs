@@ -430,7 +430,14 @@ pub async fn derive(
     let subject = key.to_subject();
     let (open, closed) = candidates(conn, labeler_id, &subject.report_key()).await?;
     let elig = eligibility(open.as_ref(), closed.as_ref());
-    let ticket = open.or(closed);
+    // The appeal shown is one filed at or after the inbox start; an earlier
+    // one still decides eligibility.
+    let mut ticket = open.or(closed);
+    if let Some(t) = &ticket
+        && !super::start::started_in(conn, t.created_at).await?
+    {
+        ticket = None;
+    }
     let mut latest = latest_appealable_at(conn, labeler_id, &subject.event_key()).await?;
     // Only an action taken at or after the inbox start is appealable (the
     // latest is before it only when every one is).
@@ -459,6 +466,11 @@ pub async fn derive(
         .fetch_optional(&mut *conn)
         .await?
         .flatten();
+    // An appeal from before the inbox start is not shown as appealed.
+    let last_appealed_at = match last_appealed_at {
+        Some(t) if !super::start::started_in(conn, t).await? => None,
+        other => other,
+    };
     let outcome = match ticket.as_ref().filter(|t| t.is_closed()) {
         Some(t) => match closing_activity(conn, t.id).await? {
             Some((_, meta)) => outcome_of(conn, t, meta.as_ref()).await?,

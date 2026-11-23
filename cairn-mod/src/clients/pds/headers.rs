@@ -231,6 +231,9 @@ pub fn load(e: &EnforcementConfig) -> Result<PdsHeaders, HeadersRefused> {
 }
 
 #[cfg(test)]
+mod stub_tests;
+
+#[cfg(test)]
 mod tests {
     use super::*;
 

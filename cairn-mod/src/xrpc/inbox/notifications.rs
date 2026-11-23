@@ -93,7 +93,7 @@ pub async fn list(pool: &PgPool, labelers: &[i64], did: &str, p: &Params) -> Res
         .push(") AND n.recipient_did = ")
         .push_bind(did.to_owned());
     // None from before the inbox started.
-    qb.push(format!(" AND {}", start::visible_sql("n.created_at")));
+    qb.push(format!(" AND {}", start::notification_filter_sql("n")));
     if let Some(s) = section {
         qb.push(" AND n.section = ").push_bind(s.as_str());
     }
@@ -153,7 +153,7 @@ pub async fn unread_counts(
         "SELECT n.section, count(*) FROM inbox_notification n
          WHERE n.recipient_did = $1 AND n.labeler_id = ANY($2) AND {UNREAD_SQL} AND {}
          GROUP BY n.section",
-        start::visible_sql("n.created_at")
+        start::notification_filter_sql("n")
     ))
     .bind(did)
     .bind(labelers)

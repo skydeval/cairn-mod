@@ -58,6 +58,8 @@ pub const GET_PROFILE: &str = "app.bsky.actor.getProfile";
 pub const GET_AUTHOR_FEED: &str = "app.bsky.feed.getAuthorFeed";
 /// `app.bsky.feed.getPostThread` (the Thread lens).
 pub const GET_POST_THREAD: &str = "app.bsky.feed.getPostThread";
+/// `app.bsky.actor.searchActors` (a moderation service's repo search).
+pub const SEARCH_ACTORS: &str = "app.bsky.actor.searchActors";
 /// The posts above the asked one a thread read asks for.
 pub const THREAD_PARENT_HEIGHT: u8 = 6;
 /// The reply levels below it a thread read asks for.
@@ -376,6 +378,38 @@ impl AppviewClient {
             .get(&url, reqwest::header::HeaderMap::new(), LIMITS)
             .await
             .map_err(|e| e.to_string())
+    }
+
+    /// `app.bsky.actor.searchActors` at `host` with the caller's `params`
+    /// (`q`, `term`, `limit`, `cursor`): the actors' DIDs in order and the
+    /// next cursor.
+    ///
+    /// # Errors
+    ///
+    /// The call failed, answered other than `200`, or did not parse: the
+    /// reason as fixed text.
+    pub async fn search_actors(
+        &self,
+        host: &Url,
+        params: &[(&str, &str)],
+    ) -> Result<(Vec<String>, Option<String>), String> {
+        #[derive(serde::Deserialize)]
+        struct Actor {
+            did: String,
+        }
+        #[derive(serde::Deserialize)]
+        struct Body {
+            actors: Vec<Actor>,
+            #[serde(default)]
+            cursor: Option<String>,
+        }
+        let a = self.call(host, SEARCH_ACTORS, params).await?;
+        if a.status != 200 {
+            return Err(format!("the appview answered {}", a.status));
+        }
+        let b: Body = serde_json::from_slice(&a.body)
+            .map_err(|_| "the appview's answer does not parse".to_owned())?;
+        Ok((b.actors.into_iter().map(|a| a.did).collect(), b.cursor))
     }
 
     /// The view of `subject` at `host`: a profile for a DID, else the

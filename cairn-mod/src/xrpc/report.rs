@@ -5,6 +5,7 @@
 //!   `assignmentView`s, built from stored rows through the compat builders.
 //! - [`reads`]: `queryReports`, `getReport`, `getLatestReport`.
 //! - [`activities`]: `createActivity`, `listActivities`, `queryActivities`.
+//! - [`moderator_activity`]: `queryModeratorActivity`.
 //! - [`close`]: `closeReports`, in batches.
 //! - [`claims`]: `report.assignModerator`, `unassignModerator`,
 //!   `getAssignments`.
@@ -23,6 +24,7 @@ pub mod activities;
 pub mod claims;
 pub mod close;
 pub mod membership;
+pub mod moderator_activity;
 pub mod moves;
 pub mod queues;
 pub mod reads;
@@ -56,6 +58,10 @@ pub fn routes(r: Router<AppState>) -> Router<AppState> {
             get(activities::query_activities),
         )
         .route(&x(close::CLOSE_REPORTS), post(close::close_reports))
+        .route(
+            &x(moderator_activity::QUERY_MODERATOR_ACTIVITY),
+            get(moderator_activity::query_moderator_activity),
+        )
         .route(&x(claims::ASSIGN_MODERATOR), post(claims::assign_moderator))
         .route(
             &x(claims::UNASSIGN_MODERATOR),

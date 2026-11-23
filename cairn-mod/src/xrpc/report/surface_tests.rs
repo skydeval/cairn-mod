@@ -286,3 +286,63 @@ async fn online_members_count_manual_activity(pool: PgPool) {
         .collect();
     assert_eq!(dids, ["did:plc:noterzaaaaaaaaaaaaaaaaaa"]);
 }
+
+/// `queryModeratorActivity`: an admin's, `403` for a moderator; one
+/// moderator's manual activities newest first, an automated one left out,
+/// paged by its cursor; a start not before the end is `400`.
+#[crate::testing::cairn_test]
+async fn moderator_activity_lists_one_moderators_manual_history(pool: PgPool) {
+    use crate::xrpc::report::moderator_activity::QUERY_MODERATOR_ACTIVITY as NSID;
+    let e = env(&pool).await;
+    let admin = e
+        .member("did:plc:adminzaaaaaaaaaaaaaaaaaa", Role::Admin)
+        .await;
+    let m = e
+        .member("did:plc:modzaaaaaaaaaaaaaaaaaaaa", Role::Moderator)
+        .await;
+    let (r, _) = ReportFixture::new(&TestSubject::account("did:plc:szaaaaaaaaaaaaaaaaaaaaaa"))
+        .insert(&pool)
+        .await;
+    for (n, auto) in [(1, false), (2, true), (3, false)] {
+        sqlx::query(
+            "INSERT INTO report_activity
+                 (report_id, activity_type, is_automated, created_by, created_at)
+             VALUES ($1, 'noteActivity', $2, 'did:plc:modzaaaaaaaaaaaaaaaaaaaa',
+                     timestamptz '2026-11-20T10:00:00Z' + $3 * interval '1 minute')",
+        )
+        .bind(r)
+        .bind(auto)
+        .bind(f64::from(n))
+        .execute(&pool)
+        .await
+        .unwrap();
+    }
+    let q = |extra: &str| {
+        format!(
+            "moderator=did:plc:modzaaaaaaaaaaaaaaaaaaaa&createdAfter=2026-11-20T00:00:00Z\
+             &createdBefore=2026-11-21T00:00:00Z{extra}"
+        )
+    };
+    let (s, v) = e.get(NSID, &q(""), Some(&m)).await;
+    assert_eq!((s, v["error"].as_str()), (403, Some("Forbidden")), "{v}");
+    let (s, v) = e.get(NSID, &q("&limit=1"), Some(&admin)).await;
+    assert_eq!(s, 200, "{v}");
+    assert_eq!(v["rows"].as_array().unwrap().len(), 1);
+    assert_eq!(v["rows"][0]["source"], "activity");
+    assert_eq!(v["rows"][0]["createdAt"], "2026-11-20T10:03:00.000Z");
+    let cursor = v["cursor"].as_str().unwrap().to_owned();
+    let (_, v) = e
+        .get(NSID, &q(&format!("&limit=1&cursor={cursor}")), Some(&admin))
+        .await;
+    assert_eq!(v["rows"][0]["createdAt"], "2026-11-20T10:01:00.000Z");
+    assert!(v.get("cursor").is_none(), "{v}");
+    let (s, v) = e
+        .get(
+            NSID,
+            "moderator=did:plc:modzaaaaaaaaaaaaaaaaaaaa&createdAfter=2026-11-21T00:00:00Z\
+             &createdBefore=2026-11-20T00:00:00Z",
+            Some(&admin),
+        )
+        .await;
+    assert_eq!(s, 400, "{v}");
+}

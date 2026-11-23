@@ -833,6 +833,11 @@ pub const CALL_SITES: &[CallSite] = {
         ),
         site("xrpc/team.rs deleteMember", A, P::TeamAssign),
         site(
+            "xrpc/report/moderator_activity.rs queryModeratorActivity",
+            A,
+            P::StatsModerators,
+        ),
+        site(
             "xrpc/emit_event.rs authorize: ageAssuranceEvent, accountEvent, identityEvent, recordEvent",
             T,
             P::CasesTriage,

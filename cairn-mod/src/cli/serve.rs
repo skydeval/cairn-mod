@@ -1143,6 +1143,8 @@ where
                 upstream_resolver(loaded, http),
             )) as Arc<dyn crate::outside::pds::PdsCalls>
         }),
+        // `searchRepos`' actor search at the `[hydration]` AppView.
+        appview: Some(AppviewClient::new(upstream_http(loaded))),
         // The chat service's reads, signed as the public labeler.
         chat: loaded.config.chat.as_ref().and_then(|c| {
             let url = url::Url::parse(c.url.as_str()).ok()?;
@@ -2001,6 +2003,54 @@ mod tests {
         )
         .await;
         assert_eq!(code, ExitCode::from(78));
+    }
+
+    /// A PDS target's headers file that is not mode 0600, or holds a line
+    /// Ozone's parser refuses, or names a header cairn sets, exits 78
+    /// before the lock, logged `pds_headers_refused` with the key and never
+    /// a value.
+    #[crate::testing::cairn_test]
+    async fn a_refused_pds_headers_file_exits_78(pool: sqlx::PgPool) {
+        use std::os::unix::fs::PermissionsExt;
+        let url = db_url(&pool).await;
+        let oauth = crate::testing::key_file();
+        for (text, mode) in [
+            ("x-gate: secretvalue\n", 0o640),
+            ("x-gate: secretvalue\nx-gate\n", 0o600),
+            ("authorization: secretvalue\n", 0o600),
+        ] {
+            let path = crate::testing::temp_path("pds.headers");
+            std::fs::write(&path, text).unwrap();
+            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(mode)).unwrap();
+            let mut loaded =
+                crate::testing::config_with_oauth(&url, "/k", oauth.to_str().unwrap(), NO_RELAYS);
+            loaded.config.enforcement.pds = vec![crate::config::PdsTarget {
+                current: crate::config::PdsIdentity {
+                    url: crate::config::normalize_url("https://pds.example").unwrap(),
+                    did: crate::config::Did::parse("did:web:pds.example").unwrap(),
+                },
+                previous: Vec::new(),
+            }];
+            loaded.config.enforcement.pds_headers = vec![Some(path)];
+            let logs = crate::testing::log_capture::Capture::default();
+            let _g = logs.install();
+            let (_rec, metrics) = Metrics::unregistered();
+            let code = serve_with(
+                &loaded,
+                test_labelers(),
+                any_port(),
+                None,
+                metrics,
+                fakes(),
+                std::future::pending(),
+            )
+            .await;
+            assert_eq!(code, ExitCode::from(78), "{text:?} at {mode:o}");
+            let text_logged = logs.text();
+            assert!(text_logged.contains("pds_headers_refused"), "{text_logged}");
+            assert!(text_logged.contains("enforcement.pds[0].headers_file"));
+            assert!(!text_logged.contains("secretvalue"), "{text_logged}");
+        }
     }
 
     #[test]

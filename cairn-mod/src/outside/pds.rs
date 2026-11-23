@@ -29,13 +29,14 @@ pub trait PdsCalls: Send + Sync + std::fmt::Debug {
         account: &'a str,
     ) -> BoxFut<'a, PushOutcome>;
 
-    /// `app.bsky.actor.getPreferences` for `did` at the target.
+    /// `app.bsky.actor.getPreferences` for `did` at the PDS `host`, with
+    /// service auth for the DID the PDS's `describeServer` names (Ozone's
+    /// rule); the error says which call failed.
     fn get_preferences<'a>(
         &'a self,
         host: &'a Url,
-        target_did: &'a str,
         did: &'a str,
-    ) -> BoxFut<'a, Result<Answer, FetchError>>;
+    ) -> BoxFut<'a, Result<Answer, String>>;
 
     /// The read `nsid` passed on to the target with `query`.
     fn proxy<'a>(
@@ -92,10 +93,19 @@ impl PdsCalls for HttpPdsCalls {
     fn get_preferences<'a>(
         &'a self,
         host: &'a Url,
-        target_did: &'a str,
         did: &'a str,
-    ) -> BoxFut<'a, Result<Answer, FetchError>> {
-        Box::pin(self.client.get_preferences(host, target_did, did))
+    ) -> BoxFut<'a, Result<Answer, String>> {
+        Box::pin(async move {
+            use crate::clients::pds::email::{DescribeOutcome, EmailSender};
+            let aud = match self.client.describe_server(host).await {
+                DescribeOutcome::Did(d) => d,
+                DescribeOutcome::Failed(f) => return Err(format!("describeServer failed: {f:?}")),
+            };
+            self.client
+                .get_preferences(host, &aud, did)
+                .await
+                .map_err(|e| e.to_string())
+        })
     }
 
     fn proxy<'a>(
