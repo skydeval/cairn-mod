@@ -442,6 +442,9 @@ pub async fn search_repos_body(st: &AppState, p: &Params) -> Result<Value, Error
     if let Some(c) = p.one("cursor") {
         params.push(("cursor", c));
     }
+    // A stated divergence: Ozone signs this search with a service token
+    // for its AppView; cairn's AppView client is unauthenticated, so the
+    // search reads as the public does.
     let client = st.appview.as_ref().ok_or_else(|| {
         tracing::error!(event = "appview_client_missing");
         XrpcError::internal()

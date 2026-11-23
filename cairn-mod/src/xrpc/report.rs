@@ -5,7 +5,7 @@
 //!   `assignmentView`s, built from stored rows through the compat builders.
 //! - [`reads`]: `queryReports`, `getReport`, `getLatestReport`.
 //! - [`activities`]: `createActivity`, `listActivities`, `queryActivities`.
-//! - [`moderator_activity`]: `queryModeratorActivity`.
+//! - [`moderator_activity`], `queryModeratorActivity`.
 //! - [`close`]: `closeReports`, in batches.
 //! - [`claims`]: `report.assignModerator`, `unassignModerator`,
 //!   `getAssignments`.

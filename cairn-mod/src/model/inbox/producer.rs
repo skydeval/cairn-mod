@@ -270,6 +270,28 @@ pub async fn after_activity(
     {
         return Ok(0);
     }
+    // With a start set, an appeal notifies only when its subject has a
+    // public action (not a reversal) from after the start.
+    if is_appeal(&r.report_type) {
+        let after_start: bool = sqlx::query_scalar(&format!(
+            "SELECT NOT EXISTS (SELECT 1 FROM service_state WHERE key = $1)
+                 OR EXISTS (SELECT 1 FROM moderation_event a
+                            WHERE a.subject_did = $2 AND a.subject_type IN ('account', 'record')
+                              AND a.action IN {} AND a.action <> 'modEventReverseTakedown'
+                              AND a.created_at >= {}
+                              AND a.subject_uri IS NOT DISTINCT FROM $3)",
+            super::action::PUBLIC_EVENTS_SQL,
+            super::start::START_SQL
+        ))
+        .bind(super::start::START_KEY)
+        .bind(&r.subject_did)
+        .bind(r.subject_uri.as_deref())
+        .fetch_one(&mut *conn)
+        .await?;
+        if !after_start {
+            return Ok(0);
+        }
+    }
     // A chat report notifies nothing, as Ozone's report-activity producer
     // takes account and record subjects only.
     match r.subject_type {
