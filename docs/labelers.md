@@ -495,6 +495,14 @@ reposted post, or flag the account. A negation always goes out. Every
 other Umbrae record (likes, lists, profiles, follows, gates) is not a
 subject.
 
+**What the team sees.** The Post card on the subject and report screens,
+and every work layout's case, shows a hidden post's text, links, mentions
+and media (veiled like all media) from the latest version cairn holds, read
+by Umbrae's own record rules. Its media load only through prism. A hidden
+repost's case shows the post it reposts. With no version held, the card
+says cairn holds no copy of the post yet. Anyone off the moderation team
+sees only that the content is for the team.
+
 **Quotes and reposted posts.** A hidden post's subject screen shows the
 hidden post it quotes (always one in its own Umbrae), and a repost's shows
 the post it reposts, read from prism and shown to the moderation team,
