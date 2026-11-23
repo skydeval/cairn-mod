@@ -1,10 +1,12 @@
-//! The command line: `cairn serve`, `cairn migrate`, `cairn admin …` and
-//! `cairn publish-service-record`.
+//! The command line: `cairn serve`, `cairn migrate`, `cairn admin …`,
+//! `cairn import …` and `cairn publish-service-record`.
 //!
 //! `admin` holds the operator commands; each lands with the issue that
-//! builds what it drives.
+//! builds what it drives. `import` reads another service's database into an
+//! empty cairn.
 
 pub mod admin;
+pub mod import;
 pub mod key;
 #[cfg(feature = "probe")]
 pub mod probe;
@@ -36,7 +38,7 @@ pub struct Cli {
     pub command: Command,
 }
 
-/// The four top-level subcommands.
+/// The five top-level subcommands.
 #[derive(Debug, Subcommand)]
 pub enum Command {
     /// Run the moderation service.
@@ -65,6 +67,13 @@ pub enum Command {
         /// The admin command to run.
         #[command(subcommand)]
         command: admin::AdminCommand,
+    },
+    /// Import another moderation service's database into an empty cairn
+    /// (offline, with the source stopped).
+    Import {
+        /// The import to run.
+        #[command(subcommand)]
+        command: import::ImportCommand,
     },
     /// Publish the labelers' service records (the public one for the
     /// current mode).
@@ -127,6 +136,7 @@ pub fn run(cli: Cli) -> ExitCode {
             Err(code) => code,
         },
         Command::Admin { command } => admin::run(command, &cli.config),
+        Command::Import { command } => import::run(command, &cli.config),
         Command::PublishServiceRecord {
             password_file,
             private_password_file,
@@ -544,7 +554,7 @@ mod tests {
     }
 
     #[test]
-    fn help_lists_the_four_subcommands() {
+    fn help_lists_the_five_subcommands() {
         let help = Cli::command().render_help().to_string();
         let names: Vec<_> = Cli::command()
             .get_subcommands()
@@ -554,8 +564,22 @@ mod tests {
             .collect();
         assert_eq!(
             names,
-            ["serve", "migrate", "admin", "publish-service-record"]
+            [
+                "serve",
+                "migrate",
+                "admin",
+                "import",
+                "publish-service-record"
+            ]
         );
+        let import = Cli::command()
+            .find_subcommand("import")
+            .expect("import")
+            .get_subcommands()
+            .map(|c| c.get_name().to_owned())
+            .filter(|n| n != "help")
+            .collect::<Vec<_>>();
+        assert_eq!(import, ["ozone"]);
         for name in &names {
             assert!(help.contains(name.as_str()), "help lacks {name}: {help}");
         }
@@ -568,11 +592,50 @@ mod tests {
             &["cairn", "migrate"],
             &["cairn", "publish-service-record"],
             &["cairn", "admin", "status"],
+            &[
+                "cairn",
+                "import",
+                "ozone",
+                "--env-file",
+                "/etc/ozone.env",
+                "--owner",
+                "owner.example.com",
+                "--prism-did",
+                "did:web:prism.example",
+            ],
+            &[
+                "cairn",
+                "import",
+                "ozone",
+                "--env-file",
+                "/e",
+                "--owner",
+                "did:plc:ownerzaaaaaaaaaaaaaaaaaa",
+                "--prism-did",
+                "did:web:prism.example",
+                "--config-dir",
+                "/etc/cairn",
+                "--source-db",
+                "postgres://o@pg/ozone",
+                "--source-schema",
+                "ozone",
+                "--allow-newer",
+                "--quiet-window",
+                "90",
+                "--dry-run",
+                "--config",
+                "/c.toml",
+            ],
         ] {
             Cli::try_parse_from(args).unwrap_or_else(|e| panic!("{args:?}: {e}"));
         }
         assert!(Cli::try_parse_from(["cairn"]).is_err());
         assert!(Cli::try_parse_from(["cairn", "admin"]).is_err());
+        assert!(Cli::try_parse_from(["cairn", "import", "ozone"]).is_err());
+        assert!(
+            Cli::try_parse_from(["cairn", "import", "ozone", "--env-file", "/e"]).is_err(),
+            "--owner and --prism-did are required"
+        );
     }
 
     /// A default or release build has no `prism-aud --prism-url` loopback

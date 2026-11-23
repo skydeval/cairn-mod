@@ -69,9 +69,92 @@ pub fn position(name: &str) -> Option<usize> {
     OZONE_MIGRATIONS.iter().position(|m| *m == name)
 }
 
+/// A source's version, from the names its `kysely_migration` holds.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SourceVersion {
+    /// The newest applied name: the known one latest in Ozone's order, or,
+    /// with names this build does not know, the greatest of those (Kysely
+    /// orders by name).
+    pub newest: String,
+    /// The applied names this build does not know, sorted.
+    pub unknown: Vec<String>,
+    /// Whether the known applied names are the first names of
+    /// [`OZONE_MIGRATIONS`], in order with none missing: the normal case.
+    /// A source that is not is accepted and reported.
+    pub prefix: bool,
+}
+
+impl SourceVersion {
+    /// Classify the applied names, in any order. `None` when there are none.
+    pub fn of(applied: &[String]) -> Option<Self> {
+        let mut positions: Vec<usize> = Vec::new();
+        let mut unknown: Vec<String> = Vec::new();
+        for name in applied {
+            match position(name) {
+                Some(p) => positions.push(p),
+                None => unknown.push(name.clone()),
+            }
+        }
+        positions.sort_unstable();
+        positions.dedup();
+        unknown.sort();
+        unknown.dedup();
+        let prefix = positions.iter().enumerate().all(|(i, p)| i == *p);
+        let newest = match unknown.last() {
+            Some(u) => u.clone(),
+            None => OZONE_MIGRATIONS[*positions.last()?].to_owned(),
+        };
+        Some(Self {
+            newest,
+            unknown,
+            prefix,
+        })
+    }
+
+    /// The position of the newest known applied name, if any is known.
+    pub fn known_position(applied: &[String]) -> Option<usize> {
+        applied.iter().filter_map(|n| position(n)).max()
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn names(list: &[&str]) -> Vec<String> {
+        list.iter().map(|s| (*s).to_owned()).collect()
+    }
+
+    #[test]
+    fn a_source_version_is_its_newest_name_in_ozones_order() {
+        assert_eq!(SourceVersion::of(&[]), None);
+        // The one name whose order is not its sort order.
+        let first8: Vec<String> = OZONE_MIGRATIONS[..8]
+            .iter()
+            .map(|s| (*s).to_owned())
+            .collect();
+        let v = SourceVersion::of(&first8).unwrap();
+        assert_eq!(v.newest, "_20240430T211332580Z");
+        assert!(v.prefix && v.unknown.is_empty());
+        let all: Vec<String> = OZONE_MIGRATIONS.iter().map(|s| (*s).to_owned()).collect();
+        assert_eq!(
+            SourceVersion::of(&all).unwrap().newest,
+            OZONE_MIGRATIONS[55]
+        );
+        // A gap: accepted, reported as no prefix.
+        let gap = names(&[OZONE_MIGRATIONS[0], OZONE_MIGRATIONS[2]]);
+        let v = SourceVersion::of(&gap).unwrap();
+        assert!(!v.prefix);
+        assert_eq!(v.newest, OZONE_MIGRATIONS[2]);
+        // A newer Ozone.
+        let mut newer = all.clone();
+        newer.push("_20270101T000000000Z".to_owned());
+        let v = SourceVersion::of(&newer).unwrap();
+        assert_eq!(v.unknown, ["_20270101T000000000Z"]);
+        assert_eq!(v.newest, "_20270101T000000000Z");
+        assert!(v.prefix);
+        assert_eq!(SourceVersion::known_position(&newer), Some(55));
+    }
 
     /// The sandbox driver's list (`tests/fixtures/ozone/MIGRATIONS`, which
     /// bounds its `migrate` verb) is this list, line for line.

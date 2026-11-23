@@ -14,6 +14,9 @@
 //!   be reached, [`InstanceLock::acquire`] retries every [`RETRY`], each
 //!   connect bounded by [`CONNECT_TIMEOUT`], logging
 //!   `event = "instance_lock_wait"` once. It never gives up.
+//!   [`InstanceLock::try_acquire`] makes one attempt instead, for a command
+//!   that refuses rather than waits (`cairn import ozone`), and tells a held
+//!   lock from a database it could not reach.
 //! - **Check.** [`InstanceLock::check`] runs one `SELECT 1` within a
 //!   timeout. Only use keeps the session inside its idle timeout, so the
 //!   held lock is checked every [`CHECK_INTERVAL`] with a [`CHECK_TIMEOUT`]
@@ -66,6 +69,14 @@ pub enum LockLost {
     Gone,
 }
 
+/// [`InstanceLock::try_acquire`] could not tell whether the lock is held:
+/// the database could not be reached, or its session settings or the lock
+/// query failed. The text is [`super::describe_connect_error`]'s, never the
+/// URL.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+#[error("{0}")]
+pub struct LockUnreachable(pub String);
+
 /// The held instance lock: the dedicated session that holds it.
 #[derive(Debug)]
 pub struct InstanceLock {
@@ -116,6 +127,33 @@ impl InstanceLock {
             }
             tokio::time::sleep(retry).await;
         }
+    }
+
+    /// One attempt at the lock, without waiting: `Ok(Some(_))` is the lock,
+    /// `Ok(None)` means another session holds it.
+    ///
+    /// # Errors
+    ///
+    /// [`LockUnreachable`]: whether the lock is held is unknown.
+    pub async fn try_acquire(url: &str) -> Result<Option<Self>, LockUnreachable> {
+        match Self::attempt(url, None).await {
+            Attempt::Held(lock) => {
+                tracing::info!(event = "instance_lock_acquired");
+                Ok(Some(lock))
+            }
+            Attempt::Busy(conn) => {
+                let _ = conn.close().await;
+                Ok(None)
+            }
+            Attempt::Unreachable(why) => Err(LockUnreachable(why)),
+        }
+    }
+
+    /// The lock's session, for a caller that runs its own statement on it
+    /// (the import's terminations). An error there makes the session one
+    /// not to use again, as after a failed [`Self::check`].
+    pub(crate) fn connection(&mut self) -> &mut PgConnection {
+        &mut self.conn
     }
 
     async fn attempt(url: &str, conn: Option<PgConnection>) -> Attempt {
@@ -536,6 +574,33 @@ mod tests {
             .await
             .expect("lost resolves once the task has ended");
         assert!(matches!(lost, LockLost::Gone), "{lost}");
+    }
+
+    #[crate::testing::cairn_test(migrations = false)]
+    async fn try_acquire_tells_held_from_busy_from_unreachable(pool: sqlx::PgPool) {
+        let url = db_url(&pool).await;
+        let first = InstanceLock::try_acquire(&url)
+            .await
+            .expect("reachable")
+            .expect("free");
+        assert!(
+            InstanceLock::try_acquire(&url)
+                .await
+                .expect("reachable")
+                .is_none(),
+            "busy while the first holds it"
+        );
+        first.release().await;
+        let again = InstanceLock::try_acquire(&url).await.unwrap();
+        assert!(again.is_some(), "free again after the release");
+        again.unwrap().release().await;
+
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        drop(listener);
+        let down = format!("postgres://u:pw@127.0.0.1:{port}/x");
+        let err = InstanceLock::try_acquire(&down).await.unwrap_err();
+        assert!(!err.0.contains("pw"), "no credential in {err}");
     }
 
     #[tokio::test]

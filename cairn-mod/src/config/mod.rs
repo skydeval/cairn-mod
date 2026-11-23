@@ -54,7 +54,7 @@ mod tests;
 
 use std::path::PathBuf;
 
-pub use self::load::{load, load_file, parse_template_id};
+pub use self::load::{database_url_env, load, load_file, parse_template_id};
 pub(crate) use self::url::UrlRules;
 pub use self::url::{NormalizedUrl, normalize_url};
 
