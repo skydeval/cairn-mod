@@ -28,7 +28,8 @@
 //! private-post listing and context reads are open to every member of the
 //! moderation team; `cases.view` is in every role. `horizon.reveal`
 //! governs Horizon's Reveal, through prism, only; nothing in
-//! cairn checks it.
+//! cairn checks it. `horizon.hidden_posts` is the same for reading Umbrae
+//! hidden posts in Horizon: held by every built-in role but `verifier`.
 //!
 //! **Feed generators.** A takedown or reverseTakedown of an
 //! `app.bsky.feed.generator` record needs `takedowns.feedgen` as well as
@@ -45,6 +46,7 @@
 use sqlx::PgConnection;
 
 use crate::error::XrpcError;
+use crate::model::labeler::umbrae_gate;
 use crate::model::subject::Subject;
 
 /// The feed-generator collection.
@@ -320,6 +322,10 @@ permissions! {
     /// cairn: prism reads its holders (`tools.cairn.team.getRevealHolders`).
     HorizonReveal = "horizon.reveal", Labeler,
         "use Reveal in Horizon (via prism) on this labeler's private posts";
+    /// Read hidden posts in Horizon, through prism. No call site in cairn:
+    /// prism reads its holders.
+    HorizonHiddenPosts = "horizon.hidden_posts", Labeler,
+        "read Umbrae hidden posts in Horizon (via prism)";
     /// Grant and revoke verifications through the instance's verifier.
     VerificationManage = "verification.manage", Labeler,
         "grant and revoke verifications through the instance's verifier, acting on this labeler";
@@ -467,6 +473,7 @@ pub const MODERATOR_PERMS: Perms = Perms::of(&[
     Permission::AgeAssurancePurge,
     Permission::ChatContext,
     Permission::PrivacyView,
+    Permission::HorizonHiddenPosts,
 ]);
 
 /// The built-in `triage`: today's triage gates.
@@ -475,7 +482,11 @@ pub const TRIAGE_PERMS: Perms = Perms::of(&[
     Permission::CasesTriage,
     Permission::EmailSend,
     Permission::Stats,
+    Permission::HorizonHiddenPosts,
 ]);
+
+/// What the role editor ticks for a new role, besides `cases.view`.
+pub const NEW_ROLE_PERMS: Perms = Perms::of(&[Permission::HorizonHiddenPosts]);
 
 /// The built-in `verifier`: verification, and the read every role has.
 pub const VERIFIER_PERMS: Perms =
@@ -575,7 +586,8 @@ pub fn is_feed_generator(subject: &Subject) -> bool {
         crate::model::subject::SubjectKind::Record(r) => r.collection() == FEED_GENERATOR,
         crate::model::subject::SubjectKind::Account
         | crate::model::subject::SubjectKind::Message { .. }
-        | crate::model::subject::SubjectKind::Convo { .. } => false,
+        | crate::model::subject::SubjectKind::Convo { .. }
+        | crate::model::subject::SubjectKind::Hidden(_) => false,
     }
 }
 
@@ -904,6 +916,21 @@ pub const CALL_SITES: &[CallSite] = {
             A,
             P::SettingsAdmin,
         ),
+        site(
+            "xrpc/direct_moderation.rs emitDirectEvent: a flag",
+            T,
+            P::CasesTriage,
+        ),
+        site(
+            "xrpc/direct_moderation.rs emitDirectEvent: a labels-only labeler's label",
+            M,
+            P::LabelsApply,
+        ),
+        site(
+            "xrpc/direct_moderation.rs getDirectLabeler: audience members",
+            A,
+            P::LabelerSetup,
+        ),
         // ui
         site("ui/actions.rs label panel", M, P::LabelsApply),
         site("ui/actions.rs mute and mute-reporter panels", M, P::Mutes),
@@ -1024,7 +1051,7 @@ pub async fn grants_on(
     did: &str,
     labeler_id: i64,
 ) -> Result<Option<Grants>, sqlx::Error> {
-    let row: Option<GrantsRow> = sqlx::query_as(
+    let row: Option<GrantsRow> = sqlx::query_as(&format!(
         "SELECT ir.permissions, ir.ozone_token, lr.permissions, lr.ozone_token
          FROM member m
          LEFT JOIN role ir ON ir.id = m.instance_role_id
@@ -1032,8 +1059,10 @@ pub async fn grants_on(
          LEFT JOIN role lr ON lr.id = mr.role_id
          WHERE m.did = $1 AND NOT m.disabled AND NOT coalesce(mr.disabled, false)
            AND NOT EXISTS (SELECT 1 FROM labeler l
-                           WHERE l.id = $2 AND l.state IN ('retired', 'deleted'))",
-    )
+                           WHERE l.id = $2
+                             AND (l.state IN ('retired', 'deleted') OR {}))",
+        umbrae_gate::unloadable_sql("l")
+    ))
     .bind(did)
     .bind(labeler_id)
     .fetch_optional(conn)
@@ -1068,10 +1097,37 @@ pub async fn instance_grants(
 ///
 /// The query failed.
 pub async fn can_sign_in(pool: &sqlx::PgPool, did: &str) -> Result<bool, sqlx::Error> {
-    sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM member_effective WHERE did = $1)")
-        .bind(did)
-        .fetch_one(pool)
-        .await
+    sqlx::query_scalar(&format!(
+        "SELECT EXISTS (SELECT 1 FROM member_effective e JOIN labeler l ON l.id = e.labeler_id
+                        WHERE e.did = $1 AND NOT ({}))",
+        umbrae_gate::unloadable_sql("l")
+    ))
+    .bind(did)
+    .fetch_one(pool)
+    .await
+}
+
+/// Whether `did` is a member on the PDS-proxied role API
+/// (`tools.cairn.team.*` on `/xrpc/`): an instance role while enabled, or
+/// an effective assignment on a labeler with a public identity. A member
+/// whose only roles are on Umbrae labelers (which have no public identity)
+/// is a stranger there.
+///
+/// # Errors
+///
+/// The query failed.
+pub async fn wire_member(pool: &sqlx::PgPool, did: &str) -> Result<bool, sqlx::Error> {
+    sqlx::query_scalar(
+        "SELECT EXISTS (SELECT 1 FROM member m
+                        WHERE m.did = $1 AND NOT m.disabled AND m.instance_role_id IS NOT NULL)
+             OR EXISTS (SELECT 1 FROM member_effective e
+                        JOIN labeler_identity i ON i.labeler_id = e.labeler_id
+                                               AND i.side = 'public'
+                        WHERE e.did = $1)",
+    )
+    .bind(did)
+    .fetch_one(pool)
+    .await
 }
 
 /// Whether `did` is on the moderation team: an effective
@@ -1161,8 +1217,10 @@ pub async fn add_member(pool: &sqlx::PgPool, did: &str, role: Role) -> Result<()
     .execute(&mut *tx)
     .await?;
     sqlx::query(
-        "INSERT INTO member_role (member_did, labeler_id, role_id, disabled, granted_by, granted_at)
-         SELECT $1, $2, r.id, false, 'operator', clock_timestamp() FROM role r WHERE r.built_in = $3
+        "INSERT INTO member_role (member_did, labeler_id, role_id, disabled, granted_by, granted_at,
+                                  created_at)
+         SELECT $1, $2, r.id, false, 'operator', clock_timestamp(), clock_timestamp()
+         FROM role r WHERE r.built_in = $3
          ON CONFLICT (member_did, labeler_id) DO UPDATE
            SET role_id = EXCLUDED.role_id, disabled = false, granted_by = 'operator',
                granted_at = EXCLUDED.granted_at",

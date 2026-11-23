@@ -59,6 +59,7 @@ pub fn load(text: &str, env: &dyn Fn(&str) -> Option<String>) -> Result<Loaded, 
     check_labelers(&service, &private_labeler)?;
     let database = load_database(Section::take(&mut root, "database", out), env, out)?;
     let prism = load_prism(Section::take(&mut root, "prism", out), out, rules)?;
+    let umbrae = load_umbrae(Section::take(&mut root, "umbrae", out), out)?;
     let relays = load_relays(Section::take(&mut root, "relays", out), out, rules);
     let retention = load_retention(Section::take(&mut root, "retention", out), out);
     let hydration = load_hydration(Section::take(&mut root, "hydration", out), out, rules);
@@ -92,6 +93,7 @@ pub fn load(text: &str, env: &dyn Fn(&str) -> Option<String>) -> Result<Loaded, 
             private_labeler,
             database,
             prism,
+            umbrae,
             relays,
             retention,
             hydration,
@@ -201,6 +203,7 @@ fn load_service(
         .strict_opt("profile_link", profile_link)?
         .unwrap_or_else(|| super::DEFAULT_PROFILE_LINK.to_owned());
     let horizon_url = s.strict_opt("horizon_url", horizon_url)?;
+    let horizon_origins = horizon_origins(&mut s)?;
     s.finish(out);
     Ok(ServiceConfig {
         mode,
@@ -211,7 +214,33 @@ fn load_service(
         repo_key: id.repo_key,
         profile_link,
         horizon_url,
+        horizon_origins,
     })
+}
+
+/// `[service] horizon_origins`: a list of origins, each held to
+/// [`horizon_url`]'s rule. Never set aside: absent is empty, and a value
+/// that is not a list, or any bad entry, fails the load.
+fn horizon_origins(s: &mut Section) -> Result<Vec<String>, ConfigError> {
+    let items = match s.raw("horizon_origins") {
+        None => return Ok(Vec::new()),
+        Some(toml::Value::Array(items)) => items,
+        Some(_) => {
+            return Err(ConfigError::invalid(
+                s.path("horizon_origins"),
+                "expected a list",
+            ));
+        }
+    };
+    let mut origins = Vec::with_capacity(items.len());
+    for (i, item) in items.iter().enumerate() {
+        let key = format!("{}[{i}]", s.path("horizon_origins"));
+        let text = item
+            .as_str()
+            .ok_or_else(|| ConfigError::invalid(&key, "expected a string"))?;
+        origins.push(horizon_url(text).map_err(|e| ConfigError::invalid(&key, e))?);
+    }
+    Ok(origins)
 }
 
 /// `[service] horizon_url`: an https origin (no path, query or fragment),
@@ -368,12 +397,46 @@ fn load_prism(
     let did = s.req_did("did")?;
     let url = s.strict_opt("url", |v| rules.https(v))?;
     let restore_grace_hours = s.opt_int("restore_grace_hours", 1..=i64::from(u32::MAX), 25, out);
+    // A bad value is set aside: `off` makes no hidden-post request.
+    let hidden_posts = s
+        .opt_string_with("hidden_posts", out, |v| {
+            HiddenPosts::parse(v).ok_or_else(|| "expected \"off\" or \"read\"".to_owned())
+        })
+        .unwrap_or_default();
     s.finish(out);
     Ok(PrismConfig {
         did,
         url,
         restore_grace_hours: u32::try_from(restore_grace_hours).unwrap_or(25),
+        hidden_posts,
     })
+}
+
+/// `[umbrae]`: `enabled`, a boolean, default `false`. A bad value is set
+/// aside, so Umbrae labelers stay off.
+///
+/// # Errors
+///
+/// `enabled = true` in a build without the `umbrae` feature: such a build has
+/// no Umbrae support, and refuses rather than run with it silently off.
+fn load_umbrae(mut s: Section, out: &mut Vec<SetAside>) -> Result<UmbraeConfig, ConfigError> {
+    let enabled = match s.raw("enabled") {
+        None => false,
+        Some(toml::Value::Boolean(b)) => b,
+        Some(_) => {
+            aside(out, s.path("enabled"), "expected a boolean");
+            false
+        }
+    };
+    if enabled && !crate::model::labeler::umbrae_gate::SUPPORTED {
+        return Err(ConfigError::invalid(
+            "umbrae.enabled",
+            "this build has no Umbrae support; set it to false or remove it, \
+             or run a build with the umbrae feature",
+        ));
+    }
+    s.finish(out);
+    Ok(UmbraeConfig { enabled })
 }
 
 /// The default `[relays] urls`.

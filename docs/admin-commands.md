@@ -117,7 +117,8 @@ stops serving its DID documents at once. Its trust-link accounts are
 queued for deletion at Locus; any other account stays, and the command
 says which. Without `--yes` it prints what it would delete and exits 65.
 Refused (65) for the primary, an active labeler (disable it first), one
-with a record still published, or one with takedowns in force.
+with a record still published, or one with takedowns in force. An Umbrae
+labeler has no DID or handle: name it by its slug.
 
 ### Restoring the database
 

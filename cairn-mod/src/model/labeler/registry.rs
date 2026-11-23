@@ -170,6 +170,10 @@ pub struct Labeler {
     pub identities: Vec<Identity>,
     /// Who may report to it ([`super::reporting`]).
     pub reporting: Reporting,
+    /// An Umbrae labeler's id (`labeler.umbrae_id`): a DID-shaped id that
+    /// never resolves. `None` for every public labeler. An Umbrae labeler
+    /// has no identities.
+    pub umbrae_id: Option<String>,
 }
 
 impl Labeler {
@@ -230,21 +234,39 @@ async fn read(conn: &mut PgConnection, id: i64) -> Result<Option<Read>, sqlx::Er
         Option<Vec<String>>,
         bool,
         bool,
+        Option<String>,
     );
     // A deleted draft is gone from the registry (its identities are gone).
     let row: Option<LabelerRow> = sqlx::query_as(
         "SELECT slug, display_name, kind, state, is_primary, report_community_only,
-                report_community_clients, report_hide_other_apps, hidden_at IS NOT NULL
+                report_community_clients, report_hide_other_apps, hidden_at IS NOT NULL,
+                umbrae_id
          FROM labeler WHERE id = $1 AND state <> 'deleted'",
     )
     .bind(id)
     .fetch_optional(&mut *conn)
     .await?;
-    let Some((slug, display_name, kind, state, is_primary, community_only, clients, hide, hidden)) =
-        row
+    let Some((
+        slug,
+        display_name,
+        kind,
+        state,
+        is_primary,
+        community_only,
+        clients,
+        hide,
+        hidden,
+        umbrae_id,
+    )) = row
     else {
         return Ok(None);
     };
+    // A build without Umbrae support holds no Umbrae labeler: its row is
+    // read as no row, so nothing reached through the registry shows, serves
+    // or routes to it.
+    if !super::umbrae_gate::loadable(umbrae_id.as_deref()) {
+        return Ok(None);
+    }
     let reporting = Reporting {
         community_only,
         clients,
@@ -339,6 +361,7 @@ async fn read(conn: &mut PgConnection, id: i64) -> Result<Option<Read>, sqlx::Er
             hidden,
             identities,
             reporting,
+            umbrae_id,
         },
         definitions,
         reasons,

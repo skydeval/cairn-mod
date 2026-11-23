@@ -8,7 +8,9 @@
 //! `POST /ui/labelers/{id}/labels` (CSRF), `labels.apply` (moderator and
 //! up, until the role table replaces the fixed roles): `op` is `apply`
 //! (value, optional expiry in whole hours), `remove` or `restore`
-//! ([`crate::model::labels::holding`]). Answers back to the page.
+//! ([`crate::model::labels::holding`]). Answers back to the page. On an
+//! Umbrae labeler the apply form also takes an audience, and a removed label
+//! is applied again rather than restored.
 
 use askama::Template;
 use axum::body::Bytes;
@@ -17,10 +19,12 @@ use axum::http::{HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
 use chrono::SecondsFormat;
 
+use super::actions::AudienceChoice;
 use super::status::StatusView;
 use super::{UiState, csrf_field, csrf_refusal, no_store, page, render, see_other, signed_in};
 use crate::auth::roles::Permission;
 use crate::error::Error;
+use crate::model::labeler::umbrae_gate;
 use crate::model::labels::holding::{self, HoldError, HoldSubject, Holding};
 
 /// The page (and its form's target), with `{id}` the labeler.
@@ -98,14 +102,25 @@ pub struct LabelsTemplate<'a> {
     pub values: &'a [String],
     /// The member may apply, remove and restore.
     pub can_apply: bool,
+    /// An Umbrae labeler: the apply form's audience field, and no restore.
+    pub umbrae: bool,
+    /// Its live audiences.
+    pub audiences: &'a [AudienceChoice],
 }
 
-/// The labeler's name if it is a labels-only labeler.
-async fn labels_only_name(st: &UiState, id: i64) -> Result<Option<String>, sqlx::Error> {
-    sqlx::query_scalar("SELECT display_name FROM labeler WHERE id = $1 AND kind = 'labels_only'")
-        .bind(id)
-        .fetch_optional(&st.pool)
-        .await
+/// The labeler's name and Umbrae id if it is a labels-only labeler this
+/// build loads.
+async fn labels_only_name(
+    st: &UiState,
+    id: i64,
+) -> Result<Option<(String, Option<String>)>, sqlx::Error> {
+    let row: Option<(String, Option<String>)> = sqlx::query_as(
+        "SELECT display_name, umbrae_id FROM labeler WHERE id = $1 AND kind = 'labels_only'",
+    )
+    .bind(id)
+    .fetch_optional(&st.pool)
+    .await?;
+    Ok(row.filter(|(_, u)| umbrae_gate::loadable(u.as_deref())))
 }
 
 fn no_such_labeler() -> Response {
@@ -127,15 +142,35 @@ pub async fn screen(
         Ok(s) => s,
         Err(r) => return r,
     };
-    let name = match labels_only_name(&st, id).await {
+    let (name, umbrae_id) = match labels_only_name(&st, id).await {
         Ok(Some(n)) => n,
         Ok(None) => return no_such_labeler(),
         Err(e) => return Error::from(e).into_response(),
+    };
+    let audiences = match &umbrae_id {
+        None => Vec::new(),
+        Some(_) => {
+            let read = async {
+                let mut c = st.pool.acquire().await?;
+                umbrae_gate::audience_choices(&mut c, id).await
+            };
+            match read.await {
+                Ok(a) => a
+                    .into_iter()
+                    .map(|(id, name)| AudienceChoice { id, name })
+                    .collect(),
+                Err(e) => return Error::from(e).into_response(),
+            }
+        }
     };
     let entered = url::form_urlencoded::parse(query.unwrap_or_default().as_bytes())
         .find(|(k, _)| k == "subject")
         .map(|(_, v)| v.trim().to_owned())
         .unwrap_or_default();
+    // A handle: its DID, resolved both ways.
+    let entered = super::handles::account_input(&st.flows, &entered)
+        .await
+        .unwrap_or(entered);
     let mut refused = String::new();
     let mut found = false;
     let mut lines = Vec::new();
@@ -186,6 +221,8 @@ pub async fn screen(
             holdings: &lines,
             values: &values,
             can_apply: may_apply(&st.pool, &s.did, id).await.unwrap_or(false),
+            umbrae: umbrae_id.is_some(),
+            audiences: &audiences,
         },
     ))
 }
@@ -256,7 +293,12 @@ pub async fn write(
                     }
                 }
             };
-            holding::apply(&st.pool, &labelers, id, &subject, &value, hours, &s.did).await
+            let audience = field("audience");
+            let audience = (!audience.is_empty()).then_some(audience.as_str());
+            holding::apply_to(
+                &st.pool, &labelers, id, &subject, &value, hours, audience, &s.did,
+            )
+            .await
         }
         "remove" => holding::remove(&st.pool, &labelers, id, &subject, &value, &s.did).await,
         "restore" => holding::restore(&st.pool, &labelers, id, &subject, &value, &s.did).await,

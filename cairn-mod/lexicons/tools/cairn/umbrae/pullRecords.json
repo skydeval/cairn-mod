@@ -1,0 +1,48 @@
+{
+  "lexicon": 1,
+  "id": "tools.cairn.umbrae.pullRecords",
+  "defs": {
+    "main": {
+      "type": "procedure",
+      "description": "The Umbrae labelers' records, in change order, for the labelers listLabelers lists. Rows come with a change cursor above cursor; a deleted record comes as a tombstone. No cursor is a full pull from the start: at its end, prism drops every record the pull never named. The answer's cursor is the last change scanned, or the given cursor when nothing is newer; an empty records means caught up. Change cursors are never reused but may have gaps. Same auth as listLabelers. With Umbrae labelers off, the pull is empty.",
+      "input": {
+        "encoding": "application/json",
+        "schema": {
+          "type": "object",
+          "properties": {
+            "cursor": { "type": "string", "description": "A previous answer's cursor; omitted for a full pull." },
+            "limit": { "type": "integer", "minimum": 1, "maximum": 1000, "default": 500 }
+          }
+        }
+      },
+      "output": {
+        "encoding": "application/json",
+        "schema": {
+          "type": "object",
+          "required": ["records", "cursor"],
+          "properties": {
+            "records": { "type": "array", "items": { "type": "ref", "ref": "#record" } },
+            "cursor": { "type": "string" }
+          }
+        }
+      },
+      "errors": [
+        { "name": "InvalidRequest", "description": "A malformed cursor, or limit out of range." },
+        { "name": "CursorAhead", "description": "The cursor is ahead of this service's change sequence (a restored database): start a full pull." },
+        { "name": "AuthenticationRequired", "description": "Not prism's service JWT for this method." }
+      ]
+    },
+    "record": {
+      "type": "object",
+      "required": ["labeler", "collection", "rkey"],
+      "properties": {
+        "labeler": { "type": "string", "format": "did", "description": "The labeler's Umbrae id." },
+        "collection": { "type": "string", "format": "nsid", "knownValues": ["tools.umbrae.label", "tools.umbrae.labelerProfile", "tools.umbrae.labelerPolicies", "tools.umbrae.labelerReasons", "tools.umbrae.labelerAudience"] },
+        "rkey": { "type": "string" },
+        "cid": { "type": "string", "format": "cid", "description": "The record's CID; absent on a tombstone." },
+        "value": { "type": "unknown", "description": "The Umbrae record value; absent on a tombstone." },
+        "deleted": { "type": "boolean", "description": "true on a tombstone." }
+      }
+    }
+  }
+}

@@ -16,6 +16,9 @@
 //!    (`model::scheduled::schedule_did`); every failure is listed, never
 //!    raised.
 //!
+//! Before all of them, an Umbrae labeler is refused `400
+//! UmbraeLabelerCannotTakeDown`: it takes nothing down.
+//!
 //! Not checked, as in Ozone: that the account is not already taken down,
 //! protected tags, that the times are in the future, duplicate DIDs (the
 //! second fails the pending check). The labels hold does not block it.
@@ -68,6 +71,20 @@ where
     A: AppviewSource,
     D: AuthorResolver,
 {
+    // An Umbrae labeler takes nothing down: refused first, before any read
+    // or write.
+    let umbrae = async {
+        let mut c = intake.pool.acquire().await?;
+        crate::model::labeler::umbrae_gate::umbrae_id_of(&mut c, labeler_id).await
+    };
+    match umbrae.await {
+        Ok(None) => {}
+        Ok(Some(_)) => return Err(crate::model::labeler::umbrae_gate::cannot_take_down()),
+        Err(e) => {
+            tracing::error!(event = "schedule_action_failed", error = %crate::error::Error::from(e));
+            return Err(XrpcError::internal());
+        }
+    }
     let mut out = Outcome::default();
     if req.subjects.is_empty() {
         return Ok(out);

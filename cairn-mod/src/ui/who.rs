@@ -43,9 +43,15 @@ fn lines() -> std::sync::MutexGuard<'static, HashMap<String, Line>> {
     LINES.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
-/// Verify handles through `flows` from now on.
+/// Verify handles through `flows` from now on (the member line, and every
+/// screen's accounts: [`super::handles`]).
 pub fn install(flows: Flows) {
     let _ = FLOWS.set(flows);
+}
+
+/// The flows handles are verified through, once installed.
+pub fn flows() -> Option<&'static Flows> {
+    FLOWS.get()
 }
 
 /// The badge for a member whose instance role is `instance` (its name and

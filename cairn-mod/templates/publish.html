@@ -12,7 +12,7 @@
 {% if view.checkable %}<form method="post" action="/ui/labelers/{{ view.id }}/publish/refresh" class="refresh-form" data-quiet hx-post="/ui/labelers/{{ view.id }}/publish/refresh"><input type="hidden" name="csrf" value="{{ csrf }}"><button class="secondary">Check again</button> <span class="muted">Reads what is published now.</span></form>{% endif %}
 {% for i in view.identities %}
 <section class="card identity" id="identity-{{ i.side }}"><h2>{{ i.heading }}</h2>
-<p class="muted identity-who">{% if !i.handle.is_empty() %}{{ i.handle }} · {% endif %}<code>{{ i.did }}</code></p>
+<p class="muted identity-who">{% if !i.handle.is_empty() %}{{ i.handle }} · {% endif %}<code data-did-raw>{{ i.did }}</code></p>
 {% if i.account != "present" %}<p class="account-state account-{{ i.account }}{% if i.account != "twin" %} warn{% endif %}">{{ i.account_line }}</p>
 {% if i.side == "public" && !view.add.kind.is_empty() %}<div class="add-account">
 {% if !view.add.ready %}<p class="add-account-why">{{ view.add.why }}</p>
@@ -41,7 +41,7 @@
 {% if !i.trust_block.is_empty() %}<p class="blocked trust-link-blocked warn">{{ i.trust_block }}</p>
 {% else if can_publish %}{% if i.blocked.is_empty() %}<form method="post" action="/ui/labelers/{{ view.id }}/publish" class="publish-form"><input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="identity" value="{{ i.did }}"><input type="hidden" name="plan" value="{{ i.hash }}"><button>Publish</button>
 {% if i.route == "managed" %}<p class="publish-caption publish-managed">The account's PDS manages it for this cairn: cairn writes it through the Locus trust link at once, with no sign-in. It will {{ i.asks }}.</p>
-{% else %}<p class="publish-caption">{% if i.route == "unknown" %}cairn first tries the Locus trust link (no sign-in) in case the account's PDS manages it for this cairn; otherwise you{% else %}You{% endif %}'ll sign in as <code>{% if i.handle.is_empty() %}{{ i.did }}{% else %}{{ i.handle }}{% endif %}</code> (use the password from setup). cairn only gets permission to {{ i.asks }}, and forgets the sign-in right after.</p>
+{% else %}<p class="publish-caption">{% if i.route == "unknown" %}cairn first tries the Locus trust link (no sign-in) in case the account's PDS manages it for this cairn; otherwise you{% else %}You{% endif %}'ll sign in as <code data-did-raw>{% if i.handle.is_empty() %}{{ i.did }}{% else %}{{ i.handle }}{% endif %}</code> (use the password from setup). cairn only gets permission to {{ i.asks }}, and forgets the sign-in right after.</p>
 {% if i.profile_sign_in %}<p class="publish-caption profile-sign-in">This publish writes the account profile, so the sign-in asks for two permissions cairn has not asked for before: the profile record and image uploads. The account approves them once, in this one new sign-in.</p>{% endif %}{% endif %}
 <details class="scopes"><summary>Permissions asked for</summary><p><code>{{ i.scopes }}</code></p></details></form>{% else %}<p class="blocked">{{ i.blocked }}</p>{% endif %}{% endif %}{% endif %}
 </section>

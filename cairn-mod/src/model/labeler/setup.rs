@@ -80,7 +80,7 @@ impl From<crate::db::LockOrderError> for SetupError {
     }
 }
 
-pub(super) fn refused(s: impl Into<String>) -> SetupError {
+pub(crate) fn refused(s: impl Into<String>) -> SetupError {
     SetupError::Refused(s.into())
 }
 
@@ -98,21 +98,31 @@ pub async fn contracted(conn: &mut PgConnection) -> Result<bool, sqlx::Error> {
 }
 
 /// A transaction under the chain-tip lock, ready for a setup write.
-pub(super) async fn begin(pool: &PgPool) -> Result<(OrderedTx, DateTime<Utc>), SetupError> {
+pub(crate) async fn begin(pool: &PgPool) -> Result<(OrderedTx, DateTime<Utc>), SetupError> {
     let mut tx = OrderedTx::begin(pool).await?;
     tx.lock_chain_tip().await?;
     let at = tx.db_now().await?;
     Ok((tx, at))
 }
 
-/// Notify, append the audit row and commit.
-pub(super) async fn finish(
+/// Rebuild an Umbrae labeler's policies and reasons records from what the
+/// transaction now holds (a definition or reason change), then notify,
+/// append the audit row and commit. A record that fails Umbrae's rules
+/// refuses the save with the validator's message, writing nothing.
+pub(crate) async fn finish(
     mut tx: OrderedTx,
     labeler_id: i64,
     actor: &str,
     kind: &str,
     body: Value,
 ) -> Result<(), SetupError> {
+    let at = tx.db_now().await?;
+    super::umbrae_gate::rebuild_lists(&mut tx, labeler_id, at)
+        .await
+        .map_err(|e| match e {
+            super::umbrae_gate::RebuildError::Refused(m) => refused(m),
+            super::umbrae_gate::RebuildError::Tx(t) => SetupError::from(t),
+        })?;
     notify(tx.after_chain_tip()?, labeler_id).await?;
     append_config_change(
         &mut tx,
@@ -159,6 +169,41 @@ pub async fn create(
     slug: &str,
     name: &str,
 ) -> Result<i64, SetupError> {
+    create_draft(pool, actor, kind, slug, name, None).await
+}
+
+/// Wizard step 1 for a private (Umbrae) labeler on cairn host `host`: a
+/// draft as [`create`] makes, with a new random Umbrae id
+/// ([`super::umbrae_gate::new_umbrae_id`]) and its three singleton records
+/// (profile, policies, reasons) written in the same transaction. It has no
+/// identity and never will; its records reach prism once it is activated.
+///
+/// # Errors
+///
+/// As [`create`]; in a build without Umbrae support, always refused.
+pub async fn create_umbrae(
+    pool: &PgPool,
+    actor: &str,
+    kind: Kind,
+    slug: &str,
+    name: &str,
+    host: &str,
+) -> Result<i64, SetupError> {
+    if !super::umbrae_gate::SUPPORTED {
+        return Err(refused("This build has no Umbrae support."));
+    }
+    let id = super::umbrae_gate::new_umbrae_id(host);
+    create_draft(pool, actor, kind, slug, name, Some(&id)).await
+}
+
+async fn create_draft(
+    pool: &PgPool,
+    actor: &str,
+    kind: Kind,
+    slug: &str,
+    name: &str,
+    umbrae_id: Option<&str>,
+) -> Result<i64, SetupError> {
     let (slug, name) = (slug.trim(), name.trim());
     if !well_formed_slug(slug) {
         return Err(refused(
@@ -183,24 +228,25 @@ pub async fn create(
         return Err(refused(format!("The slug {slug} is already in use.")));
     }
     let id: i64 = sqlx::query_scalar(
-        "INSERT INTO labeler (slug, display_name, kind, state, created_at, created_by)
-         VALUES ($1, $2, $3, 'draft', $4, $5) RETURNING id",
+        "INSERT INTO labeler (slug, display_name, kind, state, created_at, created_by, umbrae_id)
+         VALUES ($1, $2, $3, 'draft', $4, $5, $6) RETURNING id",
     )
     .bind(slug)
     .bind(name)
     .bind(kind_str(kind))
     .bind(at)
     .bind(actor)
+    .bind(umbrae_id)
     .fetch_one(&mut *conn)
     .await?;
-    finish(
-        tx,
-        id,
-        actor,
-        "labeler_created",
-        json!({"slug": slug, "name": name, "kind": kind_str(kind)}),
-    )
-    .await?;
+    // An Umbrae labeler's profile record, named as the labeler; `finish`
+    // writes its policies and reasons records.
+    let mut body = json!({"slug": slug, "name": name, "kind": kind_str(kind)});
+    if let Some(u) = umbrae_id {
+        super::umbrae_gate::create_profile(&mut tx, id, u, name, at).await?;
+        body["umbrae"] = true.into();
+    }
+    finish(tx, id, actor, "labeler_created", body).await?;
     Ok(id)
 }
 
@@ -254,6 +300,12 @@ fn resolved_identity(input: &IdentityInput) -> Result<(String, String, String), 
             if did == cairn_web {
                 return Err(refused(
                     "That is the did:web of the origin host; choose a did:web cairn hosts.",
+                ));
+            }
+            // The shape of a private labeler's id is never a public one's.
+            if super::umbrae_gate::umbrae_shaped(&did) {
+                return Err(refused(
+                    "A did:web with a :labeler: segment is reserved; choose another did:web.",
                 ));
             }
             did
@@ -1582,10 +1634,13 @@ pub async fn activate(
     if l.state != "draft" {
         return Err(refused("Only a draft is activated."));
     }
-    if l.identity(Side::Public).is_none() {
+    // An Umbrae labeler has no identity, document or publish step: nothing
+    // to check before it is activated.
+    let umbrae = super::umbrae_gate::is_umbrae(&l);
+    if !umbrae && l.identity(Side::Public).is_none() {
         return Err(refused("Set the public identity first."));
     }
-    for i in &l.identities {
+    for i in l.identities.iter().filter(|_| !umbrae) {
         let c = doc_check(resolver, i).await;
         if !c.matches() {
             return Err(refused(format!(

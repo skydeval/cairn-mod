@@ -1,0 +1,36 @@
+{
+  "lexicon": 1,
+  "id": "tools.cairn.umbrae.getRevealHolders",
+  "defs": {
+    "main": {
+      "type": "procedure",
+      "description": "Who may use Reveal in Horizon for an Umbrae moderation labeler: the members holding horizon.reveal on it. The labeler is named in the body, never the URL. Same auth as listLabelers. The answer carries an ETag; If-None-Match with it answers 304.",
+      "input": {
+        "encoding": "application/json",
+        "schema": {
+          "type": "object",
+          "required": ["labeler"],
+          "properties": {
+            "labeler": { "type": "string", "format": "did", "description": "The labeler's Umbrae id." }
+          }
+        }
+      },
+      "output": {
+        "encoding": "application/json",
+        "schema": {
+          "type": "object",
+          "required": ["labeler", "holders", "updatedAt"],
+          "properties": {
+            "labeler": { "type": "string", "format": "did", "description": "The id asked for, exactly." },
+            "holders": { "type": "array", "items": { "type": "string", "format": "did" }, "description": "Every enabled member whose effective permissions on the labeler hold horizon.reveal, sorted, each once." },
+            "updatedAt": { "type": "string", "format": "datetime", "description": "When the holder list last changed." }
+          }
+        }
+      },
+      "errors": [
+        { "name": "InvalidRequest", "description": "labeler not available: a labels-only, unknown or unlisted id." },
+        { "name": "AuthenticationRequired", "description": "Not prism's service JWT for this method." }
+      ]
+    }
+  }
+}

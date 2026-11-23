@@ -1,10 +1,11 @@
-//! The Appearance screen and the theme on every page.
+//! The look (Preferences → Look) and the theme on every page.
 
 use sqlx::PgPool;
 
 use super::*;
 use crate::auth::roles::Role;
 use crate::ui::assets::CSS;
+use crate::ui::prefs::PREFS_PATH;
 use crate::ui::reports_tests::{TRIAGE, env, signed_in_as};
 
 const DEFAULT: &str = "class=\"mode-system scheme-sky font-hyperlegible\"";
@@ -72,10 +73,11 @@ fn a_template_rendered_outside_a_request_gets_the_default() {
 async fn the_choice_round_trips_through_the_cookie_onto_every_page(pool: PgPool) {
     let e = env(&pool, false).await;
     let t = signed_in_as(&pool, TRIAGE, Role::Triage).await;
-    // No cookie yet: the default, with the default choices checked.
+    // No cookie yet: the default, with the default choices checked, in
+    // the Preferences screen's Look section.
     let r = e
         .http
-        .get(e.url(APPEARANCE_PATH))
+        .get(e.url(PREFS_PATH))
         .header("cookie", &t.cookie)
         .send()
         .await
@@ -88,13 +90,18 @@ async fn the_choice_round_trips_through_the_cookie_onto_every_page(pool: PgPool)
     assert!(html.contains("value=\"sky\" checked"));
     assert!(html.contains("value=\"hyperlegible\" checked"));
     assert!(html.contains("<span class=\"swatch scheme-violet\" aria-hidden=\"true\">"));
-    assert!(html.contains("href=\"/ui/appearance\" aria-current=\"page\""));
+    assert!(
+        html.contains(
+            "<form class=\"appearance\" method=\"post\" action=\"/ui/preferences/look\">"
+        )
+    );
+    assert!(html.contains("href=\"/ui/preferences\" aria-current=\"page\""));
     assert!(!html.contains(" style=") && !html.contains("<style"));
 
-    // Save: a redirect back, and the cookie.
+    // Save: a redirect back to the Look section, and the cookie.
     let r = e
         .http
-        .post(e.url(APPEARANCE_PATH))
+        .post(e.url(LOOK_PATH))
         .header("cookie", &t.cookie)
         .form(&[
             ("csrf", t.csrf.as_str()),
@@ -106,7 +113,7 @@ async fn the_choice_round_trips_through_the_cookie_onto_every_page(pool: PgPool)
         .await
         .unwrap();
     assert_eq!(r.status(), 303);
-    assert_eq!(r.headers()["location"], "/ui/appearance?saved=1");
+    assert_eq!(r.headers()["location"], "/ui/preferences?saved=look#look");
     let set = r.headers()["set-cookie"].to_str().unwrap().to_owned();
     assert_eq!(
         set,
@@ -119,7 +126,7 @@ async fn the_choice_round_trips_through_the_cookie_onto_every_page(pool: PgPool)
     let cookies = format!("{}; {theme}", t.cookie);
     let r = e
         .http
-        .get(e.url("/ui/appearance?saved=1"))
+        .get(e.url("/ui/preferences?saved=look"))
         .header("cookie", &cookies)
         .send()
         .await
@@ -142,14 +149,72 @@ async fn the_choice_round_trips_through_the_cookie_onto_every_page(pool: PgPool)
         assert_eq!(r.status(), 200, "{path}");
         let html = r.text().await.unwrap();
         assert!(
-            html.contains("<html lang=\"en\" class=\"mode-dark scheme-teal font-plex\">"),
+            html.contains(
+                "<html lang=\"en\" class=\"mode-dark scheme-teal font-plex\" \
+                 data-density=\"comfortable\" data-keys=\"on\" data-veil=\"on\">"
+            ),
+            "{path}"
+        );
+        // The menu: no account menu on the name; the foot of the side nav
+        // holds Switch labeler, Preferences and Sign out, in that order; no
+        // Appearance item any more.
+        assert_eq!(
+            html.matches("<a class=\"item\" href=\"/ui/preferences\"><span>Preferences</span></a>")
+                .count(),
+            1,
+            "{path}"
+        );
+        assert!(!html.contains("who-menu"), "{path}");
+        let foot = &html[html.find("<ul class=\"sidebar-foot\"").expect(path)..];
+        let at = |s: &str| foot.find(s).expect(s);
+        assert!(
+            at("Switch labeler") < at(">Preferences<") && at(">Preferences<") < at("Sign out"),
             "{path}"
         );
         assert!(
-            html.contains("<a class=\"item\" href=\"/ui/appearance\">"),
+            !html.contains("/ui/appearance") && !html.contains(">Appearance<"),
             "{path}"
         );
     }
+}
+
+/// The old screen's address: a `GET` is a `308` to Preferences, signed in
+/// or not (Preferences then asks to sign in); the old form's `POST` still
+/// saves and lands on the Look section.
+#[crate::testing::cairn_test]
+async fn the_old_address_redirects_to_preferences(pool: PgPool) {
+    let e = env(&pool, false).await;
+    let t = signed_in_as(&pool, TRIAGE, Role::Triage).await;
+    for cookie in [Some(t.cookie.as_str()), None] {
+        let mut req = e.http.get(e.url(APPEARANCE_PATH));
+        if let Some(c) = cookie {
+            req = req.header("cookie", c);
+        }
+        let r = req.send().await.unwrap();
+        assert_eq!(r.status(), 308, "{cookie:?}");
+        assert_eq!(r.headers()["location"], PREFS_PATH, "{cookie:?}");
+    }
+    let r = e
+        .http
+        .post(e.url(APPEARANCE_PATH))
+        .header("cookie", &t.cookie)
+        .form(&[
+            ("csrf", t.csrf.as_str()),
+            ("mode", "light"),
+            ("scheme", "violet"),
+            ("font", "system"),
+        ])
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(r.status(), 303);
+    assert_eq!(r.headers()["location"], SAVED_PATH);
+    assert!(
+        r.headers()["set-cookie"]
+            .to_str()
+            .unwrap()
+            .starts_with("cairn_theme=light.violet.system;")
+    );
 }
 
 #[crate::testing::cairn_test]
@@ -194,7 +259,7 @@ async fn saving_needs_the_csrf_token_and_known_names(pool: PgPool) {
         }
         let r = e
             .http
-            .post(e.url(APPEARANCE_PATH))
+            .post(e.url(LOOK_PATH))
             .header("cookie", &t.cookie)
             .form(&form)
             .send()
@@ -206,7 +271,7 @@ async fn saving_needs_the_csrf_token_and_known_names(pool: PgPool) {
     // An unknown name: refused, and no cookie.
     let r = e
         .http
-        .post(e.url(APPEARANCE_PATH))
+        .post(e.url(LOOK_PATH))
         .header("cookie", &t.cookie)
         .form(&[
             ("csrf", t.csrf.as_str()),
@@ -220,12 +285,12 @@ async fn saving_needs_the_csrf_token_and_known_names(pool: PgPool) {
     assert_eq!(r.status(), 400);
     assert!(r.headers().get("set-cookie").is_none());
     // Signed out: the sign-in page, for the screen and the post.
-    let r = e.http.get(e.url(APPEARANCE_PATH)).send().await.unwrap();
+    let r = e.http.get(e.url(PREFS_PATH)).send().await.unwrap();
     assert_eq!(r.status(), 303);
     assert_eq!(r.headers()["location"], "/ui/login");
     let r = e
         .http
-        .post(e.url(APPEARANCE_PATH))
+        .post(e.url(LOOK_PATH))
         .form(&choice)
         .send()
         .await

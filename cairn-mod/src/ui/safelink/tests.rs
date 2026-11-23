@@ -118,9 +118,9 @@ async fn every_role_sees_the_lists_and_urls_are_inert(pool: PgPool) {
     // Triage gets no write controls.
     assert!(!html.contains("add-form"));
     assert!(html.contains(">View</a>"));
-    // The only scripts are htmx, the live-editing and reordering scripts
-    // and the copy script, each with integrity.
-    assert_eq!(html.matches("<script").count(), 4);
+    // The only scripts are htmx, the live-editing, reordering and viewport
+    // scripts and the copy script, each with integrity.
+    assert_eq!(html.matches("<script").count(), 5);
     assert!(crate::ui::reports_tests::unescape(&html).contains(&format!(
         "<script src=\"{COPY_SCRIPT_PATH}\" integrity=\"{COPY_SCRIPT_INTEGRITY}\"></script>"
     )));

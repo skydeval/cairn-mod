@@ -1,0 +1,30 @@
+{% extends "screen.html" %}
+{% macro csrf_input() %}<input type="hidden" name="csrf" value="{{ csrf }}">{% endmacro %}
+{% block title %}audiences {{ name }}{% endblock %}
+{% block nav %}{% let current = "configure" %}{% include "nav.html" %}{% endblock %}
+{% block banners %}{% include "status.html" %}{% endblock %}
+{% block eyebrow %}<a href="/ui/configure">Configure</a> · <a href="/ui/configure/labelers">Labelers</a> · <a href="/ui/labelers/{{ id }}">{{ name }}</a> · Audiences{% endblock %}
+{% block content %}
+<p class="back"><a href="/ui/configure/labelers">← All labelers</a></p>
+<h1>{{ name }}</h1>
+<nav class="tabs" aria-label="Labeler">{% for t in tabs %}<a href="{{ t.href }}"{% if t.current %} aria-current="page"{% endif %}>{{ t.label }}</a>{% endfor %}</nav>
+<div id="audiences-panel" hx-target="this">
+<p class="muted">An audience is a list of Horizon members. A label given an audience shows only to its members; every other label of this labeler shows to every Horizon member. Deleting an audience hides its labels from everyone until they are labeled again.</p>
+{% if !can_edit %}<p class="banner missing-permissions">Your role does not hold <code>labeler.setup</code>, which editing the audiences needs. You can read them.</p>{% endif %}
+{% if audiences.is_empty() %}<p class="empty">No audiences yet.</p>{% endif %}
+{% for a in audiences %}<section class="card audience" id="audience-{{ a.id }}"><h2>{{ a.name }}</h2>
+<p class="muted tech">{{ a.count }} member(s) · <code>{{ a.id }}</code></p>
+{% if can_edit %}<form method="post" action="{{ action }}" class="stack" hx-post="{{ action }}">{% call csrf_input() %}<input type="hidden" name="op" value="save"><input type="hidden" name="audience" value="{{ a.id }}">
+<label>Name (optional) <input name="name" value="{{ a.raw_name }}" maxlength="640"></label>
+<label>Members, by handle or DID, one per line <textarea name="members" rows="6">{{ a.members }}</textarea></label>
+<button>Save</button></form>
+<form method="post" action="{{ action }}" class="inline" hx-post="{{ action }}" hx-confirm="Delete this audience? Its labels then show to nobody.">{% call csrf_input() %}<input type="hidden" name="op" value="delete"><input type="hidden" name="audience" value="{{ a.id }}"><button class="secondary danger">Delete</button></form>
+{% else %}<pre class="members">{{ a.members }}</pre>{% endif %}</section>
+{% endfor %}
+{% if can_edit %}<section class="card audience-new" id="audience-new"><h2>New audience</h2>
+<form method="post" action="{{ action }}" class="stack" hx-post="{{ action }}">{% call csrf_input() %}<input type="hidden" name="op" value="save">
+<label>Name (optional) <input name="name" maxlength="640"></label>
+<label>Members, by handle or DID, one per line <textarea name="members" rows="6"></textarea></label>
+<button>Create</button></form></section>{% endif %}
+</div>
+{% endblock %}

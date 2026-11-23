@@ -1,0 +1,482 @@
+use std::collections::BTreeSet;
+
+use chrono::{DateTime, Duration, Utc};
+use serde_json::json;
+use sqlx::PgPool;
+use umbrae_core::drisl::Value;
+use umbrae_lexicons::LabelerRecord;
+
+use super::check::{RecordError, check};
+use super::lex::{LexError, to_drisl};
+use super::records::{self, Collection, Image, Label, Profile, SELF_RKEY};
+use super::{labels, subject};
+use crate::model::label_values::LabelValues;
+use crate::model::labeler::registry::Kind;
+use crate::model::labels::identity::{LabelerKind, RouteError, kind_for_uri};
+use crate::model::reasons::{Locale, Reason, ReasonGroup, ReasonList};
+
+const ID: &str = "did:web:cairn.example:labeler:abcdefghijklmnopqrstuvwxyz";
+const AUTHOR: &str = "did:plc:authorzaaaaaaaaaaaaaaaaa";
+const POST: &str = "at://did:plc:authorzaaaaaaaaaaaaaaaaa/app.bsky.feed.post/3kabcdefghij2";
+const CID: &str = "bafyreidefdycgbfy3oglcb6ism3eqhyp5llsrpzxjsuac2gsy4mtrtx244";
+
+fn at(s: &str) -> DateTime<Utc> {
+    DateTime::parse_from_rfc3339(s).unwrap().with_timezone(&Utc)
+}
+
+fn hidden_post() -> String {
+    umbrae_core::uri::SpaceRef::new(AUTHOR, umbrae_lexicons::SPACE_TYPE, "3kgroupaaaaa2")
+        .unwrap()
+        .record(AUTHOR, umbrae_lexicons::POST, "3kpostaaaaaa2")
+        .unwrap()
+        .to_string()
+}
+
+fn locale(name: &str, description: Option<&str>) -> Vec<Locale> {
+    vec![Locale {
+        lang: "en".into(),
+        name: name.into(),
+        description: description.map(Into::into),
+    }]
+}
+
+/// The policies and reasons records, from the default reason and label sets
+/// and from a reason with no group and no description, each pass Umbrae's
+/// rules: a builder that failed them would fail every creation.
+#[test]
+fn the_singletons_pass_from_the_default_sets() {
+    let created = "2026-11-15T10:00:00.000000Z";
+    let defaults = ReasonList::default_list();
+    let labels = LabelValues::default_set();
+    for kind in [Kind::Moderation, Kind::LabelsOnly] {
+        let v = records::policies(kind, &defaults, &labels, created);
+        match check(ID, Collection::Policies, SELF_RKEY, &v)
+            .unwrap()
+            .record
+        {
+            LabelerRecord::Policies(p) => {
+                assert_eq!(p.label_values.len(), labels.values.len());
+                assert!(p.label_key.is_none());
+                let collections = p.subject_collections.unwrap();
+                match kind {
+                    Kind::Moderation => {
+                        assert_eq!(p.reason_types.unwrap().len(), defaults.tokens().len());
+                        assert_eq!(p.subject_types.unwrap(), ["account", "record"]);
+                        assert!(collections.iter().any(|c| c == umbrae_lexicons::POST));
+                        assert!(collections.iter().any(|c| c == "app.bsky.feed.post"));
+                    }
+                    Kind::LabelsOnly => {
+                        assert!(p.reason_types.unwrap().is_empty());
+                        assert!(p.subject_types.unwrap().is_empty());
+                        assert!(collections.is_empty());
+                    }
+                }
+            }
+            other => panic!("{other:?}"),
+        }
+    }
+    let v = records::reasons(&defaults, created);
+    match check(ID, Collection::Reasons, SELF_RKEY, &v)
+        .unwrap()
+        .record
+    {
+        LabelerRecord::Reasons(r) => {
+            assert_eq!(r.groups.len(), defaults.groups.len());
+            assert_eq!(r.reasons.len(), defaults.tokens().len());
+            assert!(r.reasons.iter().all(|x| x.group.is_some()));
+        }
+        other => panic!("{other:?}"),
+    }
+    // A reason whose group is not listed, with no description; a group with
+    // none either, and a malformed token, left out.
+    let odd = ReasonList {
+        groups: vec![ReasonGroup {
+            id: "listed".into(),
+            locales: locale("Listed", None),
+        }],
+        reasons: vec![
+            Reason {
+                token: "tools.example.defs#reasonLoose".into(),
+                group: "unlisted".into(),
+                locales: locale("Loose", None),
+            },
+            Reason {
+                token: "tools.example.defs#reasonListed".into(),
+                group: "listed".into(),
+                locales: locale("In a group", Some("Grouped")),
+            },
+            Reason {
+                token: "not a token".into(),
+                group: "listed".into(),
+                locales: locale("Bad", None),
+            },
+        ],
+    };
+    let v = records::reasons(&odd, created);
+    match check(ID, Collection::Reasons, SELF_RKEY, &v)
+        .unwrap()
+        .record
+    {
+        LabelerRecord::Reasons(r) => {
+            assert_eq!(r.reasons.len(), 2);
+            assert_eq!(r.reasons[0].group, None);
+            assert_eq!(r.reasons[0].locales[0].description, "");
+            assert_eq!(r.reasons[1].group.as_deref(), Some("listed"));
+            assert_eq!(r.groups[0].locales[0].description, "");
+        }
+        other => panic!("{other:?}"),
+    }
+    let v = records::policies(Kind::Moderation, &odd, &labels, created);
+    check(ID, Collection::Policies, SELF_RKEY, &v).unwrap();
+}
+
+/// The profile, an audience and labels pass, and their CIDs are stable.
+#[test]
+fn profile_audience_and_labels_pass() {
+    let created = "2026-11-15T10:00:00.000000Z";
+    let image_cid = umbrae_core::cid::Cid::for_raw(b"an image").to_string();
+    let image = Image {
+        cid: &image_cid,
+        mime: "image/png",
+        size: 1234,
+    };
+    let full = Profile {
+        display_name: Some("Hidden"),
+        description: Some("Members only"),
+        avatar: Some(image),
+        banner: Some(image),
+    };
+    for p in [full, Profile::default()] {
+        let v = records::profile(&p, created);
+        assert!(matches!(
+            check(ID, Collection::Profile, SELF_RKEY, &v)
+                .unwrap()
+                .record,
+            LabelerRecord::Profile(_)
+        ));
+    }
+    let members: BTreeSet<String> = [AUTHOR.to_owned()].into();
+    let aud_rkey = records::tid(at("2026-11-15T10:00:00Z"), 7);
+    let v = records::audience(Some("Leads"), &members, created);
+    assert!(matches!(
+        check(ID, Collection::Audience, &aud_rkey, &v)
+            .unwrap()
+            .record,
+        LabelerRecord::Audience(_)
+    ));
+    let cts = at("2026-11-15T10:00:00.123456Z");
+    let hidden = hidden_post();
+    for (uri, neg, audience) in [
+        (POST, false, None),
+        (AUTHOR, true, Some(aud_rkey.as_str())),
+        (hidden.as_str(), false, None),
+    ] {
+        let l = Label {
+            src: ID,
+            uri,
+            val: "spam",
+            neg,
+            cts,
+            exp: Some(cts + Duration::days(1)),
+            audience,
+        };
+        let v = records::label(&l);
+        assert_eq!(v["cts"], "2026-11-15T10:00:00.123456Z");
+        assert!(v.get("cid").is_none() && v.get("sig").is_none());
+        let a = check(ID, Collection::Label, &records::tid(cts, 8), &v).unwrap();
+        let b = check(ID, Collection::Label, &records::tid(cts, 8), &v).unwrap();
+        assert_eq!(a.cid, b.cid);
+        match a.record {
+            LabelerRecord::Label(got) => {
+                assert_eq!(got.uri, uri);
+                assert_eq!(got.neg, neg);
+                assert_eq!(got.audience.as_deref(), audience);
+                assert!(got.cid.is_none());
+            }
+            other => panic!("{other:?}"),
+        }
+    }
+}
+
+/// The check refuses what Umbrae's rules refuse, before any write.
+#[test]
+fn a_bad_record_is_refused() {
+    let cts = at("2026-11-15T10:00:00Z");
+    let rkey = records::tid(cts, 1);
+    let good = Label {
+        src: ID,
+        uri: POST,
+        val: "spam",
+        neg: false,
+        cts,
+        exp: None,
+        audience: None,
+    };
+    let refused =
+        |c: Collection, rkey: &str, v: &serde_json::Value| check(ID, c, rkey, v).unwrap_err();
+    // Another labeler's src.
+    let v = records::label(&Label {
+        src: "did:web:cairn.example:labeler:zzzzzzzzzzzzzzzzzzzzzzzzzz",
+        ..good
+    });
+    assert!(matches!(
+        refused(Collection::Label, &rkey, &v),
+        RecordError::Invalid(_)
+    ));
+    // A label at rkey self, a singleton at a TID.
+    let v = records::label(&good);
+    assert!(matches!(
+        refused(Collection::Label, SELF_RKEY, &v),
+        RecordError::Invalid(_)
+    ));
+    let v = records::profile(&Profile::default(), "2026-11-15T10:00:00Z");
+    assert!(matches!(
+        refused(Collection::Profile, &rkey, &v),
+        RecordError::Invalid(_)
+    ));
+    // A subject inside an Umbrae that is not a hidden post.
+    let like = hidden_post().replace(umbrae_lexicons::POST, umbrae_lexicons::LIKE);
+    let v = records::label(&Label { uri: &like, ..good });
+    assert!(matches!(
+        refused(Collection::Label, &rkey, &v),
+        RecordError::Invalid(_)
+    ));
+    // An audience that is not a TID.
+    let v = records::label(&Label {
+        audience: Some("leads"),
+        ..good
+    });
+    assert!(matches!(
+        refused(Collection::Label, &rkey, &v),
+        RecordError::Invalid(_)
+    ));
+    // The value under another collection's key.
+    let v = records::label(&good);
+    assert!(matches!(
+        refused(Collection::Audience, &rkey, &v),
+        RecordError::Invalid(_)
+    ));
+    // A name past Umbrae's bounds (64 graphemes): refused with the rule,
+    // never truncated, and the message carries no content.
+    let long = "x".repeat(65);
+    let list = ReasonList {
+        groups: Vec::new(),
+        reasons: vec![Reason {
+            token: "tools.example.defs#reasonLong".into(),
+            group: String::new(),
+            locales: locale(&long, None),
+        }],
+    };
+    let v = records::reasons(&list, "2026-11-15T10:00:00Z");
+    let e = refused(Collection::Reasons, SELF_RKEY, &v);
+    assert!(matches!(e, RecordError::Invalid(_)));
+    assert!(!e.to_string().contains(&long), "{e}");
+    // Not an Umbrae id.
+    let v = records::label(&good);
+    assert!(matches!(
+        check("cairn.example", Collection::Label, &rkey, &v).unwrap_err(),
+        RecordError::Key(_)
+    ));
+    // Not lexicon data.
+    let mut v = records::label(&good);
+    v["ver"] = json!(1.5);
+    assert_eq!(
+        refused(Collection::Label, &rkey, &v),
+        RecordError::Lex(LexError::Number)
+    );
+    assert_eq!(
+        refused(Collection::Label, &rkey, &json!([1])),
+        RecordError::NotAnObject
+    );
+}
+
+/// Lexicon JSON's `$bytes`, `$link` and blobs, and what it refuses.
+#[test]
+fn lexicon_json_to_the_data_model() {
+    assert_eq!(
+        to_drisl(&json!({"$bytes": "AQID"})).unwrap(),
+        Value::Bytes(vec![1, 2, 3])
+    );
+    assert_eq!(
+        to_drisl(&json!({"$bytes": "AQI="})).unwrap(),
+        Value::Bytes(vec![1, 2])
+    );
+    let link = to_drisl(&json!({"$link": CID})).unwrap();
+    assert!(matches!(&link, Value::Link(c) if c.to_string() == CID));
+    let blob = to_drisl(&json!({
+        "$type": "blob", "ref": {"$link": CID}, "mimeType": "image/png", "size": 3
+    }))
+    .unwrap();
+    let m = blob.as_map().unwrap();
+    assert_eq!(m["ref"], link);
+    assert_eq!(m["size"], Value::Integer(3));
+    assert_eq!(to_drisl(&json!(-7)).unwrap(), Value::Integer(-7));
+    for (v, e) in [
+        (json!(0.5), LexError::Number),
+        (json!(u64::MAX), LexError::Number),
+        (json!({"$bytes": "!!"}), LexError::Bytes),
+        (json!({"$bytes": 1}), LexError::Bytes),
+        (json!({"$link": "nope"}), LexError::Link),
+        (json!({"$link": CID, "x": 1}), LexError::Mixed),
+        (json!({"$bytes": "AQID", "x": 1}), LexError::Mixed),
+    ] {
+        assert_eq!(to_drisl(&v).unwrap_err(), e, "{v}");
+    }
+}
+
+/// TIDs: valid, ordered by time, the clock id `seq mod 1024`.
+#[test]
+fn rkeys_are_tids() {
+    let t = at("2026-11-15T10:00:00Z");
+    let a = records::tid(t, 0);
+    assert!(umbrae_core::uri::is_valid_tid(&a), "{a}");
+    assert!(records::tid(t, 1) > a);
+    assert!(records::tid(t + Duration::microseconds(1), 0) > records::tid(t, 1023));
+    assert_eq!(records::tid(t, 1024), a);
+    assert_eq!(records::tid(t, -1), records::tid(t, 1023));
+    assert_eq!(
+        Collection::parse(umbrae_lexicons::LABEL),
+        Some(Collection::Label)
+    );
+    assert_eq!(Collection::parse("tools.umbrae.post"), None);
+}
+
+/// Routing with Umbrae's subject rule: a hidden post routes nowhere; the
+/// private-post test still runs first, and public subjects stay public.
+#[test]
+fn hidden_posts_route_nowhere() {
+    let hidden = hidden_post();
+    assert!(subject::is_hidden_post(&hidden));
+    assert_eq!(kind_for_uri(&hidden), Err(RouteError::OutOfScope));
+    // Anything else inside an Umbrae: refused by cairn's own test.
+    let like = hidden.replace(umbrae_lexicons::POST, umbrae_lexicons::LIKE);
+    assert!(!subject::is_hidden_post(&like));
+    assert_eq!(kind_for_uri(&like), Err(RouteError::OutOfScope));
+    let private = format!("at://{AUTHOR}/tools.kryphocron.feed.postPrivate/3kabcdefghij2");
+    assert!(!subject::is_hidden_post(&private));
+    assert_eq!(kind_for_uri(&private), Ok(LabelerKind::Private));
+    for uri in [POST, AUTHOR] {
+        assert!(!subject::is_hidden_post(uri));
+        assert_eq!(kind_for_uri(uri), Ok(LabelerKind::Public));
+    }
+}
+
+async fn umbrae_labeler(pool: &PgPool) -> i64 {
+    sqlx::query_scalar(
+        "INSERT INTO labeler (slug, display_name, kind, state, created_at, created_by, umbrae_id)
+         VALUES ('hidden', 'Hidden', 'labels_only', 'draft', clock_timestamp(), 'operator', $1)
+         RETURNING id",
+    )
+    .bind(ID)
+    .fetch_one(pool)
+    .await
+    .unwrap()
+}
+
+async fn write_label(pool: &PgPool, labeler: i64, l: &Label<'_>) {
+    let seq: i64 = sqlx::query_scalar("SELECT nextval('umbrae_record_seq')")
+        .fetch_one(pool)
+        .await
+        .unwrap();
+    let rkey = records::tid(l.cts, seq);
+    let v = records::label(l);
+    let cid = check(ID, Collection::Label, &rkey, &v).unwrap().cid;
+    sqlx::query(
+        "INSERT INTO umbrae_record (labeler_id, collection, rkey, value, cid, seq, updated_at)
+         VALUES ($1, $2, $3, $4, $5, $6, clock_timestamp())",
+    )
+    .bind(labeler)
+    .bind(Collection::Label.nsid())
+    .bind(rkey)
+    .bind(v)
+    .bind(cid)
+    .bind(seq)
+    .execute(pool)
+    .await
+    .unwrap();
+}
+
+/// The current labels of a subject after an apply, a restricted re-apply and
+/// a negation: each replaces the last for everyone (no `cid`, and the
+/// audience is not part of the key), and other subjects are untouched.
+#[crate::testing::cairn_test]
+async fn current_labels_follow_the_latest_record(pool: PgPool) {
+    let labeler = umbrae_labeler(&pool).await;
+    let t = at("2026-11-15T10:00:00Z");
+    let now_ms = (t + Duration::hours(1)).timestamp_millis();
+    let audience = records::tid(t, 3);
+    let base = Label {
+        src: ID,
+        uri: POST,
+        val: "spam",
+        neg: false,
+        cts: t,
+        exp: None,
+        audience: None,
+    };
+    let current = |subject: Option<&'static str>| {
+        let pool = pool.clone();
+        async move {
+            let mut conn = pool.acquire().await.unwrap();
+            labels::stored(&mut conn, labeler, ID, subject)
+                .await
+                .unwrap()
+        }
+    };
+    write_label(&pool, labeler, &base).await;
+    write_label(
+        &pool,
+        labeler,
+        &Label {
+            uri: AUTHOR,
+            ..base
+        },
+    )
+    .await;
+    let rows = current(Some(POST)).await;
+    let now = labels::current(&rows, now_ms);
+    assert_eq!(now.len(), 1);
+    assert_eq!(now[0].audience, None);
+
+    write_label(
+        &pool,
+        labeler,
+        &Label {
+            cts: t + Duration::microseconds(1),
+            audience: Some(&audience),
+            ..base
+        },
+    )
+    .await;
+    let rows = current(Some(POST)).await;
+    let now = labels::current(&rows, now_ms);
+    assert_eq!(now.len(), 1);
+    assert_eq!(now[0].audience.as_deref(), Some(audience.as_str()));
+
+    write_label(
+        &pool,
+        labeler,
+        &Label {
+            cts: t + Duration::microseconds(2),
+            neg: true,
+            ..base
+        },
+    )
+    .await;
+    let rows = current(Some(POST)).await;
+    assert_eq!(rows.len(), 3);
+    assert!(labels::current(&rows, now_ms).is_empty());
+    // The account's label stands; every subject's records read at once.
+    let all = current(None).await;
+    assert_eq!(all.len(), 4);
+    let now = labels::current(&all, now_ms);
+    assert_eq!(now.len(), 1);
+    assert_eq!(now[0].uri, AUTHOR);
+    // A tombstone counts as never written.
+    sqlx::query("UPDATE umbrae_record SET value = NULL, cid = NULL WHERE subject = $1")
+        .bind(AUTHOR)
+        .execute(&pool)
+        .await
+        .unwrap();
+    assert!(labels::current(&current(None).await, now_ms).is_empty());
+}

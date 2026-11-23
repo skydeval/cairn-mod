@@ -17,6 +17,7 @@ use crate::intake::tests::{
 };
 use crate::model::label_values::TAKEDOWN;
 use crate::model::snapshot::takedown_reread::{self as tr, Note};
+use crate::model::subject::POST_PRIVATE;
 use crate::testing::{
     LabelFixture, OutboxFixture, TEST_PRIVATE_LABELER, TEST_PUBLIC_LABELER, TestSubject,
 };

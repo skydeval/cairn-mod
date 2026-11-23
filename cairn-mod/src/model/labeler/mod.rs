@@ -39,6 +39,7 @@ pub mod registry;
 pub mod reporting;
 pub mod setup;
 pub mod store;
+pub mod umbrae_gate;
 
 use std::sync::{Arc, PoisonError, RwLock};
 

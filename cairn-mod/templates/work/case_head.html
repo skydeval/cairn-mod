@@ -1,0 +1,5 @@
+<header class="case-head">
+<a class="case-avatar" href="{{ view.s.author.href }}" tabindex="-1">{% if !view.s.author.avatar.is_empty() %}<img class="avatar" src="{{ view.s.author.avatar }}" alt="">{% else %}<span class="avatar avatar-none" aria-hidden="true"></span>{% endif %}</a>
+<div class="case-who">{% if !view.s.author.name.is_empty() %}<span class="author-name">{{ view.s.author.name }}</span> {% endif %}<a class="author-handle" href="{{ view.s.author.href }}">{{ view.s.account_did }}</a></div>
+<p class="case-chips">{% for c in crate::ui::work::chips(view.s, view.labels) %}<span class="chip {{ c.class }}">{{ c.text }}</span> {% endfor %}</p>
+</header>

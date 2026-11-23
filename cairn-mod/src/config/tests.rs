@@ -565,6 +565,51 @@ fn strikes_tags_and_inbox_policy_keys() {
     }
 }
 
+/// `[umbrae] enabled` and `[prism] hidden_posts`: both off by default, on
+/// as written, and a bad value set aside for off.
+#[test]
+fn umbrae_and_hidden_post_keys() {
+    let c = ok(MINIMAL).config;
+    assert!(!c.umbrae.enabled);
+    assert_eq!(c.prism.hidden_posts, HiddenPosts::Off);
+    #[cfg(feature = "umbrae")]
+    {
+        let l = ok(&set("umbrae", "enabled = true"));
+        assert!(l.set_aside.is_empty(), "{:?}", l.set_aside);
+        assert!(l.config.umbrae.enabled);
+    }
+    #[cfg(not(feature = "umbrae"))]
+    {
+        // A build without Umbrae support refuses to be told it is on.
+        let e = err(&set("umbrae", "enabled = true"));
+        assert_eq!(e.exit_code(), 78);
+        assert!(
+            e.to_string()
+                .starts_with("umbrae.enabled: this build has no Umbrae support"),
+            "{e}"
+        );
+    }
+    assert!(!ok(&set("umbrae", "enabled = false")).config.umbrae.enabled);
+    for (v, want) in [("off", HiddenPosts::Off), ("read", HiddenPosts::Read)] {
+        let l = ok(&set("prism", &format!("hidden_posts = \"{v}\"")));
+        assert!(l.set_aside.is_empty(), "{:?}", l.set_aside);
+        assert_eq!(l.config.prism.hidden_posts, want);
+        assert_eq!(want.as_str(), v);
+    }
+    for (section, line, key) in [
+        ("umbrae", r#"enabled = "true""#, "umbrae.enabled"),
+        ("umbrae", "enabled = 1", "umbrae.enabled"),
+        ("umbrae", "other = true", "umbrae.other"),
+        ("prism", r#"hidden_posts = "on""#, "prism.hidden_posts"),
+        ("prism", "hidden_posts = true", "prism.hidden_posts"),
+    ] {
+        let l = ok(&set(section, line));
+        assert_eq!(set_aside_keys(&l), [key], "{line}");
+        assert!(!l.config.umbrae.enabled, "{line}");
+        assert_eq!(l.config.prism.hidden_posts, HiddenPosts::Off, "{line}");
+    }
+}
+
 /// `[service] profile_link`: default the Bluesky profile; an https template
 /// with `{actor}` once loads as written; anything else is exit 78.
 #[test]
@@ -621,6 +666,56 @@ fn service_horizon_url() {
         let e = err(&set("service", line));
         assert!(
             matches!(&e, ConfigError::Invalid { key, .. } if key == "service.horizon_url"),
+            "{line}: {e:?}"
+        );
+        assert_eq!(e.exit_code(), crate::error::exit::CONFIG);
+    }
+}
+
+/// `[service] horizon_origins`: empty by default; a list of https origins
+/// loads, each without its trailing slash; a malformed entry, or a value
+/// that is not a list, is exit 78.
+#[test]
+fn service_horizon_origins() {
+    assert!(ok(MINIMAL).config.service.horizon_origins.is_empty());
+    let c = ok(&set(
+        "service",
+        r#"horizon_origins = ["https://preview.horizon.example/", "https://test.horizon.example"]"#,
+    ))
+    .config;
+    assert_eq!(
+        c.service.horizon_origins,
+        [
+            "https://preview.horizon.example",
+            "https://test.horizon.example"
+        ]
+    );
+    for (line, want) in [
+        (
+            r#"horizon_origins = ["https://ok.example", "http://preview.horizon.example"]"#,
+            "service.horizon_origins[1]",
+        ),
+        (
+            r#"horizon_origins = ["https://preview.horizon.example/app"]"#,
+            "service.horizon_origins[0]",
+        ),
+        (
+            r#"horizon_origins = ["https://preview.horizon.example/?q=1"]"#,
+            "service.horizon_origins[0]",
+        ),
+        (
+            r#"horizon_origins = ["not a url"]"#,
+            "service.horizon_origins[0]",
+        ),
+        ("horizon_origins = [3]", "service.horizon_origins[0]"),
+        (
+            r#"horizon_origins = "https://preview.horizon.example""#,
+            "service.horizon_origins",
+        ),
+    ] {
+        let e = err(&set("service", line));
+        assert!(
+            matches!(&e, ConfigError::Invalid { key, .. } if key == want),
             "{line}: {e:?}"
         );
         assert_eq!(e.exit_code(), crate::error::exit::CONFIG);

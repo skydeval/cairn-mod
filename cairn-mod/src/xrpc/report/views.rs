@@ -284,15 +284,21 @@ pub async fn report_by_id(
     .await
 }
 
-/// `app.bsky.actor.defs#profileViewDetailed` from stored data only:
-/// `None` when cairn keeps no DID document for `did`.
+/// `app.bsky.actor.defs#profileViewDetailed` from stored data only, as
+/// labeler `labeler_id`'s origin answers it: `None` when cairn keeps no DID
+/// document for `did` or the labeler has not acted on the account
+/// ([`compat::stored_identity`]).
 ///
 /// # Errors
 ///
 /// A database error; a stored profile block that does not decode is an
 /// error too.
-pub async fn profile_view(pool: &PgPool, did: &str) -> Result<Option<Value>, Error> {
-    let Some((handle, _)) = compat::stored_identity(pool, did).await? else {
+pub async fn profile_view(
+    pool: &PgPool,
+    labeler_id: i64,
+    did: &str,
+) -> Result<Option<Value>, Error> {
+    let Some((handle, _)) = compat::stored_identity(pool, labeler_id, did).await? else {
         return Ok(None);
     };
     let mut v = json!({
@@ -341,12 +347,19 @@ pub async fn subject_view_with(
 ) -> Result<Value, Error> {
     let did = subject.did();
     let kind = match subject.kind() {
-        SubjectKind::Account => SubjectType::Account,
+        // Never a hidden post's URI on this surface: its author's account.
+        SubjectKind::Account | SubjectKind::Hidden(_) => SubjectType::Account,
         SubjectKind::Record(_) => SubjectType::Record,
         SubjectKind::Message { .. } => SubjectType::Message,
         SubjectKind::Convo { .. } => SubjectType::Convo,
     };
-    let param = subject.to_param();
+    let param = match subject.kind() {
+        SubjectKind::Hidden(_) => did.to_owned(),
+        SubjectKind::Account
+        | SubjectKind::Record(_)
+        | SubjectKind::Message { .. }
+        | SubjectKind::Convo { .. } => subject.to_param(),
+    };
     let mut v = json!({
         "type": kind.queue_name(),
         "subject": param,
@@ -359,7 +372,7 @@ pub async fn subject_view_with(
     {
         v["record"] = record;
     }
-    if let Some(profile) = profile_view(&st.pool, did).await? {
+    if let Some(profile) = profile_view(&st.pool, st.origin.labeler_id, did).await? {
         v["profile"] = profile;
     }
     if let Some(status) = status {

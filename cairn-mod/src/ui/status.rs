@@ -1,8 +1,8 @@
 //! The status header on every UI screen, with the restore holds and
 //! connection list:
 //!
-//! - the effective mode, prism's observed scope and when it was last
-//!   confirmed, the configured ceiling;
+//! - no mode line: the mode is gathered ([`ModeLine`]) but not shown, as
+//!   it rarely matters to a moderator; a problem with it still shows;
 //! - banners: unscoped, clamped, `prism_endpoint_mismatch`,
 //!   service-record drift naming each drifting labeler (replacing the
 //!   mode-only banner), the label hold (one hold over
@@ -16,6 +16,11 @@
 //! [`StatusView::gather`] reads the live sources; the view itself is plain
 //! data, so each banner renders from a fixture. Also served alone at
 //! `/ui/partials/status` for an htmx refresh.
+//!
+//! The home screen shows it condensed ([`StatusView::condense`]): while all
+//! is well ([`StatusView::healthy`]) one quiet line says so
+//! ([`StatusView::quiet_line`]); otherwise only the problems show, as
+//! banners.
 
 use std::sync::Arc;
 use std::time::Duration;
@@ -101,6 +106,10 @@ pub struct StatusView {
     /// Managed accounts a PDS released from this cairn, the last 30 days':
     /// `(handle or DID, did, when)`.
     pub released: Vec<(String, String, String)>,
+    /// The home screen's condensed header: one quiet line while all is
+    /// well ([`StatusView::healthy`], [`StatusView::quiet_line`]), else the
+    /// problems' banners alone, without the mode line.
+    pub condensed: bool,
 }
 
 /// Where the header's facts come from.
@@ -192,6 +201,46 @@ impl StatusView {
         v.unrequested_writes = unrequested_writes(pool).await?;
         v.released = released_accounts(pool).await?;
         Ok(v)
+    }
+
+    /// Whether nothing needs attention: scoped, and no banner but the mode
+    /// line would show.
+    #[must_use]
+    pub fn healthy(&self) -> bool {
+        self.mode.is_some()
+            && !self.clamped
+            && self.drift.is_empty()
+            && !self.endpoint_mismatch
+            && !self.labels_held
+            && !self.timed_held
+            && self.doc_mismatch.is_empty()
+            && !self.relays_off
+            && !self.relays_silent
+            && self.keys.unable.is_empty()
+            && self.keys.lost.is_empty()
+            && self.keys.dir_unreadable.is_none()
+            && self.keys.dir_unusable.is_none()
+            && self.unrequested.is_empty()
+            && self.unrequested_writes.is_empty()
+            && self.released.is_empty()
+    }
+
+    /// The home screen's one line while all is well ("quiet today"): what
+    /// is fine, plainly.
+    #[must_use]
+    pub fn quiet_line(&self) -> String {
+        if self.mode.is_some() {
+            "All quiet: cairn is running normally, and the relays are delivering.".to_owned()
+        } else {
+            "All quiet.".to_owned()
+        }
+    }
+
+    /// This view, condensed for the home screen ([`Self::condensed`]).
+    #[must_use]
+    pub fn condense(mut self) -> Self {
+        self.condensed = true;
+        self
     }
 }
 

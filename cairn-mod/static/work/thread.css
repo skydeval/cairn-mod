@@ -1,0 +1,40 @@
+/* The Thread lens layout (templates/work/thread.html and
+   thread_messages.html): the case on top, then the conversation as a
+   column of messages, the reported one marked, replies indented by level,
+   each with its own small row of actions. Colours and sizes are cairn.css's
+   tokens. */
+.work-thread { display: flex; flex-direction: column; gap: 0.9rem; width: 100%; }
+.thread-case { display: flex; flex-direction: column; gap: 0.6rem; }
+.thread-conversation h2, .thread-author h2 { margin: 0 0 0.6rem; font-size: 1rem; }
+.thread-loading, .thread-none, .thread-note { margin: 0 0 0.5rem; font-size: 0.88rem; }
+
+.thread-msgs { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 0.5rem; }
+.thread-msg { padding: 0.55rem 0.75rem; border: 1px solid var(--line); border-radius: var(--radius-sm); background: var(--card); min-width: 0; }
+.thread-msg.above { background: var(--pill); }
+.thread-msg.reported { border-color: var(--accent); box-shadow: 0 0 0 2px var(--accent-glow); }
+.thread-msg.level-1 { margin-left: 1.25rem; }
+.thread-msg.level-2 { margin-left: 2.5rem; }
+.thread-msg.level-3 { margin-left: 3.75rem; }
+.thread-author .thread-msg { margin-left: 0; }
+
+.thread-meta { display: flex; flex-wrap: wrap; align-items: center; gap: 0.35rem; margin: 0 0 0.25rem; font-size: 0.85rem; }
+.thread-who { font-weight: 600; color: var(--fg-strong); overflow-wrap: anywhere; }
+.thread-when { font-size: 0.8rem; }
+.thread-meta .chip.reported { background: var(--accent-subtle); border-color: var(--accent); }
+.thread-text { margin: 0 0 0.35rem; white-space: pre-wrap; overflow-wrap: anywhere; }
+
+/* A message's actions stay small: one quiet line. */
+.thread-msg .work-actions { display: flex; flex-wrap: wrap; gap: 0.35rem; }
+.thread-msg .work-actions > div { display: flex; flex-wrap: wrap; gap: 0.35rem; }
+.thread-msg .work-actions .button, .thread-msg .work-actions button, .thread-msg .work-actions summary { font-size: 0.8rem; padding: 0.2rem 0.6rem; }
+.thread-msg .work-actions kbd { display: none; }
+.thread-more { margin-top: 0.6rem; }
+
+@media (max-width: 40rem) {
+  .thread-msg.level-1 { margin-left: 0.6rem; }
+  .thread-msg.level-2 { margin-left: 1.2rem; }
+  .thread-msg.level-3 { margin-left: 1.8rem; }
+}
+
+html[data-density="compact"] .thread-msgs { gap: 0.35rem; }
+html[data-density="compact"] .thread-msg { padding: 0.4rem 0.6rem; }

@@ -33,6 +33,7 @@ use sqlx::{Postgres, QueryBuilder};
 use super::views::{REPORT_COLUMNS, REPORT_FROM, ReportRow, report_by_id, report_view};
 use crate::auth::roles::{Grants, Permission, require};
 use crate::error::{Error, XrpcError};
+use crate::model::events::APPEAL_REASONS;
 use crate::model::queues::QueueAccess;
 use crate::model::subject::{ReportKey, sql};
 use crate::xrpc::moderation::{Params, cursor, parse_cursor};
@@ -68,6 +69,17 @@ fn like_escape(s: &str) -> String {
     s.replace('\\', "\\\\")
         .replace('%', "\\%")
         .replace('_', "\\_")
+}
+
+/// Narrow a query over report rows `alias` to one reason class: appeals
+/// (`appeals`, the reasons [`crate::model::reports::is_appeal`] takes) or
+/// every other reason. The UI's case lists use it; `queryReports` takes no
+/// such parameter.
+pub fn push_reason_class(qb: &mut QueryBuilder<'_, Postgres>, alias: &str, appeals: bool) {
+    let not = if appeals { "" } else { "NOT " };
+    qb.push(format!(" AND {not}{alias}.report_type = ANY("))
+        .push_bind(APPEAL_REASONS.map(str::to_owned).to_vec())
+        .push(")");
 }
 
 /// The report rows `queryReports` answers for `p` in labeler `labeler_id`'s

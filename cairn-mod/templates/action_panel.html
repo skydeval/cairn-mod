@@ -1,6 +1,8 @@
 <section id="action-panel" class="card actions" hx-target="this">
 <h2>{% if report.is_some() %}{% let card_label = "Actions" %}{% include "layout_grip.html" %}{% endif %}Actions</h2>
 <p class="acting-as">Acting as {{ panel.labeler_name }}</p>
+{% for fl in panel.flags %}<p class="flagged">Flagged to {{ fl.target }}{% if !fl.state.is_empty() %} (its case: {{ fl.state }}){% endif %}</p>
+{% endfor %}
 {% macro hidden(action) %}<input type="hidden" name="csrf" value="{{ panel.csrf }}">
 <input type="hidden" name="subject" value="{{ panel.subject }}">{% if !panel.convo.is_empty() %}<input type="hidden" name="convo" value="{{ panel.convo }}">{% endif %}
 <input type="hidden" name="cid" value="{{ panel.cid }}">
@@ -25,6 +27,14 @@
 {% call report_fields(true, "this") %}<button>Acknowledge</button></form></details>
 {% call drawer("escalate", "Escalate", "Flag the subject for a closer look by the team.") %}<form method="post" action="{% call target() %}" class="action-escalate" hx-post="{% call target() %}">{% call hidden("modEventEscalate") %}
 {% call comment_input() %}{% call report_fields(true, "this") %}<button>Escalate</button></form></details>
+{% if !panel.flag_targets.is_empty() %}{% call drawer("flag", "Flag to a public labeler", "Report the subject to a public moderation labeler's moderators, who may take it down.") %}<form method="post" action="/ui/subject/flag" class="action-flag" hx-post="/ui/subject/flag"><input type="hidden" name="csrf" value="{{ panel.csrf }}">
+<input type="hidden" name="subject" value="{{ panel.subject }}"><input type="hidden" name="cid" value="{{ panel.cid }}">
+<label>Labeler <select name="target" required><option value="">pick one</option>{% for t in panel.flag_targets %}<option value="{{ t.id }}">{{ t.name }}</option>{% endfor %}</select></label>
+<label>Reason <select name="reason" required><option value="">pick one</option>{% for t in panel.flag_targets %}<optgroup label="{{ t.name }}">{% for r in t.reasons %}<option value="{{ r.token }}">{{ r.name }}</option>{% endfor %}</optgroup>{% endfor %}</select></label>
+<label>Comment for its moderators <textarea name="comment"></textarea></label>
+<p class="muted flag-note">The comment must not name a hidden post. Its moderators see a report from you, and nothing of this labeler.</p>
+{% if panel.flag_escalate %}<label><input type="checkbox" name="escalate"> Also escalate its case (where you hold cases.triage)</label>{% endif %}
+<button>Flag</button></form></details>{% endif %}
 {% call drawer("comment", "Comment", "Add a comment to the subject's history; a sticky one stays on it.") %}<form method="post" action="{% call target() %}" class="action-comment" hx-post="{% call target() %}">{% call hidden("modEventComment") %}
 {% call comment_input() %}
 <label><input type="checkbox" name="sticky"> Sticky</label>
@@ -50,6 +60,8 @@
 <fieldset class="label-negations"><legend>Remove labels</legend>{% for v in panel.negations %}<label><input type="checkbox" name="negate" value="{{ v }}"> <code>{{ v }}</code></label>
 {% endfor %}{% if panel.negations.is_empty() %}<p class="empty">None in force.</p>{% endif %}</fieldset>
 {% call duration_pick("", "No expiry") %}
+{% if panel.umbrae %}<label>Audience <select name="audience"><option value="">every member</option>{% for a in panel.audiences %}<option value="{{ a.id }}">{{ a.name }}</option>{% endfor %}</select></label>
+<p class="muted audience-note">A label replaces the value's last label for everyone: choosing an audience for a value already applied to every member, or the reverse, changes who sees it.</p>{% endif %}
 {% for b in panel.blob_choices %}<label><input type="checkbox" name="blob" value="{{ b.cid }}"> {{ b.cid }}{% if b.gated %} (gated field){% endif %}</label>
 {% endfor %}{% if !panel.choice_warning.is_empty() %}<p class="gated-warning">{{ panel.choice_warning }}</p>{% endif %}
 {% call comment_input() %}{% call report_fields(true, "types") %}<button>Label</button></form></details>

@@ -1,0 +1,40 @@
+{
+  "lexicon": 1,
+  "id": "tools.cairn.moderation.getDirectPermissions",
+  "defs": {
+    "main": {
+      "type": "procedure",
+      "description": "The Umbrae labelers the caller moderates and the caller's effective permissions on each (its instance role's and its role on the labeler). Each active Umbrae labeler the caller sees: one it holds an enabled role on, or every one for a caller with an instance role. Auth: the member's own service JWT, aud the service's DID exactly, lxm this method. Served at /direct/xrpc/ on the service's own origin only. The body is not read. A caller who is not a community member, or whose membership cannot be checked, gets no labelers.",
+      "input": {
+        "encoding": "application/json",
+        "schema": { "type": "object", "properties": {} }
+      },
+      "output": {
+        "encoding": "application/json",
+        "schema": {
+          "type": "object",
+          "required": ["labelers"],
+          "properties": {
+            "labelers": { "type": "array", "items": { "type": "ref", "ref": "#labelerPermissions" } }
+          }
+        }
+      },
+      "errors": [
+        { "name": "AuthenticationRequired", "description": "Not the member's service JWT for this method, addressed to this service." }
+      ]
+    },
+    "labelerPermissions": {
+      "type": "object",
+      "description": "As tools.cairn.team.getMyPermissions answers it, with the labeler's name and kind.",
+      "required": ["labeler", "name", "kind", "did", "member", "permissions"],
+      "properties": {
+        "labeler": { "type": "string", "format": "did", "description": "The Umbrae labeler's id. It never resolves; it is sent only in direct call bodies." },
+        "name": { "type": "string" },
+        "kind": { "type": "string", "knownValues": ["moderation", "labels_only"] },
+        "did": { "type": "string", "format": "did", "description": "The caller." },
+        "member": { "type": "boolean", "const": true },
+        "permissions": { "type": "array", "items": { "type": "ref", "ref": "tools.cairn.team.defs#permission" }, "description": "Its effective permissions there, sorted." }
+      }
+    }
+  }
+}

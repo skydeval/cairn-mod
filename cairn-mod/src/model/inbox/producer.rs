@@ -24,6 +24,10 @@
 //! **Report-activity producer** ([`after_activity`]), after every
 //! `closeActivity` and `reopenActivity` the report layer writes, in the same transaction.
 //! Escalation, routing, claims, queue moves and notes write none.
+//!
+//! **An Umbrae labeler notifies no one**: neither producer writes anything
+//! for an event or a report whose labeler has an Umbrae id (read from the
+//! labeler row, in every build). The check is here, not in the insert.
 
 #![deny(clippy::wildcard_enum_match_arm)]
 
@@ -36,6 +40,7 @@ use super::appeal::{Ticket, outcome_of};
 use super::standing::{Standing, standing};
 use super::store::{NewNotification, insert_notification};
 use crate::model::events::{Event, EventType};
+use crate::model::labeler::umbrae_gate;
 use crate::model::reports::is_appeal;
 use crate::model::subject::{Enforceable, SubjectKind, SubjectType};
 use crate::xrpc::inbox::seen::Section;
@@ -125,6 +130,13 @@ pub async fn after_event(
     let Some(subject) = notified(ev) else {
         return Ok(0);
     };
+    // An Umbrae labeler notifies no one: no author may learn of its action.
+    if umbrae_gate::umbrae_id_of(conn, ev.labeler_id)
+        .await?
+        .is_some()
+    {
+        return Ok(0);
+    }
     if let Some(t) = action_type(
         ev.kind.action(),
         subject.uri().is_some(),
@@ -235,6 +247,14 @@ pub async fn after_activity(
     let Some(r) = r.filter(|r| r.action == "modEventReport") else {
         return Ok(0);
     };
+    // A report to an Umbrae labeler notifies no one: its reporter follows it
+    // through the direct report list instead.
+    if umbrae_gate::umbrae_id_of(conn, r.labeler_id)
+        .await?
+        .is_some()
+    {
+        return Ok(0);
+    }
     // A chat report notifies nothing, as Ozone's report-activity producer
     // takes account and record subjects only.
     match r.subject_type {

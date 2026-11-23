@@ -193,12 +193,17 @@ pub async fn screen(State(st): State<UiState>, headers: HeaderMap) -> Response {
         let me = editor(&st, &s).await?;
         let mut conn = st.pool.acquire().await?;
         let all = service::roles(&mut conn).await?;
-        let counts: Vec<(i64, i64)> = sqlx::query_as(
+        // Assignments count on the labelers the member sees only.
+        let counts: Vec<(i64, i64)> = sqlx::query_as(&format!(
             "SELECT r.id, (SELECT count(DISTINCT d) FROM (
                  SELECT m.did AS d FROM member m WHERE m.instance_role_id = r.id
-                 UNION SELECT mr.member_did FROM member_role mr WHERE mr.role_id = r.id) x)
+                 UNION SELECT mr.member_did FROM member_role mr
+                       JOIN labeler l ON l.id = mr.labeler_id
+                       WHERE mr.role_id = r.id AND {}) x)
              FROM role r",
-        )
+            crate::model::labeler::umbrae_gate::sees_sql("l", "$1")
+        ))
+        .bind(&s.did)
         .fetch_all(&mut *conn)
         .await?;
         let wire: Vec<(String, Option<i64>)> =
@@ -274,6 +279,9 @@ pub async fn screen(State(st): State<UiState>, headers: HeaderMap) -> Response {
         Err(e) => return Error::from(e).into_response(),
     };
     let can_edit = me.is_some();
+    // A new role starts with the defaults the editor holds (a box it may not
+    // tick is locked, so it would not be sent).
+    let fresh = roles::NEW_ROLE_PERMS.minus(roles::NEW_ROLE_PERMS.minus(mine));
     no_store(render(
         StatusCode::OK,
         &RolesTemplate {
@@ -283,8 +291,8 @@ pub async fn screen(State(st): State<UiState>, headers: HeaderMap) -> Response {
             csrf: &s.csrf,
             can_edit,
             roles: cards,
-            new_instance: boxes(Perms::NONE, can_edit, mine, Scope::Instance),
-            new_labeler: boxes(Perms::NONE, can_edit, mine, Scope::Labeler),
+            new_instance: boxes(fresh, can_edit, mine, Scope::Instance),
+            new_labeler: boxes(fresh, can_edit, mine, Scope::Labeler),
             wire,
             tokens: token_options(),
         },

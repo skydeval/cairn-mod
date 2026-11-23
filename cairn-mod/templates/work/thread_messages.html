@@ -1,0 +1,15 @@
+<div class="thread-sections">
+{% for sec in sections %}<div class="thread-section thread-{{ sec.kind }}">
+{% if !sec.title.is_empty() %}<h3>{{ sec.title }}</h3>
+{% endif %}{% if !sec.note.is_empty() %}<p class="thread-note muted">{{ sec.note }}</p>
+{% endif %}{% if !sec.rows.is_empty() %}<ol class="thread-msgs">
+{% for (m, actions) in sec.rows %}<li class="thread-msg level-{{ m.level }}{% if m.above %} above{% endif %}{% if m.reported %} reported{% endif %}" data-uri="{{ m.uri }}"{% if m.reported %} aria-current="true"{% endif %}>
+<p class="thread-meta"><span class="thread-who">{{ m.did }}</span>{% if !m.when.is_empty() %} <span class="muted thread-when">{{ m.when }}</span>{% endif %}{% if m.reported %} <span class="chip reported">The reported post</span>{% endif %}</p>
+{% if !m.text.is_empty() %}<p class="thread-text">{{ m.text }}</p>
+{% endif %}{% if !m.note.is_empty() %}<p class="thread-text muted">{{ m.note }}</p>
+{% endif %}{% include "work/actions.html" %}
+</li>
+{% endfor %}</ol>
+{% endif %}</div>
+{% endfor %}{% if !next.is_empty() %}<div class="thread-more" hx-get="{{ next }}" hx-trigger="click" hx-target="this" hx-swap="outerHTML"><button type="button" class="secondary">More replies</button></div>
+{% endif %}</div>

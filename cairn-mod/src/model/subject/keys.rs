@@ -708,7 +708,8 @@ impl ReportKey {
             }
             super::SubjectKind::Account
             | super::SubjectKind::Record(_)
-            | super::SubjectKind::Convo { .. } => subject.report_key(),
+            | super::SubjectKind::Convo { .. }
+            | super::SubjectKind::Hidden(_) => subject.report_key(),
         })
     }
 

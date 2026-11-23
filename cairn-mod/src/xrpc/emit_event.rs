@@ -349,7 +349,7 @@ fn parse(input: Input, created_by: &str) -> Result<(Event, Vec<String>, Option<V
 }
 
 /// Step 3: one permission per event type ([`roles::CALL_SITES`]).
-fn authorize(role: Option<Grants>, ev: &Event) -> Result<Grants, XrpcError> {
+pub(crate) fn authorize(role: Option<Grants>, ev: &Event) -> Result<Grants, XrpcError> {
     use roles::Permission as P;
     match ev.kind {
         EventType::Takedown | EventType::ReverseTakedown => {
@@ -572,8 +572,32 @@ where
     A: AppviewSource + 'static,
     D: AuthorResolver + TargetResolver + 'static,
 {
+    run_emit_to(st, ev, role, deadline, None).await
+}
+
+/// [`run_emit`] with the audience a label event's labels are restricted to
+/// ([`EmitOptions::audience`]; the UI's action panel on an Umbrae labeler).
+///
+/// # Errors
+///
+/// As [`run_emit`].
+pub async fn run_emit_to<M, I, R, A, D>(
+    st: EmitRoute<M, I, R, A, D>,
+    ev: Event,
+    role: Grants,
+    deadline: tokio::time::Instant,
+    audience: Option<String>,
+) -> Result<crate::intake::emit::Emitted, XrpcError>
+where
+    M: MembershipSource + 'static,
+    I: IndexSource + 'static,
+    R: RecordSource + 'static,
+    A: AppviewSource + 'static,
+    D: AuthorResolver + TargetResolver + 'static,
+{
     let task = tokio::spawn(async move {
         let opts = EmitOptions {
+            hidden_evidence: None,
             labelers: &st.app.labelers,
             deadline,
             interactive_first: MAX_IN_FLIGHT,
@@ -582,6 +606,7 @@ where
             caller: Some(role),
             scheduled: None,
             mailer: st.mailer.as_deref(),
+            audience: audience.as_deref(),
         };
         let emitted = st.intake.emit(&ev, &opts).await?;
         if emitted.outbox_changed

@@ -349,9 +349,15 @@ async fn the_public_path_serves_only_public_refs_to_every_role(pool: PgPool) {
         screen.contains(&format!("<img src=\"{}\"", public_path(AUTHOR, &public))),
         "{screen}"
     );
+    // Every image and video on both screens (the subject panel's and the
+    // Post card's) renders blurred behind its own toggle.
+    let unveiled = crate::ui::preview::unveiled_media(&screen);
+    assert!(unveiled.is_empty(), "{unveiled:?}");
     let screen = e.screen(&mod_.0, &f.post).await;
     assert!(screen.contains("/ui/media/private/"), "{screen}");
     assert!(!screen.contains("/ui/media/public/"), "{screen}");
+    let unveiled = crate::ui::preview::unveiled_media(&screen);
+    assert!(unveiled.is_empty(), "{unveiled:?}");
 }
 
 async fn triage_again(pool: &PgPool) -> String {
@@ -537,4 +543,143 @@ async fn hydrated_media_urls_are_rewritten_or_not_shown(pool: PgPool) {
     );
     assert_eq!(get("/embed/images/0/fullsize"), Shown::NotShown(None));
     assert_eq!(NOT_SHOWN_HERE, "media not shown here");
+}
+
+/// prism's `getHiddenBlob`, faked: it answers `bytes` for any CID while
+/// `reads` is set, and remembers each `(uri, cid)` it was asked for.
+struct FakeHiddenBlobs {
+    reads: bool,
+    bytes: Vec<u8>,
+    asked: Mutex<Vec<(String, BlobCid)>>,
+}
+
+impl crate::media::hidden::HiddenBlobs for FakeHiddenBlobs {
+    fn reads(&self) -> bool {
+        self.reads
+    }
+
+    fn get(
+        &self,
+        uri: &crate::model::subject::HiddenUri,
+        cid: &BlobCid,
+    ) -> BoxFuture<'static, Option<Vec<u8>>> {
+        let text = serde_json::to_value(uri)
+            .unwrap()
+            .as_str()
+            .unwrap()
+            .to_owned();
+        self.asked.lock().unwrap().push((text, cid.clone()));
+        let bytes = self.bytes.clone();
+        Box::pin(async move { Some(bytes) })
+    }
+}
+
+/// A hidden post by [`AUTHOR`] whose stored version references `image`
+/// and `other`; its URI.
+async fn hidden_post(pool: &PgPool, image: &BlobCid, other: &BlobCid) -> String {
+    let uri = format!(
+        "at://did:plc:ownerzaaaaaaaaaaaaaaaaaa/space/tools.umbrae.space/3kgroupaaaaa2/{AUTHOR}/tools.umbrae.post/3kpostaaaaaa2"
+    );
+    let v = json!({"$type": "tools.umbrae.post", "text": "hidden",
+                   "createdAt": "2026-01-01T00:00:00.000Z",
+                   "embed": images(&[blob_ref(&image.canonical(), "image/png"),
+                                     blob_ref(&other.canonical(), "image/png")])});
+    let (cid, block) = stored(&v);
+    sqlx::query(
+        "INSERT INTO subject_snapshot
+             (uri, did, cid, value_cbor, source, cid_source, provenance, e5_fallback,
+              fetched_at, observed_at)
+         VALUES ($1, $2, $3, $4, 'prism_index', 'given', 'index', false, clock_timestamp(),
+                 clock_timestamp())",
+    )
+    .bind(&uri)
+    .bind(AUTHOR)
+    .bind(&cid)
+    .bind(&block)
+    .execute(pool)
+    .await
+    .unwrap();
+    uri
+}
+
+/// The hidden media route over HTTP: a member of the team gets a hidden
+/// post's image from prism's `getHiddenBlob` alone, one call naming the post
+/// and the CID, its bytes checked against the CID; never through the
+/// ordinary fetch (a PDS or a `[media] sources` host). Refused before any
+/// fetch: an unreferenced CID, another DID, the private and public paths
+/// for the same CID, no session. Bytes that do not hash to the CID are
+/// `404`. With hidden-post reads off, `404` and no call at all. A build
+/// without Umbrae support never serves it, whatever the database holds.
+#[crate::testing::cairn_test]
+async fn the_hidden_path_serves_only_through_get_hidden_blob(pool: PgPool) {
+    use crate::media::hidden::hidden_path;
+    let png = b"\x89PNG\r\n\x1a\nhidden image".to_vec();
+    let image = BlobCid::from_cid(&Cid::for_raw(&png)).unwrap();
+    let digest: [u8; 32] = <sha2::Sha256 as sha2::Digest>::digest(&png).into();
+    assert_eq!(image.digest(), &digest, "the fixture's CID is the bytes'");
+    let other = blob("another hidden image");
+    let rec = Arc::new(Recording::default());
+    let fake = Arc::new(FakeHiddenBlobs {
+        reads: true,
+        bytes: png.clone(),
+        asked: Mutex::default(),
+    });
+    let e = env_with(&pool, Media::new(rec.clone()).with_hidden(fake.clone())).await;
+    let uri = hidden_post(&pool, &image, &other).await;
+    let m = sign_in(&pool, MODERATOR, Role::Moderator).await;
+
+    let r = get(&e, Some(&m.0), &hidden_path(AUTHOR, &image)).await;
+    if cfg!(feature = "umbrae") {
+        assert_eq!(r.status(), 200);
+        assert_eq!(r.headers()["content-type"], "image/png");
+        assert_eq!(r.headers()["cache-control"], "no-store");
+        assert_eq!(r.bytes().await.unwrap().to_vec(), png);
+        assert_eq!(*fake.asked.lock().unwrap(), [(uri.clone(), image.clone())]);
+        // Bytes that are not the CID's.
+        let r = get(&e, Some(&m.0), &hidden_path(AUTHOR, &other)).await;
+        assert_eq!(r.status(), 404);
+        assert_eq!(fake.asked.lock().unwrap().len(), 2);
+    } else {
+        assert_eq!(r.status(), 404, "fails closed");
+        assert!(fake.asked.lock().unwrap().is_empty());
+    }
+    let asked = fake.asked.lock().unwrap().len();
+    // Refused before any fetch.
+    let stray = blob("not referenced");
+    for path in [
+        hidden_path(AUTHOR, &stray),
+        hidden_path("did:plc:ownerzaaaaaaaaaaaaaaaaaa", &image),
+        private_path(AUTHOR, &image),
+        public_path(AUTHOR, &image),
+        format!("/ui/media/hidden/{AUTHOR}/Qmnotacid"),
+    ] {
+        assert_eq!(get(&e, Some(&m.0), &path).await.status(), 404, "{path}");
+    }
+    assert_eq!(
+        get(&e, None, &hidden_path(AUTHOR, &image)).await.status(),
+        401
+    );
+    assert_eq!(fake.asked.lock().unwrap().len(), asked);
+    assert!(rec.seen().is_empty(), "the ordinary fetch is never reached");
+    let blobs: i64 = sqlx::query_scalar("SELECT count(*) FROM subject_blob")
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert_eq!(blobs, 0);
+
+    // Hidden-post reads off: 404, and prism is never asked.
+    let off = Arc::new(FakeHiddenBlobs {
+        reads: false,
+        bytes: png,
+        asked: Mutex::default(),
+    });
+    let e = env_with(&pool, Media::new(rec.clone()).with_hidden(off.clone())).await;
+    assert_eq!(
+        get(&e, Some(&m.0), &hidden_path(AUTHOR, &image))
+            .await
+            .status(),
+        404
+    );
+    assert!(off.asked.lock().unwrap().is_empty());
+    assert!(rec.seen().is_empty());
 }

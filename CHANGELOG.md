@@ -40,6 +40,16 @@ First public release.
 - Integrations: Horizon (Reveal in Horizon, profile links), Aurora Locus
   community PDSes (community-only reporting, the trust link for labeler
   accounts), and prism.
+- Private (Umbrae) labelers, behind the optional `umbrae` cargo feature and
+  `[umbrae] enabled`: labelers with no DID document, host, key or account,
+  whose labels and existence reach only Horizon members (hidden) or a
+  chosen audience of them (super-hidden), through prism. Moderation and
+  labels-only kinds; flags to a public labeler in place of takedowns;
+  reports from Horizon sent to cairn directly
+  (`tools.cairn.report.createDirectReport`, `getMyDirectReports`); Umbrae
+  hidden posts read from prism under `[prism] hidden_posts = "read"`; the
+  `horizon.hidden_posts` permission; and visibility inside cairn limited to
+  members with a role on the labeler. Migration `0031_umbrae`.
 - Deployment templates for Docker Compose, Caddy and nginx; backup and
   restore with replay.
 

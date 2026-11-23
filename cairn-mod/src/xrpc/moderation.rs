@@ -306,16 +306,17 @@ pub(crate) async fn repo_detail(st: &AppState, did: &str) -> Result<Option<Value
     if !did.starts_with("did:") {
         return Ok(None);
     }
-    let (handle, indexed_at) = match compat::stored_identity(&st.pool, did).await? {
-        Some((handle, at)) => (handle, at),
-        None => match st.auth.resolver().resolve(did, Freshness::Cached).await {
-            Ok(doc) => (
-                doc.handle().map(str::to_owned),
-                compat::db_now(&st.pool).await?,
-            ),
-            Err(_) => return Ok(None),
-        },
-    };
+    let (handle, indexed_at) =
+        match compat::stored_identity(&st.pool, st.origin.labeler_id, did).await? {
+            Some((handle, at)) => (handle, at),
+            None => match st.auth.resolver().resolve(did, Freshness::Cached).await {
+                Ok(doc) => (
+                    doc.handle().map(str::to_owned),
+                    compat::db_now(&st.pool).await?,
+                ),
+                Err(_) => return Ok(None),
+            },
+        };
     let mut v = compat::repo_view(
         &st.pool,
         st.origin.labeler_id,
@@ -392,12 +393,20 @@ pub async fn get_profile(
     let Some(actor) = p.one("actor") else {
         return XrpcError::invalid_request("actor is required").into_response();
     };
+    // Only an identity this origin's labeler has acted on, as
+    // `compat::stored_identity` reads it.
     let row: Result<Option<(String, Option<String>)>, _> = sqlx::query_as(
-        "SELECT did, handle FROM stored_did_document
-         WHERE did = $1 OR lower(handle) = lower($1)
-         ORDER BY (did = $1) DESC LIMIT 1",
+        "SELECT d.did, d.handle FROM stored_did_document d
+         WHERE (d.did = $1 OR lower(d.handle) = lower($1))
+           AND (EXISTS (SELECT 1 FROM moderation_event e
+                        WHERE e.labeler_id = $2
+                          AND (e.subject_did = d.did OR e.created_by = d.did))
+                OR EXISTS (SELECT 1 FROM moderation_subject_status s
+                           WHERE s.labeler_id = $2 AND s.did = d.did))
+         ORDER BY (d.did = $1) DESC LIMIT 1",
     )
     .bind(actor)
+    .bind(st.origin.labeler_id)
     .fetch_optional(&st.pool)
     .await;
     match row {
@@ -1298,25 +1307,28 @@ pub(crate) async fn event_subject(st: &AppState, r: &EventRow) -> Result<Value, 
                 "convoId": convo_id,
             }));
         }
-        SubjectKind::Message { .. } => {
+        // A hidden post is never shown on this surface.
+        SubjectKind::Message { .. } | SubjectKind::Hidden(_) => {
             return Ok(json!({"$type": format!("{DEFS}#repoViewNotFound"), "did": did}));
         }
         SubjectKind::Account => {
-            return Ok(match compat::stored_identity(&st.pool, did).await? {
-                Some((handle, at)) => {
-                    let mut v = compat::repo_view(
-                        &st.pool,
-                        st.origin.labeler_id,
-                        did,
-                        handle.as_deref(),
-                        at,
-                    )
-                    .await?;
-                    v["$type"] = format!("{DEFS}#repoView").into();
-                    v
-                }
-                None => json!({"$type": format!("{DEFS}#repoViewNotFound"), "did": did}),
-            });
+            return Ok(
+                match compat::stored_identity(&st.pool, st.origin.labeler_id, did).await? {
+                    Some((handle, at)) => {
+                        let mut v = compat::repo_view(
+                            &st.pool,
+                            st.origin.labeler_id,
+                            did,
+                            handle.as_deref(),
+                            at,
+                        )
+                        .await?;
+                        v["$type"] = format!("{DEFS}#repoView").into();
+                        v
+                    }
+                    None => json!({"$type": format!("{DEFS}#repoViewNotFound"), "did": did}),
+                },
+            );
         }
         SubjectKind::Record(rp) => rp.path(),
     };

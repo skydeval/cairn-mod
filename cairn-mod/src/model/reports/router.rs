@@ -311,6 +311,14 @@ pub(crate) fn build_row(
     let subject = ev.key.to_subject();
     let (queue_kind, collection) = match subject.kind() {
         SubjectKind::Record(r) => ("record", Some(r.collection().to_owned())),
+        // A hidden post (a stored path that is a whole URI) routes as a
+        // `tools.umbrae.post` record, keyed by its author and full URI as
+        // the event is; one this build cannot parse is skipped.
+        SubjectKind::Hidden(h) if h.is_open() => (
+            "record",
+            Some(crate::model::subject::HIDDEN_POST_COLLECTION.to_owned()),
+        ),
+        SubjectKind::Hidden(_) => return None,
         SubjectKind::Message { .. } => ("message", None),
         SubjectKind::Convo { convo_id } if convo_id.is_empty() => ("account", None),
         SubjectKind::Convo { .. } => ("conversation", None),
@@ -575,11 +583,27 @@ pub async fn materialize_batch(
         let priorities = crate::model::settings::priority_pair(tx.conn(), l, service_did).await?;
         by_labeler.insert(l, (queues, tags, priorities));
     }
+    // `/metrics` is on the public origin: a skip on an Umbrae labeler is
+    // logged at DEBUG and not counted.
+    let umbrae: std::collections::HashSet<i64> =
+        sqlx::query_scalar::<_, i64>("SELECT id FROM labeler WHERE umbrae_id IS NOT NULL")
+            .fetch_all(tx.conn())
+            .await?
+            .into_iter()
+            .collect();
     for ev in &events {
         let (queues, tags, priorities) = &by_labeler[&ev.labeler_id];
         let Some(mut row) = build_row(ev, queues, tags) else {
-            tracing::warn!(event = "report_router_skipped", event_id = ev.id);
-            metrics::counter!(SKIPPED_METRIC).increment(1);
+            if umbrae.contains(&ev.labeler_id) {
+                tracing::debug!(
+                    event = "report_router_skipped",
+                    event_id = ev.id,
+                    labeler_id = ev.labeler_id
+                );
+            } else {
+                tracing::warn!(event = "report_router_skipped", event_id = ev.id);
+                metrics::counter!(SKIPPED_METRIC).increment(1);
+            }
             out.skipped += 1;
             continue;
         };

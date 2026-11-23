@@ -71,7 +71,7 @@ use crate::model::snapshot::{
     apply_live, fallback_version_held, live_state, note_deletion_reading, reevaluate,
     served_since_deletion, store_version,
 };
-use crate::model::subject::POST_PRIVATE;
+use crate::model::subject::{ReadTier, read_tier};
 use crate::outbox::own_takedown::{Covered, Judgment, OwnTakedownCheck};
 
 /// An episode's limit before its paused time.
@@ -291,10 +291,13 @@ where
             let mut c = self.pool.acquire().await?;
             chain::e5_send_stamp(&mut c).await?
         };
-        let e5 = chain::within(Some(deadline), None, index.get_record_versions(uri), || {
-            IndexAnswer::Failed("over the read budget".into())
-        })
-        .await;
+        // A hidden post's goes by `POST`, and not at all while hidden-post
+        // reads are off.
+        let hidden = read_tier(uri) == ReadTier::Hidden;
+        let e5 = chain::e5_versions(uri, index, Some(deadline), None).await;
+        if chain::is_unread(&e5) {
+            return Ok(false);
+        }
         if !e5.is_token_miss() {
             self.e5_clock.record(&self.pool, e5.is_parsed()).await?;
         }
@@ -304,7 +307,9 @@ where
             let mut c = self.pool.acquire().await?;
             live_state(&mut c, uri).await?
         };
-        let disagrees = !e5.is_degraded()
+        // A hidden post is never read from its author's PDS.
+        let disagrees = !hidden
+            && !e5.is_degraded()
             && matches!(says, E5Says::Current { .. })
             && stored
                 .as_ref()
@@ -333,7 +338,6 @@ where
                 did,
                 collection,
                 rkey,
-                true,
                 &self.config.snapshot.public_sources,
             )
         };
@@ -552,7 +556,9 @@ where
     ///
     /// A database or lock-order error.
     pub async fn manual_reread(&self, uri: &str, did: &str) -> Result<(), TxError> {
-        if split(uri).0 == POST_PRIVATE {
+        // A hidden post's live state never comes from a PDS: no episode,
+        // only the ordinary read (E5 alone).
+        if read_tier(uri) == ReadTier::Private {
             let mut tx = OrderedTx::begin(&self.pool).await?;
             tx.lock_uri(uri).await?;
             if crate::purge::marked(tx.conn(), did).await? {

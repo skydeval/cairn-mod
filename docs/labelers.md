@@ -13,6 +13,10 @@ team roster.
 - **Further labelers** are added in the UI (Configure → Labelers → New
   labeler) and live in the database. Nothing about them goes in the
   configuration file.
+- **Private (Umbrae) labelers** are further labelers with no network
+  presence at all: no DID document, host, key or account. They exist only
+  between cairn, prism and Horizon. They need a build with Umbrae support.
+  See [Private (Umbrae) labelers](#private-umbrae-labelers).
 
 ## Types
 
@@ -305,6 +309,250 @@ A labeler's **Disable or delete** tab (needs `instance.labelers`):
 
 The primary can be unpublished, but not disabled or deleted. The CLI form
 of delete is `cairn admin labeler delete`.
+
+## Private (Umbrae) labelers
+
+An Umbrae labeler is a labeler whose labels, records and very existence
+reach Horizon's members and nobody else. It has no DID document, host,
+signing key, account or published record. It is a row in cairn's database
+and a set of Umbrae records (`tools.umbrae.label`,
+`tools.umbrae.labelerProfile`, `labelerPolicies`, `labelerReasons` and
+`labelerAudience`) that prism pulls from cairn directly. prism enforces who
+sees them.
+
+There are two tiers:
+
+- **Hidden.** A label is visible to every Horizon member, and to nobody
+  else.
+- **Super-hidden.** A label given an **audience** is visible only to the
+  members on that audience's list.
+
+Both tiers label what any labeler labels: accounts and public posts and
+records. A moderation Umbrae labeler can also label Umbrae **hidden posts**
+(below). No Umbrae labeler labels a kryphocron private post: a report or
+action on one is refused (`400 SubjectOutOfScope`). Whatever the subject, a
+label stays hidden: everyone outside its tier sees the subject with no
+trace of the label.
+
+### Turning them on
+
+Umbrae labelers need two things:
+
+1. **A build with Umbrae support** (the `umbrae` cargo feature; see
+   [Deployment](deployment.md#umbrae-support-in-the-build)). The default
+   build and the shipped Docker image have none.
+2. **`[umbrae] enabled = true`** in the configuration (see
+   [Deployment](deployment.md#configuration)).
+
+With either missing, no Umbrae labeler can be created, and the methods
+prism and Horizon call answer as if none exists. A build without Umbrae
+support refuses to start with `enabled = true` (exit 78), and treats any
+Umbrae labeler a database holds as if it weren't there: it never shows,
+serves or routes to one.
+
+### Creating one
+
+Configure → Labelers → **New labeler**, then tick **Private (Umbrae)** in
+the first step. It is offered only while Umbrae labelers are on, and only
+to holders of `instance.labelers`. The choice is fixed once the labeler is
+created.
+
+- **Type**: moderation or labels-only, as for any labeler (below).
+- The setup has three steps: **type and name**, **definitions** (and
+  reasons, for a moderation labeler), and **activate**. There is no
+  identity, account, key, proxy, twin or publish step.
+- cairn gives the labeler an **Umbrae id**, a DID-shaped id of the form
+  `did:web:<cairn host>:labeler:<26 random characters>`. The host is
+  `[service] public_url`'s, fixed at creation. The id never resolves: cairn
+  serves no document for it, and no public identity may take that shape.
+  The random part shows neither how many labelers exist nor in what order
+  they were made.
+- Its **Profile** tab (display name, description, avatar and banner) is
+  never published. prism serves it to Horizon members only.
+- A draft reaches nobody. Activation is what lists it to prism.
+
+Then grant roles on its Team tab as for any labeler. Nothing goes to prism's
+operator: prism learns of active Umbrae labelers from cairn itself (see
+[Integrations](integrations.md#umbrae-labelers-and-hidden-posts)).
+
+### What each kind does
+
+| | Moderation | Labels-only |
+|---|---|---|
+| Reports | from Horizon members, sent to cairn directly | none |
+| Cases, events, queues | its own | none |
+| Takedowns | never: it **flags** to a public labeler instead | never |
+| Labels | through the action panel, with an optional audience | on its Labels page, with an optional audience |
+| Subjects | accounts, public records, hidden posts | accounts and `app.bsky.*` records |
+| Notifications and email | none | none |
+
+**Refused on an Umbrae labeler**, whatever the member's permissions:
+
+| Action | Answer |
+|---|---|
+| a takedown or its reversal, a scheduled takedown, a `!takedown` or `!suspend` value, a divert, a credential revocation | `400 UmbraeLabelerCannotTakeDown` |
+| an email, the email composer | `400 UmbraeLabelerNoEmail` |
+| age-assurance events, events on chat subjects, verification grants and revocations | `400 UmbraeLabelerUnsupported` |
+| any event on a `tools.kryphocron.*` record | `400 SubjectOutOfScope` |
+
+The permissions behind those actions grant nothing on an Umbrae labeler, and
+the UI hides their controls there. Comments, acknowledgements, escalations,
+tags, mutes, resolutions and labels work as on a public labeler.
+
+**No notifications.** An Umbrae labeler notifies nobody: no author item, no
+email, and no reporter notification when a report closes. A reporter
+follows their report in Horizon.
+
+On a labels-only Umbrae labeler, **Remove** negates a label as usual, but a
+removed label is not restored: apply it again.
+
+### Audiences
+
+The **Audiences** tab lists a labeler's audiences. Editing them needs
+`labeler.setup` on the labeler. An audience has an optional name and up to
+5,000 members, entered one per line as handles or DIDs. A handle is
+resolved to its DID when you save, and duplicates are dropped.
+
+When you apply a label, the action panel (or the Labels page) offers an
+audience. Leave it empty for every member.
+
+- A label replaces the value's last label for everyone. Applying a value
+  again with another audience, or with none, changes who sees it.
+- **Deleting an audience hides its labels from everyone** until they are
+  labeled again. An unknown or deleted audience always fails closed.
+- An audience's name and members are never shown to anyone outside cairn,
+  its members included.
+- Removing a member takes effect at prism's next pull.
+
+### Flags instead of takedowns
+
+Where a public labeler would take a subject down, an Umbrae moderation
+labeler's moderator **flags** it to a public moderation labeler. The action
+panel's **Flag to a public labeler** needs `cases.triage` on the Umbrae
+labeler. It asks for the target (any active public moderation labeler), a
+reason from the target's reasons, a comment for the target's moderators,
+and whether to escalate the target's case too (only where the moderator
+also holds `cases.triage` on the target).
+
+In one step, cairn:
+
+1. escalates the Umbrae case, which then shows "Flagged to `<target>`" (and
+   the target case's state, to a member with a role on the target);
+2. files a report at the target from the flagging moderator, with the
+   reason and comment and nothing else;
+3. escalates the target's case, if asked.
+
+The target's moderators see an ordinary report from a team member. They
+don't see the Umbrae labeler, its labels or its case unless they hold a
+role on it. Any takedown that follows is the target's own, with its PDS
+push, author notification and appeal path, and none of it names the Umbrae
+labeler. The comment may not name a hidden post (`400 HiddenPostUriInText`).
+
+### Hidden posts
+
+An Umbrae hidden post is a `tools.umbrae.post` in a `tools.umbrae.space`
+group, with a URI of the form
+`at://<owner>/space/tools.umbrae.space/<key>/<author>/tools.umbrae.post/<rkey>`.
+cairn reads hidden posts **from prism only**, and only while `[prism]
+hidden_posts = "read"`: never from the author's PDS, a record cache, an
+appview or a `[media] sources` host. Its media loads through
+`/ui/media/hidden/<did>/<cid>`, fetched from prism and checked against its
+CID. While `hidden_posts = "off"`, cairn makes no request about a hidden
+post, and every report, flag or event that names one is refused
+`400 HiddenPostsUnavailable`.
+
+- **Who acts on one.** Only a moderation Umbrae labeler holds a hidden post
+  as a subject. It labels it; it never takes it down. Its `!hide` hides the
+  post from every member, and members are a hidden post's only viewers.
+- **A public labeler** never holds a hidden post as a subject. A report or
+  flag about one is filed on the **author's account** there, with the post
+  attached as evidence that its moderators read in cairn's UI. They act at
+  account level.
+- **What leaves cairn.** The report's comment ends with the fixed line "A
+  hidden post is attached; open this report in cairn." Public moderators
+  read reports through their PDS, so their PDSes learn that the author has
+  a hidden post, but not its URI or content.
+- **No hidden URI in public text.** A comment, tag, report reason or report
+  note on a public labeler that names a hidden post is refused
+  `400 HiddenPostUriInText`, since public moderators read those through
+  their PDS. Text pasted without the URI isn't caught.
+- Inside cairn, every member of the moderation team can read a hidden post
+  in a cairn workflow, as with private posts. Reading hidden posts **in
+  Horizon** is the `horizon.hidden_posts` permission (see
+  [Roles and permissions](roles-and-permissions.md#private-content)).
+- An account takedown at a public labeler leaves the author's hidden posts
+  out of what it captures.
+
+A build without Umbrae support can't parse a hidden post: a report naming
+one is refused (`400 UnknownCollection`).
+
+### Who sees what inside cairn
+
+**A member sees an Umbrae labeler only with a role on it**: an instance
+role, or an enabled assignment on that labeler, while the member is
+enabled. For everyone else:
+
+- it is missing from the labeler lists and the switcher, and each of its
+  pages answers as for a labeler id that doesn't exist;
+- the subject screen shows a subject's Umbrae labels only to members who
+  see the labeler, so a public post with one looks the same as with none;
+- member views leave out assignments on labelers the viewer doesn't see.
+
+On the PDS-proxied team APIs (`tools.cairn.team.*` and
+`tools.ozone.team.*` on `/xrpc/`), Umbrae assignments never appear, and a
+member whose only roles are on Umbrae labelers is answered as a
+non-member. Rank checks there still count every role, Umbrae roles
+included, so a refusal can let one team member infer that another holds an
+Umbrae role above theirs. The refusal names no labeler.
+
+**What this doesn't hide between team members:** counts and timings that
+add up across labelers, gaps in labeler ids, a member's "last active" in
+the UI, the existence of a case on a subject (a flag's report at its target
+is visible by design), and the subject screen's hosting history.
+Instance-role holders see every labeler, and so does the instance audit
+chain they read.
+
+### What it does and doesn't protect against
+
+**Covered: every public surface.** No one outside Horizon's members (and,
+for a super-hidden label, outside its audience) sees an Umbrae labeler's
+labels, records or existence through:
+
+- any route a PDS can proxy to (`/xrpc/` on any of cairn's hosts);
+- `com.atproto.label.*` and the label streams;
+- any DID document or host cairn serves;
+- notifications and email.
+
+Mostly by construction: an Umbrae labeler has no identity, so it has no
+host or document, and its labels are never written where `queryLabels`,
+the label streams or the label signer can reach them. The only way out is
+the direct methods prism calls, which take prism's token alone. Past that
+point, prism and Horizon are trusted to show them only to members.
+
+**Covered: team members without a role on it** (above).
+
+**Not covered, by design: the operator and the infrastructure.** The
+database, `cairn admin`, the process logs, backups, the host and the
+reverse proxy in front of cairn all see Umbrae labelers, their records and
+hidden posts. Anyone with the database sees everything. cairn writes
+Umbrae work to its log only at `DEBUG`, naming labelers by numeric id and
+never carrying an Umbrae id, a record, an audience's members or a hidden
+post's URI. That keeps them out of logs at the usual levels when logs are
+forwarded or pasted; it isn't a boundary. The proxy's access log sees UI
+paths, hidden-post media paths included.
+
+**Not covered: outbound reads.** An action on a public subject cairn doesn't
+track yet reads it from its PDS or an appview, as for any labeler. Those
+services see that a read happened, with no labeler named. A hidden post is
+never read there.
+
+### Disabling and deleting
+
+As for any labeler, on its **Disable or delete** tab. A disabled Umbrae
+labeler stays listed to prism: its labels still show to members, but it
+takes no more reports. Delete removes everything cairn holds about it,
+records and images included, and prism drops it at its next pull. There is
+nothing to unpublish.
 
 ## Not available yet
 

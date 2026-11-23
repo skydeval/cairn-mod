@@ -34,7 +34,7 @@
 <h2>{% include "layout_grip.html" %}Claim</h2>
 {% if r.claimed_by.is_empty() %}<p class="unclaimed">Not claimed.</p>
 <form method="post" action="/ui/reports/{{ r.id }}/claim" class="claim-form" hx-post="/ui/reports/{{ r.id }}/claim">{% call back() %}
-{% if r.admin %}<label>For <select name="did">{% for m in r.members %}<option value="{{ m.did }}"{% if m.did == did %} selected{% endif %}>{{ m.did }}{% if !m.handle.is_empty() %} ({{ m.handle }}){% endif %}</option>{% endfor %}</select></label>{% endif %}
+{% if r.admin %}<label>For <select name="did">{% for m in r.members %}<option value="{{ m.did }}"{% if m.did == did %} selected{% endif %}>{{ m.did }}</option>{% endfor %}</select></label>{% endif %}
 <button>Claim</button></form>
 {% else %}<p class="claimed-by">Claimed by {{ r.claimed_by }}{% if r.claimed_by_former %} <span class="former">(claimed by a former member)</span>{% endif %}</p>
 <form method="post" action="/ui/reports/{{ r.id }}/unclaim" class="unclaim-form" hx-post="/ui/reports/{{ r.id }}/unclaim">{% call back() %}<button class="secondary">Unclaim</button></form>

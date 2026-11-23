@@ -1,0 +1,677 @@
+//! Horizon's member methods on the direct surface, `/direct/xrpc/`:
+//! reports to Umbrae labelers, and reports about hidden posts to public
+//! ones. Merged beside [`super::direct::router`], on the primary's public
+//! origin only.
+//!
+//! - **`POST tools.cairn.report.createDirectReport`** `{labeler, subject,
+//!   reasonType, reason?}`. `labeler` is an Umbrae id or a public labeler's
+//!   DID; `subject` a `com.atproto.admin.defs#repoRef`, a
+//!   `com.atproto.repo.strongRef` or a
+//!   `tools.cairn.moderation.defs#hiddenPostRef`. To an active Umbrae
+//!   moderation labeler: a report on its own case space (a
+//!   `tools.kryphocron.*` subject is `400 SubjectOutOfScope`). To an active
+//!   public moderation labeler: a hidden post only, filed on its author's
+//!   account with the post as evidence
+//!   ([`crate::intake::Intake::file_hidden_account_report`]); any other
+//!   subject is `400 InvalidRequest` (it goes through the PDS), and a
+//!   `reason` naming a hidden post is `400 HiddenPostUriInText`. An unknown
+//!   id, a labels-only, draft or retired labeler all get one answer, `400
+//!   InvalidRequest` "labeler not available". A `hiddenPostRef` while
+//!   hidden-post reads are off is `400 HiddenPostsUnavailable`.
+//! - **`POST tools.cairn.report.getMyDirectReports`** `{cursor?, limit?}`
+//!   (`limit` 1–100, default 50): the caller's own reports (the
+//!   `modEventReport`s they created) on Umbrae labelers, and on public
+//!   labelers where the report carries a hidden post, newest first. Each
+//!   has `labeler`, `subject` (a hidden post's `hiddenPostRef`, never its
+//!   author's account), `state` (`open` until its report is closed) and
+//!   `updatedAt`. With Umbrae labelers off, Umbrae entries are left out.
+//!
+//! **Auth.** The member's own service JWT, from their PDS's
+//! `getServiceAuth`: `aud` exactly `[service] did` (bare), `lxm` the
+//! method, the reporter its `iss`. Every refusal is `401
+//! AuthenticationRequired`.
+//!
+//! **Membership first.** Before `labeler` or `subject` is read, the
+//! caller's community membership is asked of prism (E1, in every mode). A
+//! non-member gets `400 InvalidRequest` "labeler not available" from
+//! `createDirectReport` whatever the body names, and `{reports: []}` from
+//! `getMyDirectReports`. When E1 cannot answer, `createDirectReport` is
+//! `503 MembershipUnavailable` and `getMyDirectReports` is `{reports:
+//! []}`.
+//!
+//! **CORS.** A browser call is allowed from `[service] horizon_url` and
+//! from each of `[service] horizon_origins` (Horizon's preview and test
+//! hosts): such an origin, matched exactly, is echoed in `Access-Control-Allow-Origin`, and a
+//! preflight (`OPTIONS`) from it is answered for `POST` with the
+//! `Authorization` and `Content-Type` headers. Any other origin gets no
+//! CORS header. Every answer is `Cache-Control: no-store` and `Vary:
+//! Origin`.
+//!
+//! Lines about these methods are at `DEBUG` with the numeric labeler id
+//! only.
+
+use std::sync::Arc;
+
+use axum::Router;
+use axum::body::Bytes;
+use axum::extract::State;
+use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
+use axum::response::{IntoResponse, Response};
+use axum::routing::post;
+use chrono::{DateTime, Utc};
+use serde::Deserialize;
+use serde_json::{Value, json};
+
+use super::AppState;
+use super::compat::{subject_lex, time};
+use super::create_report::{MAX_REASON_BYTES, account_takedown, reporter_taken_down, subject_json};
+use super::direct::{body_json, not_available, umbrae_on};
+use super::input::{DEFAULT_JSON_LIMIT, route_body_limit};
+use super::labeler_team::{authorization, no_store};
+use crate::auth::service::AudForm;
+use crate::clients::pds::RecordSource;
+use crate::config::{Config, HiddenPosts};
+use crate::error::{Error, XrpcError};
+use crate::intake::emit::{EmitOptions, hidden_posts_unavailable};
+use crate::intake::hidden::HiddenReport;
+use crate::intake::{AuthorResolver, Intake};
+use crate::model::cid::RecordCid;
+use crate::model::events::{APPEAL_REASONS, Event, EventType};
+use crate::model::labeler::registry::{Entry, Kind, Side};
+use crate::model::labeler::umbrae_gate;
+use crate::model::reports::check_no_nul;
+use crate::model::scope::{E1Caller, MEMBERSHIP_BUDGET, MembershipSource};
+use crate::model::snapshot::chain::{AppviewSource, IndexSource};
+use crate::model::snapshot::e5::RequestBudget;
+use crate::model::subject::keys::event_key_columns;
+use crate::model::subject::{EventKey, HiddenUri, Subject, is_hidden_uri};
+use crate::outbox::rows::TargetResolver;
+
+/// `tools.cairn.report.createDirectReport`.
+pub const CREATE_DIRECT_REPORT: &str = "tools.cairn.report.createDirectReport";
+/// `tools.cairn.report.getMyDirectReports`.
+pub const GET_MY_DIRECT_REPORTS: &str = "tools.cairn.report.getMyDirectReports";
+/// A hidden post's subject reference.
+pub const HIDDEN_POST_REF: &str = "tools.cairn.moderation.defs#hiddenPostRef";
+
+/// `getMyDirectReports`' default page.
+pub const DEFAULT_MINE: i64 = 50;
+/// `getMyDirectReports`' largest page.
+pub const MAX_MINE: i64 = 100;
+
+const STRONG_REF: &str = "com.atproto.repo.strongRef";
+const REPO_REF: &str = "com.atproto.admin.defs#repoRef";
+
+/// The routes' state.
+#[derive(Debug)]
+pub struct DirectReportRoute<M, I, R, A, D> {
+    /// The primary's XRPC state (the verifier, the pool, the registry).
+    pub app: AppState,
+    /// The intake (E1, the reads, the event path).
+    pub intake: Arc<Intake<M, I, R, A, D>>,
+    /// E5 on the background reserve, for the event path's options.
+    pub background: Arc<I>,
+}
+
+impl<M, I, R, A, D> Clone for DirectReportRoute<M, I, R, A, D> {
+    fn clone(&self) -> Self {
+        Self {
+            app: self.app.clone(),
+            intake: self.intake.clone(),
+            background: self.background.clone(),
+        }
+    }
+}
+
+/// The member methods' routes, for the primary's public origin only.
+pub fn routes<M, I, R, A, D>(route: DirectReportRoute<M, I, R, A, D>) -> Router
+where
+    M: MembershipSource + 'static,
+    I: IndexSource + 'static,
+    R: RecordSource + 'static,
+    A: AppviewSource + 'static,
+    D: AuthorResolver + TargetResolver + 'static,
+{
+    let path = |nsid: &str| format!("/direct/xrpc/{nsid}");
+    Router::new()
+        .route(
+            &path(CREATE_DIRECT_REPORT),
+            post(create_direct_report::<M, I, R, A, D>).options(preflight::<M, I, R, A, D>),
+        )
+        .route(
+            &path(GET_MY_DIRECT_REPORTS),
+            post(get_my_direct_reports::<M, I, R, A, D>).options(preflight::<M, I, R, A, D>),
+        )
+        .layer(route_body_limit(DEFAULT_JSON_LIMIT))
+        .with_state(route)
+}
+
+// --- CORS -------------------------------------------------------------------
+
+/// The request's `Origin` when it is exactly `[service] horizon_url` or one
+/// of `[service] horizon_origins`.
+fn horizon_origin(config: &Config, headers: &HeaderMap) -> Option<HeaderValue> {
+    let got = headers.get(header::ORIGIN)?;
+    let svc = &config.service;
+    svc.horizon_url
+        .iter()
+        .chain(svc.horizon_origins.iter())
+        .any(|want| got.as_bytes() == want.as_bytes())
+        .then(|| got.clone())
+}
+
+/// `r` with `no-store`, `Vary: Origin` and, for Horizon's origin, its CORS
+/// header.
+pub(crate) fn finish(config: &Config, headers: &HeaderMap, r: Response) -> Response {
+    let mut r = no_store(r);
+    let h = r.headers_mut();
+    h.append(header::VARY, HeaderValue::from_static("Origin"));
+    if let Some(o) = horizon_origin(config, headers) {
+        h.insert(header::ACCESS_CONTROL_ALLOW_ORIGIN, o);
+    }
+    r
+}
+
+/// `OPTIONS`: a CORS preflight, answered with the allowance for Horizon's
+/// origin only.
+async fn preflight<M, I, R, A, D>(
+    State(st): State<DirectReportRoute<M, I, R, A, D>>,
+    headers: HeaderMap,
+) -> Response {
+    preflight_answer(&st.app.config, &headers)
+}
+
+/// A CORS preflight's answer: `POST` with the `Authorization` and
+/// `Content-Type` headers for Horizon's origin, nothing for any other.
+pub(crate) fn preflight_answer(config: &Config, headers: &HeaderMap) -> Response {
+    let mut r = StatusCode::NO_CONTENT.into_response();
+    if horizon_origin(config, headers).is_some() {
+        let h = r.headers_mut();
+        h.insert(
+            header::ACCESS_CONTROL_ALLOW_METHODS,
+            HeaderValue::from_static("POST"),
+        );
+        h.insert(
+            header::ACCESS_CONTROL_ALLOW_HEADERS,
+            HeaderValue::from_static("authorization, content-type"),
+        );
+        h.insert(
+            header::ACCESS_CONTROL_MAX_AGE,
+            HeaderValue::from_static("600"),
+        );
+    }
+    finish(config, headers, r)
+}
+
+// --- auth and membership ----------------------------------------------------
+
+/// The member's service JWT for `nsid`, addressed to `[service] did`
+/// exactly: the reporter's DID.
+pub(crate) async fn member(
+    st: &AppState,
+    headers: &HeaderMap,
+    nsid: &str,
+) -> Result<String, XrpcError> {
+    let v = st
+        .auth
+        .verify_header_to(authorization(headers), nsid, st.config.service.did.as_str())
+        .await
+        .map_err(|_| XrpcError::authentication_required())?;
+    if v.aud_form != AudForm::Bare {
+        return Err(XrpcError::authentication_required());
+    }
+    Ok(v.iss)
+}
+
+/// A caller's community membership, as E1 answers it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Membership {
+    /// A member (or one being re-indexed).
+    Member,
+    /// Not a member.
+    NotMember,
+    /// E1 failed, took too long, or left the DID out.
+    Unknown,
+}
+
+/// `did`'s membership, from E1 on the interactive class within
+/// [`MEMBERSHIP_BUDGET`].
+pub async fn membership<M: MembershipSource>(source: &M, did: &str) -> Membership {
+    let dids = [did.to_owned()];
+    match tokio::time::timeout(
+        MEMBERSHIP_BUDGET,
+        source.memberships(&dids, E1Caller::Request),
+    )
+    .await
+    {
+        Ok(Ok(m)) => match m.statuses.get(did) {
+            Some(s) if s.is_member() => Membership::Member,
+            Some(_) => Membership::NotMember,
+            None => Membership::Unknown,
+        },
+        _ => Membership::Unknown,
+    }
+}
+
+pub(crate) fn membership_unavailable() -> XrpcError {
+    XrpcError::unavailable(
+        "MembershipUnavailable",
+        "membership could not be checked; try again",
+    )
+}
+
+/// `400 HiddenPostReportDirect`: a PDS-proxied report naming a hidden post.
+pub fn hidden_post_report_direct() -> XrpcError {
+    XrpcError::bad_request(
+        "HiddenPostReportDirect",
+        "a hidden post is reported to this service directly, not through a PDS",
+    )
+}
+
+/// Whether a report's `subject` names an Umbrae hidden post: a
+/// `hiddenPostRef`, or any reference whose `uri` is in the Umbrae family.
+pub fn names_hidden_post(subject: &Value) -> bool {
+    subject.get("$type").and_then(Value::as_str) == Some(HIDDEN_POST_REF)
+        || subject
+            .get("uri")
+            .and_then(Value::as_str)
+            .is_some_and(is_hidden_uri)
+}
+
+// --- createDirectReport -----------------------------------------------------
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct Input {
+    labeler: String,
+    subject: Value,
+    reason_type: String,
+    #[serde(default)]
+    reason: Option<String>,
+}
+
+/// A direct call's subject.
+#[derive(Debug, Clone)]
+pub(crate) enum DirectSubject {
+    /// An account or a public record (with its CID).
+    Plain(Subject, Option<String>),
+    /// A hidden post (with the CID the member named): its subject too.
+    Hidden(HiddenUri, Option<String>, Subject),
+}
+
+impl DirectSubject {
+    /// The subject and the CID named.
+    pub(crate) fn subject(&self) -> (&Subject, Option<&str>) {
+        match self {
+            Self::Plain(s, c) | Self::Hidden(_, c, s) => (s, c.as_deref()),
+        }
+    }
+
+    /// As the answers render it.
+    pub(crate) fn to_json(&self) -> Value {
+        match self {
+            Self::Plain(s, c) => subject_json(s, c.as_deref()),
+            Self::Hidden(h, c, _) => hidden_ref(h, c.as_deref()),
+        }
+    }
+}
+
+/// A `hiddenPostRef`: the URI (its canonical text) and, when known, the CID.
+fn hidden_ref(uri: impl serde::Serialize, cid: Option<&str>) -> Value {
+    let mut v = json!({"$type": HIDDEN_POST_REF, "uri": uri});
+    if let Some(c) = cid {
+        v["cid"] = Value::String(c.to_owned());
+    }
+    v
+}
+
+/// The subject: one of the three references, each with the live bounds. A
+/// `hiddenPostRef` while hidden-post reads are off is refused first.
+pub(crate) fn parse_subject(v: &Value, reads: HiddenPosts) -> Result<DirectSubject, XrpcError> {
+    let field = |k: &str| v.get(k).and_then(Value::as_str);
+    match field("$type") {
+        Some(HIDDEN_POST_REF) => {
+            if reads == HiddenPosts::Off {
+                return Err(hidden_posts_unavailable());
+            }
+            let uri = field("uri")
+                .ok_or_else(|| XrpcError::invalid_request("subject.uri is required"))?;
+            let cid = field("cid")
+                .map(|c| {
+                    RecordCid::parse(c)
+                        .map(|c| c.canonical())
+                        .map_err(|_| XrpcError::invalid_request("subject.cid is not a record CID"))
+                })
+                .transpose()?;
+            let subject = Subject::hidden(uri).map_err(XrpcError::from)?;
+            let hidden = subject
+                .hidden_uri()
+                .cloned()
+                .ok_or_else(XrpcError::internal)?;
+            Ok(DirectSubject::Hidden(hidden, cid, subject))
+        }
+        Some(STRONG_REF | REPO_REF) => {
+            if names_hidden_post(v) {
+                return Err(XrpcError::invalid_request(
+                    "a hidden post is reported as a hiddenPostRef",
+                ));
+            }
+            let (s, c) = super::create_report::parse_subject(v)?;
+            Ok(DirectSubject::Plain(s, c))
+        }
+        _ => Err(XrpcError::invalid_request(
+            "subject must be a repoRef, a strongRef or a hiddenPostRef",
+        )),
+    }
+}
+
+/// The labeler a direct report names, when it takes one: an active Umbrae
+/// moderation labeler by its Umbrae id (while Umbrae labelers are on), or
+/// an active public moderation labeler by its public DID.
+fn reportable(st: &AppState, labeler: &str) -> Option<Entry> {
+    let on = umbrae_on(st);
+    st.registry.labelers().into_iter().find_map(|l| {
+        let named = match l.umbrae_id.as_deref() {
+            Some(u) => on && u == labeler,
+            None => !l.hidden && l.identity(Side::Public).is_some_and(|i| i.did == labeler),
+        };
+        if named && l.kind == Kind::Moderation && l.state == "active" {
+            st.registry.entry(l.id)
+        } else {
+            None
+        }
+    })
+}
+
+async fn create<M, I, R, A, D>(
+    route: &DirectReportRoute<M, I, R, A, D>,
+    headers: &HeaderMap,
+    body: &Bytes,
+) -> Result<Value, XrpcError>
+where
+    M: MembershipSource,
+    I: IndexSource,
+    R: RecordSource,
+    A: AppviewSource,
+    D: AuthorResolver + TargetResolver,
+{
+    let budget = RequestBudget::start();
+    let st = &route.app;
+    let reporter = member(st, headers, CREATE_DIRECT_REPORT).await?;
+    // Membership first: nothing the body names is read for a non-member.
+    match membership(&*route.intake.membership, &reporter).await {
+        Membership::Member => {}
+        Membership::NotMember => return Err(not_available()),
+        Membership::Unknown => return Err(membership_unavailable()),
+    }
+    let input: Input = body_json(body)?;
+    if let Some(r) = &input.reason {
+        if r.len() > MAX_REASON_BYTES {
+            return Err(XrpcError::invalid_request("reason is too long"));
+        }
+        check_no_nul("reason", r)?;
+    }
+    let subject = parse_subject(&input.subject, st.config.prism.hidden_posts)?;
+    let entry = reportable(st, &input.labeler).ok_or_else(not_available)?;
+    let labeler = entry.labeler.get();
+    if APPEAL_REASONS.contains(&input.reason_type.as_str()) {
+        return Err(XrpcError::bad_request(
+            "InvalidReasonType",
+            "this reason type is not accepted here",
+        ));
+    }
+    entry.reasons.get().check(&input.reason_type)?;
+    let emitted = if umbrae_gate::is_umbrae(&labeler) {
+        let (s, cid) = subject.subject();
+        let mut ev = Event::new(EventType::Report, s.clone(), &reporter);
+        ev.labeler_id = labeler.id;
+        ev.report_type = Some(input.reason_type.clone());
+        ev.comment.clone_from(&input.reason);
+        ev.subject_cid = cid.map(str::to_owned);
+        let opts = EmitOptions {
+            labelers: &st.labelers,
+            deadline: budget.deadline(),
+            interactive_first: 0,
+            background: &*route.background,
+            cascade: false,
+            caller: None,
+            scheduled: None,
+            mailer: None,
+            audience: None,
+            hidden_evidence: None,
+        };
+        route.intake.emit(&ev, &opts).await?
+    } else {
+        let DirectSubject::Hidden(hidden, cid, _) = &subject else {
+            return Err(XrpcError::invalid_request(
+                "only a hidden post is reported to this labeler directly; report anything \
+                 else through your PDS",
+            ));
+        };
+        // The public labeler's moderators read the reason through their PDS.
+        if let Some(r) = &input.reason {
+            umbrae_gate::check_public_text([r.as_str()])?;
+        }
+        if reporter_taken_down(&st.pool, labeler.id, &reporter)
+            .await
+            .map_err(|e| Error::from(e).to_xrpc())?
+        {
+            return Err(account_takedown());
+        }
+        let report = HiddenReport {
+            labeler_id: labeler.id,
+            hidden: hidden.clone(),
+            cid: cid.clone(),
+            reporter: reporter.clone(),
+            reason_type: input.reason_type.clone(),
+            reason: input.reason.clone(),
+        };
+        route
+            .intake
+            .file_hidden_account_report(
+                &report,
+                &st.labelers,
+                &*route.background,
+                budget.deadline(),
+            )
+            .await?
+    };
+    tracing::debug!(
+        event = "direct_report_filed",
+        labeler_id = labeler.id,
+        event_id = emitted.event_id
+    );
+    let mut out = json!({
+        "id": emitted.event_id,
+        "labeler": input.labeler,
+        "reasonType": input.reason_type,
+        "subject": subject.to_json(),
+        "reportedBy": reporter,
+        "createdAt": time(emitted.created_at),
+    });
+    if let Some(r) = input.reason {
+        out["reason"] = Value::String(r);
+    }
+    Ok(out)
+}
+
+/// `POST /direct/xrpc/tools.cairn.report.createDirectReport`.
+pub async fn create_direct_report<M, I, R, A, D>(
+    State(route): State<DirectReportRoute<M, I, R, A, D>>,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Response
+where
+    M: MembershipSource,
+    I: IndexSource,
+    R: RecordSource,
+    A: AppviewSource,
+    D: AuthorResolver + TargetResolver,
+{
+    let r = match create(&route, &headers, &body).await {
+        Ok(v) => axum::Json(v).into_response(),
+        Err(e) => e.into_response(),
+    };
+    finish(&route.app.config, &headers, r)
+}
+
+// --- getMyDirectReports -----------------------------------------------------
+
+#[derive(Debug, Deserialize)]
+struct MineInput {
+    cursor: Option<String>,
+    limit: Option<i64>,
+}
+
+#[derive(Debug, sqlx::FromRow)]
+struct MineRow {
+    id: i64,
+    umbrae_id: Option<String>,
+    public_did: Option<String>,
+    report_type: Option<String>,
+    created_at: DateTime<Utc>,
+    status: Option<String>,
+    updated_at: Option<DateTime<Utc>>,
+    hidden_uri: Option<String>,
+    hidden_cid: Option<String>,
+    #[sqlx(flatten)]
+    key: EventKey,
+    meta: Value,
+    subject_cid: Option<String>,
+}
+
+impl MineRow {
+    fn subject(&self) -> Value {
+        if let Some(uri) = &self.hidden_uri {
+            return hidden_ref(uri, self.hidden_cid.as_deref());
+        }
+        let s = self.key.view_subject(&self.meta);
+        match s.hidden_uri() {
+            Some(h) => hidden_ref(h, self.subject_cid.as_deref()),
+            None => subject_lex(&s, self.subject_cid.as_deref()),
+        }
+    }
+
+    fn to_json(&self) -> Option<Value> {
+        let labeler = self.umbrae_id.as_ref().or(self.public_did.as_ref())?;
+        let state = if self.status.as_deref() == Some("closed") {
+            "closed"
+        } else {
+            "open"
+        };
+        Some(json!({
+            "id": self.id,
+            "labeler": labeler,
+            "reasonType": self.report_type,
+            "subject": self.subject(),
+            "state": state,
+            "createdAt": time(self.created_at),
+            "updatedAt": time(self.updated_at.unwrap_or(self.created_at)),
+        }))
+    }
+}
+
+/// The caller `did`'s direct reports (module docs), newest first, a page of
+/// `limit` after the event id `before`; Umbrae entries only when `umbrae`.
+///
+/// # Errors
+///
+/// A database error.
+async fn my_reports(
+    pool: &sqlx::PgPool,
+    did: &str,
+    umbrae: bool,
+    before: Option<i64>,
+    limit: i64,
+) -> Result<Vec<MineRow>, sqlx::Error> {
+    sqlx::query_as(&format!(
+        "SELECT e.id, l.umbrae_id,
+                (SELECT i.did FROM labeler_identity i
+                 WHERE i.labeler_id = l.id AND i.side = 'public') AS public_did,
+                e.report_type, e.created_at, r.status, r.updated_at,
+                h.uri AS hidden_uri, h.cid AS hidden_cid, {}, e.meta, e.subject_cid
+         FROM moderation_event e
+         JOIN labeler l ON l.id = e.labeler_id
+         LEFT JOIN report r ON r.event_id = e.id
+         LEFT JOIN hidden_evidence h ON h.event_id = e.id
+         WHERE e.action = 'modEventReport' AND e.created_by = $1
+           AND l.state <> 'deleted' AND NOT {}
+           AND ((l.umbrae_id IS NOT NULL AND $2) OR (l.umbrae_id IS NULL AND h.event_id IS NOT NULL))
+           AND ($3::bigint IS NULL OR e.id < $3)
+         ORDER BY e.id DESC LIMIT $4",
+        event_key_columns("e"),
+        umbrae_gate::unloadable_sql("l"),
+    ))
+    .bind(did)
+    .bind(umbrae)
+    .bind(before)
+    .bind(limit)
+    .fetch_all(pool)
+    .await
+}
+
+async fn mine<M, I, R, A, D>(
+    route: &DirectReportRoute<M, I, R, A, D>,
+    headers: &HeaderMap,
+    body: &Bytes,
+) -> Result<Value, XrpcError>
+where
+    M: MembershipSource,
+{
+    let st = &route.app;
+    let did = member(st, headers, GET_MY_DIRECT_REPORTS).await?;
+    // Membership first: a non-member, an ex-member, or a caller whose
+    // membership cannot be checked, has no entries.
+    if membership(&*route.intake.membership, &did).await != Membership::Member {
+        return Ok(json!({"reports": []}));
+    }
+    let input: MineInput = body_json(body)?;
+    let limit = input.limit.unwrap_or(DEFAULT_MINE);
+    if !(1..=MAX_MINE).contains(&limit) {
+        return Err(XrpcError::invalid_request(
+            "limit must be between 1 and 100",
+        ));
+    }
+    let before = input
+        .cursor
+        .as_deref()
+        .map(|c| {
+            c.parse::<i64>()
+                .ok()
+                .filter(|n| *n > 0 && c.bytes().all(|b| b.is_ascii_digit()))
+                .ok_or_else(|| XrpcError::invalid_request("cursor is not a report cursor"))
+        })
+        .transpose()?;
+    let mut rows = my_reports(&st.pool, &did, umbrae_on(st), before, limit + 1)
+        .await
+        .map_err(|e| Error::from(e).to_xrpc())?;
+    let more = i64::try_from(rows.len()).is_ok_and(|n| n > limit);
+    rows.truncate(usize::try_from(limit).unwrap_or(usize::MAX));
+    let reports: Vec<Value> = rows.iter().filter_map(MineRow::to_json).collect();
+    tracing::debug!(event = "direct_reports_listed", reports = reports.len());
+    let mut out = json!({ "reports": reports });
+    if more && let Some(last) = rows.last() {
+        out["cursor"] = Value::String(last.id.to_string());
+    }
+    Ok(out)
+}
+
+/// `POST /direct/xrpc/tools.cairn.report.getMyDirectReports`.
+pub async fn get_my_direct_reports<M, I, R, A, D>(
+    State(route): State<DirectReportRoute<M, I, R, A, D>>,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Response
+where
+    M: MembershipSource,
+{
+    let r = match mine(&route, &headers, &body).await {
+        Ok(v) => axum::Json(v).into_response(),
+        Err(e) => e.into_response(),
+    };
+    finish(&route.app.config, &headers, r)
+}
+
+#[cfg(test)]
+#[path = "direct_report_tests.rs"]
+mod tests;

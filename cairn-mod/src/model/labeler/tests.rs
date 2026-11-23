@@ -653,8 +653,8 @@ async fn the_built_in_roles_and_wire_defaults(pool: PgPool) {
     let owner = &roles[0].4;
     let admin = &roles[1].4;
     // The original 26, with 0023's two splits, 0028's
-    // `horizon.reveal` and 0030's seven.
-    assert_eq!(owner.len(), 36, "every permission");
+    // `horizon.reveal`, 0030's seven and 0031's `horizon.hidden_posts`.
+    assert_eq!(owner.len(), 37, "every permission");
     for p in admin {
         assert!(owner.contains(p), "{p}");
     }
@@ -722,4 +722,53 @@ async fn the_built_in_roles_and_wire_defaults(pool: PgPool) {
         .await
         .is_err()
     );
+}
+
+/// The registry entry carries `labeler.umbrae_id`: `None` for a public
+/// labeler, the stored id for an Umbrae one. A build without Umbrae support
+/// holds no entry for an Umbrae labeler at all (fails closed). The schema
+/// refuses the id on the primary and an id of another shape, and two
+/// labelers sharing one.
+#[crate::testing::cairn_test]
+async fn the_registry_entry_carries_the_umbrae_id(pool: PgPool) {
+    const ID: &str = "did:web:mod.example:labeler:abcdefghijklmnopqrstuvwxyz";
+    let insert = |slug: &'static str, umbrae_id: &'static str| {
+        let pool = pool.clone();
+        async move {
+            sqlx::query_scalar::<_, i64>(
+                "INSERT INTO labeler (slug, display_name, kind, state, created_at, created_by,
+                                      umbrae_id)
+                 VALUES ($1, $1, 'moderation', 'draft', clock_timestamp(), 'operator', $2)
+                 RETURNING id",
+            )
+            .bind(slug)
+            .bind(umbrae_id)
+            .fetch_one(&pool)
+            .await
+        }
+    };
+    let id = insert("hidden", ID).await.unwrap();
+    let registry = Registry::load(&pool).await.unwrap();
+    assert_eq!(registry.primary().unwrap().labeler.get().umbrae_id, None);
+    if cfg!(feature = "umbrae") {
+        let entry = registry.entry(id).unwrap();
+        assert_eq!(entry.labeler.get().umbrae_id.as_deref(), Some(ID));
+        assert!(entry.labeler.get().identities.is_empty());
+    } else {
+        // Fail closed: the row is read as no row, on load and on reload.
+        assert!(registry.entry(id).is_none());
+        assert!(registry.labelers().iter().all(|l| l.id != id));
+        registry.reload(id).await.unwrap();
+        assert!(registry.entry(id).is_none());
+    }
+    assert!(insert("again", ID).await.is_err(), "the id is unique");
+    assert!(
+        insert("shape", "did:web:mod.example").await.is_err(),
+        "an id of another shape"
+    );
+    let primary = sqlx::query("UPDATE labeler SET umbrae_id = $1 WHERE is_primary")
+        .bind("did:web:mod.example:labeler:zyxwvutsrqponmlkjihgfedcba")
+        .execute(&pool)
+        .await;
+    assert!(primary.is_err(), "the primary is never an Umbrae labeler");
 }

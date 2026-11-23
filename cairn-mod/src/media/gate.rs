@@ -30,7 +30,8 @@ use axum::response::{IntoResponse, Response};
 use sqlx::PgPool;
 use tokio::time::Instant;
 
-use super::kind::MediaType;
+use super::hidden::{HIDDEN_PREFIX, hidden_refs};
+use super::kind::{HEAD_BYTES, MediaType};
 use super::private::{PRIVATE_PREFIX, private_refs};
 use super::{MediaRequest, PathKind};
 use crate::clients::hydration::MediaUrl;
@@ -65,7 +66,7 @@ pub fn busy() -> Response {
 pub fn set_headers(h: &mut HeaderMap, ty: MediaType, path: PathKind, cid: &BlobCid) {
     let name = match path {
         PathKind::Public => format!("{}.{}", cid.canonical(), ty.ext()),
-        PathKind::Private => format!("media.{}", ty.ext()),
+        PathKind::Private | PathKind::Hidden => format!("media.{}", ty.ext()),
     };
     h.insert(header::CONTENT_TYPE, HeaderValue::from_static(ty.mime()));
     h.insert(
@@ -163,6 +164,7 @@ fn log_request(path: PathKind) {
     let prefix = match path {
         PathKind::Private => PRIVATE_PREFIX,
         PathKind::Public => PUBLIC_PREFIX,
+        PathKind::Hidden => HIDDEN_PREFIX,
     };
     tracing::info!(event = "media_request", path = prefix);
 }
@@ -289,6 +291,63 @@ pub async fn public_route(
             arrived: Instant::now(),
         })
         .await
+}
+
+/// `GET /ui/media/hidden/<did>/<cid>`: an Umbrae hidden post's media. The
+/// private route's gate (a member of the moderation team), with the refs
+/// of the DID's stored hidden-post versions ([`hidden_refs`]); `404` while
+/// hidden-post reads are off. Its one fetch is prism's `getHiddenBlob`
+/// for a stored version that references the CID, the CID checked against
+/// the bytes and the type against the allowlist. A whole response: no
+/// range, and no other source.
+pub async fn hidden_route(
+    State(st): State<UiState>,
+    Path((did, cid)): Path<(String, String)>,
+    version: Version,
+    headers: HeaderMap,
+) -> Response {
+    log_request(PathKind::Hidden);
+    let s = match pre_gate(&st, version, &headers).await {
+        Ok(s) => s,
+        Err(r) => return r,
+    };
+    let Ok(cid) = BlobCid::parse(&cid) else {
+        return refusal(StatusCode::NOT_FOUND);
+    };
+    if !st.media.hidden.reads() {
+        return refusal(StatusCode::NOT_FOUND);
+    }
+    let gate = async {
+        if !crate::auth::roles::on_moderation_team(&st.pool, &s.did).await? {
+            return Ok(None);
+        }
+        Ok::<_, sqlx::Error>(hidden_refs(&st.pool, &did).await?.remove(&cid))
+    };
+    let uri = match gate.await {
+        Ok(Some(u)) => u,
+        Ok(None) => return refusal(StatusCode::NOT_FOUND),
+        Err(e) => {
+            tracing::error!(event = "media_gate_failed", error = %crate::error::Error::from(e));
+            return refusal(StatusCode::INTERNAL_SERVER_ERROR);
+        }
+    };
+    let Some(uri) = crate::model::subject::HiddenUri::parse(&uri) else {
+        return refusal(StatusCode::NOT_FOUND);
+    };
+    let Some(bytes) = st.media.hidden.get(&uri, &cid).await else {
+        return busy();
+    };
+    let digest: [u8; 32] = <sha2::Sha256 as sha2::Digest>::digest(&bytes).into();
+    if &digest != cid.digest() {
+        tracing::warn!(event = "blob_cid_mismatch", path = HIDDEN_PREFIX);
+        return refusal(StatusCode::NOT_FOUND);
+    }
+    let Some(ty) = MediaType::detect(&bytes[..bytes.len().min(HEAD_BYTES)]) else {
+        return refusal(StatusCode::NOT_FOUND);
+    };
+    let mut r = axum::body::Body::from(bytes).into_response();
+    set_headers(r.headers_mut(), ty, PathKind::Hidden, &cid);
+    r
 }
 
 /// `HEAD` (and, through the method router, every method but `GET`): `405`.

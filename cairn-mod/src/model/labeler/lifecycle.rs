@@ -464,6 +464,23 @@ pub async fn delete(
         .execute(&mut *conn)
         .await?
         .rows_affected();
+    // The Umbrae tables, for any labeler, before its events (the generic
+    // step below deletes `moderation_event` before them in name order): a
+    // hidden post's evidence on one of its events; a flag it raised, a flag
+    // to it, and a flag whose report is one of its events (the Umbrae case's
+    // escalate event stays, and loses its "Flagged to" link); its records
+    // and images.
+    for sql in [
+        "DELETE FROM hidden_evidence
+         WHERE event_id IN (SELECT id FROM moderation_event WHERE labeler_id = $1)",
+        "DELETE FROM umbrae_flag
+         WHERE labeler_id = $1 OR target_id = $1
+            OR report_event IN (SELECT id FROM moderation_event WHERE labeler_id = $1)",
+        "DELETE FROM umbrae_record WHERE labeler_id = $1",
+        "DELETE FROM umbrae_image WHERE labeler_id = $1",
+    ] {
+        rows += run(&mut *conn, sql, id).await?;
+    }
     // Rows another table of it references, children first: its reports
     // (and any on one of its events), their activities and claims; its set
     // values, request posts and rule matches.
@@ -564,11 +581,19 @@ pub async fn delete(
         .execute(&mut *conn)
         .await?;
     }
+    let umbrae = super::umbrae_gate::umbrae_id_of(&mut *conn, id)
+        .await?
+        .is_some();
     rows += run(&mut *conn, "DELETE FROM labeler WHERE id = $1", id).await?;
     // The registry drops it on commit: its hosts and DID documents stop
     // being served.
     notify(&mut *conn, id).await?;
     tx.commit().await?;
+    if umbrae {
+        // An Umbrae labeler's line: DEBUG, its numeric id only.
+        tracing::debug!(event = "labeler_deleted", labeler = id, actor, rows);
+        return Ok(Deleted { plan, rows });
+    }
     tracing::info!(
         event = "labeler_deleted",
         labeler = id,

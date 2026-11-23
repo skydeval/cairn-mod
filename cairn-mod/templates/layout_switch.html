@@ -1,0 +1,10 @@
+{% if let Some(sw) = crate::ui::prefs::switcher(switch_from) %}<details class="layout-switch">
+<summary>Layout: <span class="layout-switch-name">{{ sw.label }}</span> <span aria-hidden="true">▾</span></summary>
+<form class="layout-switch-menu" method="post" action="/ui/preferences/layout">
+<input type="hidden" name="csrf" value="{{ csrf }}">
+<input type="hidden" name="return_to" value="{{ sw.return_to }}">
+{% for o in sw.opts %}{% if o.current %}<span class="layout-switch-item" aria-current="true">{{ o.label }}</span>
+{% else %}<button class="layout-switch-item" type="submit" name="{{ sw.field }}" value="{{ o.value }}">{{ o.label }}</button>
+{% endif %}{% endfor %}<a class="layout-switch-more" href="/ui/preferences#layout">More in Preferences</a>
+</form>
+</details>{% endif %}

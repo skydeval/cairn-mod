@@ -1,0 +1,26 @@
+{% extends "work/frame.html" %}
+{% block title %}board{% endblock %}
+{% block work %}<div class="board-wrap">
+{% if !queue_name.is_empty() %}<p class="board-queue muted">In {{ queue_name }} · <a href="{{ all_queues }}">every queue</a></p>
+{% endif %}<p class="sort-help muted sort-only" id="board-help">Drag a card by its handle to another column: to Mine to claim the case, to Escalated to escalate it, back to New to end your claim. From the keyboard: focus a handle, then Space picks the card up, the arrow keys move it and Space drops it (Escape puts it back). Open a case to decide it.</p>
+<p class="muted sort-fallback board-help">Open a case to claim it, escalate it or decide it.</p>
+<form id="board-move" method="post" action="/ui/work/board/move" hx-post="/ui/work/board/move" hx-target="#board-state" hidden><input type="hidden" name="csrf" value="{{ csrf }}">{% if !queue.is_empty() %}<input type="hidden" name="queue" value="{{ queue }}">{% endif %}</form>
+<div class="board-state" id="board-state"></div>
+<div class="board" id="board" data-oob data-sort data-sort-across data-sort-form="board-move">
+{% for col in columns %}<section class="board-col board-{{ col.id }}" data-sort-group data-sort-id="{{ col.id }}" data-sort-label="{{ col.name }}" aria-labelledby="board-h-{{ col.id }}">
+<h2 class="board-head" id="board-h-{{ col.id }}">{{ col.name }} <span class="board-count">{{ col.total }}</span></h2>
+<ul class="board-cards" data-sort-items aria-labelledby="board-h-{{ col.id }}">
+{% for c in col.cards %}{% if col.done %}<li class="board-card done" data-case="{{ c.key }}">{% else %}<li class="board-card{% if c.overdue %} overdue{% endif %}" data-sort-item data-sort-id="{{ c.key }}" data-sort-label="{{ c.label }}" data-case="{{ c.key }}">{% endif %}
+<div class="board-card-head">{% if !col.done %}<button type="button" class="sort-handle" data-sort-handle aria-label="Move the case of {{ c.label }}" aria-describedby="board-help" title="Drag to move"><svg viewBox="0 0 16 16" width="16" height="16" fill="currentColor" aria-hidden="true" focusable="false"><circle cx="5.5" cy="3.5" r="1.5"/><circle cx="10.5" cy="3.5" r="1.5"/><circle cx="5.5" cy="8" r="1.5"/><circle cx="10.5" cy="8" r="1.5"/><circle cx="5.5" cy="12.5" r="1.5"/><circle cx="10.5" cy="12.5" r="1.5"/></svg></button>{% endif %}
+<span class="board-avatar">{% if !c.avatar.is_empty() %}<img class="avatar" src="{{ c.avatar }}" alt="">{% else %}<span class="avatar avatar-none" aria-hidden="true"></span>{% endif %}</span>
+<span class="board-who">{{ c.did }}</span>
+{% if !c.age.is_empty() %}<span class="board-age">{% if c.overdue %}Overdue · {% endif %}{{ c.age }}</span>{% endif %}</div>
+<a class="board-text" href="{{ c.open }}">{{ c.text }}</a>
+{% if !c.reason.is_empty() %}<span class="board-reason">{{ c.reason }}</span>{% endif %}
+</li>
+{% endfor %}</ul>
+{% if col.cards.is_empty() %}<p class="empty muted board-empty">{{ col.empty }}</p>{% endif %}
+{% if col.more > 0 %}<p class="muted board-more">{{ col.more }} more past these.</p>{% endif %}
+</section>
+{% endfor %}</div>
+</div>{% endblock %}

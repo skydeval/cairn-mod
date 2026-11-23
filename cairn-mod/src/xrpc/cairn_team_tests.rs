@@ -64,7 +64,7 @@ async fn reads_are_for_members_and_match_the_lexicons(pool: PgPool) {
         assert_eq!(e.get(nsid, "", Some(&outsider)).await.0, 401, "{nsid}");
     }
     let (_, b) = e.get(LIST_PERMISSIONS, "", Some(&t)).await;
-    assert_eq!(b["permissions"].as_array().unwrap().len(), 36);
+    assert_eq!(b["permissions"].as_array().unwrap().len(), 37);
     let (_, v) = e.get(GET_VIEWER, "", Some(&t)).await;
     assert_eq!(
         v["labelers"][0]["ozoneToken"],

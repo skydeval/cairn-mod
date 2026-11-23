@@ -1,0 +1,55 @@
+{
+  "lexicon": 1,
+  "id": "tools.cairn.report.getMyDirectReports",
+  "defs": {
+    "main": {
+      "type": "procedure",
+      "description": "The caller's own reports filed directly with the moderation service: those on Umbrae labelers, and those on public labelers that carry a hidden post. Newest first. Same auth as createDirectReport. A non-member, or a caller whose membership cannot be checked, gets no entries.",
+      "input": {
+        "encoding": "application/json",
+        "schema": {
+          "type": "object",
+          "properties": {
+            "cursor": { "type": "string" },
+            "limit": { "type": "integer", "minimum": 1, "maximum": 100, "default": 50 }
+          }
+        }
+      },
+      "output": {
+        "encoding": "application/json",
+        "schema": {
+          "type": "object",
+          "required": ["reports"],
+          "properties": {
+            "cursor": { "type": "string" },
+            "reports": { "type": "array", "items": { "type": "ref", "ref": "#myReportView" } }
+          }
+        }
+      },
+      "errors": [
+        { "name": "AuthenticationRequired", "description": "Not the member's service JWT for this method, addressed to this service." }
+      ]
+    },
+    "myReportView": {
+      "type": "object",
+      "required": ["id", "labeler", "subject", "state", "createdAt", "updatedAt"],
+      "properties": {
+        "id": { "type": "integer" },
+        "labeler": { "type": "string", "format": "did", "description": "The Umbrae labeler's id, or the public labeler's DID." },
+        "reasonType": { "type": "string" },
+        "subject": {
+          "type": "union",
+          "refs": [
+            "com.atproto.admin.defs#repoRef",
+            "com.atproto.repo.strongRef",
+            "tools.cairn.moderation.defs#hiddenPostRef"
+          ],
+          "description": "What was reported; a hidden post as its hiddenPostRef, never its author's account."
+        },
+        "state": { "type": "string", "knownValues": ["open", "closed"], "description": "open until the report is closed." },
+        "createdAt": { "type": "string", "format": "datetime" },
+        "updatedAt": { "type": "string", "format": "datetime" }
+      }
+    }
+  }
+}

@@ -27,6 +27,11 @@ stubs = []
 # published Ozone image, run only by tests/ozone-sandbox/run.sh. Never in a
 # release build.
 ozone-sandbox = ["stubs"]
+# Umbrae labelers (`private_labeler`). Off by default: the default build has
+# no Umbrae support and needs no Umbrae crates. The Umbrae crates are not
+# listed here; a build that enables this feature adds them to the manifest
+# itself (build.rs refuses the feature when they are missing).
+umbrae = []
 
 # Every version is pinned exactly. kryphocron-lexicons must be: it adds
 # struct fields in patch releases and rejects unknown NSIDs. The rest are

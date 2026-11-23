@@ -1,0 +1,79 @@
+{
+  "lexicon": 1,
+  "id": "tools.cairn.moderation.getDirectSubject",
+  "defs": {
+    "main": {
+      "type": "procedure",
+      "description": "A subject as one Umbrae labeler holds it: its labels in force there, each with its audience, and, on a moderation labeler, the subject's status there and its reports not yet closed. Needs a role on the labeler (cases.view, which every role holds). Same auth, membership and labeler checks as emitDirectEvent: anything unavailable is InvalidRequest 'labeler not available'.",
+      "input": {
+        "encoding": "application/json",
+        "schema": {
+          "type": "object",
+          "required": ["labeler", "subject"],
+          "properties": {
+            "labeler": { "type": "string", "format": "did", "description": "The Umbrae labeler's id." },
+            "subject": {
+              "type": "union",
+              "refs": [
+                "com.atproto.admin.defs#repoRef",
+                "com.atproto.repo.strongRef",
+                "tools.cairn.moderation.defs#hiddenPostRef"
+              ]
+            }
+          }
+        }
+      },
+      "output": {
+        "encoding": "application/json",
+        "schema": {
+          "type": "object",
+          "required": ["labeler", "subject", "labels", "reports", "openReportCount"],
+          "properties": {
+            "labeler": { "type": "string", "format": "did" },
+            "subject": {
+              "type": "union",
+              "refs": [
+                "com.atproto.admin.defs#repoRef",
+                "com.atproto.repo.strongRef",
+                "tools.cairn.moderation.defs#hiddenPostRef"
+              ],
+              "description": "The subject as sent."
+            },
+            "labels": { "type": "array", "items": { "type": "ref", "ref": "#labelView" }, "description": "In force now, by value." },
+            "status": { "type": "ref", "ref": "tools.ozone.moderation.defs#subjectStatusView", "description": "The subject's status on the labeler, when it has one (a moderation labeler only). Its subject is the subject as sent." },
+            "reports": { "type": "array", "items": { "type": "ref", "ref": "#reportView" }, "description": "Reports not yet closed, newest first, at most 100." },
+            "openReportCount": { "type": "integer", "description": "How many reports are not yet closed." }
+          }
+        }
+      },
+      "errors": [
+        { "name": "InvalidRequest", "description": "labeler not available, or a malformed subject." },
+        { "name": "MembershipUnavailable", "description": "The caller's membership could not be checked; try again." },
+        { "name": "HiddenPostsUnavailable", "description": "Hidden posts are not available on this service." },
+        { "name": "AuthenticationRequired", "description": "Not the member's service JWT for this method, addressed to this service." }
+      ]
+    },
+    "labelView": {
+      "type": "object",
+      "required": ["val", "cts"],
+      "properties": {
+        "val": { "type": "string" },
+        "cts": { "type": "string", "format": "datetime" },
+        "exp": { "type": "string", "format": "datetime" },
+        "audience": { "type": "string", "description": "The audience that alone may see it; absent for everyone the labeler is shown to." }
+      }
+    },
+    "reportView": {
+      "type": "object",
+      "required": ["id", "status", "reasonType", "reportedBy", "createdAt"],
+      "properties": {
+        "id": { "type": "integer" },
+        "status": { "type": "string", "knownValues": ["open", "queued", "assigned", "escalated"] },
+        "reasonType": { "type": "string" },
+        "comment": { "type": "string" },
+        "reportedBy": { "type": "string", "format": "did" },
+        "createdAt": { "type": "string", "format": "datetime" }
+      }
+    }
+  }
+}

@@ -1,0 +1,479 @@
+//! Umbrae hidden posts on the read paths: E5 alone, by `POST`, and nothing
+//! while hidden-post reads are off. Never the author's PDS, a record cache,
+//! the AppView or a media host.
+
+// The full path needs a build that parses hidden posts; the rest of this
+// file serves it there.
+#![cfg_attr(not(feature = "umbrae"), allow(dead_code, unused_imports))]
+
+use std::sync::Arc;
+use std::time::Duration;
+
+use serde_json::json;
+use sqlx::PgPool;
+use tokio::time::Instant;
+
+use super::Report;
+use super::tests::{AUTHOR, Index, REASON, REPORTER, cid_of, e5_version, intake, scoped};
+use crate::config::{HiddenPosts, Mode, PublicSource};
+use crate::model::scope::Path;
+use crate::model::snapshot::chain::IndexAnswer;
+use crate::model::subject::Subject;
+
+const OWNER: &str = "did:plc:ownerzaaaaaaaaaaaaaaaaaa";
+const BLOB: &str = "bafkreihwihm6kpd6zuwhhlro75p5qks5qtrcu55jp3gddbfjsieiv7wuka";
+
+fn hidden_uri() -> String {
+    format!(
+        "at://{OWNER}/space/tools.umbrae.space/3kgroupaaaaa2/{AUTHOR}/tools.umbrae.post/3kpostaaaaaa2"
+    )
+}
+
+/// A hidden post's value, with an image.
+fn hidden_value() -> serde_json::Value {
+    json!({
+        "$type": "tools.umbrae.post",
+        "text": "a hidden post",
+        "createdAt": "2026-01-01T00:00:00.000Z",
+        "embed": {"$type": "app.bsky.embed.images", "images": [{
+            "alt": "",
+            "image": {"$type": "blob", "ref": {"$link": BLOB}, "mimeType": "image/png", "size": 10}
+        }]}
+    })
+}
+
+fn deadline() -> Instant {
+    Instant::now() + Duration::from_secs(10)
+}
+
+/// An intake over the fakes with every public source a hidden post must
+/// never reach (`prism`, the author's PDS, a record cache, an AppView), and
+/// `[prism] hidden_posts` set to `reads`; its E5 fake reads hidden posts
+/// when `reads` is `Read`.
+fn hidden_intake(pool: &PgPool, reads: HiddenPosts) -> super::tests::FakeIntake {
+    let mut h = intake(pool, scoped(Mode::Community));
+    let mut config = (*h.config).clone();
+    config.snapshot.public_sources = vec![
+        PublicSource::Prism,
+        PublicSource::Pds,
+        PublicSource::parse("record_cache:https://cache.example").unwrap(),
+        PublicSource::parse("appview:https://appview.example").unwrap(),
+    ];
+    config.prism.hidden_posts = reads;
+    h.config = Arc::new(config);
+    *h.index.hidden.lock().unwrap() = reads == HiddenPosts::Read;
+    h
+}
+
+/// Nothing but E5's `POST` named the hidden post: no `GET`, no PDS or
+/// record-cache `getRecord`, no AppView read. A record read of a hidden
+/// URI on a public path would name its `space` segment.
+fn only_posts(h: &super::tests::FakeIntake) {
+    let uri = hidden_uri();
+    assert!(
+        !h.index
+            .uris
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|u| u.contains("/space")),
+        "E5 was asked by GET"
+    );
+    assert!(
+        !h.pds
+            .refs
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|r| r.contains("space")),
+        "a PDS or record cache was asked: {:?}",
+        h.pds.refs.lock().unwrap()
+    );
+    assert!(
+        !h.appview.uris.lock().unwrap().iter().any(|u| u == &uri),
+        "the AppView was asked"
+    );
+}
+
+async fn blob_rows(pool: &PgPool) -> i64 {
+    sqlx::query_scalar("SELECT count(*) FROM subject_blob WHERE did = $1")
+        .bind(AUTHOR)
+        .fetch_one(pool)
+        .await
+        .unwrap()
+}
+
+fn report_on(subject: Subject) -> Report {
+    Report {
+        subject,
+        cid: None,
+        reason_type: REASON.to_owned(),
+        reason: Some("hidden".to_owned()),
+        created_by: REPORTER.to_owned(),
+        path: Path::CreateReport { appeal: false },
+        mod_tool: None,
+        mod_tool_json: None,
+        labeler_id: crate::model::labeler::PRIMARY,
+    }
+}
+
+/// The whole read path of a hidden post that references a blob: the
+/// report's capture read, its snapshot's retries, a Reveal fetch, then an
+/// account takedown's capture of its author. E5 sees the URI only by
+/// `POST`; no PDS, record cache, AppView or media source is asked about it;
+/// no blob row is written; the account capture and the takedown re-reads
+/// leave it out. Then, with hidden-post reads off, the same reads ask
+/// nothing at all.
+#[cfg(feature = "umbrae")]
+#[crate::testing::cairn_test]
+async fn a_hidden_post_is_read_only_from_e5_by_post(pool: PgPool) {
+    let uri = hidden_uri();
+    let h = hidden_intake(&pool, HiddenPosts::Read);
+    let subject = Subject::hidden(&uri).unwrap();
+    // The capture read fails first, so the report snapshot is due again.
+    *h.index.answer.lock().unwrap() = Some(IndexAnswer::Failed("down".into()));
+    h.file_report(&report_on(subject.clone()), deadline())
+        .await
+        .unwrap();
+    assert_eq!(h.index.hidden_calls.lock().unwrap().len(), 1);
+    // The snapshot's retry, now with the version.
+    *h.index.answer.lock().unwrap() = Some(e5_version(&hidden_value()));
+    sqlx::query(
+        "UPDATE report_snapshot SET next_attempt_at = clock_timestamp() - interval '1 second'",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+    let pass = h.retry_pass(&*h.index).await.unwrap();
+    assert_eq!(pass.attempted, 1);
+    assert_eq!(h.index.hidden_calls.lock().unwrap().len(), 2);
+    let stored: i64 =
+        sqlx::query_scalar("SELECT count(*) FROM subject_snapshot WHERE uri = $1 AND cid = $2")
+            .bind(&uri)
+            .bind(cid_of(&hidden_value()))
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    assert_eq!(stored, 1, "the version E5 served is stored");
+    // A Reveal fetch.
+    h.reveal_read(&uri, AUTHOR).await.unwrap();
+    assert_eq!(h.index.hidden_calls.lock().unwrap().len(), 3);
+    // The stored version names a blob, yet no blob row is written, so the
+    // blob check never fetches it; the hidden route serves it from the
+    // stored versions alone.
+    assert_eq!(blob_rows(&pool).await, 0);
+    let refs = crate::media::hidden::hidden_refs(&pool, AUTHOR)
+        .await
+        .unwrap();
+    assert_eq!(refs.len(), 1);
+    assert_eq!(refs.values().next().unwrap(), &uri);
+    // A public labeler's account takedown of the author captures its
+    // profile and records, never the hidden post.
+    let uris = h.account_capture_uris(AUTHOR).await.unwrap();
+    assert!(!uris.contains(&uri), "{uris:?}");
+    let background = Index::default();
+    h.capture_account(AUTHOR, deadline(), 8, &background)
+        .await
+        .unwrap();
+    assert!(background.hidden_calls.lock().unwrap().is_empty());
+    assert_eq!(h.index.hidden_calls.lock().unwrap().len(), 3);
+    // No takedown re-read is flagged for it.
+    let mut c = pool.acquire().await.unwrap();
+    crate::model::snapshot::takedown_reread::flag(&mut c, &uri, AUTHOR, false)
+        .await
+        .unwrap();
+    let flagged: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM subject_record_state
+         WHERE uri = $1 AND takedown_reread_next_at <> '-infinity'",
+    )
+    .bind(&uri)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(flagged, 0);
+    let tracked = crate::relay::followup::tracked_uris_of(&pool, AUTHOR)
+        .await
+        .unwrap();
+    assert!(!tracked.contains(&uri), "{tracked:?}");
+    only_posts(&h);
+
+    // Hidden-post reads off: the same reads ask nothing about it.
+    let off = hidden_intake(&pool, HiddenPosts::Off);
+    *off.index.answer.lock().unwrap() = Some(e5_version(&hidden_value()));
+    off.read(&subject, None, deadline()).await.unwrap();
+    sqlx::query(
+        "UPDATE report_snapshot SET next_attempt_at = clock_timestamp() - interval '1 second'",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+    off.retry_pass(&*off.index).await.unwrap();
+    off.reveal_read(&uri, AUTHOR).await.unwrap();
+    off.refresh(&subject, deadline()).await.unwrap();
+    assert!(off.index.hidden_calls.lock().unwrap().is_empty());
+    assert_eq!(*off.index.calls.lock().unwrap(), 0);
+    assert_eq!(*off.pds.get_calls.lock().unwrap(), 0);
+    assert_eq!(*off.appview.calls.lock().unwrap(), 0);
+}
+
+/// A build without Umbrae support parses no hidden post, so even with its
+/// E5 source reading hidden posts it asks nothing about one, and acts on
+/// none.
+#[cfg(not(feature = "umbrae"))]
+#[crate::testing::cairn_test]
+async fn a_build_without_umbrae_support_reads_no_hidden_post(pool: PgPool) {
+    let uri = hidden_uri();
+    let h = hidden_intake(&pool, HiddenPosts::Read);
+    *h.index.answer.lock().unwrap() = Some(e5_version(&hidden_value()));
+    assert!(Subject::hidden(&uri).is_err());
+    let subject = Subject::hidden_screen(&uri).unwrap();
+    let reads = h.read(&subject, None, deadline()).await.unwrap();
+    assert!(!reads.outcome.completed);
+    h.reveal_read(&uri, AUTHOR).await.unwrap();
+    h.refresh(&subject, deadline()).await.unwrap();
+    assert!(h.index.hidden_calls.lock().unwrap().is_empty());
+    assert_eq!(*h.index.calls.lock().unwrap(), 0);
+    assert_eq!(*h.pds.get_calls.lock().unwrap(), 0);
+    assert_eq!(*h.appview.calls.lock().unwrap(), 0);
+    only_posts(&h);
+}
+
+fn labelers() -> crate::model::labels::Labelers {
+    crate::model::labels::Labelers::new(
+        "did:web:mod.example",
+        Arc::new(crate::auth::key::SigningKey::from_bytes([7; 32])),
+        "did:web:labels-private.mod.example",
+        Arc::new(crate::auth::key::SigningKey::from_bytes([9; 32])),
+    )
+}
+
+fn opts<'a>(
+    labelers: &'a crate::model::labels::Labelers,
+    background: &'a Index,
+    evidence: Option<(crate::model::subject::HiddenUri, Option<String>)>,
+) -> super::emit::EmitOptions<'a, Index> {
+    super::emit::EmitOptions {
+        hidden_evidence: evidence,
+        labelers,
+        deadline: deadline(),
+        interactive_first: 0,
+        background,
+        cascade: false,
+        caller: None,
+        scheduled: None,
+        mailer: None,
+        audience: None,
+    }
+}
+
+fn account_report() -> crate::model::events::Event {
+    let mut ev = crate::model::events::Event::new(
+        crate::model::events::EventType::Report,
+        Subject::account(AUTHOR).unwrap(),
+        REPORTER,
+    );
+    ev.report_type = Some(REASON.to_owned());
+    ev
+}
+
+async fn count(pool: &PgPool, table: &str) -> i64 {
+    sqlx::query_scalar(&format!("SELECT count(*) FROM {table}"))
+        .fetch_one(pool)
+        .await
+        .unwrap()
+}
+
+/// The whole path through the event pipeline: an Umbrae moderation
+/// labeler's event on a hidden post whose stored version references a blob,
+/// then a public labeler's full account takedown of the author (the emitted
+/// event, its capture and its re-read flags). The takedown never reads the
+/// hidden post: no E5 call on either class, no PDS, record-cache or AppView
+/// request naming it, no re-read row or blob row for it, and the takedown's
+/// own rows name only the account.
+#[cfg(feature = "umbrae")]
+#[crate::testing::cairn_test]
+async fn a_public_account_takedown_leaves_a_hidden_post_out(pool: PgPool) {
+    use crate::model::events::{Event, EventType};
+    const UMBRAE: &str = "did:web:mod.example:labeler:aaaaaaaaaaaaaaaaaaaaaaaaaa";
+    let uri = hidden_uri();
+    let h = hidden_intake(&pool, HiddenPosts::Read);
+    *h.index.answer.lock().unwrap() = Some(e5_version(&hidden_value()));
+    let u = crate::testing::labelers::umbrae_labeler(
+        &pool,
+        crate::model::labeler::registry::Kind::Moderation,
+        "hidden",
+        UMBRAE,
+    )
+    .await;
+    let labelers = labelers().with_umbrae(u, UMBRAE);
+    let background = Index::default();
+    let mut ev = Event::new(
+        EventType::Comment,
+        Subject::hidden(&uri).unwrap(),
+        "did:plc:umbraemoderatorzaaaaaaaa",
+    );
+    ev.labeler_id = u;
+    ev.comment = Some("seen".to_owned());
+    h.emit(&ev, &opts(&labelers, &background, None))
+        .await
+        .unwrap();
+    let stored: i64 = sqlx::query_scalar("SELECT count(*) FROM subject_snapshot WHERE uri = $1")
+        .bind(&uri)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert_eq!(stored, 1, "the Umbrae event captured the post from E5");
+    let e5_calls = h.index.hidden_calls.lock().unwrap().len();
+    assert!(e5_calls >= 1);
+
+    // The public labeler's account takedown of the author.
+    let mut takedown = Event::new(
+        EventType::Takedown,
+        Subject::account(AUTHOR).unwrap(),
+        "did:plc:publicmoderatorzaaaaaaaa",
+    );
+    takedown.duration_in_hours = Some(0);
+    let done = h
+        .emit(&takedown, &opts(&labelers, &background, None))
+        .await
+        .unwrap();
+    assert_eq!(h.index.hidden_calls.lock().unwrap().len(), e5_calls);
+    assert!(background.hidden_calls.lock().unwrap().is_empty());
+    only_posts(&h);
+    let (labeler, path, subject_uri): (i64, String, Option<String>) = sqlx::query_as(
+        "SELECT labeler_id, subject_record_path, subject_uri FROM moderation_event WHERE id = $1",
+    )
+    .bind(done.event_id)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!((labeler, path.as_str(), subject_uri), (1, "", None));
+    let flagged: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM subject_record_state
+         WHERE uri = $1 AND takedown_reread_next_at <> '-infinity'",
+    )
+    .bind(&uri)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(flagged, 0, "no takedown re-read for the hidden post");
+    assert_eq!(blob_rows(&pool).await, 0);
+    let named: i64 = sqlx::query_scalar(
+        "SELECT (SELECT count(*) FROM enforcement_outbox
+                 WHERE uri = $1 OR $1 = ANY(parent_uris) OR blob_cid = $2)
+              + (SELECT count(*) FROM moderation_event WHERE labeler_id = 1 AND subject_uri = $1)",
+    )
+    .bind(&uri)
+    .bind(BLOB)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(named, 0, "the public labeler's rows never name it");
+}
+
+/// While hidden-post reads are off, an event on a hidden post and a report
+/// carrying one as evidence are refused `HiddenPostsUnavailable` before
+/// anything is read or written; evidence on any other event type is a bug
+/// (`500`); and a hidden post this build cannot parse is never acted on.
+#[crate::testing::cairn_test]
+async fn hidden_writes_are_refused_before_any_write(pool: PgPool) {
+    let uri = hidden_uri();
+    let screen = Subject::hidden_screen(&uri).unwrap();
+    let h = hidden_intake(&pool, HiddenPosts::Off);
+    let (labelers, background) = (labelers(), Index::default());
+    let refusal = |e: crate::error::XrpcError| e.body().error.to_string();
+    let ev = crate::model::events::Event::new(
+        crate::model::events::EventType::Comment,
+        screen.clone(),
+        REPORTER,
+    );
+    let e = h
+        .emit(&ev, &opts(&labelers, &background, None))
+        .await
+        .unwrap_err();
+    assert_eq!(refusal(e), "HiddenPostsUnavailable");
+    let evidence = Some((screen.hidden_uri().unwrap().clone(), None));
+    let e = h
+        .emit(
+            &account_report(),
+            &opts(&labelers, &background, evidence.clone()),
+        )
+        .await
+        .unwrap_err();
+    assert_eq!(refusal(e), "HiddenPostsUnavailable");
+    let mut comment = account_report();
+    comment.kind = crate::model::events::EventType::Comment;
+    let on = hidden_intake(&pool, HiddenPosts::Read);
+    let e = on
+        .emit(&comment, &opts(&labelers, &background, evidence))
+        .await
+        .unwrap_err();
+    assert_eq!(e.status(), axum::http::StatusCode::INTERNAL_SERVER_ERROR);
+    if !cfg!(feature = "umbrae") {
+        // Closed in this build: refused even with reads on.
+        let e = on
+            .emit(&ev, &opts(&labelers, &background, None))
+            .await
+            .unwrap_err();
+        assert_eq!(refusal(e), "InvalidRequest");
+    }
+    assert_eq!(count(&pool, "moderation_event").await, 0);
+    assert_eq!(count(&pool, "hidden_evidence").await, 0);
+    assert!(h.index.hidden_calls.lock().unwrap().is_empty());
+    assert!(on.index.hidden_calls.lock().unwrap().is_empty());
+}
+
+/// A hidden-post report to a public labeler: an ordinary report on the
+/// author's account, with the hidden post as a `hidden_evidence` row keyed
+/// by the report event's id, written in its transaction; the post itself
+/// is not read for it.
+#[cfg(feature = "umbrae")]
+#[crate::testing::cairn_test]
+async fn hidden_evidence_is_written_with_its_report_event(pool: PgPool) {
+    let uri = hidden_uri();
+    let h = hidden_intake(&pool, HiddenPosts::Read);
+    let (labelers, background) = (labelers(), Index::default());
+    let hidden = crate::model::subject::HiddenUri::parse(&uri).unwrap();
+    let report = super::hidden::HiddenReport {
+        labeler_id: crate::model::labeler::PRIMARY,
+        hidden,
+        cid: Some("bafycid".to_owned()),
+        reporter: REPORTER.to_owned(),
+        reason_type: REASON.to_owned(),
+        reason: Some("look".to_owned()),
+    };
+    let emitted = h
+        .file_hidden_account_report(&report, &labelers, &background, deadline())
+        .await
+        .unwrap();
+    let comment: Option<String> =
+        sqlx::query_scalar("SELECT comment FROM moderation_event WHERE id = $1")
+            .bind(emitted.event_id)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    assert_eq!(
+        comment.as_deref(),
+        Some(super::hidden::hidden_report_comment(Some("look")).as_str())
+    );
+    let (event_id, stored, cid): (i64, String, Option<String>) =
+        sqlx::query_as("SELECT event_id, uri, cid FROM hidden_evidence")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    assert_eq!(event_id, emitted.event_id);
+    assert_eq!(stored, uri);
+    assert_eq!(cid.as_deref(), Some("bafycid"));
+    let (kind, did, path): (String, String, String) = sqlx::query_as(
+        "SELECT subject_type, subject_did, subject_record_path FROM moderation_event WHERE id = $1",
+    )
+    .bind(event_id)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(
+        (kind.as_str(), did.as_str(), path.as_str()),
+        ("account", AUTHOR, "")
+    );
+    assert!(h.index.hidden_calls.lock().unwrap().is_empty());
+}

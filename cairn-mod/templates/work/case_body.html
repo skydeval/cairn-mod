@@ -1,0 +1,12 @@
+<div class="case-body">
+{% match view.post %}{% when Some with (p) %}{% if p.is_record %}{% if !p.deleted.is_empty() %}<p class="post-deleted banner">{{ p.deleted }}</p>{% endif %}
+{% match p.post %}{% when Some with (c) %}{% if p.reported.is_some() %}<p class="post-edited"><span class="badge muted">edited since the report</span> The latest version; the reported one is below.</p>{% endif %}
+{% include "post_body.html" %}{% when None %}<p class="empty">cairn holds no version of this record.</p>{% endmatch %}
+{% if !p.reported_missing.is_empty() %}<p class="post-reported-missing muted">{{ p.reported_missing }}</p>{% endif %}
+{% if let Some(c) = p.reported %}<details class="drawer"><summary><span class="drawer-title">The reported version</span></summary><div class="drawer-body">{% include "post_body.html" %}</div></details>{% endif %}
+{% else %}{% if p.author.bio.is_empty() %}<p class="muted no-profile">{% if p.author.name.is_empty() %}cairn holds no profile record of this account.{% else %}No bio.{% endif %}</p>{% else %}<p class="author-bio">{{ p.author.bio }}</p>{% endif %}{% endif %}
+{% when None %}{% if !view.s.excerpt.is_empty() %}<p class="post-text">{{ view.s.excerpt }}</p>{% endif %}
+{% if !view.s.media.is_empty() %}<div class="post-images n{{ view.s.media.len() }}">{% for m in view.s.media %}<figure class="post-image">{% if view.s.restricted %}{% include "media_restricted.html" %}{% else %}<div class="veil">{% include "media_veil.html" %}{% if m.video %}<video controls preload="none" src="{{ m.src }}"></video>{% else %}<img src="{{ m.src }}" alt="{{ m.alt }}" loading="lazy">{% endif %}</div>{% endif %}</figure>{% endfor %}</div>{% endif %}
+{% endmatch %}
+<details class="ids"><summary>IDs</summary><dl data-did-raw><dt>Subject</dt><dd><code>{{ view.s.key.subject }}</code></dd>{% if let Some(c) = view.s.key.convo %}<dt>Conversation</dt><dd><code>{{ c }}</code></dd>{% endif %}<dt>Report</dt><dd><a href="/ui/reports/{{ view.s.anchor_report }}">#{{ view.s.anchor_report }}</a></dd><dt>Account</dt><dd><code>{{ view.s.account_did }}</code></dd></dl></details>
+</div>

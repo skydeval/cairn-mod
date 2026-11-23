@@ -9,7 +9,9 @@
 //! /ui/reports/{id}/resolve`; and the Subject screen, above the action
 //! panels, while the subject has open reports in the selected labeler's
 //! case space that are not appeals, listing them (all ticked) and posting
-//! to [`SUBJECT_RESOLVE_PATH`]. Appeals keep their own flow (the report
+//! to [`SUBJECT_RESOLVE_PATH`]. Both list and close only reports in
+//! queues the member may see ([`QueueAccess`]), as the report screen opens
+//! only those. Appeals keep their own flow (the report
 //! screen's resolveAppeal and No-action).
 //!
 //! **The outcomes** ([`Outcome`]), each shown only when the member's role
@@ -59,8 +61,9 @@ use super::report_actions::{Resolving, actionable, perform};
 use super::session::Session;
 use super::subject::parse_subject_in;
 use super::{UiState, csrf_field, csrf_refusal, no_store, page, signed_in};
-use crate::auth::roles;
+use crate::auth::roles::{self, Grants};
 use crate::error::Error;
+use crate::model::queues::QueueAccess;
 use crate::model::reports::is_appeal;
 use crate::model::subject::{Pred, Subject, SubjectKind, sql};
 
@@ -262,10 +265,11 @@ impl ResolveTemplate<'_> {
     }
 }
 
-/// The outcomes the member of `s` may pick on `subject`, given its panel.
-fn outcomes(s: &Session, subject: &Subject, panel: &ActionPanel) -> Vec<OutcomeChoice> {
+/// The outcomes a member holding `role` may pick on `subject`, given its
+/// panel.
+pub fn outcomes(role: Grants, subject: &Subject, panel: &ActionPanel) -> Vec<OutcomeChoice> {
     let account_ok = Subject::account(subject.did())
-        .is_ok_and(|a| roles::authorize_takedown(Some(s.role), &a).is_ok());
+        .is_ok_and(|a| roles::authorize_takedown(Some(role), &a).is_ok());
     Outcome::ALL
         .into_iter()
         .filter(|o| match o {
@@ -290,10 +294,13 @@ fn outcomes(s: &Session, subject: &Subject, panel: &ActionPanel) -> Vec<OutcomeC
 }
 
 /// The non-closed reports on `subject` in labeler `labeler_id`'s case space
-/// that are not appeals, ascending: `(id, report_type, status, reporter)`.
+/// that are not appeals and are in a queue `access` lets the member see
+/// (as the report screen opens only those), ascending: `(id, report_type,
+/// status, reporter)`.
 pub(crate) async fn open_reports(
     pool: &PgPool,
     labeler_id: i64,
+    access: &QueueAccess,
     subject: &Subject,
 ) -> Result<Vec<(i64, String, String, String)>, sqlx::Error> {
     // On an account, every report whose stored kind is the account's,
@@ -303,14 +310,15 @@ pub(crate) async fn open_reports(
         SubjectKind::Account => Pred::sql("did = ")
             .and_text(subject.did())
             .and(Pred::sql(sql::account_kind_report_sql(""))),
-        SubjectKind::Record(_) | SubjectKind::Message { .. } | SubjectKind::Convo { .. } => {
-            subject.report_key().pred("")
-        }
+        SubjectKind::Record(_)
+        | SubjectKind::Message { .. }
+        | SubjectKind::Convo { .. }
+        | SubjectKind::Hidden(_) => subject.report_key().pred(""),
     };
-    let rows: Vec<(i64, String, String, String)> = which
+    let rows: Vec<(i64, String, String, String, i32)> = which
         .bind(
             sqlx::query_as(&format!(
-                "SELECT id, report_type, status, reporter_did FROM report
+                "SELECT id, report_type, status, reporter_did, queue_id FROM report
                  WHERE labeler_id = $1 AND {} AND status <> 'closed'
                  ORDER BY id",
                 which.render(2)
@@ -319,7 +327,58 @@ pub(crate) async fn open_reports(
         )
         .fetch_all(pool)
         .await?;
-    Ok(rows.into_iter().filter(|r| !is_appeal(&r.1)).collect())
+    Ok(rows
+        .into_iter()
+        .filter(|r| !is_appeal(&r.1) && access.can_access(r.4))
+        .map(|(id, t, status, reporter, _)| (id, t, status, reporter))
+        .collect())
+}
+
+/// The section's parts that are the same on both screens, or `None` when
+/// it is not offered (a labels-only labeler, a private post of a labeler
+/// with no twin).
+fn base_card(
+    role: Grants,
+    csrf: &str,
+    subject: &Subject,
+    panel: &ActionPanel,
+) -> Option<ResolveCard> {
+    if !panel.moderation || !panel.no_twin.is_empty() {
+        return None;
+    }
+    Some(ResolveCard {
+        csrf: csrf.to_owned(),
+        subject: subject.to_param(),
+        convo: subject.convo_param().unwrap_or_default().to_owned(),
+        cid: panel.cid.clone(),
+        outcomes: outcomes(role, subject, panel),
+        label_choices: panel.label_choices.clone(),
+        policies: panel.policies.clone(),
+        severities: panel.severities.clone(),
+        reporter_warning: if subject.is_private_post() {
+            super::report::PUBLIC_NOTE_WARNING.to_owned()
+        } else {
+            String::new()
+        },
+        ..ResolveCard::default()
+    })
+}
+
+/// The report screen's section for report `id` (`back` the list's
+/// filters), as [`card_for`] builds it there; plain data.
+pub fn report_card(
+    role: Grants,
+    csrf: &str,
+    subject: &Subject,
+    panel: &ActionPanel,
+    id: i64,
+    back: &str,
+) -> Option<ResolveCard> {
+    let mut card = base_card(role, csrf, subject, panel)?;
+    card.path = format!("{}/{id}/resolve", super::reports::REPORTS_PATH);
+    back.clone_into(&mut card.back);
+    card.in_layout = true;
+    Some(card)
 }
 
 /// The section for `subject` from its gathered `panel`, or `None` when it
@@ -337,48 +396,27 @@ pub async fn card_for(
     panel: &ActionPanel,
     report: Option<(i64, &str)>,
 ) -> Result<Option<ResolveCard>, sqlx::Error> {
-    if !panel.moderation || !panel.no_twin.is_empty() {
+    if let Some((id, back)) = report {
+        return Ok(report_card(s.role, &s.csrf, subject, panel, id, back));
+    }
+    let Some(mut card) = base_card(s.role, &s.csrf, subject, panel) else {
+        return Ok(None);
+    };
+    let access = QueueAccess::for_caller(pool, &s.did, s.role).await?;
+    card.reports = open_reports(pool, s.labeler_id, &access, subject)
+        .await?
+        .into_iter()
+        .map(|(id, t, status, reporter)| ReportChoice {
+            id,
+            reason: t.rsplit('#').next().unwrap_or(&t).to_owned(),
+            status,
+            reporter,
+        })
+        .collect();
+    if card.reports.is_empty() {
         return Ok(None);
     }
-    let mut card = ResolveCard {
-        csrf: s.csrf.clone(),
-        subject: subject.to_param(),
-        convo: subject.convo_param().unwrap_or_default().to_owned(),
-        cid: panel.cid.clone(),
-        outcomes: outcomes(s, subject, panel),
-        label_choices: panel.label_choices.clone(),
-        policies: panel.policies.clone(),
-        severities: panel.severities.clone(),
-        reporter_warning: if subject.is_private_post() {
-            super::report::PUBLIC_NOTE_WARNING.to_owned()
-        } else {
-            String::new()
-        },
-        ..ResolveCard::default()
-    };
-    match report {
-        Some((id, back)) => {
-            card.path = format!("{}/{id}/resolve", super::reports::REPORTS_PATH);
-            back.clone_into(&mut card.back);
-            card.in_layout = true;
-        }
-        None => {
-            card.reports = open_reports(pool, s.labeler_id, subject)
-                .await?
-                .into_iter()
-                .map(|(id, t, status, reporter)| ReportChoice {
-                    id,
-                    reason: t.rsplit('#').next().unwrap_or(&t).to_owned(),
-                    status,
-                    reporter,
-                })
-                .collect();
-            if card.reports.is_empty() {
-                return Ok(None);
-            }
-            SUBJECT_RESOLVE_PATH.clone_into(&mut card.path);
-        }
-    }
+    SUBJECT_RESOLVE_PATH.clone_into(&mut card.path);
     Ok(Some(card))
 }
 
@@ -427,10 +465,13 @@ async fn picked(
     f: &Fields,
 ) -> Result<Vec<(Outcome, Fields)>, Response> {
     let picked = ticked(&f.all("outcome")).map_err(refused)?;
-    let panel = ActionPanel::gather(&st.pool, &st.panel, s, subject)
-        .await
-        .map_err(|e| Error::from(e).into_response())?;
-    let offered = outcomes(s, subject, &panel);
+    let panel = async {
+        let mut conn = st.pool.acquire().await?;
+        ActionPanel::offer(&mut conn, s, subject).await
+    }
+    .await
+    .map_err(|e| Error::from(e).into_response())?;
+    let offered = outcomes(s.role, subject, &panel);
     let mut out = Vec::new();
     for o in picked {
         if !offered.iter().any(|c| c.value == o.value()) {
@@ -452,17 +493,26 @@ pub async fn report_resolve(
         Ok(x) => x,
         Err(r) => return r,
     };
-    let r = match crate::xrpc::report::views::report_by_id(&st.pool, s.labeler_id, id).await {
-        Ok(Some(r)) => r,
+    resolve_report(&st, &s, id, &f).await
+}
+
+/// The report screen's Resolve of report `id` from fields `f`, as `POST
+/// /ui/reports/{id}/resolve` does after its session and CSRF checks: every
+/// outcome down the action form's path ([`perform`]), which goes on to the
+/// form's checked `return_to` ([`super::registry::advance`]) when it names
+/// one.
+pub(crate) async fn resolve_report(st: &UiState, s: &Session, id: i64, f: &Fields) -> Response {
+    let r = match super::report::visible_report(&st.pool, s, id).await {
+        Ok(Some((r, _))) => r,
         Ok(None) => return refused(&format!("NotFound: Report not found: {id}")),
-        Err(e) => return Error::from(e).into_response(),
+        Err(e) => return e.into_response(),
     };
     if !actionable(&r.status) || is_appeal(&r.report_type) {
         return refused("This report cannot be resolved here.");
     }
     let subject = r.key.to_subject();
     let account_subject = matches!(subject.kind(), SubjectKind::Account);
-    let picked = match picked(&st, &s, &subject, &f).await {
+    let picked = match picked(st, s, &subject, f).await {
         Ok(p) => p,
         Err(resp) => return resp,
     };
@@ -480,8 +530,8 @@ pub async fn report_resolve(
         let fields = if primary { fields } else { side_fields(fields) };
         tracing::info!(event = "ui_report_resolve", report = id, outcome = o.value(), primary, by = %s.did);
         let r = perform(
-            &st,
-            &s,
+            st,
+            s,
             &fields,
             id,
             Some(Resolving {
@@ -534,8 +584,11 @@ pub async fn subject_resolve(
         Ok(p) => p,
         Err(resp) => return resp,
     };
-    let open = match open_reports(&st.pool, s.labeler_id, &subject).await {
-        Ok(o) => o,
+    let open = match QueueAccess::for_caller(&st.pool, &s.did, s.role).await {
+        Ok(access) => match open_reports(&st.pool, s.labeler_id, &access, &subject).await {
+            Ok(o) => o,
+            Err(e) => return Error::from(e).into_response(),
+        },
         Err(e) => return Error::from(e).into_response(),
     };
     let ticked: Vec<i64> = f
@@ -565,7 +618,10 @@ pub async fn subject_resolve(
                 did: subject.did().to_owned(),
                 ids: ticked.clone(),
                 note: f.text("reporter_note"),
-                back: super::nav::subject_link(&subject),
+                // On to the next case when the form names where, else back
+                // to the subject's screen.
+                back: super::registry::advance_of(&f)
+                    .unwrap_or_else(|| super::nav::subject_link(&subject)),
             };
             super::actions::emit_panel(&st, &s, &fields, Some(closing)).await
         } else {

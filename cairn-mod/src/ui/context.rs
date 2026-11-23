@@ -615,8 +615,11 @@ pub async fn section_for(pool: &PgPool, s: &Session, subject: &Subject) -> Resul
             .render()
             .map_err(render_err)
         }
-        // A chat subject has no private posts to show.
-        SubjectKind::Message { .. } | SubjectKind::Convo { .. } => Ok(String::new()),
+        // A chat subject has no private posts to show; a hidden post's
+        // context is not listed here.
+        SubjectKind::Message { .. } | SubjectKind::Convo { .. } | SubjectKind::Hidden(_) => {
+            Ok(String::new())
+        }
         SubjectKind::Account => {
             let did = subject.did();
             if !account_basis(&mut c, did).await? {

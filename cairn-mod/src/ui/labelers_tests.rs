@@ -1059,7 +1059,7 @@ async fn only_an_owner_deletes_a_labeler_and_is_told_what_goes(pool: PgPool) {
     assert!(
         page.contains("This is permanent")
             && page.contains("the labels it published and their history")
-            && page.contains(&format!("Its Locus account <code>{L2}</code>"))
+            && page.contains(&format!("Its Locus account <code data-did-raw>{L2}</code>"))
             && page.contains("is deleted there too"),
         "{page}"
     );

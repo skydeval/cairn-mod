@@ -77,7 +77,7 @@ use crate::model::reports::{ActivityType, ReportStatus, is_appeal};
 use crate::model::subject::{Subject, SubjectKind};
 use crate::xrpc::report::activities::{ActivityRequest, create_activity_as};
 use crate::xrpc::report::close::{CloseRequest, close_reports_as};
-use crate::xrpc::report::views::{ReportRow, report_by_id};
+use crate::xrpc::report::views::ReportRow;
 
 /// The report-status event types (): the events
 /// the form sends with `reportAction`.
@@ -221,6 +221,8 @@ struct Run<'a> {
     cid: String,
     /// The steps done so far.
     done: Vec<&'static str>,
+    /// The label form's audience (an Umbrae labeler's), for a label event.
+    audience: Option<String>,
 }
 
 impl Run<'_> {
@@ -232,9 +234,13 @@ impl Run<'_> {
         blobs: Vec<String>,
     ) -> Result<i64, Failed> {
         ev.labeler_id = self.s.labeler_id;
+        let audience = self
+            .audience
+            .clone()
+            .filter(|_| ev.kind == EventType::Label);
         let id = self
             .svc
-            .emit(self.s.role, ev, blobs)
+            .emit_to(self.s.role, ev, blobs, audience)
             .await
             .map_err(failed(step))?;
         self.done.push(step);
@@ -331,14 +337,15 @@ impl Run<'_> {
 }
 
 /// The report `id` of the session's labeler and its subject, or the
-/// refusal (another labeler's report is not found).
+/// refusal (another labeler's report, or one in a queue strict access
+/// hides from the member, is not found, as on the report screen).
 async fn report_and_subject(
     st: &UiState,
     s: &Session,
     id: i64,
 ) -> Result<(ReportRow, Subject), Response> {
-    let r = match report_by_id(&st.pool, s.labeler_id, id).await {
-        Ok(Some(r)) => r,
+    let r = match super::report::visible_report(&st.pool, s, id).await {
+        Ok(Some((r, _))) => r,
         Ok(None) => {
             return Err(no_store(page(
                 StatusCode::BAD_REQUEST,
@@ -346,7 +353,7 @@ async fn report_and_subject(
                 &format!("NotFound: Report not found: {id}"),
             )));
         }
-        Err(e) => return Err(crate::error::Error::from(e).into_response()),
+        Err(e) => return Err(e.into_response()),
     };
     let subject = r.key.to_subject();
     Ok((r, subject))
@@ -470,6 +477,7 @@ pub(crate) async fn perform(
         subject: report_subject,
         cid,
         done: Vec::new(),
+        audience: f.text("audience"),
     };
     let appeal = is_appeal(&r.report_type);
     let sent = ev.clone();
@@ -516,14 +524,15 @@ pub(crate) async fn perform(
         Ok::<_, Failed>(event_id)
     }
     .await;
+    let umbrae = crate::model::labeler::umbrae_gate::is_umbrae_id(&st.pool, s.labeler_id).await;
     let event_id = match result {
         Ok(event_id) => event_id,
         Err(fail) => {
-            tracing::info!(event = "ui_report_action_failed", report = id, step = fail.step, by = %s.did);
+            crate::labeler_log!(umbrae, INFO, event = "ui_report_action_failed", report = id, step = fail.step, by = %s.did);
             return step_refusal(&fail, &run.done);
         }
     };
-    tracing::info!(event = "ui_report_action", report = id, action = kind.action(), by = %s.did);
+    crate::labeler_log!(umbrae, INFO, event = "ui_report_action", report = id, action = kind.action(), by = %s.did);
     let emitter = super::strikes::UiEmitter {
         svc: svc.as_ref(),
         role: s.role,
@@ -539,12 +548,9 @@ pub(crate) async fn perform(
     match steps {
         Ok(steps) if steps.lines.is_empty() => {}
         Ok(steps) => {
-            return super::strikes::steps_page(
-                event_id,
-                &steps,
-                &s.csrf,
-                &format!("/ui/reports/{id}"),
-            );
+            let back =
+                super::registry::advance_of(&f).unwrap_or_else(|| format!("/ui/reports/{id}"));
+            return super::strikes::steps_page(event_id, &steps, &s.csrf, &back);
         }
         Err(e) => return crate::error::Error::from(e).into_response(),
     }
@@ -553,7 +559,12 @@ pub(crate) async fn perform(
         (EventType::ResolveAppeal, true) => Some("resolved-account"),
         _ => None,
     };
-    back_with(id, f.get("back"), notice, None)
+    // A resolveAppeal from the form leaves the report as it was, and its
+    // notice says what is left to do, so it stays on the report.
+    match (notice, super::registry::advance_of(&f)) {
+        (None, Some(to)) => super::registry::advance_to(&to),
+        _ => back_with(id, f.get("back"), notice, None),
+    }
 }
 
 /// `POST /ui/reports/{id}/no-action` (CSRF): No-action.
@@ -585,6 +596,7 @@ pub async fn no_action(
         subject: subject.clone(),
         cid: f.get("cid").to_owned(),
         done: Vec::new(),
+        audience: None,
     };
     let result = async {
         if is_appeal(&r.report_type) {
@@ -618,15 +630,23 @@ pub async fn no_action(
         Ok(Some(closed))
     }
     .await;
+    let umbrae = crate::model::labeler::umbrae_gate::is_umbrae_id(&st.pool, s.labeler_id).await;
     let closed = match result {
         Ok(c) => c,
         Err(fail) => {
-            tracing::info!(event = "ui_report_no_action_failed", report = id, step = fail.step, by = %s.did);
+            crate::labeler_log!(umbrae, INFO, event = "ui_report_no_action_failed", report = id, step = fail.step, by = %s.did);
             return step_refusal(&fail, &run.done);
         }
     };
-    tracing::info!(event = "ui_report_no_action", report = id, by = %s.did);
+    crate::labeler_log!(umbrae, INFO, event = "ui_report_no_action", report = id, by = %s.did);
     let back = f.get("back");
+    // Done with this report: on to the form's next case, when it names one.
+    // A scope that left this report open stays, to say so.
+    if closed.as_ref().is_none_or(|ids| ids.contains(&id))
+        && let Some(to) = super::registry::advance_of(&f)
+    {
+        return super::registry::advance_to(&to);
+    }
     match closed {
         None => back_with(id, back, None, None),
         Some(ids) if ids.is_empty() => back_with(

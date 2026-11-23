@@ -1,0 +1,25 @@
+{% extends "work/frame.html" %}
+{% block title %}swipe rows{% endblock %}
+{% block work %}<script src="/ui/static/swipe-1.js" integrity="sha384-nZkV5U7Ak6CIFlSpn4PnkLR3RYCEzch0oSle6pxhSfDRNz8k2yf9bawviunVBk4A"></script>
+<div class="rows">
+<nav class="tabs rows-tabs" aria-label="Which cases">{% for t in tabs %}<a href="{{ t.href }}" hx-get="{{ t.href }}" hx-push-url="true"{% if t.current %} aria-current="page"{% endif %}>{{ t.name }}</a>{% endfor %}</nav>
+{% if !queue_name.is_empty() %}<p class="rows-queue muted">In {{ queue_name }} · <a href="{{ all_queues }}" hx-get="{{ all_queues }}" hx-push-url="true">every queue</a></p>
+{% endif %}{% if rows.is_empty() %}<p class="empty rows-empty">{{ empty }}</p>
+{% else %}<p class="rows-hint muted">Swipe a row left to dismiss it, right to apply its first suggested label, or far right to assign it to yourself. Tap it to open the case.</p>
+<ol class="rows-list" aria-label="Cases">{% for r in rows %}<li class="rows-row{% if r.overdue %} overdue{% endif %}" data-case="{{ r.key }}" data-swipe-scope data-swipe data-swipe-mode="row" data-swipe-hold="{{ hold_ms }}" data-swipe-open="{{ r.open }}"{% for w in r.swipes %} data-swipe-{{ w.dir }}="{{ w.action }}" data-swipe-{{ w.dir }}-label="{{ w.label }}"{% if !w.done.is_empty() %} data-swipe-{{ w.dir }}-done="{{ w.done }}"{% endif %}{% if !w.why.is_empty() %} data-swipe-{{ w.dir }}-why="{{ w.why }}"{% endif %}{% endfor %}>
+<span class="swipe-label" data-swipe-label aria-hidden="true"></span>
+<div class="rows-main">
+<span class="rows-avatar">{% if !r.avatar.is_empty() %}<img class="avatar" src="{{ r.avatar }}" alt="">{% else %}<span class="avatar avatar-none" aria-hidden="true"></span>{% endif %}</span>
+<span class="rows-who">{{ r.did }}</span>
+<span class="rows-age">{% if r.overdue %}Overdue · {% endif %}{{ r.age }}</span>
+<span class="rows-text">{{ r.text }}</span>
+{% if !r.reason.is_empty() %}<span class="rows-reason">{{ r.reason }}</span>{% endif %}
+</div>
+<div class="rows-foot"><a class="rows-open" href="{{ r.open }}">Open the case</a>
+{% if !r.actions.is_empty() %}<details class="rows-actions"><summary>Actions</summary>
+{{ r.actions|safe }}</details>{% endif %}</div>
+{% for w in r.swipes %}{% if !w.undo.is_empty() %}<template data-swipe-undo="{{ w.dir }}">{{ w.undo|safe }}</template>
+{% endif %}{% endfor %}</li>
+{% endfor %}</ol>
+{% if more > 0 %}<p class="muted rows-more">{{ more }} more past these.</p>{% endif %}
+{% endif %}</div>{% endblock %}

@@ -62,7 +62,7 @@ impl ChatGate {
         use crate::model::subject::SubjectKind;
         let chat = match subject.kind() {
             SubjectKind::Message { .. } | SubjectKind::Convo { .. } => true,
-            SubjectKind::Account | SubjectKind::Record(_) => false,
+            SubjectKind::Account | SubjectKind::Record(_) | SubjectKind::Hidden(_) => false,
         };
         if chat && !self.is_open() {
             return Err(XrpcError::new(

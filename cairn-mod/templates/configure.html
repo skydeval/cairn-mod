@@ -32,7 +32,7 @@
 <form method="post" action="/ui/configure/protected-tags" class="stack" hx-post="/ui/configure/protected-tags">{% call csrf_input() %}
 <label>Tag <input name="tag" required></label>
 <fieldset><legend>Roles</legend><label><input type="checkbox" name="roles" value="tools.ozone.team.defs#roleAdmin"> admin</label> <label><input type="checkbox" name="roles" value="tools.ozone.team.defs#roleModerator"> moderator</label> <label><input type="checkbox" name="roles" value="tools.ozone.team.defs#roleTriage"> triage</label></fieldset>
-<label>Moderators (DIDs, comma-separated) <input name="moderators"></label>
+<label>Moderators (handles or DIDs, comma-separated) <input name="moderators"></label>
 <button>Save</button></form></section>{% endif %}
 {% if tab == "severity-levels" %}<section class="card" id="add-severity-level" hx-target="this"><h2>Add or replace a severity level</h2>
 <form method="post" action="/ui/configure/severity-levels" class="stack" hx-post="/ui/configure/severity-levels">{% call csrf_input() %}

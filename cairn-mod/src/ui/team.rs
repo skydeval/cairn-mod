@@ -8,7 +8,8 @@
 //!   labeler (the subject screen's "Also a case at" links).
 //! - **Team, per labeler** (`GET /ui/team`, the session's labeler, or
 //!   `?labeler=<id>`): each member with a role there or an instance role, by
-//!   handle with the DID beside it, their instance role, their role on the
+//!   verified handle with the DID as its tooltip ([`super::handles`]), their
+//!   instance role, their role on the
 //!   labeler and its `disabled` flag. With `team.assign` on the labeler:
 //!   add a member by handle or DID with a role, change a role, disable and
 //!   re-enable, remove from the labeler.
@@ -20,8 +21,7 @@
 //!
 //! Every action goes through the service layer: the role hierarchy, a
 //! `config_change` row per change, nothing written on a refusal. A handle
-//! is resolved both ways; the DID is stored, the handle shown
-//! beside it.
+//! is resolved both ways; the DID is stored, the handle shown.
 
 use askama::Template;
 use axum::body::Bytes;
@@ -37,6 +37,7 @@ use super::status::StatusView;
 use super::{UiState, csrf_field, csrf_refusal, no_store, page, render, see_other, signed_in};
 use crate::auth::roles::{self, Permission};
 use crate::error::{Error, XrpcError};
+use crate::model::labeler::umbrae_gate;
 use crate::model::team::{self as service, Actor, LabelerChange, TeamError};
 
 /// The Team screen.
@@ -57,12 +58,19 @@ pub struct LabelerOption {
     pub current: bool,
 }
 
-/// Every labeler, by id (not a deleted one).
-async fn labelers(pool: &PgPool, current: i64) -> Result<Vec<LabelerOption>, sqlx::Error> {
-    let rows: Vec<(i64, String, String)> = sqlx::query_as(
-        "SELECT id, display_name, kind FROM labeler
-         WHERE state <> 'deleted' AND hidden_at IS NULL ORDER BY id",
-    )
+/// Every labeler member `did` sees, by id (not a deleted one).
+async fn labelers(
+    pool: &PgPool,
+    did: &str,
+    current: i64,
+) -> Result<Vec<LabelerOption>, sqlx::Error> {
+    let rows: Vec<(i64, String, String)> = sqlx::query_as(&format!(
+        "SELECT l.id, l.display_name, l.kind FROM labeler l
+         WHERE l.state <> 'deleted' AND l.hidden_at IS NULL AND {}
+         ORDER BY l.id",
+        umbrae_gate::sees_sql("l", "$1")
+    ))
+    .bind(did)
     .fetch_all(pool)
     .await?;
     Ok(rows
@@ -82,11 +90,13 @@ async fn my_labelers(
     did: &str,
     current: i64,
 ) -> Result<Vec<LabelerOption>, sqlx::Error> {
-    let rows: Vec<(i64, String, String)> = sqlx::query_as(
+    let rows: Vec<(i64, String, String)> = sqlx::query_as(&format!(
         "SELECT l.id, l.display_name, l.kind FROM labeler l
          WHERE EXISTS (SELECT 1 FROM member_effective e WHERE e.did = $1 AND e.labeler_id = l.id)
+           AND {}
          ORDER BY l.id",
-    )
+        umbrae_gate::sees_sql("l", "$1")
+    ))
     .bind(did)
     .fetch_all(pool)
     .await?;
@@ -236,7 +246,8 @@ pub async fn switch(State(st): State<UiState>, headers: HeaderMap, body: Bytes) 
     {
         return Error::from(e).into_response();
     }
-    tracing::info!(event = "ui_labeler_selected", did = %s.0, labeler = id);
+    let umbrae = umbrae_gate::is_umbrae_id(&st.pool, id).await;
+    crate::labeler_log!(umbrae, INFO, event = "ui_labeler_selected", did = %s.0, labeler = id);
     no_store(see_other(&safe_to(f.get("to"))))
 }
 
@@ -321,20 +332,23 @@ async fn labeler_lines(pool: &PgPool, labeler: i64) -> Result<Vec<TeamLine>, sql
     Ok(rows.into_iter().map(line).collect())
 }
 
-async fn instance_lines(pool: &PgPool) -> Result<Vec<TeamLine>, sqlx::Error> {
-    let rows: Vec<LineRow> = sqlx::query_as(
+/// Every member, with their role on each labeler the viewer `did` sees.
+async fn instance_lines(pool: &PgPool, did: &str) -> Result<Vec<TeamLine>, sqlx::Error> {
+    let rows: Vec<LineRow> = sqlx::query_as(&format!(
         "SELECT m.did, m.handle, coalesce(ir.name, ''),
                 coalesce((SELECT string_agg(l.display_name || ': ' || coalesce(r.name, '-')
                                             || CASE WHEN mr.disabled THEN ' (disabled)' ELSE '' END,
                                             ', ' ORDER BY l.id)
                           FROM member_role mr JOIN labeler l ON l.id = mr.labeler_id
                           LEFT JOIN role r ON r.id = mr.role_id
-                          WHERE mr.member_did = m.did), ''),
+                          WHERE mr.member_did = m.did AND {}), ''),
                 false, m.disabled
          FROM member m
          LEFT JOIN role ir ON ir.id = m.instance_role_id
          ORDER BY coalesce(m.handle, m.did), m.did",
-    )
+        umbrae_gate::sees_sql("l", "$1")
+    ))
+    .bind(did)
     .fetch_all(pool)
     .await?;
     Ok(rows.into_iter().map(line).collect())
@@ -375,18 +389,20 @@ pub async fn team(
     };
     let labeler = q.labeler.unwrap_or(s.labeler_id);
     let r = async {
-        let (can_assign, can_instance) = powers(&st.pool, &s.did, labeler).await?;
+        // A labeler the member does not see is shown as an unknown id is.
+        let shown = super::visibility::as_seen(&st.pool, &s.did, labeler).await?;
+        let (can_assign, can_instance) = powers(&st.pool, &s.did, shown).await?;
         let instance = q.scope == "instance";
-        let all = labelers(&st.pool, labeler).await?;
+        let all = labelers(&st.pool, &s.did, labeler).await?;
         let labeler_name = all
             .iter()
             .find(|l| l.id == labeler)
             .map(|l| l.name.clone())
             .unwrap_or_default();
         let members = if instance {
-            instance_lines(&st.pool).await?
+            instance_lines(&st.pool, &s.did).await?
         } else {
-            labeler_lines(&st.pool, labeler).await?
+            labeler_lines(&st.pool, shown).await?
         };
         let mut conn = st.pool.acquire().await?;
         let role_names: Vec<String> = service::roles(&mut conn)
@@ -592,9 +608,13 @@ pub async fn add(State(st): State<UiState>, headers: HeaderMap, body: Bytes) -> 
     match service::finish(tx, r).await {
         Ok(()) => {
             tracing::info!(event = "ui_member_added", member = %account.did, by = %s.did);
+            // A handle just verified both ways is shown at once.
+            if account.handle.is_some() {
+                super::handles::names().note(&account.did, account.handle.clone());
+            }
             no_store(see_other(&back(
                 &f,
-                Some(&format!("{} is on the team", account.label())),
+                Some(&format!("{} is on the team", account.did)),
             )))
         }
         Err(e) => refused(e),
@@ -764,8 +784,11 @@ pub async fn remove(State(st): State<UiState>, headers: HeaderMap, body: Bytes) 
                 me,
                 &did,
                 *l,
+                // Removal takes the "disabled here" flag too, so the
+                // member leaves the labeler entirely.
                 LabelerChange {
                     role: Some(None),
+                    disabled: Some(false),
                     ..LabelerChange::default()
                 },
             )

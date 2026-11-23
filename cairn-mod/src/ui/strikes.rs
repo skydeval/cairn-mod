@@ -1040,11 +1040,15 @@ struct StepsTemplate<'a> {
     retry_path: &'a str,
     csrf: &'a str,
     back: &'a str,
+    /// `back` is a case flow's next case ([`super::registry::is_work`]): the
+    /// link says "Continue to the next case".
+    next: bool,
 }
 
 /// The page after a panel event with account follow-ups: what each step
 /// did and, when an account takedown was refused, the form that sends it
-/// again.
+/// again. Its link goes to `back`: the screen the action came from, or a
+/// case flow's next case.
 pub(crate) fn steps_page(
     event_id: i64,
     steps: &Steps,
@@ -1062,6 +1066,7 @@ pub(crate) fn steps_page(
             retry_path: RETRY_PATH,
             csrf,
             back,
+            next: super::registry::is_work(back),
         },
     ))
 }
