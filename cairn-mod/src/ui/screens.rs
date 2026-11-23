@@ -508,6 +508,31 @@ pub struct EventLine {
     pub batch: String,
     /// An email event's block, else `None`.
     pub email: Option<EmailLine>,
+    /// A record takedown's CDN and video invalidations, one line each
+    /// (`Bunny blob <cid>: done after 1 attempt`); filled on the subject
+    /// screen only, empty elsewhere.
+    pub cdn: Vec<String>,
+}
+
+/// One CDN invalidation as an event's history line shows it: its sender,
+/// blob, state and attempts, and its last error while not done.
+pub fn cdn_line(r: &crate::cdn::worker::RowView) -> String {
+    let sender = crate::cdn::Sender::parse(&r.sender).map_or(r.sender.as_str(), |s| s.label());
+    let tries = if r.attempts == 1 {
+        "attempt"
+    } else {
+        "attempts"
+    };
+    let mut line = format!(
+        "{sender} blob {}: {} after {} {tries}",
+        r.blob_cid, r.state, r.attempts
+    );
+    if r.state != "done"
+        && let Some(e) = &r.last_error
+    {
+        line.push_str(&format!(" (last error {e})"));
+    }
+    line
 }
 
 /// An email event as the history shows it: the subject line,
@@ -624,6 +649,7 @@ pub fn event_line(r: &EventRow, privacy: Privacy) -> EventLine {
         comment: r.comment.clone().unwrap_or_default(),
         batch: batch_link(r.mod_tool.as_deref()),
         email: email_line(r, privacy),
+        cdn: Vec::new(),
     }
 }
 

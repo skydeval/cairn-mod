@@ -1480,6 +1480,14 @@ pub(crate) async fn view_for(
         moderation::query_event_rows_with(&st.pool, labeler_id, &Params::from_pairs(p), ui).await?;
     let privacy = crate::auth::privacy::Privacy::of(Some(s.role));
     v.events = rows.iter().map(|r| event_line(r, privacy)).collect();
+    // Each record takedown's CDN invalidations, read by its event.
+    for e in v.events.iter_mut().filter(|e| e.kind == "Takedown") {
+        e.cdn = crate::cdn::rows_of_event(&mut conn, e.id)
+            .await?
+            .iter()
+            .map(super::screens::cdn_line)
+            .collect();
+    }
     Ok(v)
 }
 

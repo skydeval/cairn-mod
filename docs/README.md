@@ -16,6 +16,7 @@ ships its own web UI, and runs beside prism.
 - [Link safety](link-safety.md): URL and domain rules, link services and feeds.
 - [Statistics](statistics.md): report statistics, recomputing days, reporter stats.
 - [Integrations](integrations.md): prism, community PDSes and the Aurora Locus trust link, Horizon, and the direct methods for Umbrae labelers and hidden posts.
+- [CDN invalidation](cdn-invalidation.md): purging a taken-down record's images and videos from Bunny, CloudFront and a video service.
 - [Backups and restoring](restore.md): what to back up, the restore runbook, and link services after a restore.
 - [Commands](admin-commands.md): `cairn` and `cairn admin` reference.
 

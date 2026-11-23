@@ -59,6 +59,12 @@ pub enum AdminCommand {
         #[arg(long)]
         force: bool,
     },
+    /// CDN and video invalidations.
+    Cdn {
+        /// The CDN command to run.
+        #[command(subcommand)]
+        command: CdnCommand,
+    },
     /// After restoring the database from a backup, before `cairn serve`
     /// starts (restore runbook step 3): hold every label write and the timed
     /// reverser, set a new restore epoch and the 7-day restore window, make
@@ -211,6 +217,24 @@ pub const NOTE_NOT_RESOLVED: u8 = 65;
 /// `cairn admin retry` refused the row.
 pub const RETRY_REFUSED: u8 = 65;
 
+/// `cairn admin cdn …`.
+#[derive(Debug, Subcommand)]
+pub enum CdnCommand {
+    /// Requeue a `failed` invalidation, or every one with `--failed`. Its
+    /// paths are recomputed from the current `[cdn]` templates and
+    /// endpoint (a CloudFront row whose paths changed gets a new
+    /// `CallerReference`), its attempts reset; the running server sends it
+    /// within seconds.
+    Retry {
+        /// The invalidation's id (as the Outbox screen lists it).
+        #[arg(required_unless_present = "failed", conflicts_with = "failed")]
+        id: Option<i64>,
+        /// Requeue every failed invalidation.
+        #[arg(long)]
+        failed: bool,
+    },
+}
+
 /// `cairn admin member …`: the operator-tier team commands.
 /// They ignore the hierarchy, keep working under any role
 /// configuration, and write a `config_change` row each; only the last
@@ -322,6 +346,15 @@ pub fn run(command: AdminCommand, config_path: &Path) -> ExitCode {
                 Err(code) => return code,
             };
             super::runtime().block_on(retry(&loaded, row, target.as_deref(), force))
+        }
+        AdminCommand::Cdn {
+            command: CdnCommand::Retry { id, failed },
+        } => {
+            let loaded = match super::load_config(config_path) {
+                Ok(l) => l,
+                Err(code) => return code,
+            };
+            super::runtime().block_on(cdn_retry(&loaded, id, failed))
         }
         AdminCommand::RestoreReplay {
             records,
@@ -856,6 +889,61 @@ async fn retry(
                 }
             };
             eprintln!("cairn admin retry: row {id}: {why}");
+            ExitCode::from(RETRY_REFUSED)
+        }
+        Err(e) => db_failed(e),
+    }
+}
+
+/// `cairn admin cdn retry <id> | --failed` (operator tier, the database
+/// directly): exit 65 when the row is missing or not failed.
+async fn cdn_retry(loaded: &crate::config::Loaded, id: Option<i64>, all: bool) -> ExitCode {
+    use crate::cdn::worker::{self, Retried};
+    let pool = match super::connect(loaded).await {
+        Ok(p) => p,
+        Err(code) => return code,
+    };
+    let db_failed = |e: sqlx::Error| {
+        eprintln!(
+            "cairn admin cdn retry: {}",
+            crate::db::describe_connect_error(&e)
+        );
+        ExitCode::from(exit::DATABASE)
+    };
+    let cfg = &loaded.config.cdn;
+    let now = chrono::Utc::now();
+    if all {
+        return match worker::retry_failed(&pool, cfg, None, now).await {
+            Ok(ids) => {
+                for id in &ids {
+                    println!("invalidation {id}: requeued");
+                }
+                println!("{} failed invalidations requeued", ids.len());
+                ExitCode::SUCCESS
+            }
+            Err(e) => db_failed(e),
+        };
+    }
+    let Some(id) = id else {
+        eprintln!("cairn admin cdn retry: give an invalidation id or --failed");
+        return ExitCode::from(BAD_ARGUMENT);
+    };
+    match worker::retry(&pool, cfg, id, now).await {
+        Ok(Retried::Requeued { recomputed }) => {
+            if recomputed {
+                println!("invalidation {id}: requeued with recomputed paths");
+            } else {
+                println!("invalidation {id}: requeued");
+            }
+            ExitCode::SUCCESS
+        }
+        Ok(r) => {
+            let why = if r == Retried::NotFound {
+                "no such invalidation"
+            } else {
+                "the invalidation has not failed"
+            };
+            eprintln!("cairn admin cdn retry: {id}: {why}");
             ExitCode::from(RETRY_REFUSED)
         }
         Err(e) => db_failed(e),
@@ -1898,6 +1986,45 @@ mod tests {
             run(RestoreCommand::Unfreeze { row: 1 }).await,
             ExitCode::from(RESTORE_REFUSED)
         );
+    }
+
+    #[test]
+    fn cdn_retry_takes_an_id_or_failed() {
+        use clap::Parser;
+
+        let parse = |args: &[&str]| {
+            crate::cli::Cli::try_parse_from(
+                ["cairn", "admin", "cdn", "retry"]
+                    .iter()
+                    .chain(args)
+                    .copied(),
+            )
+            .map(|c| c.command)
+        };
+        assert!(matches!(
+            parse(&["7"]).unwrap(),
+            crate::cli::Command::Admin {
+                command: AdminCommand::Cdn {
+                    command: CdnCommand::Retry {
+                        id: Some(7),
+                        failed: false
+                    }
+                }
+            }
+        ));
+        assert!(matches!(
+            parse(&["--failed"]).unwrap(),
+            crate::cli::Command::Admin {
+                command: AdminCommand::Cdn {
+                    command: CdnCommand::Retry {
+                        id: None,
+                        failed: true
+                    }
+                }
+            }
+        ));
+        assert!(parse(&[]).is_err());
+        assert!(parse(&["7", "--failed"]).is_err());
     }
 
     #[test]

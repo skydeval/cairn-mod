@@ -16,7 +16,11 @@
 //!   joins, each as a count with the latest few (not as an alert);
 //! - the open re-index notes with **Resolve** (moderator+, a reason
 //!   required), and the subjects whose prism restore keeps failing on
-//!   prism's side.
+//!   prism's side;
+//! - the **CDN** invalidations not delivered yet, with their sender, blob,
+//!   attempts and last error, and **Retry** on a failed one for a member
+//!   holding `takedowns` on its labeler (`POST /ui/cdn/retry`, CSRF), which
+//!   recomputes its paths from the current `[cdn]` configuration.
 //!
 //! `POST /ui/reindex-note/resolve` (CSRF): moderator+
 //! (`ResolveReindexNote`), a non-empty reason; [`reindex::resolve_note`]
@@ -131,6 +135,37 @@ pub struct OutboxView {
     pub notes: Vec<OutboxNoteLine>,
     /// Subjects whose prism restore keeps failing on prism's side.
     pub failing: Vec<String>,
+    /// The CDN invalidations not delivered yet: pending, then failed.
+    pub cdn: Vec<CdnLine>,
+}
+
+/// How many CDN invalidations the screen lists.
+pub const CDN_LISTED: i64 = 200;
+
+/// The CDN section's Retry form's target.
+pub const CDN_RETRY_PATH: &str = "/ui/cdn/retry";
+
+/// One CDN invalidation not delivered yet.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CdnLine {
+    /// The row id.
+    pub id: i64,
+    /// Its labeler.
+    pub labeler_id: i64,
+    /// The sender's name.
+    pub sender: String,
+    /// The author's DID.
+    pub did: String,
+    /// The blob CID.
+    pub cid: String,
+    /// `pending` or `failed`.
+    pub state: String,
+    /// Attempts made.
+    pub attempts: i32,
+    /// The last error (a status and code), or empty.
+    pub last_error: String,
+    /// The member may retry it (a failed row, `takedowns` on its labeler).
+    pub retry: bool,
 }
 
 #[derive(Debug, sqlx::FromRow)]
@@ -315,6 +350,29 @@ impl OutboxView {
             .iter()
             .map(|(d, u)| subject_of(d, u.as_deref()))
             .collect();
+        let cdn: Vec<crate::cdn::worker::RowView> = sqlx::query_as(&format!(
+            "SELECT {} FROM cdn_invalidation i WHERE i.state <> 'done'
+             ORDER BY i.state DESC, i.id DESC LIMIT $1",
+            crate::cdn::worker::ROW_VIEW_COLUMNS
+        ))
+        .bind(CDN_LISTED)
+        .fetch_all(&mut *conn)
+        .await?;
+        v.cdn = cdn
+            .into_iter()
+            .map(|r| CdnLine {
+                id: r.id,
+                labeler_id: r.labeler_id,
+                sender: crate::cdn::Sender::parse(&r.sender)
+                    .map_or(r.sender.clone(), |s| s.label().to_owned()),
+                did: r.did,
+                cid: r.blob_cid,
+                state: r.state,
+                attempts: r.attempts,
+                last_error: r.last_error.unwrap_or_default(),
+                retry: false,
+            })
+            .collect();
         Ok(v)
     }
 }
@@ -349,10 +407,16 @@ pub async fn outbox(State(st): State<UiState>, headers: HeaderMap) -> Response {
         let mut c = st.pool.acquire().await?;
         OutboxView::gather(&mut c).await
     };
-    let view = match view.await {
+    let mut view = match view.await {
         Ok(v) => v,
         Err(e) => return Error::from(e).into_response(),
     };
+    // Retry is offered on the selected labeler's failed rows to a
+    // `takedowns` holder; the POST checks again.
+    let can_retry = s.role.has(Permission::Takedowns);
+    for l in &mut view.cdn {
+        l.retry = can_retry && l.state == "failed" && l.labeler_id == s.labeler_id;
+    }
     let status = match StatusView::gather(&st.pool, &st.status).await {
         Ok(v) => v,
         Err(e) => return Error::from(e).into_response(),
@@ -369,6 +433,79 @@ pub async fn outbox(State(st): State<UiState>, headers: HeaderMap) -> Response {
             failing_text: reindex::PRISM_RESTORE_FAILING,
         },
     ))
+}
+
+/// `POST /ui/cdn/retry` (CSRF): a failed CDN invalidation requeued, its
+/// paths recomputed from the current `[cdn]` configuration, for a member
+/// holding `takedowns` on the row's labeler. Answers back to the Outbox
+/// screen with the `done` notice.
+pub async fn cdn_retry(State(st): State<UiState>, headers: HeaderMap, body: Bytes) -> Response {
+    use crate::cdn::worker::{self, Retried};
+    let s = match signed_in(&st.pool, &headers).await {
+        Ok(s) => s,
+        Err(r) => return r,
+    };
+    if let Some(r) = csrf_refusal(&s, &headers, csrf_field(&body).as_deref()) {
+        return r;
+    }
+    let id = url::form_urlencoded::parse(&body)
+        .find(|(k, _)| k == "id")
+        .and_then(|(_, v)| v.trim().parse::<i64>().ok());
+    let Some(id) = id else {
+        return no_store(page(
+            StatusCode::BAD_REQUEST,
+            "refused",
+            "No invalidation named.",
+        ));
+    };
+    let allowed = async {
+        let mut c = st.pool.acquire().await?;
+        let labeler: Option<i64> =
+            sqlx::query_scalar("SELECT labeler_id FROM cdn_invalidation WHERE id = $1")
+                .bind(id)
+                .fetch_optional(&mut *c)
+                .await?;
+        let Some(labeler) = labeler else {
+            return Ok::<_, sqlx::Error>(None);
+        };
+        let grants = crate::auth::roles::grants_on(&mut c, &s.did, labeler).await?;
+        Ok(Some(grants.is_some_and(|g| g.has(Permission::Takedowns))))
+    };
+    match allowed.await {
+        Ok(None) => {
+            return no_store(page(
+                StatusCode::NOT_FOUND,
+                "refused",
+                "No such invalidation.",
+            ));
+        }
+        Ok(Some(false)) => {
+            tracing::warn!(event = "ui_cdn_retry_refused", did = %s.did, row = id);
+            return no_store(page(
+                StatusCode::FORBIDDEN,
+                "refused",
+                "Only a member who can take things down on this labeler can retry it.",
+            ));
+        }
+        Ok(Some(true)) => {}
+        Err(e) => return Error::from(e).into_response(),
+    }
+    match worker::retry(&st.pool, &st.panel.cdn, id, Utc::now()).await {
+        Ok(Retried::Requeued { .. }) => {
+            no_store(see_other(&format!("{OUTBOX_PATH}?outcome=done#cdn")))
+        }
+        Ok(Retried::NotFound) => no_store(page(
+            StatusCode::NOT_FOUND,
+            "refused",
+            "No such invalidation.",
+        )),
+        Ok(Retried::NotFailed) => no_store(page(
+            StatusCode::CONFLICT,
+            "refused",
+            "The invalidation has not failed.",
+        )),
+        Err(e) => Error::from(e).into_response(),
+    }
 }
 
 /// `POST /ui/reindex-note/resolve`.

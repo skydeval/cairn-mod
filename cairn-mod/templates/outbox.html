@@ -25,6 +25,11 @@
 {% endfor %}</ul>
 {% if !view.frozen_alone.is_empty() %}<h3>Frozen blob rows, alone</h3><ul>{% for b in view.frozen_alone %}<li class="frozen-alone">#{{ b.id }} {{ b.subject }} at {{ b.target }} · <code>{{ b.hint }}</code></li>{% endfor %}</ul>{% endif %}
 </section>
+<section class="card cdn" id="cdn"><h2>CDN</h2>
+{% if view.cdn.is_empty() %}<p class="empty">Every invalidation was delivered.</p>{% endif %}
+<ul>{% for c in view.cdn %}<li class="cdn-row {{ c.state }}" id="cdn-{{ c.id }}">#{{ c.id }} {{ c.sender }}: blob {{ c.cid }} of {{ c.did }}, {{ c.state }} after {{ c.attempts }} attempts{% if !c.last_error.is_empty() %} · last error <code>{{ c.last_error }}</code>{% endif %}
+{% if c.retry %}<form method="post" action="/ui/cdn/retry" class="cdn-retry-form"><input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="id" value="{{ c.id }}"><button>Retry</button></form>{% else if c.state == "failed" %} · <code>cairn admin cdn retry {{ c.id }}</code>{% endif %}</li>
+{% endfor %}</ul></section>
 <section class="card unmatched"><h2>Label-only takedowns</h2>
 <p class="unmatched-count">{{ view.unmatched_count }} takedowns had no matching PDS target (label only).</p>
 <ul>{% for u in view.unmatched %}<li>{{ u }}</li>{% endfor %}</ul></section>

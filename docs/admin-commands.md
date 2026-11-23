@@ -95,6 +95,14 @@ failed row of one target. It refuses a row frozen by a restore (use
 that would lift a takedown unless you pass `--force`; pass it only when the
 restore runbook confirmed that reversal is intended.
 
+**`cairn admin cdn retry <id>`** / **`cairn admin cdn retry --failed`**:
+requeues a CDN or video invalidation that ended `failed`, or every failed
+one. Its paths are recomputed from the current `[cdn]` templates and
+endpoint, so a corrected template reaches it; a CloudFront invalidation
+whose paths changed gets a new `CallerReference`. Its attempts start again,
+and the running server sends it within seconds. Exit 65 for an id that is
+missing or not failed. See [CDN invalidation](cdn-invalidation.md).
+
 **`cairn admin reindex-note resolve <id> --reason "<text>"`**: resolves a
 re-index note by hand, recorded as resolved by the operator with your
 reason and logged as `reindex_note_resolved`. See

@@ -11,7 +11,9 @@
 //!   for 5 minutes, relay log off, a labeler whose DID document
 //!   did not match at the last check, and, from the key ring,
 //!   each identity unable to sign, each lost
-//!   identity, and a key directory that cannot be read or written.
+//!   identity, and a key directory that cannot be read or written; and,
+//!   for a member holding `takedowns` on a labeler, that labeler's failed
+//!   CDN invalidations.
 //!
 //! [`StatusView::gather`] reads the live sources; the view itself is plain
 //! data, so each banner renders from a fixture. Also served alone at
@@ -38,6 +40,9 @@ use crate::model::labels::sequencer::{CONNECTIONS_KEY, HOLD_KEY};
 use crate::model::scope::{ModeView, ScopeHandle};
 use crate::relay::RelayStatus;
 use crate::xrpc::discovery::DocCheck;
+
+/// The `service_state` key of the failed CDN invalidations per labeler.
+pub const CDN_FAILED_KEY: &str = crate::cdn::worker::FAILED_KEY;
 
 /// The `service_state` key of the timed-reversal hold.
 pub const TIMED_HOLD_KEY: &str = "timed_reversals_held_after_restore";
@@ -106,6 +111,9 @@ pub struct StatusView {
     /// Managed accounts a PDS released from this cairn, the last 30 days':
     /// `(handle or DID, did, when)`.
     pub released: Vec<(String, String, String)>,
+    /// Failed CDN invalidations on the labelers where the member holds
+    /// `takedowns` ("N CDN invalidations failed").
+    pub cdn_failed: i64,
     /// The home screen's condensed header: one quiet line while all is
     /// well ([`StatusView::healthy`], [`StatusView::quiet_line`]), else the
     /// problems' banners alone, without the mode line.
@@ -173,13 +181,25 @@ impl StatusView {
         }
         let rows: Vec<(String, Value)> =
             sqlx::query_as("SELECT key, value FROM service_state WHERE key = ANY($1)")
-                .bind([HOLD_KEY, TIMED_HOLD_KEY, CONNECTIONS_KEY])
+                .bind([HOLD_KEY, TIMED_HOLD_KEY, CONNECTIONS_KEY, CDN_FAILED_KEY])
                 .fetch_all(pool)
                 .await?;
+        let mut cdn_failed = Vec::new();
         for (k, value) in rows {
             match k.as_str() {
                 HOLD_KEY => v.labels_held = value == Value::Bool(true),
                 TIMED_HOLD_KEY => v.timed_held = value == Value::Bool(true),
+                CDN_FAILED_KEY => {
+                    cdn_failed = value
+                        .as_object()
+                        .map(|m| {
+                            m.iter()
+                                .filter_map(|(l, n)| Some((l.parse::<i64>().ok()?, n.as_i64()?)))
+                                .filter(|(_, n)| *n > 0)
+                                .collect()
+                        })
+                        .unwrap_or_default();
+                }
                 _ => {
                     v.connections = value
                         .as_array()
@@ -197,6 +217,7 @@ impl StatusView {
                 }
             }
         }
+        v.cdn_failed = cdn_failed_for_viewer(pool, &cdn_failed).await?;
         v.unrequested = unrequested_accounts(pool).await?;
         v.unrequested_writes = unrequested_writes(pool).await?;
         v.released = released_accounts(pool).await?;
@@ -223,6 +244,7 @@ impl StatusView {
             && self.unrequested.is_empty()
             && self.unrequested_writes.is_empty()
             && self.released.is_empty()
+            && self.cdn_failed == 0
     }
 
     /// The home screen's one line while all is well ("quiet today"): what
@@ -242,6 +264,44 @@ impl StatusView {
         self.condensed = true;
         self
     }
+}
+
+/// The failed CDN invalidations the request's member sees in the header:
+/// those of `failed` (`(labeler, count)`, as the worker last counted them)
+/// on the labelers where the member holds `takedowns`. None outside a
+/// signed-in page.
+///
+/// # Errors
+///
+/// A database error.
+pub async fn cdn_failed_for_viewer(
+    pool: &PgPool,
+    failed: &[(i64, i64)],
+) -> Result<i64, sqlx::Error> {
+    if failed.is_empty() {
+        return Ok(0);
+    }
+    let Some(hash) = super::prefs::session_hash() else {
+        return Ok(0);
+    };
+    let mut conn = pool.acquire().await?;
+    let did: Option<String> = sqlx::query_scalar(
+        "SELECT did FROM ui_session WHERE token_hash = $1 AND expires_at > clock_timestamp()",
+    )
+    .bind(&hash)
+    .fetch_optional(&mut *conn)
+    .await?;
+    let Some(did) = did else {
+        return Ok(0);
+    };
+    let mut n = 0;
+    for (labeler, count) in failed {
+        let grants = crate::auth::roles::grants_on(&mut conn, &did, *labeler).await?;
+        if grants.is_some_and(|g| g.has(crate::auth::roles::Permission::Takedowns)) {
+            n += count;
+        }
+    }
+    Ok(n)
 }
 
 /// The writes to a managed account that this cairn did not make, the last
