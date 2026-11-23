@@ -186,7 +186,30 @@ pub enum LabelerCommand {
         #[arg(long)]
         yes: bool,
     },
+    /// Set a labeler's public account (operator tier, direct database): the
+    /// PDS its repo is on and the repo's `#atproto` key, and optionally its
+    /// handle. A did:web document cairn serves names them as `#atproto_pds`,
+    /// `#atproto` and `alsoKnownAs`, and `publish-service-record` writes to
+    /// that PDS. Works on an active labeler; a running server picks the
+    /// change up at once. Exits 0 when set, 64 for a bad argument or no
+    /// such labeler, 65 when refused, 70 on a database error.
+    Account {
+        /// The labeler: an identity's DID or handle, or its slug.
+        labeler: String,
+        /// The PDS the account's repo is on (https).
+        #[arg(long)]
+        pds_url: String,
+        /// The repo's signing key, a `did:key`.
+        #[arg(long)]
+        repo_key: String,
+        /// The account's handle.
+        #[arg(long)]
+        handle: Option<String>,
+    },
 }
+
+/// `cairn admin labeler account`: the change was refused.
+pub const ACCOUNT_REFUSED: u8 = 65;
 
 /// `cairn admin labeler delete`: refused, or not confirmed with `--yes`.
 pub const DELETE_REFUSED: u8 = 65;
@@ -420,7 +443,98 @@ pub fn run(command: AdminCommand, config_path: &Path) -> ExitCode {
             };
             super::runtime().block_on(labeler_delete(&loaded, &labeler, yes))
         }
+        AdminCommand::Labeler {
+            command:
+                LabelerCommand::Account {
+                    labeler,
+                    pds_url,
+                    repo_key,
+                    handle,
+                },
+        } => {
+            let loaded = match super::load_config(config_path) {
+                Ok(l) => l,
+                Err(code) => return code,
+            };
+            super::runtime().block_on(labeler_account(
+                &loaded,
+                &labeler,
+                &pds_url,
+                &repo_key,
+                handle.as_deref(),
+            ))
+        }
     }
+}
+
+/// `cairn admin labeler account`: the public identity's account fields
+/// through the setup's own writers.
+async fn labeler_account(
+    loaded: &crate::config::Loaded,
+    input: &str,
+    pds_url: &str,
+    repo_key: &str,
+    handle: Option<&str>,
+) -> ExitCode {
+    let pool = match super::connect(loaded).await {
+        Ok(p) => p,
+        Err(code) => return code,
+    };
+    labeler_account_on(&pool, input, pds_url, repo_key, handle).await
+}
+
+pub(crate) async fn labeler_account_on(
+    pool: &sqlx::PgPool,
+    input: &str,
+    pds_url: &str,
+    repo_key: &str,
+    handle: Option<&str>,
+) -> ExitCode {
+    use crate::model::labeler::registry::Side;
+    use crate::model::labeler::setup::{self, SetupError};
+    let id = match labeler_named(pool, input).await {
+        Ok(Some(id)) => id,
+        Ok(None) => {
+            eprintln!("cairn admin labeler account: no labeler is {input:?}");
+            return ExitCode::from(BAD_ARGUMENT);
+        }
+        Err(code) => return code,
+    };
+    if !repo_key.trim().starts_with("did:key:z") {
+        eprintln!("cairn admin labeler account: --repo-key is a did:key");
+        return ExitCode::from(BAD_ARGUMENT);
+    }
+    if let Some(h) = handle
+        && crate::clients::handle::normalize(h).is_err()
+    {
+        eprintln!("cairn admin labeler account: --handle {h:?} is not a handle");
+        return ExitCode::from(BAD_ARGUMENT);
+    }
+    let report = |e: SetupError| match e {
+        SetupError::Refused(m) => {
+            eprintln!("cairn admin labeler account: refused: {m}");
+            ExitCode::from(ACCOUNT_REFUSED)
+        }
+        other => {
+            eprintln!("cairn admin labeler account: {other}");
+            ExitCode::from(exit::DATABASE)
+        }
+    };
+    if let Err(e) = setup::set_account(pool, "operator", id, Side::Public, pds_url, repo_key).await
+    {
+        return report(e);
+    }
+    if let Some(h) = handle
+        && let Err(e) = setup::set_handle(pool, "operator", id, Side::Public, Some(h)).await
+    {
+        return report(e);
+    }
+    println!(
+        "labeler {id}: its public account is at {}{}",
+        pds_url.trim(),
+        handle.map(|h| format!(", handle {h}")).unwrap_or_default()
+    );
+    ExitCode::SUCCESS
 }
 
 /// `cairn admin locus-key`: the Locus key's `did:key` (generated when

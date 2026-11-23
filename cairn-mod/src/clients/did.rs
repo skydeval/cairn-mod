@@ -393,6 +393,30 @@ impl DidResolver {
         Ok(doc)
     }
 
+    /// `did`'s document fetched now, kept whole as JSON (every member, not
+    /// only the parts [`DidDocument`] reads): a `2xx` answer whose body is a
+    /// JSON object whose `id` is the DID. Not cached.
+    ///
+    /// # Errors
+    ///
+    /// The fetch failed, or the body is not such a document.
+    pub async fn fetch_whole(&self, did: &str) -> Result<serde_json::Value, ResolveError> {
+        let url = self.document_url(did)?;
+        let answer = self.http.get(&url, HeaderMap::new(), DOC_LIMITS).await?;
+        if !(200..300).contains(&answer.status) {
+            return Err(ResolveError::Status(answer.status));
+        }
+        let doc: serde_json::Value =
+            serde_json::from_slice(&answer.body).map_err(|_| ResolveError::Parse)?;
+        if !doc.is_object() {
+            return Err(ResolveError::Parse);
+        }
+        if doc.get("id").and_then(serde_json::Value::as_str) != Some(did) {
+            return Err(ResolveError::WrongId);
+        }
+        Ok(doc)
+    }
+
     /// Resolve `did`, from a live cache entry when `freshness` allows.
     ///
     /// # Errors

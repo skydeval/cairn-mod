@@ -749,6 +749,81 @@ async fn a_lost_instance_lock_is_exit_70_at_each_stage(pool: PgPool) {
     source.drop().await;
 }
 
+/// The identity, key and config steps inside a run: a crashed run's file
+/// is removed at step 1, the files are written under the marker during the
+/// watch, and every ending before a commit removes them, a lost lock's
+/// included.
+#[crate::testing::cairn_test(migrations = false)]
+async fn the_runs_files_are_made_and_removed_by_their_identity(pool: PgPool) {
+    use super::files::{Planned, SECRET_MODE, create_all};
+    use super::marker::MARKER_NAME;
+    let source = Source::new(&pool).await;
+    let target = db_url(&pool).await;
+    let dir = std::path::absolute(crate::testing::temp_path("import-files")).unwrap();
+    std::fs::create_dir_all(&dir).unwrap();
+    // A crashed run's config, which does not parse.
+    let crashed = create_all(
+        &dir,
+        &[Planned::new(
+            dir.join("cairn.toml"),
+            SECRET_MODE,
+            b"not toml = =",
+        )],
+    )
+    .unwrap();
+    std::mem::forget(crashed);
+    let (_stub, net) = super::setup::tests::net().await;
+    let mut o = options(&source, target.clone());
+    o.dry_run = false;
+    o.setup = Some(super::setup::tests::inputs(&dir, &[]));
+    o.net = Some(net.clone());
+    let outcome = run(o).await.expect("accepted");
+    assert_eq!(
+        outcome.recovered.as_ref().map(|r| r.removed.clone()),
+        Some(vec![dir.join("cairn.toml")])
+    );
+    let plan = outcome.plan.expect("planned");
+    assert!(plan.generated && !plan.fetched);
+    assert_eq!(plan.files.len(), 4);
+    assert!(outcome.files_left.is_empty());
+    let left: Vec<_> = std::fs::read_dir(&dir).unwrap().collect();
+    assert!(
+        left.iter()
+            .all(|e| e.as_ref().unwrap().file_name() == "labeler-keys"),
+        "nothing committed, nothing kept: {left:?}"
+    );
+    source.importer_gone().await;
+
+    // The lock lost while the watch runs, after the files are made.
+    let mut o = options(&source, target.clone());
+    o.dry_run = false;
+    o.quiet_window = Duration::from_secs(30);
+    o.setup = Some(super::setup::tests::inputs(&dir, &[]));
+    o.net = Some(net);
+    let mut run = tokio::spawn(run(o));
+    locked(&source, &mut run).await;
+    for _ in 0..200 {
+        if dir.join(MARKER_NAME).exists() && dir.join("cairn.toml").exists() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    assert!(dir.join("cairn.toml").exists(), "the files were made");
+    kill(&pool, lock_backend(&pool).await).await;
+    let f = tokio::time::timeout(Duration::from_secs(15), run)
+        .await
+        .expect("ended")
+        .unwrap()
+        .expect_err("refused");
+    assert!(matches!(f.refusal, Refusal::InstanceLockLost(_)), "{f}");
+    assert!(!dir.join("cairn.toml").exists() && !dir.join(MARKER_NAME).exists());
+    assert!(!dir.join("label.key").exists());
+    source.importer_gone().await;
+    assert!(lock_free(&target).await);
+    let _ = std::fs::remove_dir_all(&dir);
+    source.drop().await;
+}
+
 /// A source role that cannot read a table, then one that can read but not
 /// lock, each refused by name before any lock.
 #[crate::testing::cairn_test(migrations = false)]

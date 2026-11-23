@@ -76,6 +76,11 @@ pub const SIGNING_KEY_ENV: &str = "CAIRN_SIGNING_KEY";
 /// The default `[database] url_env`.
 pub const DEFAULT_DATABASE_URL_ENV: &str = "CAIRN_DATABASE_URL";
 
+/// The default `[relays] urls`.
+pub fn default_relay_urls() -> Vec<NormalizedUrl> {
+    load::default_relays()
+}
+
 /// The default config file path, used when `--config` is not given.
 pub const DEFAULT_CONFIG_PATH: &str = "/etc/cairn/cairn.toml";
 

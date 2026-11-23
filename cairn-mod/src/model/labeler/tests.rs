@@ -772,3 +772,149 @@ async fn the_registry_entry_carries_the_umbrae_id(pool: PgPool) {
         .await;
     assert!(primary.is_err(), "the primary is never an Umbrae labeler");
 }
+
+/// The import's own writer: a handle, a stored document, older keys held
+/// only as public keys and a read-back publish, with no audit row (the
+/// caller appends it); then `cairn admin labeler account` on the active
+/// labeler, through the setup's writers.
+#[crate::testing::cairn_test]
+async fn import_in_writes_the_imports_values_and_the_account_command_edits_them(pool: PgPool) {
+    use std::process::ExitCode;
+    let loaded = loaded("");
+    let l = labelers();
+    let defs = LabelValues::default_set();
+    let reasons = ReasonList::default_list();
+    let base = serde_json::json!({"id": PUBLIC, "extra": {"kept": true}});
+    let older = vec![
+        SigningKey::from_bytes([0x44; 32]).did_key(),
+        SigningKey::from_bytes([0x45; 32]).did_key(),
+    ];
+    let record = serde_json::json!({"$type": "app.bsky.labeler.service"});
+    let mut sources = Sources::from_config(
+        &loaded.config,
+        (Some(&*l.public.key), Some(&*l.private.key)),
+        &defs,
+        &reasons,
+    );
+    sources.public.handle = Some("mod.example");
+    sources.public.did_document_base = Some(&base);
+    sources.public.older_keys = &older;
+    sources.publish = import::Publish::ReadBack {
+        cid: Some("bafyreadback"),
+        value: Some(&record),
+        read_at: chrono::Utc::now(),
+        read_state: "ok",
+    };
+    let mut tx = OrderedTx::begin(&pool).await.unwrap();
+    tx.lock_chain_tip().await.unwrap();
+    let now = tx.db_now().await.unwrap();
+    let done = import::import_in(tx.after_chain_tip().unwrap(), &sources, now)
+        .await
+        .unwrap();
+    tx.commit().await.unwrap();
+    assert!(done.body["members"].is_null());
+    assert_eq!(done.body["published"], true);
+    let (handle, stored, uuid): (Option<String>, Option<serde_json::Value>, String) =
+        sqlx::query_as(
+            "SELECT handle, did_document_base, uuid::text FROM labeler_identity WHERE did = $1",
+        )
+        .bind(PUBLIC)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert_eq!(handle.as_deref(), Some("mod.example"));
+    assert_eq!(stored, Some(base));
+    let keys: Vec<(i32, String, String, Option<String>)> = sqlx::query_as(
+        "SELECT k.n, k.file, k.state, k.public_key FROM labeler_key k
+         JOIN labeler_identity i ON i.id = k.identity_id WHERE i.did = $1 ORDER BY k.n",
+    )
+    .bind(PUBLIC)
+    .fetch_all(&pool)
+    .await
+    .unwrap();
+    assert_eq!(
+        keys,
+        [
+            (
+                0,
+                "toml".into(),
+                "active".into(),
+                Some(l.public.key.did_key())
+            ),
+            (
+                1,
+                format!("{uuid}-1.key"),
+                "deleted".into(),
+                Some(older[0].clone())
+            ),
+            (
+                2,
+                format!("{uuid}-2.key"),
+                "deleted".into(),
+                Some(older[1].clone())
+            ),
+        ]
+    );
+    let read: Option<String> = sqlx::query_scalar(
+        "SELECT p.read_cid FROM labeler_publish p JOIN labeler_identity i ON i.id = p.identity_id
+         WHERE i.did = $1 AND p.record_kind = 'service' AND p.read_state = 'ok'",
+    )
+    .bind(PUBLIC)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(read.as_deref(), Some("bafyreadback"));
+    let rows: i64 = sqlx::query_scalar("SELECT count(*) FROM config_change")
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert_eq!(rows, 0, "the caller appends the imported row");
+
+    let repo = SigningKey::from_bytes([0x46; 32]).did_key();
+    assert_eq!(
+        crate::cli::admin::labeler_account_on(
+            &pool,
+            PUBLIC,
+            "https://pds.example",
+            &repo,
+            Some("Mod.Example.com")
+        )
+        .await,
+        ExitCode::SUCCESS
+    );
+    let (pds, key, handle): (Option<String>, Option<String>, Option<String>) =
+        sqlx::query_as("SELECT pds_url, repo_key, handle FROM labeler_identity WHERE did = $1")
+            .bind(PUBLIC)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    assert_eq!(
+        (pds.as_deref(), key.as_deref(), handle.as_deref()),
+        (
+            Some("https://pds.example"),
+            Some(repo.as_str()),
+            Some("mod.example.com")
+        )
+    );
+    let kinds: Vec<String> = sqlx::query_scalar("SELECT kind FROM config_change ORDER BY id")
+        .fetch_all(&pool)
+        .await
+        .unwrap();
+    assert_eq!(kinds, ["labeler_account_set", "labeler_handle_set"]);
+    assert_eq!(
+        crate::cli::admin::labeler_account_on(
+            &pool,
+            "did:web:nobody.example",
+            "https://p.example",
+            &repo,
+            None
+        )
+        .await,
+        ExitCode::from(64)
+    );
+    assert_eq!(
+        crate::cli::admin::labeler_account_on(&pool, PUBLIC, "http://p.example", &repo, None).await,
+        ExitCode::from(65)
+    );
+    assert!(audit::verify(&pool).await.unwrap().is_clean());
+}

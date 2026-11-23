@@ -153,6 +153,33 @@ impl SigningKey {
         Ok(key)
     }
 
+    /// A key from 64 hex characters (surrounding whitespace allowed), or
+    /// `None` when they are not a valid secp256k1 scalar. Every buffer is
+    /// zeroed.
+    pub fn from_hex(text: &str) -> Option<Self> {
+        let mut decoded = hex::decode(text.trim()).ok()?;
+        if decoded.len() != 32 {
+            decoded.zeroize();
+            return None;
+        }
+        let mut bytes = [0u8; 32];
+        bytes.copy_from_slice(&decoded);
+        decoded.zeroize();
+        if K256Keypair::from_private_key(&bytes).is_err() {
+            bytes.zeroize();
+            return None;
+        }
+        Some(Self(bytes))
+    }
+
+    /// The key file's text: 64 hex characters and a line feed, as
+    /// [`Self::write_new`] writes it.
+    pub fn file_text(&self) -> zeroize::Zeroizing<String> {
+        let mut text = hex::encode(self.0);
+        text.push('\n');
+        zeroize::Zeroizing::new(text)
+    }
+
     /// Whether `other` holds the same key bytes (the two labelers' keys must
     /// differ). Compared in constant time.
     pub fn same_key(&self, other: &Self) -> bool {

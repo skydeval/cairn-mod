@@ -13,11 +13,21 @@
 //!   that run's own.
 //! - [`version`]: the Ozone migration names the import knows, in the order
 //!   Ozone runs them, and a source's version.
+//! - [`setup`]: the identity, key and configuration steps end to end, over
+//!   [`generate`] (the env mapped and the generated `cairn.toml`),
+//!   [`identity`] (the DID document, the twin, the owner) and [`files`]
+//!   (the files a run creates, under its marker).
+//! - [`item`]: the report's items.
 
 pub mod env;
+pub mod files;
+pub mod generate;
+pub mod identity;
+pub mod item;
 pub mod marker;
 pub mod refusal;
 pub mod run;
+pub mod setup;
 pub mod source;
 pub mod target;
 pub mod version;

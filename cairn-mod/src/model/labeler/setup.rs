@@ -562,6 +562,51 @@ pub async fn set_account(
     .await
 }
 
+/// Identity `side`'s account handle (`labeler_identity.handle`), the
+/// `alsoKnownAs` a cairn-hosted document serves: a valid handle, normalized
+/// (`None` clears it). One `labeler_handle_set` audit row.
+///
+/// # Errors
+///
+/// [`SetupError::Refused`]: no such identity, or not a handle.
+pub async fn set_handle(
+    pool: &PgPool,
+    actor: &str,
+    labeler_id: i64,
+    side: Side,
+    handle: Option<&str>,
+) -> Result<(), SetupError> {
+    let handle = match handle {
+        Some(h) => Some(
+            crate::clients::handle::normalize(h)
+                .map_err(|_| refused("The handle is not a valid handle."))?,
+        ),
+        None => None,
+    };
+    let (mut tx, _) = begin(pool).await?;
+    let conn = tx.after_chain_tip()?;
+    let n =
+        sqlx::query("UPDATE labeler_identity SET handle = $3 WHERE labeler_id = $1 AND side = $2")
+            .bind(labeler_id)
+            .bind(side.as_str())
+            .bind(handle.as_deref())
+            .execute(&mut *conn)
+            .await?
+            .rows_affected();
+    if n == 0 {
+        tx.rollback().await?;
+        return Err(refused("Set the identity first."));
+    }
+    finish(
+        tx,
+        labeler_id,
+        actor,
+        "labeler_handle_set",
+        json!({"side": side.as_str(), "handle": handle}),
+    )
+    .await
+}
+
 /// A PDS URL as step 3 takes it: https (plain http to a loopback host for
 /// tests), normalized.
 ///
