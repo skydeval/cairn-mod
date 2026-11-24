@@ -95,7 +95,7 @@ async fn every_origin_grants_into_the_one_table(pool: PgPool) {
     let profiles: Arc<dyn Profiles> = Arc::new(Fixed::default());
     let route = |app: &AppState| VerificationRoute {
         app: app.clone(),
-        verifier: Some(v.clone()),
+        verifier: Live::file(v.clone()),
         profiles: profiles.clone(),
     };
     let one = serve(super::super::router(e.state.clone()).merge(routes(route(&e.state)))).await;
@@ -257,7 +257,7 @@ async fn without_a_verifier_the_table_is_still_listed(pool: PgPool) {
     let e = env_with(&pool, "").await;
     let r = VerificationRoute {
         app: e.state.clone(),
-        verifier: None,
+        verifier: Live::none(),
         profiles: Arc::new(Fixed::default()),
     };
     let addr = serve(super::super::router(e.state.clone()).merge(routes(r))).await;

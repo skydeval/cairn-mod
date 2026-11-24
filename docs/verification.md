@@ -16,47 +16,101 @@ it. cairn also keeps an index of verifications other issuers have made.
 1. Make an account for the verifier. It is normally its own account, not a
    labeler's: a labeler's identity may have no repo, and a separate account
    can be published as a trusted verifier without tying it to a label key.
-2. Give cairn a way to write its repo, one of:
-   - **A Locus that manages the account for this cairn** (preferred: cairn
-     holds no secret). cairn writes each record, verifications and badges
-     alike, through the Locus trust link, at a record key it picks before
-     writing. An account a Locus manages has no password left (every way
-     in, app passwords included, is refused), which is fine once the Locus
-     writes verification records: the trust link is then the write path.
-     Only an older Locus that does not write them yet answers that it does
-     not, and cairn falls back on the app password; with such a Locus,
-     keep the verifier account unmanaged and use an app password, or no
-     write path is left.
-   - **An app password.** Create an app password named "cairn verifier" on
-     the account (never use the account password) and put it, alone, in a
-     file with mode `0600` owned by the user cairn runs as. A bad file stops
-     `cairn serve` (exit 78).
-3. Add the section to the configuration file:
+2. Open **Configure → Verification** and, under "Set up the verifier", look
+   the account up by handle or DID. cairn shows its DID, its handle and the
+   PDS its DID document names before anything is saved.
+3. Check the options and press **Save verifier**:
+   - **Login service**: leave it empty for an account on a Locus or a
+     self-hosted PDS (the login service is then its PDS). For an account an
+     entryway signs in, such as one Bluesky hosts, enter the entryway
+     (`https://bsky.social`).
+   - **Issuers to index**: empty indexes every issuer; one handle or DID
+     per line indexes those issuers and the verifier (see
+     [The index](#the-index)).
+   - **Jetstream**: the `wss` URL the listener reads; empty, only the daily
+     reconcile keeps the index.
+   - **Name the verifier to prism** (on by default): see
+     [prism and Horizon](#prism-and-horizon).
+4. Give cairn a way to write its repo (below).
+
+The verifier is in force as soon as it is saved: grants and revocations,
+the index's listener and reconcile, and what prism is told all follow the
+new value without a restart. Changing it works the same way. **Remove
+verifier** clears the settings (and signs the verifier out); the records
+already written are not deleted, and the index stays listed.
+
+Setting the verifier up, changing or removing it, and signing in or out as
+it need `labeler.setup` on the primary labeler, as the instance's other
+settings do (the built-in `owner` and `admin` roles). Every change is in the
+instance's audit log; no secret is ever in it.
+
+### How cairn writes the verifier's records
+
+cairn tries three paths, in order, and writes nothing through a path that
+is not open:
+
+1. **A Locus that manages the account for this cairn** (no secret held).
+   cairn writes each record, verifications and badges alike, through the
+   Locus trust link, at a record key it picks before writing. An account a
+   Locus manages has no password left (every way in, app passwords
+   included, is refused), which is fine once the Locus writes verification
+   records: the trust link is then the write path. An older Locus that does
+   not write them yet answers that it does not, and cairn goes on to the
+   next path.
+2. **A sign-in as the verifier** (recommended for an account no Locus
+   manages for this cairn). Press **Sign in as the verifier** on Configure →
+   Verification and sign in as the verifier account. cairn asks only for its
+   two collections (`app.bsky.graph.verification` and
+   `app.nearhorizon.verification.badge`) and keeps the session to write
+   later grants and revocations, refreshing it as it goes. A sign-in as any
+   other account is refused and revoked, and nothing is kept. The screen
+   shows who is signed in, since when, and the last write; if the session
+   expires (its authorization server stops refreshing it), the screen says
+   to sign in again, and until then nothing is written through it. **Sign
+   out verifier** revokes it. The session's refresh token and its key are
+   kept in the key directory (`verifier-oauth.json`, mode `0600`), never in
+   the database; back it up with the key directory, or sign in again after
+   a restore.
+3. **An app password**, set in the configuration file only (below).
+
+With no path open, a grant or revocation answers `503 VerifierUnavailable`
+and writes nothing. The records go to the PDS the verifier's DID document
+names (`#atproto_pds`), looked up again at each use, so an account that
+moves is followed. While the DID does not resolve, or its document names no
+PDS, Configure → Verification shows a banner and the sign-in and app
+password paths answer `503 VerifierUnavailable`, writing nothing.
+
+### Pinning it in the configuration file
+
+The verifier can instead be set in the configuration file. A
+`[verification]` section always takes precedence over the screen: while it
+is there, Configure → Verification shows "Set in the configuration file"
+with its values, read-only, and the form cannot change anything. The file is
+also the only place to give the verifier an app password.
 
 ```toml
 [verification]
 did = "did:plc:…"                                  # the verifier account
 login_url = "https://bsky.social"                  # where the app password signs in
-password_file = "/etc/cairn/verifier.password"     # omit when a Locus manages the account
+password_file = "/etc/cairn/verifier.password"     # optional: an app password
 # issuers_to_index = ["did:plc:…"]                 # absent: every issuer
 # jetstream_url = "wss://jetstream2.us-east.bsky.network/subscribe"
 # publish_to_prism = false                         # absent: true (prism is told to trust the verifier)
 ```
 
-`did` and `login_url` go together; without `did` the feature is off (an
-index already held is still listed).
+`did` and `login_url` go together. Without the section, the verifier set up
+on the screen is used (or none).
+
+**An app password.** Create an app password named "cairn verifier" on the
+account (never use the account password) and put it, alone, in a file with
+mode `0600` owned by the user cairn runs as. A bad file stops `cairn serve`
+(exit 78). Back up the password file with the key directory.
 
 **`login_url` is the login service, not necessarily the PDS.** It is where
-the app password signs in and where the session is refreshed: the
+the app password signs in and where its session is refreshed: the
 account's PDS, or the entryway it signs in through (`https://bsky.social`
 for an account Bluesky hosts). The records themselves are written at the
-PDS the verifier's DID document names (`#atproto_pds`), looked up again at
-each login, so an account that moves is followed. The two URLs are never
-compared. While the DID does not resolve, or its document names no PDS,
-Configure → Verification shows a banner and grants and revocations through
-the app password answer `503 VerifierUnavailable`, writing nothing.
-
-Back up the password file with the key directory.
+PDS the verifier's DID document names. The two URLs are never compared.
 
 ## Who may grant
 
@@ -185,7 +239,8 @@ only on prism's list of moderation services has no say over it. cairn never
 calls prism for this: grants and revocations are written as usual whether
 prism has read the verifier or not.
 
-- `publish_to_prism = false` makes cairn name no verifier; prism then stops
+- Unticking "Name the verifier to prism" on the screen (or
+  `publish_to_prism = false` in the file) makes cairn name no verifier; prism then stops
   trusting the one it had.
 - Configure → Verification shows the value named, when prism last read it
   and what it was served, and its state: **confirmed** once prism has read

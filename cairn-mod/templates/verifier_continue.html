@@ -1,0 +1,6 @@
+{% extends "base.html" %}
+{% block title %}continue signing in as the verifier{% endblock %}
+{% block content %}<h1>Continue signing in as the verifier</h1>
+<p>You signed in to keep a session for the verifier <code data-did-raw>{{ did }}</code>. cairn writes the verifier's records with it, until someone signs it out. Nothing has been kept yet.</p>
+<form method="post" action="{{ action }}" class="continue-form"><input type="hidden" name="pid" value="{{ pid }}"><input type="hidden" name="token" value="{{ token }}"><button>Continue</button></form>
+<p>This page expires two minutes after the sign-in.</p>{% endblock %}

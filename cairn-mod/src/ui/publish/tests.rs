@@ -1001,13 +1001,15 @@ fn the_client_metadata_declares_the_publish_scopes() {
     assert_eq!(
         m["scope"],
         "atproto repo:app.bsky.labeler.service repo:tools.cairn.report.reasonSet \
-         repo:app.bsky.actor.profile blob:image/* identity:*"
+         repo:app.bsky.actor.profile blob:image/* identity:* \
+         repo:app.bsky.graph.verification repo:app.nearhorizon.verification.badge"
     );
     assert_eq!(
         m["redirect_uris"],
         json!([
             "https://mod.example/ui/oauth/callback",
-            "https://mod.example/ui/oauth/publish-callback"
+            "https://mod.example/ui/oauth/publish-callback",
+            "https://mod.example/ui/oauth/verifier-callback"
         ])
     );
 }

@@ -143,7 +143,8 @@ async fn a_labels_only_labelers_team_grants_from_the_ui(pool: PgPool) {
     let e = env(
         &pool,
         VerificationUi {
-            verifier: Some(v.clone()),
+            verifier: Live::file(v.clone()),
+            signin: None,
             profiles: profiles.clone(),
         },
     )
@@ -340,7 +341,8 @@ async fn a_badge_is_granted_shown_and_removed_from_the_ui(pool: PgPool) {
     let e = env(
         &pool,
         VerificationUi {
-            verifier: Some(v.clone()),
+            verifier: Live::file(v.clone()),
+            signin: None,
             profiles: profiles.clone(),
         },
     )
@@ -439,7 +441,8 @@ async fn without_a_verifier_the_screens_say_how_to_set_one_up(pool: PgPool) {
     let e = env(
         &pool,
         VerificationUi {
-            verifier: None,
+            verifier: Live::none(),
+            signin: None,
             profiles: Arc::new(Fixed::default()),
         },
     )
@@ -467,7 +470,8 @@ async fn the_prism_card_is_pending_until_prism_reads_the_value(pool: PgPool) {
         let mut c = config(&did, "https://login.example");
         c.publish_to_prism = publish;
         VerificationUi {
-            verifier: Some(crate::verification::tests::verifier(
+            signin: None,
+            verifier: Live::file(crate::verification::tests::verifier(
                 &pool,
                 &id,
                 c,

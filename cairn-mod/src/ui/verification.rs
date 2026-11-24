@@ -12,7 +12,10 @@
 //!   pending, with its last read and the value it was served), and the
 //!   operator's note on who trusts the verifier. Read-only to a member
 //!   holding `verification.manage` on any labeler; the note is edited with
-//!   `labeler.setup` on the primary.
+//!   `labeler.setup` on the primary. The same members set the verifier up,
+//!   change or remove it, and sign in or out as it ([`super::verifier`]);
+//!   with `[verification]` in the file, the form shows the file's values,
+//!   disabled.
 //! - **Verifications** (`/ui/verifications`): the instance's list, with
 //!   `listVerifications`' filters, "acted via" and the badge, each row's
 //!   badge shown by its name and colour from prism's list (its raw id when
@@ -47,10 +50,12 @@ use sqlx::PgPool;
 use super::actions::Fields;
 use super::session::Session;
 use super::status::StatusView;
+use super::verifier::{Resolved, VerifierSignIn};
 use super::{UiState, csrf_field, csrf_refusal, nav, no_store, page, render, see_other, signed_in};
 use crate::auth::roles::{self, Permission};
 use crate::error::Error;
 use crate::verification::badges::Listed;
+use crate::verification::live::Live;
 use crate::verification::record::DEFAULT_BADGE;
 use crate::verification::store::{self, Filter, Row};
 use crate::verification::write::{CallError, GrantInput};
@@ -79,10 +84,14 @@ const RUN_ISSUERS: i64 = 2_000;
 /// the UI routes as an extension; without it, no verifier is configured).
 #[derive(Clone)]
 pub struct VerificationUi {
-    /// The instance's verifier, when `[verification]` is set.
-    pub verifier: Option<Arc<Verifier>>,
+    /// The instance's verifier in force (the file's, or the one set up on
+    /// Configure → Verification).
+    pub verifier: Arc<Live>,
     /// Where current profiles are read.
     pub profiles: Arc<dyn Profiles>,
+    /// The kept OAuth session of the verifier ("Sign in as the verifier"),
+    /// when this cairn can hold one.
+    pub signin: Option<Arc<VerifierSignIn>>,
 }
 
 impl std::fmt::Debug for VerificationUi {
@@ -97,7 +106,7 @@ impl std::fmt::Debug for VerificationUi {
 pub type Ext = Option<Extension<Arc<VerificationUi>>>;
 
 fn verifier_of(ext: &Ext) -> Option<Arc<Verifier>> {
-    ext.as_ref().and_then(|e| e.verifier.clone())
+    ext.as_ref().and_then(|e| e.verifier.current())
 }
 
 /// Whether `did` holds `verification.manage` on some labeler it can act
@@ -222,6 +231,54 @@ pub struct ConfigureView {
     pub prism_read_at: String,
     /// What that read was served: a DID, "no verifier", or empty (never).
     pub prism_read_value: String,
+    /// `[verification]` in the file pins the verifier (the form is
+    /// disabled).
+    pub in_file: bool,
+    /// The verifier was set up on this screen.
+    pub from_settings: bool,
+    /// The member may set the verifier up, change it, and sign in as it
+    /// (`labeler.setup` on the primary).
+    pub may_set_up: bool,
+    /// The form can save here.
+    pub can_set_up: bool,
+    /// The verifier's handle, or empty.
+    pub verifier_handle: String,
+    /// Who saved the settings, or empty.
+    pub set_by: String,
+    /// When, or empty.
+    pub set_at: String,
+    /// The form's values: the listed issuers, one per line.
+    pub form_issuers: String,
+    /// The jetstream.
+    pub form_jetstream: String,
+    /// Publish to prism.
+    pub form_publish: bool,
+    /// The login service override (empty: the PDS).
+    pub form_login: String,
+    /// What the look-up typed.
+    pub lookup: String,
+    /// The account it found, shown before saving.
+    pub resolved: Option<Resolved>,
+    /// Why it found none, or empty.
+    pub lookup_problem: String,
+    /// A session as the verifier can be kept here.
+    pub oauth_available: bool,
+    /// Why it cannot, or empty.
+    pub oauth_problem: String,
+    /// A session as the verifier is held now.
+    pub oauth_signed_in: bool,
+    /// The session's state, in words, or empty.
+    pub oauth_line: String,
+    /// It expired: sign in again.
+    pub oauth_expired: bool,
+}
+
+/// Configure → Verification's query: the setup form's look-up.
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(default)]
+pub struct ConfigureQuery {
+    /// A handle or DID to show before saving.
+    pub account: String,
 }
 
 /// Configure → Verification's prism card: what this cairn names to prism
@@ -258,7 +315,85 @@ async fn prism_view(
     Ok(())
 }
 
-async fn configure_view(st: &UiState, s: &Session, ext: &Ext) -> Result<ConfigureView, Error> {
+/// The setup form's and the sign-in card's part of the view.
+async fn setup_view(
+    st: &UiState,
+    v: &mut ConfigureView,
+    ext: &Ext,
+    q: &ConfigureQuery,
+) -> Result<(), Error> {
+    let ui = ext.as_ref().map(|e| e.0.clone());
+    v.in_file = ui.as_ref().is_some_and(|u| u.verifier.in_file());
+    v.can_set_up = ui.as_ref().is_some_and(|u| u.verifier.can_set_up());
+    v.form_publish = true;
+    if !v.in_file
+        && let Some(saved) = crate::verification::settings::load(&st.pool).await?
+    {
+        v.from_settings = true;
+        v.set_by = saved.set_by.clone();
+        v.set_at = shown(saved.set_at);
+        v.form_issuers = saved.issuers_to_index.join("\n");
+        v.form_jetstream = saved.jetstream_url.clone().unwrap_or_default();
+        v.form_publish = saved.publish_to_prism;
+        if saved.pds_seen.as_deref().map(|p| p.trim_end_matches('/'))
+            != Some(saved.login_url.trim_end_matches('/'))
+        {
+            v.form_login = saved.login_url.clone();
+        }
+    }
+    if v.may_set_up && v.can_set_up && !q.account.trim().is_empty() {
+        v.lookup = q.account.trim().to_owned();
+        match super::verifier::resolve(&st.flows, &v.lookup).await {
+            Ok(r) => v.resolved = Some(r),
+            Err(why) => v.lookup_problem = why,
+        }
+    }
+    if let Some(signin) = ui.as_ref().and_then(|u| u.signin.clone()) {
+        match signin.can_keep() {
+            Ok(()) => v.oauth_available = true,
+            Err(why) => v.oauth_problem = why,
+        }
+        if let Some(o) = signin.status().await? {
+            v.oauth_signed_in = o.held && o.did == v.verifier;
+            v.oauth_expired = o.expired.is_some();
+            let since = o.since.map(shown).unwrap_or_default();
+            let last = o.last_write.map_or_else(
+                || "no write yet".to_owned(),
+                |t| format!("the last write {}", ago(t)),
+            );
+            v.oauth_line = match (&o.expired, o.held) {
+                (Some((at, why)), _) => format!(
+                    "The session as {} expired at {}: {why}. Sign in again.",
+                    o.did,
+                    shown(*at)
+                ),
+                (None, true) if o.did == v.verifier => {
+                    format!("Signed in as {} since {since}; {last}.", o.did)
+                }
+                (None, true) => format!(
+                    "Signed in as {}, which is not the verifier now: sign out, then sign in as \
+                     the verifier.",
+                    o.did
+                ),
+                (None, false) => format!(
+                    "The session as {} is not held (cairn restarted without its file). Sign in \
+                     again.",
+                    o.did
+                ),
+            };
+        }
+    } else {
+        v.oauth_problem = "this cairn cannot keep a session".to_owned();
+    }
+    Ok(())
+}
+
+async fn configure_view(
+    st: &UiState,
+    s: &Session,
+    ext: &Ext,
+    q: &ConfigureQuery,
+) -> Result<ConfigureView, Error> {
     let mut v = ConfigureView {
         note: store::trust_note(&st.pool).await?,
         ..ConfigureView::default()
@@ -268,7 +403,12 @@ async fn configure_view(st: &UiState, s: &Session, ext: &Ext) -> Result<Configur
         .await?
         .is_some_and(|g| g.has(Permission::LabelerSetup));
     drop(conn);
+    v.may_set_up = v.edit_note;
     let ver = verifier_of(ext);
+    if let Some(x) = &ver {
+        v.verifier = x.did().to_owned();
+    }
+    setup_view(st, &mut v, ext, q).await?;
     prism_view(&st.pool, &mut v, ver.as_deref()).await?;
     let Some(ver) = ver else {
         return Ok(v);
@@ -278,9 +418,33 @@ async fn configure_view(st: &UiState, s: &Session, ext: &Ext) -> Result<Configur
     v.verifier = ver.did().to_owned();
     v.login_url = c.login_url.as_str().to_owned();
     v.password = ver.has_password();
+    if !v.in_file {
+        v.form_publish = c.publish_to_prism;
+    } else {
+        v.form_issuers = c
+            .issuers_to_index
+            .iter()
+            .map(|d| d.as_str().to_owned())
+            .collect::<Vec<_>>()
+            .join("\n");
+        v.form_jetstream = c
+            .jetstream_url
+            .as_ref()
+            .map(|j| j.as_str().to_owned())
+            .unwrap_or_default();
+        v.form_publish = c.publish_to_prism;
+        v.form_login = c.login_url.as_str().to_owned();
+    }
     match ver.check_document().await {
         Ok(u) => v.pds = u.as_str().to_owned(),
         Err(why) => v.pds_problem = why,
+    }
+    if let Ok(doc) = ver
+        .resolver()
+        .resolve(ver.did(), crate::clients::did::Freshness::Cached)
+        .await
+    {
+        v.verifier_handle = doc.handle().unwrap_or_default().to_owned();
     }
     let h = ver.health();
     let route = store::state(&st.pool, store::ROUTE_KEY).await?;
@@ -290,7 +454,9 @@ async fn configure_view(st: &UiState, s: &Session, ext: &Ext) -> Result<Configur
             "It worked at the last write.".to_owned(),
         ),
         Some(_) => (
-            if v.password {
+            if ver.has_oauth() {
+                "The verifier sign-in".to_owned()
+            } else if v.password {
                 "The app password".to_owned()
             } else {
                 "None".to_owned()
@@ -309,7 +475,7 @@ async fn configure_view(st: &UiState, s: &Session, ext: &Ext) -> Result<Configur
         ),
         None => (
             "Not used yet".to_owned(),
-            "The Locus trust link is tried first at the next grant or revocation, then the app password."
+            "The Locus trust link is tried first at the next grant or revocation, then the verifier sign-in, then the app password."
                 .to_owned(),
         ),
     };
@@ -373,14 +539,25 @@ async fn configure_view(st: &UiState, s: &Session, ext: &Ext) -> Result<Configur
     Ok(v)
 }
 
-/// `GET /ui/configure/verification`.
-pub async fn configure(State(st): State<UiState>, ext: Ext, headers: HeaderMap) -> Response {
+/// `GET /ui/configure/verification` (`?account=` shows the setup form's
+/// look-up before saving).
+pub async fn configure(
+    State(st): State<UiState>,
+    ext: Ext,
+    headers: HeaderMap,
+    Query(q): Query<ConfigureQuery>,
+) -> Response {
     let s = match signed_in(&st.pool, &headers).await {
         Ok(s) => s,
         Err(r) => return r,
     };
+    let sets_up = match super::verifier::may_set_up(&st.pool, &s.did).await {
+        Ok(b) => b,
+        Err(e) => return Error::from(e).into_response(),
+    };
     match manages_somewhere(&st.pool, &s.did).await {
         Ok(true) => {}
+        Ok(false) if sets_up => {}
         Ok(false) => {
             return no_store(page(
                 StatusCode::FORBIDDEN,
@@ -394,7 +571,7 @@ pub async fn configure(State(st): State<UiState>, ext: Ext, headers: HeaderMap) 
         Ok(v) => v,
         Err(e) => return Error::from(e).into_response(),
     };
-    let v = match configure_view(&st, &s, &ext).await {
+    let v = match configure_view(&st, &s, &ext, &q).await {
         Ok(v) => v,
         Err(e) => return e.into_response(),
     };
@@ -930,7 +1107,7 @@ async fn may_change(
         return Err(no_store(page(
             StatusCode::BAD_REQUEST,
             "refused",
-            "No verifier is configured: [verification] is not set.",
+            "No verifier is configured: set one up on Configure → Verification.",
         )));
     };
     if let Err(e) = roles::require(Some(s.role), Permission::VerificationManage) {

@@ -41,6 +41,22 @@ pub fn current(config: &Config) -> Option<&str> {
         .and_then(|v| v.trusted_verifier())
 }
 
+/// The DID this cairn names now: [`current`], or, without `[verification]`
+/// in the file, the verifier set up in the UI while its `publish_to_prism`
+/// is on.
+///
+/// # Errors
+///
+/// A database error.
+pub async fn current_in_force(
+    config: &Config,
+    pool: &PgPool,
+) -> Result<Option<String>, sqlx::Error> {
+    Ok(super::settings::effective(config, pool)
+        .await?
+        .and_then(|v| v.trusted_verifier().map(str::to_owned)))
+}
+
 /// The hash `trusted_verifier_served` keeps of `verifier`.
 pub fn hash_of(verifier: Option<&str>) -> String {
     let text = serde_json::to_string(&verifier).unwrap_or_default();

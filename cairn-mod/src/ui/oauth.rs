@@ -26,18 +26,23 @@
 //! A pending flow lives in memory for 10 minutes.
 //!
 //! **Flow kinds.** Each pending flow is tagged with its
-//! kind ([`FlowKind`]): a member sign-in, or a publish session's sign-in as
-//! a labeler account. Each kind has its own redirect URI
-//! ([`CALLBACK_PATH`], [`PUBLISH_CALLBACK_PATH`]), and a callback takes only
-//! a flow of the kind its route expects ([`Flows::take`]); a `state`
-//! presented to the other route is refused and the flow dropped, so one
-//! flow's `state` cannot complete another. The client metadata's `scope`
-//! declares the publish scopes too (`atproto`,
+//! kind ([`FlowKind`]): a member sign-in, a publish session's sign-in as
+//! a labeler account, or an admin's sign-in as the instance's verifier. Each
+//! kind has its own redirect URI ([`CALLBACK_PATH`],
+//! [`PUBLISH_CALLBACK_PATH`], [`VERIFIER_CALLBACK_PATH`]), and a callback
+//! takes only a flow of the kind its route expects ([`Flows::take`]); a
+//! `state` presented to another route is refused and the flow dropped, so
+//! one flow's `state` cannot complete another. The client metadata's `scope`
+//! declares the publish and verifier scopes too (`atproto`,
 //! `repo:app.bsky.labeler.service`, `repo:tools.cairn.report.reasonSet`,
-//! `identity:*`), since a request may ask only for scopes the metadata
-//! declares; a member sign-in still asks for `atproto` alone. The PKCE
-//! verifier, the DPoP key and the tokens live only in memory and are
-//! zeroized when dropped.
+//! `identity:*`, `repo:app.bsky.graph.verification`,
+//! `repo:app.nearhorizon.verification.badge`), since a request may ask only
+//! for scopes the metadata declares; a member sign-in still asks for
+//! `atproto` alone. The PKCE verifier, the DPoP key and the tokens live only
+//! in memory and are zeroized when dropped, except the verifier's kept
+//! session ([`Tokens::kept`]): its refresh token and DPoP key are kept in
+//! the key directory (`crate::ui::verifier`), and refreshed on use
+//! ([`Flows::refresh`]).
 
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex, PoisonError};
@@ -69,10 +74,16 @@ pub const JWKS_PATH: &str = "/ui/oauth/jwks.json";
 pub const CALLBACK_PATH: &str = "/ui/oauth/callback";
 /// The redirect path of a publish session.
 pub const PUBLISH_CALLBACK_PATH: &str = "/ui/oauth/publish-callback";
+/// The redirect path of a sign-in as the verifier.
+pub const VERIFIER_CALLBACK_PATH: &str = "/ui/oauth/verifier-callback";
+/// What a sign-in as the verifier asks for: its two award collections.
+pub const VERIFIER_SCOPE: &str =
+    "atproto repo:app.bsky.graph.verification repo:app.nearhorizon.verification.badge";
 /// Every scope the client metadata declares (with the
-/// profile and its images).
+/// profile and its images, and the verifier's collections).
 pub const DECLARED_SCOPE: &str = "atproto repo:app.bsky.labeler.service \
-     repo:tools.cairn.report.reasonSet repo:app.bsky.actor.profile blob:image/* identity:*";
+     repo:tools.cairn.report.reasonSet repo:app.bsky.actor.profile blob:image/* identity:* \
+     repo:app.bsky.graph.verification repo:app.nearhorizon.verification.badge";
 /// How long a started sign-in may take.
 pub const FLOW_TTL: Duration = Duration::from_secs(600);
 /// Each OAuth call's limits.
@@ -126,6 +137,21 @@ impl EcKey {
         Self::from_bytes(&bytes).ok_or_else(|| KeyFileError::InvalidKey {
             path: path.to_owned(),
         })
+    }
+
+    /// The scalar as 64 hex characters (a kept session's DPoP key at rest;
+    /// zeroized when dropped).
+    pub fn secret_hex(&self) -> Zeroizing<String> {
+        let mut bytes = Zeroizing::new([0u8; 32]);
+        bytes.copy_from_slice(&self.0.to_bytes());
+        Zeroizing::new(hex::encode(bytes.as_slice()))
+    }
+
+    /// A key from [`EcKey::secret_hex`]'s text.
+    pub fn from_hex(text: &str) -> Option<Self> {
+        let raw = Zeroizing::new(hex::decode(text.trim()).ok()?);
+        let bytes: Zeroizing<[u8; 32]> = Zeroizing::new(raw.as_slice().try_into().ok()?);
+        Self::from_bytes(&bytes)
     }
 
     /// The public JWK `{kty, crv, x, y}`.
@@ -207,11 +233,17 @@ impl Client {
         format!("{}{PUBLISH_CALLBACK_PATH}", self.base)
     }
 
+    /// The redirect URI of a sign-in as the verifier.
+    pub fn verifier_redirect_uri(&self) -> String {
+        format!("{}{VERIFIER_CALLBACK_PATH}", self.base)
+    }
+
     /// The redirect URI of a flow of `kind`.
     pub fn redirect_for(&self, kind: FlowKind) -> String {
         match kind {
             FlowKind::SignIn => self.redirect_uri(),
             FlowKind::Publish => self.publish_redirect_uri(),
+            FlowKind::Verifier => self.verifier_redirect_uri(),
         }
     }
 
@@ -222,9 +254,10 @@ impl Client {
             "client_name": self.name,
             "client_uri": self.base,
             "application_type": "web",
-            "grant_types": ["authorization_code"],
+            "grant_types": ["authorization_code", "refresh_token"],
             "response_types": ["code"],
-            "redirect_uris": [self.redirect_uri(), self.publish_redirect_uri()],
+            "redirect_uris": [self.redirect_uri(), self.publish_redirect_uri(),
+                              self.verifier_redirect_uri()],
             "scope": DECLARED_SCOPE,
             "token_endpoint_auth_method": "private_key_jwt",
             "token_endpoint_auth_signing_alg": "ES256",
@@ -314,6 +347,16 @@ pub enum OAuthError {
     WrongFlow,
 }
 
+/// Why a kept session's refresh did not work ([`Flows::refresh`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RefreshError {
+    /// The session is over: sign in again.
+    Over,
+    /// The authorization server did not answer; the session may still be
+    /// good.
+    Unanswered,
+}
+
 /// What a pending flow is for.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum FlowKind {
@@ -321,6 +364,8 @@ pub enum FlowKind {
     SignIn,
     /// A publish session signing in as a labeler account.
     Publish,
+    /// An admin signing in as the instance's verifier (a kept session).
+    Verifier,
 }
 
 /// A started flow taken back at its callback ([`Flows::take`]): what the
@@ -418,7 +463,104 @@ impl Tokens {
     pub fn values_for_tests(&self) -> Vec<String> {
         std::iter::once(self.access.to_string())
             .chain(self.refresh.as_ref().map(|r| r.to_string()))
+            .filter(|t| !t.is_empty())
             .collect()
+    }
+
+    /// Whether an access token is held (a kept session read back holds
+    /// none until its first refresh).
+    pub fn has_access(&self) -> bool {
+        !self.access.is_empty()
+    }
+
+    /// The kept form of these tokens, for a session that outlives its
+    /// sign-in (the verifier's): the refresh token, the DPoP key, the `sub`,
+    /// the scope and the authorization server, as JSON. The access token is
+    /// not kept. `None` when no refresh token was issued. Zeroized when
+    /// dropped; never logged or shown.
+    pub fn kept(&self) -> Option<Zeroizing<String>> {
+        let refresh = self.refresh.as_ref()?;
+        let dpop = self.dpop.secret_hex();
+        let mut v = json!({
+            "refresh": refresh.as_str(),
+            "dpop": dpop.as_str(),
+            "sub": self.sub,
+            "scope": self.scope,
+            "issuer": self.server.issuer,
+            "par": self.server.par.as_str(),
+            "authorize": self.server.authorize.as_str(),
+            "token": self.server.token.as_str(),
+            "revoke": self.server.revoke.as_ref().map(Url::as_str),
+        });
+        let text = Zeroizing::new(v.to_string());
+        scrub(&mut v, &["refresh", "dpop"]);
+        Some(text)
+    }
+
+    /// Tokens read back from [`Tokens::kept`]'s text: no access token
+    /// (refresh before use). `None` when the text is not one.
+    pub fn from_kept(text: &str) -> Option<Self> {
+        let mut v: Value = serde_json::from_str(text).ok()?;
+        let built = Self::of_kept(&v);
+        scrub(&mut v, &["refresh", "dpop"]);
+        built
+    }
+
+    fn of_kept(v: &Value) -> Option<Self> {
+        let text = |k: &str| v.get(k).and_then(Value::as_str).map(str::to_owned);
+        let url = |k: &str| {
+            v.get(k)
+                .and_then(Value::as_str)
+                .and_then(|s| Url::parse(s).ok())
+        };
+        Some(Self {
+            access: Zeroizing::new(String::new()),
+            refresh: Some(Zeroizing::new(text("refresh")?)),
+            dpop: EcKey::from_hex(v.get("dpop").and_then(Value::as_str)?)?,
+            as_nonce: None,
+            rs_nonce: None,
+            server: Server {
+                issuer: text("issuer")?,
+                par: url("par")?,
+                authorize: url("authorize")?,
+                token: url("token")?,
+                revoke: url("revoke"),
+            },
+            sub: text("sub")?,
+            scope: text("scope").unwrap_or_default(),
+        })
+    }
+}
+
+/// A refresh answer `v` taken into `t`; nothing changes when it is refused.
+fn refreshed(t: &mut Tokens, v: &Value) -> Result<(), OAuthError> {
+    let access = v
+        .get("access_token")
+        .and_then(Value::as_str)
+        .ok_or(OAuthError::Refused)?;
+    if v.get("sub")
+        .and_then(Value::as_str)
+        .is_some_and(|s| s != t.sub)
+    {
+        return Err(OAuthError::Mismatch);
+    }
+    t.access = Zeroizing::new(access.to_owned());
+    if let Some(r) = v.get("refresh_token").and_then(Value::as_str) {
+        t.refresh = Some(Zeroizing::new(r.to_owned()));
+    }
+    if let Some(s) = v.get("scope").and_then(Value::as_str) {
+        s.clone_into(&mut t.scope);
+    }
+    Ok(())
+}
+
+/// The token strings of a parsed answer zeroed.
+fn scrub(v: &mut Value, keys: &[&str]) {
+    use zeroize::Zeroize as _;
+    for k in keys {
+        if let Some(Value::String(s)) = v.get_mut(*k) {
+            s.zeroize();
+        }
     }
 }
 
@@ -823,23 +965,60 @@ impl Flows {
         })
     }
 
+    /// Refresh `t` at its token endpoint (`grant_type=refresh_token`, with
+    /// its DPoP key): a new access token, and the rotated refresh token. An
+    /// answer for another `sub` is refused and changes nothing.
+    ///
+    /// # Errors
+    ///
+    /// [`RefreshError::Over`] (no refresh token, the server refused it, or
+    /// answered for another account: the session is over);
+    /// [`RefreshError::Unanswered`] (try again later).
+    pub async fn refresh(&self, t: &mut Tokens) -> Result<(), RefreshError> {
+        let refresh = t.refresh.clone().ok_or(RefreshError::Over)?;
+        let form = [
+            ("grant_type", "refresh_token"),
+            ("refresh_token", refresh.as_str()),
+        ];
+        let server = t.server.clone();
+        let (a, nonce) = self
+            .post(&server, &server.token, &t.dpop, t.as_nonce.clone(), &form)
+            .await
+            .map_err(|_| RefreshError::Unanswered)?;
+        t.as_nonce = nonce;
+        if a.status == 429 || a.status >= 500 {
+            return Err(RefreshError::Unanswered);
+        }
+        if a.status != 200 {
+            return Err(RefreshError::Over);
+        }
+        let body: Zeroizing<Vec<u8>> = Zeroizing::new(a.body);
+        let mut v: Value = serde_json::from_slice(&body).map_err(|_| RefreshError::Over)?;
+        let out = refreshed(t, &v).map_err(|_| RefreshError::Over);
+        scrub(&mut v, &["access_token", "refresh_token"]);
+        out
+    }
+
     /// Revoke the access and refresh tokens at the authorization server's
     /// `revocation_endpoint` (RFC 7009). A failure is logged
-    /// (`oauth_revoke_failed`) and returned, never fatal.
+    /// (`oauth_revoke_failed`) and returned, never fatal. A kept session
+    /// holding no access token revokes its refresh token alone.
     pub async fn revoke(&self, t: &Tokens) -> Revoked {
+        let no_access = t.access.is_empty();
         let Some(endpoint) = &t.server.revoke else {
             tracing::warn!(event = "oauth_revoke_unavailable");
             return Revoked {
-                access: false,
+                access: no_access,
                 refresh: t.refresh.is_none(),
             };
         };
         let mut out = Revoked {
-            access: false,
+            access: no_access,
             refresh: t.refresh.is_none(),
         };
         let mut nonce = t.as_nonce.clone();
         let tokens = std::iter::once(("access_token", &t.access))
+            .filter(|_| !no_access)
             .chain(t.refresh.as_ref().map(|r| ("refresh_token", r)));
         for (kind, token) in tokens {
             let form = [("token", token.as_str()), ("token_type_hint", kind)];

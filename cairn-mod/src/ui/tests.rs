@@ -685,12 +685,13 @@ async fn the_client_metadata_and_jwks_are_published(pool: PgPool) {
     );
     assert_eq!(m["token_endpoint_auth_method"], "private_key_jwt");
     assert_eq!(m["dpop_bound_access_tokens"], true);
-    // The member sign-in's and the publish session's.
+    // The member sign-in's, the publish session's and the verifier's.
     assert_eq!(
         m["redirect_uris"],
         json!([
             "https://mod.example/ui/oauth/callback",
-            "https://mod.example/ui/oauth/publish-callback"
+            "https://mod.example/ui/oauth/publish-callback",
+            "https://mod.example/ui/oauth/verifier-callback"
         ])
     );
     assert_eq!(m["jwks_uri"], "https://mod.example/ui/oauth/jwks.json");

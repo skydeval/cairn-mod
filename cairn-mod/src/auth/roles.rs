@@ -755,6 +755,11 @@ pub const CALL_SITES: &[CallSite] = {
             A,
             P::LabelerSetup,
         ),
+        site(
+            "ui/verifier.rs the verifier's setup, removal, sign-in and sign-out (labeler.setup on the primary)",
+            A,
+            P::LabelerSetup,
+        ),
         // xrpc
         site(
             "xrpc/emit_event.rs authorize: takedown, reverseTakedown",

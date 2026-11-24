@@ -10,9 +10,11 @@
 //!   ([`crate::auth::service::ServiceAuth::verify_header_to`]). No team role
 //!   is asked of prism. Every refusal is `401 AuthenticationRequired`, and
 //!   nothing is written.
-//! - **Answer.** `{verifier?, updatedAt}`: `verifier` is `[verification]
-//!   did` while `publish_to_prism` is on, absent otherwise (this cairn names
-//!   no trusted verifier). `updatedAt` changes only when the value does
+//! - **Answer.** `{verifier?, updatedAt}`: `verifier` is the verifier in
+//!   force (`[verification] did`, else the one set up in Configure →
+//!   Verification) while its `publish_to_prism` is on, absent otherwise
+//!   (this cairn names no trusted verifier). A change in the UI shows at the
+//!   next read. `updatedAt` changes only when the value does
 //!   ([`crate::verification::trusted::updated_at`]).
 //! - **Caching.** An `ETag` over the answer; `If-None-Match` with it is
 //!   `304`. `Cache-Control: no-store` on both.
@@ -42,7 +44,10 @@ async fn answer(st: &AppState, headers: &HeaderMap) -> Result<Response, XrpcErro
         .verify_header_to(authorization(headers), GET_TRUSTED_VERIFIER, &st.origin.did)
         .await
         .map_err(|_| XrpcError::authentication_required())?;
-    let verifier = trusted::current(&st.config);
+    let named = trusted::current_in_force(&st.config, &st.pool)
+        .await
+        .map_err(db)?;
+    let verifier = named.as_deref();
     let at = trusted::updated_at(&st.pool, verifier).await.map_err(db)?;
     let mut body = json!({"updatedAt": at});
     if let Some(v) = verifier {

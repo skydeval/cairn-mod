@@ -148,6 +148,21 @@ fn relay_policy(_: &Loaded) -> impl Fn(&crate::config::NormalizedUrl) -> FetchPo
     |_| FetchPolicy::STRICT
 }
 
+/// The verification jetstream's connect policy, as [`relay_policy`]'s, kept
+/// for the listener of whichever verifier is in force.
+#[cfg(feature = "stubs")]
+fn jetstream_policy(loaded: &Loaded) -> crate::verification::live::JetstreamPolicy {
+    let origins = loaded.config.dev.stub_origins.clone();
+    Arc::new(move |j: &crate::config::NormalizedUrl| origins.relay_policy(j))
+}
+
+/// The verification jetstream's connect policy: always
+/// [`FetchPolicy::STRICT`].
+#[cfg(not(feature = "stubs"))]
+fn jetstream_policy(_: &Loaded) -> crate::verification::live::JetstreamPolicy {
+    Arc::new(|_: &crate::config::NormalizedUrl| FetchPolicy::STRICT)
+}
+
 /// Say loudly at startup that a stub run's relaxation is on.
 #[cfg_attr(not(feature = "stubs"), allow(unused_variables))]
 fn warn_if_relaxed(loaded: &Loaded) {
@@ -1302,46 +1317,6 @@ where
     let profiles: Arc<dyn crate::verification::Profiles> = Arc::new(
         crate::verification::AppviewProfiles::new(upstream_http(loaded), &loaded.config.hydration),
     );
-    let verifier = loaded.config.verification.as_ref().map(|c| {
-        let http = upstream_http(loaded);
-        // prism's badge list, read without a token from its appview endpoint.
-        let badges = crate::verification::badges::PrismBadges::new(
-            http.clone(),
-            upstream_resolver(loaded, http.clone()),
-            loaded.config.prism.did.as_str(),
-            loaded.config.prism.url.clone(),
-        );
-        Arc::new(
-            crate::verification::Verifier::new(
-                pool.clone(),
-                c.clone(),
-                http.clone(),
-                upstream_resolver(loaded, http),
-                Some(trust.clone()),
-                verifier_password,
-                profiles.clone(),
-            )
-            .with_badges(crate::verification::badges::Badges::new(Arc::new(badges))),
-        )
-    });
-    let mut verifier_tasks = Vec::new();
-    if let Some(v) = &verifier {
-        // The DID document at start: a banner, never an exit.
-        let first = v.clone();
-        verifier_tasks.push(tokio::spawn(async move {
-            let _ = first.check_document().await;
-        }));
-        if let Some(j) = &v.config().jetstream_url
-            && let Ok(url) = url::Url::parse(j.as_str())
-        {
-            verifier_tasks.push(tokio::spawn(crate::verification::listener::run(
-                v.clone(),
-                url,
-                relay_policy(loaded)(j),
-            )));
-        }
-        verifier_tasks.push(tokio::spawn(crate::verification::reconcile::run(v.clone())));
-    }
     // The publish sessions, in memory only, and their
     // sweeper (it revokes what a timed-out session holds).
     let mut publisher = ui::publish::Publisher::new(pool.clone(), registry.clone(), scope.clone())
@@ -1361,6 +1336,80 @@ where
     let sweeper_task = tokio::spawn(publisher.run_sweeper(flows.clone()));
     // The sidebar's member line verifies handles through these flows.
     ui::who::install(flows.clone());
+    // The verifier's kept OAuth session (Configure → Verification), read
+    // back from the key directory.
+    let signin = Arc::new(ui::verifier::VerifierSignIn::new(
+        pool.clone(),
+        flows.clone(),
+        loaded.config.labelers.key_dir.clone(),
+    ));
+    signin.load().await;
+    // The instance's verifier, writing through the trust link, the kept
+    // OAuth session or the file's app password, and the current profiles
+    // every verification surface reads: the file's `[verification]`, else
+    // the one set up in the UI, followed without a restart.
+    type Build = dyn Fn(
+            crate::config::VerificationConfig,
+            Option<zeroize::Zeroizing<String>>,
+        ) -> crate::verification::Verifier
+        + Send
+        + Sync;
+    let build: Arc<Build> = {
+        let http = upstream_http(loaded);
+        let resolver = upstream_resolver(loaded, http.clone());
+        // prism's badge list, read without a token from its appview endpoint.
+        let badges = crate::verification::badges::Badges::new(Arc::new(
+            crate::verification::badges::PrismBadges::new(
+                http.clone(),
+                upstream_resolver(loaded, http.clone()),
+                loaded.config.prism.did.as_str(),
+                loaded.config.prism.url.clone(),
+            ),
+        ));
+        let (pool, trust, profiles, signin) = (
+            pool.clone(),
+            trust.clone(),
+            profiles.clone(),
+            signin.clone(),
+        );
+        Arc::new(
+            move |c: crate::config::VerificationConfig,
+                  password: Option<zeroize::Zeroizing<String>>| {
+                crate::verification::Verifier::new(
+                    pool.clone(),
+                    c,
+                    http.clone(),
+                    resolver.clone(),
+                    Some(trust.clone()),
+                    password,
+                    profiles.clone(),
+                )
+                .with_badges(badges.clone())
+                .with_oauth(signin.clone())
+            },
+        )
+    };
+    let verifier = match &loaded.config.verification {
+        Some(c) => {
+            crate::verification::live::Live::file(Arc::new(build(c.clone(), verifier_password)))
+        }
+        None => {
+            let b = build.clone();
+            let live = crate::verification::live::Live::database(
+                pool.clone(),
+                Arc::new(move |c: crate::config::VerificationConfig| b(c, None)),
+            );
+            if let Err(e) = live.reload().await {
+                tracing::warn!(event = "verifier_settings_unreadable", error = %crate::error::Error::from(e));
+            }
+            live
+        }
+    };
+    // Its DID document check, listener and reconcile, restarted on a change.
+    let verifier_tasks = vec![tokio::spawn(crate::verification::live::supervise(
+        verifier.clone(),
+        jetstream_policy(loaded),
+    ))];
     // A hidden post's media: prism's `getHiddenBlob` alone, only while
     // hidden-post reads are on.
     let hidden_blobs = Arc::new(crate::media::hidden::PrismHiddenBlobs::new(
@@ -1771,6 +1820,7 @@ where
         ui::verification::VerificationUi {
             verifier: verifier.clone(),
             profiles: profiles.clone(),
+            signin: Some(signin.clone()),
         },
     )));
     let public = metrics

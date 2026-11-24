@@ -12,7 +12,9 @@
 //! the badge's id. The verifier awards any badge prism lists, and removes
 //! any it gave.
 //!
-//! - **One verifier per instance** (`[verification]`): every labeler's team
+//! - **One verifier per instance**, set up in Configure → Verification
+//!   ([`settings`]) or pinned in the file (`[verification]`, which wins);
+//!   a change takes effect at once ([`live`]): every labeler's team
 //!   grants and revokes through it. A member needs `verification.manage` on
 //!   the labeler they act on (the origin's on the Ozone wire, the switcher's
 //!   in the UI); that labeler is recorded on the row (`acted_via`) and on its
@@ -21,11 +23,13 @@
 //! - **Writing to the verifier's repo** ([`mod@write`]): the Locus trust link
 //!   first, when the account lives on a Locus that manages it for this cairn
 //!   (no secret held; `putLabelerRecord` at a TID rkey cairn picks before
-//!   writing and keeps for the write's retry), else an app password from
-//!   `password_file` ([`session`]): the login and its refresh go to
+//!   writing and keeps for the write's retry), then an OAuth session signed
+//!   in as the verifier from Configure → Verification ([`OAuthWrites`]),
+//!   then an app password from the file's `password_file` ([`session`]):
+//!   the password login and its refresh go to
 //!   `login_url`, the writes to the `#atproto_pds` the verifier's DID
 //!   document names, resolved again at each login. The two URLs are never
-//!   compared. With neither path, a grant or revoke answers `503
+//!   compared. With no path open, a grant or revoke answers `503
 //!   VerifierUnavailable` and writes nothing.
 //! - **Keeping the index** ([`listener`], [`reconcile`]): a jetstream
 //!   listener (when `jetstream_url` is set) and a daily reconcile of the
@@ -39,9 +43,11 @@
 
 pub mod badges;
 pub mod listener;
+pub mod live;
 pub mod reconcile;
 pub mod record;
 pub mod session;
+pub mod settings;
 pub mod store;
 pub mod trusted;
 pub mod write;
@@ -137,6 +143,33 @@ impl Profiles for AppviewProfiles {
     }
 }
 
+/// Why the verifier's OAuth session wrote nothing.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum OAuthFail {
+    /// No session is held for the account, or it has expired: the path is
+    /// not open (sign in again).
+    Closed(String),
+    /// The PDS did not answer (the write may be sent again).
+    Unanswered(String),
+}
+
+/// The verifier's kept OAuth session: "Sign in as the verifier" on
+/// Configure → Verification. The tokens and the DPoP key never leave it.
+pub trait OAuthWrites: Send + Sync + 'static {
+    /// Whether a usable session for `did` is held now.
+    fn holds(&self, did: &str) -> bool;
+
+    /// `POST` JSON `body` to `nsid` at the session's PDS as `did`, the
+    /// tokens refreshed when the access token is no longer good: the answer
+    /// and that PDS.
+    fn post<'a>(
+        &'a self,
+        did: &'a str,
+        nsid: &'a str,
+        body: &'a serde_json::Value,
+    ) -> BoxFuture<'a, Result<(crate::clients::http::Answer, Url), OAuthFail>>;
+}
+
 /// What Configure → Verification shows of the verifier's live state (in
 /// memory; the remembered path and the reconcile are in `service_state`).
 #[derive(Debug, Clone, Default)]
@@ -166,6 +199,7 @@ pub struct Verifier {
     trust: Option<TrustLink>,
     password: Option<Zeroizing<String>>,
     session: tokio::sync::Mutex<Option<session::Session>>,
+    oauth: Option<Arc<dyn OAuthWrites>>,
     profiles: Arc<dyn Profiles>,
     badges: badges::Badges,
     health: Mutex<Health>,
@@ -261,10 +295,28 @@ impl Verifier {
             trust,
             password,
             session: tokio::sync::Mutex::new(None),
+            oauth: None,
             profiles,
             badges: badges::Badges::fallback_only(),
             health: Mutex::default(),
         }
+    }
+
+    /// The verifier writing through `oauth` too (after the Locus trust link,
+    /// before the app password) while it holds a session for the verifier.
+    #[must_use]
+    pub fn with_oauth(mut self, oauth: Arc<dyn OAuthWrites>) -> Self {
+        self.oauth = Some(oauth);
+        self
+    }
+
+    /// Whether an OAuth session for the verifier is held now.
+    pub fn has_oauth(&self) -> bool {
+        self.oauth.as_ref().is_some_and(|o| o.holds(self.did()))
+    }
+
+    pub(crate) fn oauth(&self) -> Option<&Arc<dyn OAuthWrites>> {
+        self.oauth.as_ref()
     }
 
     /// The verifier with prism's badge list (without one, the default badge

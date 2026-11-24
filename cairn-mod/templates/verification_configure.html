@@ -1,29 +1,42 @@
 {% extends "screen.html" %}
 {% block title %}verification{% endblock %}
 {% block nav %}{% let current = "configure" %}{% include "nav.html" %}{% endblock %}
-{% block banners %}{% include "status.html" %}{% if !v.pds_problem.is_empty() %}<p class="banner" role="alert">{{ v.pds_problem }}. Until it resolves with a PDS, grants and revocations through the app password answer that the verifier is unavailable, and nothing is written.</p>{% endif %}{% endblock %}
+{% block banners %}{% include "status.html" %}{% if !v.pds_problem.is_empty() %}<p class="banner" role="alert">{{ v.pds_problem }}. Until it resolves with a PDS, grants and revocations through the verifier sign-in and the app password answer that the verifier is unavailable, and nothing is written.</p>{% endif %}{% if v.oauth_expired %}<p class="banner" role="alert">{{ v.oauth_line }}</p>{% endif %}{% endblock %}
 {% block eyebrow %}<a href="/ui/configure">Configure</a> · Verification{% endblock %}
 {% block content %}
 <p class="back"><a href="/ui/configure">← Configure</a></p>
 <h1>Configure</h1>
 {% let ctab = "verification" %}{% include "configure_tabs.html" %}
-<p class="muted">The instance's one verifier: the account whose repo holds the verification records every labeler's team grants, and the index cairn keeps of everyone's. It is set in the configuration file, under <code>[verification]</code>; this page shows how it is doing.</p>
+<p class="muted">The instance's one verifier: the account whose repo holds the verification records every labeler's team grants, and the index cairn keeps of everyone's. It is set up here; a <code>[verification]</code> section in the configuration file, when there is one, takes precedence.</p>
 {% if !v.configured %}<section class="card" id="verifier">
 <h2>No verifier</h2>
-<p>No verifier is configured, so nobody can grant or revoke a verification here. To set one up, make an account for it, then add <code>[verification]</code> with its <code>did</code> and <code>login_url</code> to the configuration file, and either let a Locus that manages it for this cairn write its records or give it an app password in <code>password_file</code>.</p>
+<p>No verifier is set up, so nobody can grant or revoke a verification here. Make an account for it, then set it up below and sign in as it (or let a Locus that manages it for this cairn write its records).</p>
 </section>{% else %}
 <section class="card" id="verifier">
 <h2>The verifier account</h2>
 <dl class="facts">
-<dt>Account</dt><dd>{{ v.verifier }}</dd>
+<dt>Account</dt><dd>{% if !v.verifier_handle.is_empty() %}{{ v.verifier_handle }} <span class="muted">{{ v.verifier }}</span>{% else %}{{ v.verifier }}{% endif %}</dd>
+<dt>Set</dt><dd>{% if v.in_file %}In the configuration file (<code>[verification]</code>){% else if v.from_settings %}On this screen{% if !v.set_by.is_empty() %} by {{ v.set_by }}, {{ v.set_at }}{% endif %}{% endif %}</dd>
 <dt>Login service</dt><dd><code>{{ v.login_url }}</code></dd>
 <dt>Records written to</dt><dd>{% if v.pds.is_empty() %}<span class="muted">unknown: the DID document names no PDS now</span>{% else %}<code>{{ v.pds }}</code>{% endif %}</dd>
-<dt>App password</dt><dd>{% if v.password %}set{% else %}not set: only the Locus trust link can write{% endif %}</dd>
+<dt>Verifier sign-in</dt><dd>{% if v.oauth_line.is_empty() %}<span class="muted">nobody is signed in as the verifier</span>{% else %}{{ v.oauth_line }}{% endif %}</dd>
+<dt>App password</dt><dd>{% if v.password %}set in the configuration file{% else %}<span class="muted">not set (only the configuration file sets one)</span>{% endif %}</dd>
 <dt>Write path</dt><dd>{{ v.route }}. <span class="muted">{{ v.route_state }}</span></dd>
 {% if !v.last_login.is_empty() %}<dt>Last login</dt><dd>{{ v.last_login }}</dd>{% endif %}
 {% if !v.last_managed_write.is_empty() %}<dt>Last Locus write</dt><dd>{{ v.last_managed_write }}</dd>{% endif %}
 </dl>
-<p class="muted">The login and its refresh go to the login service; the records go to the PDS the verifier's DID document names, looked up again at each login. They may differ (an entryway signs accounts in for the PDS that hosts them).</p>
+<p class="muted">Records are written through the Locus trust link when a Locus manages the account for this cairn, else through the verifier sign-in below, else through an app password from the configuration file. The records go to the PDS the verifier's DID document names, looked up again at each use.</p>
+</section>
+<section class="card" id="sign-in">
+<h2>Sign in as the verifier</h2>
+<p class="muted">For an account no Locus manages for this cairn: sign in once as the verifier, and cairn keeps the session (in its key directory, never in the database) to write the verifier's records, refreshing it as it goes. Only the verifier's own account is accepted.</p>
+{% if v.may_set_up %}{% if v.oauth_signed_in %}<form method="post" action="/ui/configure/verification/sign-out" class="row">
+<input type="hidden" name="csrf" value="{{ csrf }}">
+<button type="submit" class="secondary">Sign out verifier</button>
+</form>{% else if v.oauth_available %}<form method="post" action="/ui/configure/verification/sign-in" class="row">
+<input type="hidden" name="csrf" value="{{ csrf }}">
+<button type="submit">Sign in as the verifier</button>
+</form>{% else %}<p class="muted">A session cannot be kept here: {{ v.oauth_problem }}.</p>{% endif %}{% else %}<p class="muted">Read only: a member with labeler.setup on the primary labeler signs in as the verifier.</p>{% endif %}
 </section>
 <section class="card" id="index">
 <h2>The index</h2>
@@ -37,6 +50,43 @@
 </dl>
 </section>
 {% endif %}
+<section class="card" id="setup">
+<h2>{% if v.configured %}Change the verifier{% else %}Set up the verifier{% endif %}</h2>
+{% if v.in_file %}<p class="banner">Set in the configuration file: <code>[verification]</code> takes precedence, so these values are read-only here. Change them in the file, or remove the section to set the verifier up on this screen.</p>
+<form class="stack"><fieldset disabled>
+<label>Account <input name="did" value="{{ v.verifier }}"></label>
+<label>Login service <input name="login_url" value="{{ v.form_login }}"></label>
+<label>Issuers to index <textarea name="issuers">{{ v.form_issuers }}</textarea></label>
+<label>Jetstream <input name="jetstream_url" value="{{ v.form_jetstream }}"></label>
+<label><input type="checkbox" name="publish_to_prism"{% if v.form_publish %} checked{% endif %}> Name the verifier to prism</label>
+</fieldset></form>{% else if !v.may_set_up %}<p class="muted">Read only: a member with labeler.setup on the primary labeler (an owner or an admin) sets the verifier up.</p>{% else if !v.can_set_up %}<p class="muted">The verifier cannot be set up here.</p>{% else %}
+<form method="get" action="/ui/configure/verification" class="row">
+<label>Handle or DID <input name="account" value="{{ v.lookup }}" required></label>
+<button type="submit" class="secondary">Look up</button>
+</form>
+{% if !v.lookup_problem.is_empty() %}<p class="banner" role="alert">{{ v.lookup_problem }}</p>{% endif %}
+{% match v.resolved %}{% when Some with (r) %}<dl class="facts">
+<dt>DID</dt><dd>{{ r.did }}</dd>
+<dt>Handle</dt><dd>{% if r.handle.is_empty() %}<span class="muted">none in its DID document</span>{% else %}{{ r.handle }}{% endif %}</dd>
+<dt>PDS</dt><dd><code>{{ r.pds }}</code></dd>
+</dl>
+<form method="post" action="/ui/configure/verification/setup" class="stack">
+<input type="hidden" name="csrf" value="{{ csrf }}">
+<input type="hidden" name="did" value="{{ r.did }}">
+<label>Login service <input name="login_url" value="{{ v.form_login }}" placeholder="{{ r.pds }}"></label>
+<p class="muted">Leave it empty for an account on a Locus or a self-hosted PDS: the login service is its PDS. For an account an entryway signs in, such as <code>https://bsky.social</code>, enter the entryway.</p>
+<label>Issuers to index <textarea name="issuers" placeholder="empty: every issuer">{{ v.form_issuers }}</textarea></label>
+<p class="muted">One handle or DID per line; the verifier is always indexed. Empty: every issuer on the network.</p>
+<label>Jetstream <input name="jetstream_url" value="{{ v.form_jetstream }}" placeholder="wss://jetstream2.us-east.bsky.network/subscribe"></label>
+<label><input type="checkbox" name="publish_to_prism"{% if v.form_publish %} checked{% endif %}> Name the verifier to prism</label>
+<div class="row"><button type="submit">Save verifier</button></div>
+</form>{% when None %}<p class="muted">Look the account up: its DID, handle and PDS are shown before anything is saved.</p>{% endmatch %}
+{% if v.from_settings %}<form method="post" action="/ui/configure/verification/remove" class="row">
+<input type="hidden" name="csrf" value="{{ csrf }}">
+<button type="submit" class="danger">Remove verifier</button>
+<span class="muted">Records already written are not deleted, and the index stays listed.</span>
+</form>{% endif %}{% endif %}
+</section>
 <section class="card" id="prism">
 <h2>prism</h2>
 <p class="muted">prism reads the verifier this cairn names, when it starts and each time it checks who may use Reveal, and trusts its verifications, so Horizon shows them. Only the prism whose label service is this cairn reads it. Nothing else waits on it.</p>

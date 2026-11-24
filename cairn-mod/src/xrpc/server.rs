@@ -81,7 +81,18 @@ pub async fn get_config(State(st): State<AppState>, headers: HeaderMap) -> Respo
         Err(e) => return e.into_response(),
     };
     match require(c.role, Permission::CasesView) {
-        Ok(g) => axum::Json(config_body_on(&st.config, &st.origin.url, g.token)).into_response(),
+        Ok(g) => {
+            let mut body = config_body_on(&st.config, &st.origin.url, g.token);
+            // Without `[verification]`, the verifier set up in the UI.
+            if st.config.verification.is_none() {
+                match crate::verification::settings::load(&st.pool).await {
+                    Ok(Some(s)) => body["verifierDid"] = json!(s.did),
+                    Ok(None) => {}
+                    Err(e) => return crate::error::Error::from(e).into_response(),
+                }
+            }
+            axum::Json(body).into_response()
+        }
         Err(e) => e.into_response(),
     }
 }

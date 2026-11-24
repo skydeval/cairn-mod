@@ -145,6 +145,8 @@ async fn migrations_apply_on_an_empty_database_and_are_idempotent(pool: PgPool) 
         "ui_pin",
         "ui_preference",
         "ui_team_default",
+        // The verifier set up in the UI (0034).
+        "verifier_settings",
     ];
     want.sort();
     assert_eq!(tables, want);

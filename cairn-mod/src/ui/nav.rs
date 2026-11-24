@@ -44,7 +44,15 @@ pub const OUTCOME: &str = "outcome";
 pub const MAX_RETURN: usize = 2048;
 
 /// The sentences [`outcome`] shows, by word.
-const OUTCOMES: [(&str, &str); 10] = [
+const OUTCOMES: [(&str, &str); 12] = [
+    (
+        "signed-in",
+        "Signed in as the verifier: cairn writes its records with this session.",
+    ),
+    (
+        "signed-out",
+        "Signed out of the verifier: the session was revoked.",
+    ),
     ("done", "Done."),
     ("deleted", "Deleted."),
     ("removed", "Removed."),

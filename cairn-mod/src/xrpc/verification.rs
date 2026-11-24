@@ -39,9 +39,10 @@ use super::moderation::Params;
 use super::{AppState, caller};
 use crate::auth::roles::{Permission, require};
 use crate::error::{Error, XrpcError};
+use crate::verification::live::Live;
 use crate::verification::store::{self, Filter, Row};
 use crate::verification::write::GrantInput;
-use crate::verification::{Profiles, Verifier, record};
+use crate::verification::{Profiles, record};
 
 /// `tools.ozone.verification.grantVerifications`.
 pub const GRANT: &str = "tools.ozone.verification.grantVerifications";
@@ -57,13 +58,13 @@ pub const MAX_ITEMS: usize = 100;
 pub const MAX_REASON: usize = 1000;
 
 /// What the verification routes share: the origin's state, the instance's
-/// verifier (none without `[verification]`) and the profile source.
+/// verifier in force (none while none is set up) and the profile source.
 #[derive(Clone)]
 pub struct VerificationRoute {
     /// The origin's state.
     pub app: AppState,
-    /// The verifier.
-    pub verifier: Option<Arc<Verifier>>,
+    /// The verifier in force.
+    pub verifier: Arc<Live>,
     /// Where current profiles are read.
     pub profiles: Arc<dyn Profiles>,
 }
@@ -220,7 +221,7 @@ pub async fn grant(
         Ok(c) => c,
         Err(e) => return e.into_response(),
     };
-    let Some(v) = r.verifier.clone() else {
+    let Some(v) = r.verifier.current() else {
         return not_configured();
     };
     if let Err(e) = require(c.role, Permission::VerificationManage) {
@@ -256,7 +257,7 @@ pub async fn revoke(
         Ok(c) => c,
         Err(e) => return e.into_response(),
     };
-    let Some(v) = r.verifier.clone() else {
+    let Some(v) = r.verifier.current() else {
         return not_configured();
     };
     if let Err(e) = require(c.role, Permission::VerificationManage) {

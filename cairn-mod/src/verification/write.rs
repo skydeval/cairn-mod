@@ -7,11 +7,13 @@
 //! the path is not open here writes nothing: `403 NotManagedByThisCairn`,
 //! `KeyNotPinned` or `NotRegisteredLabeler`, `400 AccountManaged`, `400
 //! CollectionNotAllowed` (or another `400` naming the rkey: a Locus that does
-//! not write verification records yet), `404` and `501`. Then the app
-//! password is used, when `password_file` is set. The answer is remembered
+//! not write verification records yet), `404` and `501`. Then the OAuth
+//! session signed in as the verifier, while one is held (an expired one is
+//! not open: nothing is written through it); then the app password, when
+//! the file's `password_file` is set. The Locus answer is remembered
 //! (`verification_write_route`): a path that worked is kept, one that did
 //! not is tried again after 24 hours, and `KeyNotPinned` is never
-//! remembered. With neither path, the call answers `503
+//! remembered. With no path open, the call answers `503
 //! VerifierUnavailable` before anything is written.
 //!
 //! **A grant item** (Ozone's): skipped when cairn's table already holds a
@@ -120,6 +122,9 @@ impl From<Error> for CallError {
 enum Fail {
     /// No path works.
     Unavailable(String),
+    /// The OAuth session is not open (nothing written): the next path is
+    /// tried.
+    Closed(String),
     /// This item failed (the PDS's or Locus's words).
     Item(String),
 }
@@ -174,32 +179,51 @@ async fn remember(v: &Verifier, locus: bool, why: &str) {
     }
 }
 
+/// The words of a write the PDS did not answer (sent once more).
+const UNANSWERED: &str = "the PDS did not answer";
+
+/// Which session a repo write goes through.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Via {
+    /// The OAuth session signed in as the verifier.
+    OAuth,
+    /// The app password's session.
+    Password,
+}
+
 /// One call's writer: the path it is on, and the session it logged in once.
 struct Writer<'a> {
     v: &'a Verifier,
     /// The Locus path is closed for this call (or was remembered closed).
-    password_only: bool,
+    locus_closed: bool,
+    /// The OAuth session turned out closed during this call.
+    oauth_closed: bool,
     /// Why the Locus path is closed, for the `503`.
     closed_why: Option<String>,
+    /// Why the OAuth session is closed, for the `503`.
+    oauth_why: Option<String>,
     /// A login this call already saw refused.
     login_refused: Option<String>,
 }
 
 impl<'a> Writer<'a> {
     async fn new(v: &'a Verifier) -> Writer<'a> {
-        // A remembered closed path is skipped only while a password can be
+        // A remembered closed path is skipped only while another path can be
         // used instead.
-        let password_only = v.has_password() && remembered(v).await == Some(false);
+        let fallback = v.has_password() || v.has_oauth();
+        let locus_closed = fallback && remembered(v).await == Some(false);
         Writer {
             v,
-            password_only,
+            locus_closed,
+            oauth_closed: false,
             closed_why: None,
+            oauth_why: None,
             login_refused: None,
         }
     }
 
     async fn write(&mut self, op: Op<'_>) -> Result<String, Fail> {
-        if !self.password_only {
+        if !self.locus_closed {
             match self.locus(op).await {
                 Locus::Done(cid) => return Ok(cid),
                 Locus::Failed(why) => return Err(Fail::Item(why)),
@@ -208,24 +232,37 @@ impl<'a> Writer<'a> {
                         remember(self.v, false, &why).await;
                     }
                     tracing::info!(event = "verification_locus_closed", why = %why);
-                    self.password_only = true;
+                    self.locus_closed = true;
                     self.closed_why = Some(why);
                 }
                 Locus::Unreachable(why) => {
                     tracing::info!(event = "verification_locus_unreachable", why = %why);
-                    self.password_only = true;
+                    self.locus_closed = true;
                     self.closed_why = Some(why);
                 }
             }
         }
+        if !self.oauth_closed && self.v.has_oauth() {
+            match self.repo(Via::OAuth, op).await {
+                Err(Fail::Closed(why)) => {
+                    tracing::info!(event = "verification_oauth_closed", why = %why);
+                    self.oauth_closed = true;
+                    self.oauth_why = Some(why);
+                }
+                other => return other,
+            }
+        }
         if !self.v.has_password() {
             return Err(Fail::Unavailable(format!(
-                "the verifier cannot be written: the Locus trust link is not open for it ({}) \
-                 and [verification] password_file is not set",
-                self.closed_why.as_deref().unwrap_or("not tried")
+                "the verifier cannot be written: the Locus trust link is not open for it ({}), \
+                 {}, and no app password is set in the configuration file",
+                self.closed_why.as_deref().unwrap_or("not tried"),
+                self.oauth_why
+                    .as_deref()
+                    .unwrap_or("nobody is signed in as the verifier")
             )));
         }
-        self.password(op).await
+        self.repo(Via::Password, op).await
     }
 
     /// The Locus path, with one retry of an unanswered write.
@@ -372,13 +409,34 @@ impl<'a> Writer<'a> {
         Ok(slot.as_mut().expect("set above"))
     }
 
-    /// One POST at the session's PDS: refreshed once on an expired token,
-    /// and logged in again once when the refresh fails.
+    /// One POST through `via`: the answer and the PDS it came from.
+    async fn send(
+        &mut self,
+        via: Via,
+        nsid: &str,
+        body: &Value,
+    ) -> Result<(crate::clients::http::Answer, url::Url), Fail> {
+        match via {
+            Via::Password => self.post(nsid, body).await,
+            Via::OAuth => {
+                let Some(o) = self.v.oauth() else {
+                    return Err(Fail::Closed("nobody is signed in as the verifier".into()));
+                };
+                o.post(self.v.did(), nsid, body).await.map_err(|f| match f {
+                    super::OAuthFail::Closed(why) => Fail::Closed(why),
+                    super::OAuthFail::Unanswered(why) => Fail::Item(format!("{UNANSWERED}: {why}")),
+                })
+            }
+        }
+    }
+
+    /// One POST at the password session's PDS: refreshed once on an expired
+    /// token, and logged in again once when the refresh fails.
     async fn post(
         &mut self,
         nsid: &str,
         body: &Value,
-    ) -> Result<crate::clients::http::Answer, Fail> {
+    ) -> Result<(crate::clients::http::Answer, url::Url), Fail> {
         let v = self.v;
         let mut slot = v.session.lock().await;
         let mut relogged = false;
@@ -391,9 +449,9 @@ impl<'a> Writer<'a> {
                 .http()
                 .post_json(&url, s.auth(), body, session::LIMITS)
                 .await
-                .map_err(|e| Fail::Item(format!("the PDS did not answer: {e}")))?;
+                .map_err(|e| Fail::Item(format!("{UNANSWERED}: {e}")))?;
             if !session::expired(&a) {
-                return Ok(a);
+                return Ok((a, s.pds.clone()));
             }
             if !refreshed {
                 refreshed = true;
@@ -403,7 +461,7 @@ impl<'a> Writer<'a> {
                 }
             }
             if relogged {
-                return Ok(a);
+                return Ok((a, s.pds.clone()));
             }
             // The refresh failed: drop the session, log in again.
             relogged = true;
@@ -412,8 +470,9 @@ impl<'a> Writer<'a> {
         }
     }
 
-    /// The password path, with one retry of an unanswered write.
-    async fn password(&mut self, op: Op<'_>) -> Result<String, Fail> {
+    /// A repo write through `via` (the OAuth session or the app password),
+    /// with one retry of an unanswered write.
+    async fn repo(&mut self, via: Via, op: Op<'_>) -> Result<String, Fail> {
         let did = self.v.did().to_owned();
         let mut last = String::new();
         for _ in 0..2 {
@@ -428,9 +487,9 @@ impl<'a> Writer<'a> {
                     json!({"repo": did, "collection": collection, "rkey": rkey}),
                 ),
             };
-            let a = match self.post(nsid, &body).await {
-                Ok(a) => a,
-                Err(Fail::Item(w)) if w.starts_with("the PDS did not answer") => {
+            let (a, pds) = match self.send(via, nsid, &body).await {
+                Ok(x) => x,
+                Err(Fail::Item(w)) if w.starts_with(UNANSWERED) => {
                     last = w;
                     continue;
                 }
@@ -447,16 +506,10 @@ impl<'a> Writer<'a> {
                 }
                 Op::Create { rkey, fields } if a.status == 400 => {
                     // Already there: done when it is the record cairn wrote.
-                    let pds = {
-                        let slot = self.v.session.lock().await;
-                        slot.as_ref().map(|s| s.pds.clone())
-                    };
-                    if let Some(pds) = pds {
-                        match self.existing(&pds, rkey, fields).await {
-                            Ok(cid) => return Ok(cid),
-                            Err(m) if m == ALREADY_EXISTS => return Err(Fail::Item(m)),
-                            Err(_) => {}
-                        }
+                    match self.existing(&pds, rkey, fields).await {
+                        Ok(cid) => return Ok(cid),
+                        Err(m) if m == ALREADY_EXISTS => return Err(Fail::Item(m)),
+                        Err(_) => {}
                     }
                     return Err(Fail::Item(words));
                 }
@@ -627,7 +680,7 @@ impl Verifier {
                 Err(Fail::Unavailable(why)) if out.granted.is_empty() => {
                     return Err(CallError::Unavailable(why));
                 }
-                Err(Fail::Unavailable(why) | Fail::Item(why)) => {
+                Err(Fail::Unavailable(why) | Fail::Closed(why) | Fail::Item(why)) => {
                     out.failed.push((item.subject.clone(), why));
                 }
             }
@@ -726,7 +779,7 @@ impl Verifier {
                 Err(Fail::Unavailable(why)) if out.revoked.is_empty() => {
                     return Err(CallError::Unavailable(why));
                 }
-                Err(Fail::Unavailable(why) | Fail::Item(why)) => {
+                Err(Fail::Unavailable(why) | Fail::Closed(why) | Fail::Item(why)) => {
                     out.failed.push((uri.clone(), why));
                 }
             }

@@ -144,6 +144,7 @@ pub mod team;
 #[cfg(feature = "umbrae")]
 pub mod umbrae_audiences;
 pub mod verification;
+pub mod verifier;
 pub mod visibility;
 pub mod who;
 pub mod work;
@@ -658,6 +659,21 @@ fn routes(state: UiState) -> Router {
             verification::NOTE_PATH,
             axum::routing::post(verification::save_note),
         )
+        .route(verifier::SETUP_PATH, axum::routing::post(verifier::setup))
+        .route(verifier::REMOVE_PATH, axum::routing::post(verifier::remove))
+        .route(
+            verifier::SIGN_IN_PATH,
+            axum::routing::post(verifier::sign_in),
+        )
+        .route(
+            verifier::CONTINUE_PATH,
+            axum::routing::post(verifier::continue_post),
+        )
+        .route(
+            verifier::SIGN_OUT_PATH,
+            axum::routing::post(verifier::sign_out),
+        )
+        .route(oauth::VERIFIER_CALLBACK_PATH, get(verifier::callback))
         .route(verification::LIST_PATH, get(verification::list))
         .route(
             verification::GRANT_PATH,
