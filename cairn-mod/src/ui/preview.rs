@@ -711,8 +711,15 @@ pub fn links_of(c: &PostCard) -> Vec<String> {
     out
 }
 
-/// The at-URI an embed quotes, if any.
-fn quoted_uri(embed: &Value) -> Option<&str> {
+/// A URI a stored record value names: an `at://` URI, or an Umbrae one in
+/// its new form (a record value keeps the URIs it was written with).
+fn named_uri(u: &str) -> Option<String> {
+    let u = crate::model::subject::umbrae_uri::normalize_stored(u);
+    (u.starts_with("at://") || is_hidden_uri(&u)).then(|| u.into_owned())
+}
+
+/// The URI an embed quotes, if any.
+fn quoted_uri(embed: &Value) -> Option<String> {
     let record = match str_of(embed, "$type") {
         "app.bsky.embed.record" => embed.get("record"),
         "app.bsky.embed.recordWithMedia" => embed.get("record").and_then(|r| r.get("record")),
@@ -721,16 +728,16 @@ fn quoted_uri(embed: &Value) -> Option<&str> {
     record
         .get("uri")
         .and_then(Value::as_str)
-        .filter(|u| u.starts_with("at://"))
+        .and_then(named_uri)
 }
 
 /// The parent a stored version replies to.
-fn parent_of(v: &Value) -> Option<&str> {
+fn parent_of(v: &Value) -> Option<String> {
     v.get("reply")
         .and_then(|r| r.get("parent"))
         .and_then(|p| p.get("uri"))
         .and_then(Value::as_str)
-        .filter(|u| u.starts_with("at://"))
+        .and_then(named_uri)
 }
 
 /// One stored version of `uri` (by `did`), as a client shows it: a public
@@ -788,8 +795,8 @@ pub async fn card(
         .unwrap_or_default();
     if let Some(parent) = parent_of(&v) {
         c.reply_to = Some(LinkLine {
-            text: author_of(parent),
-            href: crate::ui::nav::subject_href(parent),
+            text: author_of(&parent),
+            href: crate::ui::nav::subject_href(&parent),
         });
     }
     if c.hidden {
@@ -813,7 +820,7 @@ pub async fn card(
             }
         }
         if let Some(u) = quoted_uri(embed) {
-            c.quote = Some(quote(conn, u, viewing.decode).await?);
+            c.quote = Some(quote(conn, &u, viewing.decode).await?);
         }
     }
     Ok(c)
@@ -921,7 +928,7 @@ async fn ancestors(
     let mut out = Vec::new();
     let mut next = decode_block(block)
         .ok()
-        .and_then(|v| parent_of(&value_to_json(&v)).map(str::to_owned));
+        .and_then(|v| parent_of(&value_to_json(&v)));
     while let Some(uri) = next.take() {
         if out.len() == ANCESTORS || out.iter().any(|a: &ThreadPost| a.uri == uri) {
             break;
@@ -930,7 +937,7 @@ async fn ancestors(
         if let Some((_, b)) = shown_version(conn, &uri).await? {
             next = decode_block(&b)
                 .ok()
-                .and_then(|v| parent_of(&value_to_json(&v)).map(str::to_owned));
+                .and_then(|v| parent_of(&value_to_json(&v)));
         }
         out.push(t);
     }

@@ -448,7 +448,7 @@ async fn a_hidden_posts_case_content_is_the_teams_only(pool: PgPool) {
     let image = "bafkreihwihm6kpd6zuwhhlro75p5qks5qtrcu55jp3gddbfjsieiv7wuka";
     let uri = |rkey: &str| {
         format!(
-            "at://did:plc:ownerzaaaaaaaaaaaaaaaaaa/space/tools.umbrae.space/3kgroupaaaaa2/{author}/tools.umbrae.post/{rkey}"
+            "at:space/did:plc:ownerzaaaaaaaaaaaaaaaaaa/tools.umbrae.space/3kgroupaaaaa2/{author}/tools.umbrae.post/{rkey}"
         )
     };
     let held = uri("3kpostaaaaaa2");

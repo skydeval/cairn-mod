@@ -294,10 +294,16 @@ pub fn label_of(to: impl AsRef<str>) -> &'static str {
         .map_or("Back", |(_, n)| n)
 }
 
-/// The account DID of a subject (a DID, or a record at-URI's authority).
+/// The account DID of a subject (a DID, a record at-URI's authority, or a
+/// hidden record's author; `''` for another Umbrae URI).
 #[must_use]
 pub fn account_of(subject: impl AsRef<str>) -> String {
     let subject = subject.as_ref();
+    if crate::model::subject::is_hidden_uri(subject) {
+        return crate::model::subject::hidden_author_segment(subject)
+            .unwrap_or_default()
+            .to_owned();
+    }
     subject
         .strip_prefix("at://")
         .map_or(subject, |rest| rest.split('/').next().unwrap_or_default())

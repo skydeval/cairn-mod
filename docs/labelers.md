@@ -452,7 +452,12 @@ labeler. The comment may not name a hidden post (`400 HiddenPostUriInText`).
 
 An Umbrae hidden post is a `tools.umbrae.post` in a `tools.umbrae.space`
 group, with a URI of the form
-`at://<owner>/space/tools.umbrae.space/<key>/<author>/tools.umbrae.post/<rkey>`.
+`at:space/<owner>/tools.umbrae.space/<key>/<author>/tools.umbrae.post/<rkey>`.
+cairn writes only this form. The old spelling,
+`at://<owner>/space/tools.umbrae.space/…`, names the same post: while it is
+still in use, a report or answer that sends it is read as the post, and
+cairn's own rows written with it (moved to the new form by migration 0035,
+except the audit chain's) match the same post.
 cairn reads hidden posts **from prism only**, and only while `[prism]
 hidden_posts = "read"`: never from the author's PDS, a record cache, an
 appview or a `[media] sources` host. Its media loads through

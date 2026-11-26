@@ -726,6 +726,7 @@ pub async fn case(
         && !typed.is_empty()
         && !typed.starts_with("did:")
         && !typed.starts_with("at://")
+        && !crate::model::subject::is_hidden_uri(typed)
         && let Ok(a) = st.flows.account(typed).await
     {
         let to = CaseQuery {

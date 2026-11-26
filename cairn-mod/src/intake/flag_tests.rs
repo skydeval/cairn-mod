@@ -26,7 +26,7 @@ const POST: &str = "at://did:plc:authorzaaaaaaaaaaaaaaaaa/app.bsky.feed.post/3ka
 
 fn hidden_uri() -> String {
     format!(
-        "at://{OWNER}/space/tools.umbrae.space/3kgroupaaaaa2/{AUTHOR}/tools.umbrae.post/3kpostaaaaaa2"
+        "at:space/{OWNER}/tools.umbrae.space/3kgroupaaaaa2/{AUTHOR}/tools.umbrae.post/3kpostaaaaaa2"
     )
 }
 

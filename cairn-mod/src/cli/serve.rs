@@ -967,6 +967,17 @@ where
         tracing::error!(event = "database_unreachable", error = %crate::error::Error::from(e));
         return ExitCode::from(exit::DATABASE);
     }
+    // The Umbrae labels in force on the old spelling of a hidden URI, issued
+    // again in the new form, once (a single read once done).
+    #[cfg(feature = "umbrae")]
+    match crate::private_labeler::store::reissue_legacy_labels(&pool).await {
+        Ok(0) => {}
+        Ok(n) => tracing::info!(event = "umbrae_labels_reissued", count = n),
+        Err(e) => {
+            tracing::error!(event = "umbrae_label_reissue_failed", error = %e);
+            return ExitCode::from(exit::DATABASE);
+        }
+    }
 
     // The multi-labeler indexes, the import of labeler 1
     // and the backfill, then the registry the definitions and reasons are

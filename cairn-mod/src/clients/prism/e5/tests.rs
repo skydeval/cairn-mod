@@ -363,7 +363,7 @@ fn listed_posts_have_no_path_into_the_snapshot_store() {
     assert!(!chain.contains("ListedPost"));
 }
 
-const HIDDEN: &str = "at://did:plc:ownerzaaaaaaaaaaaaaaaaaa/space/tools.umbrae.space/3kgroupaaaaa2/did:plc:authorzaaaaaaaaaaaaaaaaa/tools.umbrae.post/3kpostaaaaaa2";
+const HIDDEN: &str = "at:space/did:plc:ownerzaaaaaaaaaaaaaaaaaa/tools.umbrae.space/3kgroupaaaaa2/did:plc:authorzaaaaaaaaaaaaaaaaa/tools.umbrae.post/3kpostaaaaaa2";
 
 fn hidden_value() -> (serde_json::Value, String) {
     let value = json!({"$type": "tools.umbrae.post", "text": "hidden", "createdAt": AT});
@@ -399,6 +399,38 @@ fn a_hidden_posts_answer_is_checked_against_tools_umbrae_post() {
         parse_versions(HIDDEN, &answer(200, &other)),
         IndexAnswer::Failed(_)
     ));
+}
+
+/// While the old spelling is still in use, an answer that spells the
+/// post's URI the old way is about the same post, and a listed hidden post
+/// is kept in its new form; the old spelling is still masked for the
+/// lexicon check.
+#[cfg(feature = "umbrae")]
+#[test]
+fn an_old_spelling_in_an_answer_is_the_same_post() {
+    let old = HIDDEN.replacen(
+        "at:space/did:plc:ownerzaaaaaaaaaaaaaaaaaa/",
+        "at://did:plc:ownerzaaaaaaaaaaaaaaaaaa/space/",
+        1,
+    );
+    let (value, cid) = hidden_value();
+    let body = json!({
+        "uri": old,
+        "versions": [{"cid": cid, "indexedAt": AT, "value": value}],
+        "live": {"cid": cid, "at": AT},
+        "degraded": false
+    });
+    assert!(matches!(
+        parse_versions(HIDDEN, &answer(200, &body)),
+        IndexAnswer::Versions { .. }
+    ));
+    let page = json!({"posts": [item(&old, true)], "degraded": false});
+    let ListAnswer::Page { posts, .. } =
+        parse_listing(&ListBy::ReplyParent(HIDDEN.into()), &answer(200, &page))
+    else {
+        panic!("a page");
+    };
+    assert_eq!(posts[0].uri, HIDDEN);
 }
 
 /// A hidden post's versions go by `POST`, the URI in the body and never in
@@ -452,7 +484,7 @@ async fn a_hidden_posts_versions_go_by_post_only_while_reads_are_on() {
 #[cfg(feature = "umbrae")]
 #[tokio::test]
 async fn a_listing_by_a_hidden_post_goes_by_post_only_while_reads_are_on() {
-    const REPLY: &str = "at://did:plc:ownerzaaaaaaaaaaaaaaaaaa/space/tools.umbrae.space/3kgroupaaaaa2/did:plc:otherzaaaaaaaaaaaaaaaaaa/tools.umbrae.post/3kreplyaaaaa2";
+    const REPLY: &str = "at:space/did:plc:ownerzaaaaaaaaaaaaaaaaaa/tools.umbrae.space/3kgroupaaaaa2/did:plc:otherzaaaaaaaaaaaaaaaaaa/tools.umbrae.post/3kreplyaaaaa2";
     let (stub, prism) = stub_prism().await;
     let page = json!({"posts": [item(REPLY, true)], "cursor": "c2", "degraded": false});
     stub.script(
@@ -473,7 +505,7 @@ async fn a_listing_by_a_hidden_post_goes_by_post_only_while_reads_are_on() {
     }
     assert!(stub.requests_to(&path).is_empty(), "nothing while off");
     let on = off.with_hidden_reads(true);
-    let malformed = ListBy::ReplyParent("at://did:plc:ownerzaaaaaaaaaaaaaaaaaa/space/x".into());
+    let malformed = ListBy::ReplyParent("at:space/did:plc:ownerzaaaaaaaaaaaaaaaaaa/x".into());
     assert!(matches!(
         on.list_private_posts(&malformed, 10, None).await,
         ListAnswer::Failed(_)

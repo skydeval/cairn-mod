@@ -19,7 +19,7 @@
 //! else (every DID included) to its public identity; a labeler with no twin
 //! is refused a private subject before any read or lock
 //! ([`RouteError::NoTwin`], `400 SubjectOutOfScope`). A record inside an
-//! Umbrae (`at://<did>/space/…`) routes to no identity on any
+//! Umbrae (`at:space/…`, or the old `at://<did>/space/…`) routes to no identity on any
 //! labeler ([`RouteError::OutOfScope`], `400 SubjectOutOfScope`).
 
 #![deny(clippy::wildcard_enum_match_arm)]
@@ -44,7 +44,7 @@ pub const LABELER_DIDS_KEY: &str = "labeler_dids";
 /// prism's source binding).
 pub const PRIVATE_COLLECTION_PREFIX: &str = "tools.kryphocron.";
 
-/// The first path segment of an AT-URI that names a record inside an
+/// The first path segment of an old-form URI that names a record inside an
 /// Umbrae (`at://<did>/space/…`). Such a URI is not a public
 /// record, and no labeler identity serves it.
 pub const SPACE_SEGMENT: &str = "space";
@@ -75,12 +75,18 @@ pub fn kind_for_subject(subject: &Subject) -> LabelerKind {
 ///
 /// # Errors
 ///
-/// [`RouteError::OutOfScope`] for a URI whose first path segment is
-/// [`SPACE_SEGMENT`]: it never routes to the public identity. A build with
+/// [`RouteError::OutOfScope`] for an Umbrae URI in either form
+/// ([`crate::model::subject::is_hidden_uri`]) and for a URI whose first path
+/// segment is [`SPACE_SEGMENT`]: it never routes to the public identity. A build with
 /// Umbrae support also asks Umbrae's own subject rule, after the private-post
 /// test (that rule reads a `tools.kryphocron.*` URI as a public record), and
 /// refuses whatever it reads as a hidden post or repost.
 pub fn kind_for_uri(uri: &str) -> Result<LabelerKind, RouteError> {
+    // First: an Umbrae URI in either form, in any case, never routes (the
+    // `at:space/` form has no `at://` collection to read).
+    if crate::model::subject::is_hidden_uri(uri) {
+        return Err(RouteError::OutOfScope);
+    }
     let collection = uri
         .strip_prefix("at://")
         .and_then(|rest| rest.split(['/', '?', '#']).nth(1));
@@ -637,6 +643,10 @@ mod tests {
             "at://did:plc:azaaaaaaaaaaaaaaaaaaaaaa/space",
             "at://did:plc:azaaaaaaaaaaaaaaaaaaaaaa/space?x=1",
             "at://did:plc:azaaaaaaaaaaaaaaaaaaaaaa/space#frag",
+            "at:space/did:plc:azaaaaaaaaaaaaaaaaaaaaaa/tools.umbrae.space/3k/did:plc:ownerzaaaaaaaaaaaaaaaaaa/tools.umbrae.post/3k",
+            "at:space/did:plc:azaaaaaaaaaaaaaaaaaaaaaa/x",
+            "at:space",
+            "AT:SPACE/did:plc:azaaaaaaaaaaaaaaaaaaaaaa/tools.umbrae.space/3k",
         ] {
             assert_eq!(kind_for_uri(uri), Err(RouteError::OutOfScope), "{uri}");
             assert_eq!(l.for_uri(uri).unwrap_err(), RouteError::OutOfScope);

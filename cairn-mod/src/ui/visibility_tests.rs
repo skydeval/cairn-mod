@@ -563,7 +563,7 @@ async fn a_delete_takes_the_umbrae_tables_in_order(pool: PgPool) {
     flag(1, on_primary).await;
     sqlx::query("INSERT INTO hidden_evidence (event_id, uri) VALUES ($1, $2)")
         .bind(escalate)
-        .bind("at://did:plc:umbraeauthorzaaaaaaaaaaa/space/tools.umbrae.space/x")
+        .bind("at:space/did:plc:umbraeauthorzaaaaaaaaaaa/tools.umbrae.space/x")
         .execute(&pool)
         .await
         .unwrap();

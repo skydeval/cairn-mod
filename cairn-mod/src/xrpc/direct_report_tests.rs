@@ -49,7 +49,7 @@ fn config(enabled: bool) -> Config {
 
 fn hidden_uri() -> String {
     format!(
-        "at://{OWNER}/space/tools.umbrae.space/3kgroupaaaaa2/{AUTHOR}/tools.umbrae.post/3kpostaaaaaa2"
+        "at:space/{OWNER}/tools.umbrae.space/3kgroupaaaaa2/{AUTHOR}/tools.umbrae.post/3kpostaaaaaa2"
     )
 }
 
@@ -597,7 +597,7 @@ async fn a_hidden_uri_never_lands_in_public_report_text(pool: PgPool) {
         assert_eq!(a.status, 200, "{}", a.body);
     }
     let public: i64 = sqlx::query_scalar(
-        "SELECT count(*) FROM moderation_event WHERE labeler_id = 1 AND comment LIKE '%/space/%'",
+        "SELECT count(*) FROM moderation_event WHERE labeler_id = 1 AND (comment LIKE '%/space/%' OR comment ILIKE '%at:space%')",
     )
     .fetch_one(&pool)
     .await
@@ -677,7 +677,9 @@ async fn hidden_post_reports_route_and_no_ozone_answer_names_them(pool: PgPool) 
         assert_eq!(s, 200, "{nsid}: {body}");
         let text = body.to_string();
         assert!(
-            !text.contains("/space/") && !text.contains("3kpostaaaaaa2"),
+            !text.contains("/space/")
+                && !text.to_ascii_lowercase().contains("at:space")
+                && !text.contains("3kpostaaaaaa2"),
             "{nsid}: {text}"
         );
     }

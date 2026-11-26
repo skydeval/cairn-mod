@@ -25,7 +25,7 @@ const BLOB: &str = "bafkreihwihm6kpd6zuwhhlro75p5qks5qtrcu55jp3gddbfjsieiv7wuka"
 
 fn hidden_uri() -> String {
     format!(
-        "at://{OWNER}/space/tools.umbrae.space/3kgroupaaaaa2/{AUTHOR}/tools.umbrae.post/3kpostaaaaaa2"
+        "at:space/{OWNER}/tools.umbrae.space/3kgroupaaaaa2/{AUTHOR}/tools.umbrae.post/3kpostaaaaaa2"
     )
 }
 
@@ -76,7 +76,7 @@ fn only_posts(h: &super::tests::FakeIntake) {
             .lock()
             .unwrap()
             .iter()
-            .any(|u| u.contains("/space")),
+            .any(|u| crate::model::subject::umbrae_uri::contains_umbrae_uri(u)),
         "E5 was asked by GET"
     );
     assert!(

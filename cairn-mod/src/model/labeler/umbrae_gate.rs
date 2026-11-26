@@ -257,6 +257,7 @@ pub fn contains_hidden_uri(text: &str) -> bool {
     #[cfg(feature = "umbrae")]
     {
         umbrae_core::uri::contains_space_uri(text)
+            || crate::model::subject::umbrae_uri::contains_umbrae_uri(text)
     }
     #[cfg(not(feature = "umbrae"))]
     {

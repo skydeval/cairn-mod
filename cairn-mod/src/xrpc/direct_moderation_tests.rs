@@ -944,7 +944,7 @@ async fn each_method_answers_for_the_labeler(pool: PgPool) {
     let hidden = json!({
         "$type": crate::xrpc::direct_report::HIDDEN_POST_REF,
         "uri": format!(
-            "at://{AUTHOR}/space/tools.umbrae.space/3kgroupaaaaa2/{AUTHOR}/tools.umbrae.post/3kpostaaaaaa2"
+            "at:space/{AUTHOR}/tools.umbrae.space/3kgroupaaaaa2/{AUTHOR}/tools.umbrae.post/3kpostaaaaaa2"
         ),
     });
     let before = writes(&pool).await;

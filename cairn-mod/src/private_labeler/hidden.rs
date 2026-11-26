@@ -47,14 +47,32 @@ fn hidden_ref(r: &StrongRef) -> Option<HiddenRef> {
     })
 }
 
-/// The record `value` at the hidden URI `uri`, as Umbrae's rules read it:
-/// `None` for a URI or value they refuse, and for any record but a post or
-/// a repost.
-pub fn classify(uri: &str, value: &serde_json::Value) -> Option<HiddenRecord> {
-    let uri = SpaceRecordUri::parse(uri).ok()?;
-    let Ok(Value::Map(map)) = to_drisl(value) else {
+/// `uri` and `value` as Umbrae's rules read them: the URI in its new form
+/// and the value with its old-form Umbrae URIs in theirs. A PDS keeps a
+/// record value as it was written, so a record written before the
+/// `at:space/` form names other hidden records in the old one
+/// (`umbrae_lexicons::upgrade_space_uris`); a stored URI may be old too.
+fn upgraded(
+    uri: &str,
+    value: &serde_json::Value,
+) -> Option<(SpaceRecordUri, std::collections::BTreeMap<String, Value>)> {
+    let uri = crate::model::subject::umbrae_uri::normalize_stored(uri);
+    let uri = SpaceRecordUri::parse(&uri).ok()?;
+    let Ok(mut v) = to_drisl(value) else {
         return None;
     };
+    umbrae_lexicons::upgrade_space_uris(&mut v);
+    match v {
+        Value::Map(map) => Some((uri, map)),
+        _ => None,
+    }
+}
+
+/// The record `value` at the hidden URI `uri`, as Umbrae's rules read it:
+/// `None` for a URI or value they refuse, and for any record but a post or
+/// a repost. The URIs it names are in the new form.
+pub fn classify(uri: &str, value: &serde_json::Value) -> Option<HiddenRecord> {
+    let (uri, map) = upgraded(uri, value)?;
     match validate_record(&uri, &map) {
         Ok(Some(Record::Post(p))) => Some(HiddenRecord::Post {
             quote: p.quote.as_ref().and_then(hidden_ref),
@@ -109,10 +127,7 @@ pub enum HiddenRead {
 /// The version `value` of the hidden record `uri`, as Umbrae's rules read
 /// it for the Post card.
 pub fn read(uri: &str, value: &serde_json::Value) -> HiddenRead {
-    let Ok(parsed) = SpaceRecordUri::parse(uri) else {
-        return HiddenRead::Refused;
-    };
-    let Ok(Value::Map(map)) = to_drisl(value) else {
+    let Some((parsed, map)) = upgraded(uri, value) else {
         return HiddenRead::Refused;
     };
     match validate_record(&parsed, &map) {

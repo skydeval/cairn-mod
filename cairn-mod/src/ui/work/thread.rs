@@ -578,8 +578,16 @@ pub async fn read_author(
 }
 
 /// The Umbrae a hidden record's URI is in: its owner, group type and group
-/// key (`at://<owner>/space/<type>/<key>/…`), or `None` for another shape.
+/// key (`at:space/<owner>/<type>/<key>/…`, or the old
+/// `at://<owner>/space/<type>/<key>/…`), or `None` for another shape.
 fn umbrae_of(uri: &str) -> Option<[&str; 3]> {
+    if let Some(rest) = uri.strip_prefix(crate::model::subject::umbrae_uri::PREFIX) {
+        let segs: Vec<&str> = rest.split('/').collect();
+        return match segs.as_slice() {
+            [owner, kind, key, _, _, _] => Some([*owner, *kind, *key]),
+            _ => None,
+        };
+    }
     let segs: Vec<&str> = uri.strip_prefix("at://")?.split('/').collect();
     match segs.as_slice() {
         [owner, "space", kind, key, _, _, _] => Some([*owner, *kind, *key]),

@@ -18,7 +18,7 @@ const QUOTED_AUTHOR: &str = "did:plc:quotedzaaaaaaaaaaaaaaaaa";
 const AT: &str = "2026-11-15T10:00:00.000Z";
 
 fn in_group(skey: &str, author: &str, rkey: &str) -> String {
-    format!("at://{OWNER}/space/tools.umbrae.space/{skey}/{author}/tools.umbrae.post/{rkey}")
+    format!("at:space/{OWNER}/tools.umbrae.space/{skey}/{author}/tools.umbrae.post/{rkey}")
 }
 
 /// Store `value` as a version of the hidden post `uri` by `did`; its CID.

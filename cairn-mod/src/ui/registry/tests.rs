@@ -847,7 +847,7 @@ fn the_registry_offers_nothing_classic_or_the_server_would_refuse() {
 #[test]
 fn a_hidden_repost_case_offers_label_on_an_umbrae_labeler() {
     let repost = Subject::hidden(&format!(
-        "at://{AUTHOR}/space/tools.umbrae.space/3kgroupaaaaa2/{AUTHOR}/tools.umbrae.repost/3krepostaaaa2"
+        "at:space/{AUTHOR}/tools.umbrae.space/3kgroupaaaaa2/{AUTHOR}/tools.umbrae.repost/3krepostaaaa2"
     ))
     .unwrap();
     let labelers = labelers();

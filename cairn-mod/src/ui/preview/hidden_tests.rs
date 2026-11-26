@@ -27,7 +27,7 @@ const WORDS: &str = "the hidden words";
 const IMAGE: &str = "bafkreihwihm6kpd6zuwhhlro75p5qks5qtrcu55jp3gddbfjsieiv7wuka";
 
 fn hidden(author: &str, collection: &str, rkey: &str) -> String {
-    format!("at://{OWNER}/space/tools.umbrae.space/3kgroupaaaaa2/{author}/{collection}/{rkey}")
+    format!("at:space/{OWNER}/tools.umbrae.space/3kgroupaaaaa2/{author}/{collection}/{rkey}")
 }
 
 /// Store `value` as a version of the hidden record `uri` by `did`, as an E5

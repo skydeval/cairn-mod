@@ -550,7 +550,11 @@ pub async fn anchor_refs(
             found.push(("quote", u, c.to_owned()));
         }
         for (relation, uri, cid) in found {
-            if !uri.starts_with("at://") || uri == anchor {
+            // A record value keeps the URIs it was written with: an old-form
+            // hidden reference is read in its new form.
+            let uri = crate::model::subject::umbrae_uri::normalize_stored(&uri).into_owned();
+            let hidden = crate::model::subject::is_hidden_uri(&uri);
+            if !(uri.starts_with("at://") || hidden) || uri == anchor {
                 continue;
             }
             match refs

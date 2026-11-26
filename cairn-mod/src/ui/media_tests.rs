@@ -578,7 +578,7 @@ impl crate::media::hidden::HiddenBlobs for FakeHiddenBlobs {
 /// and `other`; its URI.
 async fn hidden_post(pool: &PgPool, image: &BlobCid, other: &BlobCid) -> String {
     let uri = format!(
-        "at://did:plc:ownerzaaaaaaaaaaaaaaaaaa/space/tools.umbrae.space/3kgroupaaaaa2/{AUTHOR}/tools.umbrae.post/3kpostaaaaaa2"
+        "at:space/did:plc:ownerzaaaaaaaaaaaaaaaaaa/tools.umbrae.space/3kgroupaaaaa2/{AUTHOR}/tools.umbrae.post/3kpostaaaaaa2"
     );
     let v = json!({"$type": "tools.umbrae.post", "text": "hidden",
                    "createdAt": "2026-01-01T00:00:00.000Z",

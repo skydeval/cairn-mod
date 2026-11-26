@@ -114,7 +114,12 @@ const HIDDEN_STAND_IN: &str = "at://did:plc:aaaaaaaaaaaaaaaaaaaaaaaa/tools.umbra
 /// [`HIDDEN_STAND_IN`]. Any other answer is checked as sent.
 fn masked<'a>(json: &'a serde_json::Value, uri: &str) -> std::borrow::Cow<'a, serde_json::Value> {
     if read_tier(uri) != ReadTier::Hidden
-        || json.get("uri").and_then(serde_json::Value::as_str) != Some(uri)
+        || json
+            .get("uri")
+            .and_then(serde_json::Value::as_str)
+            .map(crate::model::subject::umbrae_uri::accept_legacy_input)
+            .as_deref()
+            != Some(uri)
     {
         return std::borrow::Cow::Borrowed(json);
     }
@@ -165,7 +170,8 @@ pub fn parse_versions(uri: &str, answer: &Answer) -> IndexAnswer {
     let Ok(body) = serde_json::from_value::<VersionsBody>(json) else {
         return failed("the answer does not parse");
     };
-    if body.uri != uri {
+    // An answer may still spell a hidden post's URI the old way.
+    if crate::model::subject::umbrae_uri::accept_legacy_input(&body.uri) != uri {
         return failed("the answer is about another record");
     }
     let Some(live_at) = time(&body.live.at) else {
@@ -307,19 +313,22 @@ pub fn parse_listing(by: &ListBy, answer: &Answer) -> ListAnswer {
     };
     let mut posts = Vec::with_capacity(body.posts.len());
     for item in body.posts {
+        let mut uri = item.uri;
         // A hidden post (a build with Umbrae support only): its author is
-        // its `<author>` segment, never the group's owner.
-        if read_tier(&item.uri) == ReadTier::Hidden {
-            if !cfg!(feature = "umbrae") || HiddenUri::parse_post(&item.uri).is_none() {
+        // its `<author>` segment, never the group's owner. It is kept in its
+        // new form, however the answer spells it.
+        if read_tier(&uri) == ReadTier::Hidden {
+            let Some(h) = HiddenUri::parse_post(&uri).filter(|_| cfg!(feature = "umbrae")) else {
                 return fail("an item is not a private post");
-            }
+            };
+            uri = h.as_bind().to_owned();
             if let ListBy::Author(did) = by
-                && hidden_author_segment(&item.uri) != Some(did.as_str())
+                && hidden_author_segment(&uri) != Some(did.as_str())
             {
                 return fail("an item is by another author");
             }
         } else {
-            let Ok(parsed) = proto_blue::syntax::AtUri::new(&item.uri) else {
+            let Ok(parsed) = proto_blue::syntax::AtUri::new(&uri) else {
                 return fail("an item URI does not parse");
             };
             if parsed.collection() != Some(POST_PRIVATE) || parsed.rkey().is_none() {
@@ -341,7 +350,7 @@ pub fn parse_listing(by: &ListBy, answer: &Answer) -> ListAnswer {
             }
         }
         posts.push(ListedPost {
-            uri: item.uri,
+            uri,
             cid: item.cid,
             created_at,
             value: Redacted(value),
@@ -408,11 +417,12 @@ impl E5Client {
         // A hidden post's URI goes only in a `POST` body, and only while
         // hidden-post reads are on.
         let answer = if read_tier(value) == ReadTier::Hidden {
-            if !self.hidden || HiddenUri::parse_post(value).is_none() {
+            let Some(h) = HiddenUri::parse_post(value).filter(|_| self.hidden) else {
                 return ListAnswer::Failed(crate::model::snapshot::chain::HIDDEN_UNREAD.to_owned());
-            }
+            };
             let mut body = serde_json::Map::new();
-            body.insert(key.to_owned(), value.into());
+            // Always the new form.
+            body.insert(key.to_owned(), h.as_bind().into());
             body.insert("limit".to_owned(), limit.into());
             if let Some(c) = cursor {
                 body.insert("cursor".to_owned(), c.into());

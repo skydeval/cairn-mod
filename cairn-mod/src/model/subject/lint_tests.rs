@@ -105,6 +105,9 @@ const ALLOW: &[(&str, &str, &str)] = &[
     ("src/model/subject/keys.rs", "StatusKey::pred", "S2"),
     ("src/model/subject/keys.rs", "STATUS_KEY_COLUMNS", "S2"),
     ("src/model/subject/keys.rs", "EventKey::from_row", "S2"),
+    // The path part of an event match: every caller states the type beside
+    // it (`EventMatch::pred`, `events_by_param_sql`).
+    ("src/model/subject/keys.rs", "EventMatch::path_pred", "S2"),
     ("src/model/subject/keys.rs", "ReportKey::from_row", "S2"),
     ("src/model/subject/keys.rs", "ReportKey::pred", "S2"),
     ("src/model/subject/keys.rs", "REPORT_KEY_COLUMNS", "S2"),

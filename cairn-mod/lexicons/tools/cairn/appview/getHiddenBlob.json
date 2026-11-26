@@ -11,7 +11,7 @@
           "type": "object",
           "required": ["uri", "cid"],
           "properties": {
-            "uri": { "type": "string", "format": "uri", "description": "The hidden post's URI: at://<owner>/space/tools.umbrae.space/<skey>/<author>/tools.umbrae.post/<rkey>." },
+            "uri": { "type": "string", "format": "uri", "description": "The hidden post's URI, always in the at:space/ form: at:space/<owner>/tools.umbrae.space/<key>/<author>/tools.umbrae.post/<rkey> (for example at:space/did:plc:owneraaaaaaaaaaaaaaaaaaa/tools.umbrae.space/3kgroupaaaaa2/did:plc:authoraaaaaaaaaaaaaaaaaa/tools.umbrae.post/3kpostaaaaaa2)." },
             "cid": { "type": "string", "format": "cid", "description": "A blob the post references." }
           }
         }

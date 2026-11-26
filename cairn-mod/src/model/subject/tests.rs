@@ -487,19 +487,92 @@ const AUTHOR_H: &str = "did:plc:authorzaaaaaaaaaaaaaaaaa";
 
 fn hidden() -> String {
     format!(
+        "at:space/{OWNER_H}/tools.umbrae.space/3kgroupaaaaa2/{AUTHOR_H}/tools.umbrae.post/3kpostaaaaaa2"
+    )
+}
+
+/// [`hidden`] in the old spelling.
+fn legacy() -> String {
+    format!(
         "at://{OWNER_H}/space/tools.umbrae.space/3kgroupaaaaa2/{AUTHOR_H}/tools.umbrae.post/3kpostaaaaaa2"
     )
+}
+
+/// The old and new spellings of one hidden post are one subject: the same
+/// keys, the same stored columns, the same label URI and link, all in the
+/// new form, whether it came in, was stored, or is an event row's.
+#[test]
+fn both_spellings_of_a_hidden_post_are_one_subject() {
+    let new = Subject::hidden_screen(&hidden()).unwrap();
+    let old = Subject::hidden_screen(&legacy()).unwrap();
+    assert_eq!(old, new);
+    assert_eq!(old.status_key(), StatusKey::new(AUTHOR_H, &hidden(), ""));
+    assert_eq!(old.report_key(), new.report_key());
+    assert_eq!(old.storage(), new.storage());
+    assert_eq!(old.to_param(), hidden());
+    let stored = Subject::from_stored(
+        SubjectType::Record,
+        AUTHOR_H,
+        &legacy(),
+        Some(&legacy()),
+        None,
+        None,
+    );
+    assert_eq!(stored, new);
+    // An event row written with the old spelling reads as the post, and a
+    // lookup of the post's events matches either spelling.
+    let ev = keys::EventKey::new(
+        AUTHOR_H,
+        SubjectType::Record,
+        &legacy(),
+        Some(&legacy()),
+        None,
+        None,
+    );
+    assert_eq!(ev.to_subject(), new);
+    assert_eq!(ev.status_key(), new.status_key());
+    assert_eq!(ev.event_match(), new.event_key());
+    let pred = new.event_key().pred("");
+    assert_eq!(pred.params(), 8, "{}", pred.render(1));
+    assert!(pred.render(1).contains(" OR "), "{}", pred.render(1));
+    #[cfg(feature = "umbrae")]
+    {
+        let live = Subject::hidden(&legacy()).unwrap();
+        assert_eq!(live, Subject::hidden(&hidden()).unwrap());
+        assert_eq!(live.label_target(), Some(hidden()));
+        assert_eq!(Subject::parse_live(&legacy(), None).unwrap(), live);
+        assert_eq!(Subject::parse_live(&hidden(), None).unwrap(), live);
+    }
+}
+
+/// A public subject's event lookup is unchanged: one path, no `OR`.
+#[test]
+fn a_public_event_lookup_has_one_spelling() {
+    let s = Subject::record(&format!("at://{DID}/app.bsky.feed.post/3k")).unwrap();
+    let pred = s.event_key().pred("");
+    assert!(!pred.render(1).contains(" OR "), "{}", pred.render(1));
+}
+
+#[test]
+fn the_sql_family_test_is_the_core_one() {
+    assert_eq!(HIDDEN_URI_SQL, umbrae_uri::family_sql("uri"));
+    assert_eq!(hidden_uri_sql("e.uri"), umbrae_uri::family_sql("e.uri"));
 }
 
 #[test]
 fn read_tier_answers_hidden_for_well_formed_and_malformed_hidden_uris() {
     assert_eq!(read_tier(&hidden()), ReadTier::Hidden);
+    assert_eq!(read_tier(&legacy()), ReadTier::Hidden);
     for malformed in [
-        format!("at://{OWNER_H}/space"),
-        format!("at://{OWNER_H}/space/"),
+        format!("at:space/{OWNER_H}"),
+        format!("AT:SPACE/{OWNER_H}/tools.umbrae.space/3k"),
+        "at:space".to_owned(),
         format!("at://{OWNER_H}/space/x"),
-        format!("at://{OWNER_H}/space/tools.umbrae.space/3k/{AUTHOR_H}/tools.umbrae.post/a$b"),
-        format!("at://{OWNER_H}/space/tools.umbrae.space/3k/handle.example/tools.umbrae.post/3k"),
+        format!("at://{OWNER_H}/space"),
+        format!("at:space/{OWNER_H}/"),
+        format!("at:space/{OWNER_H}/x"),
+        format!("at:space/{OWNER_H}/tools.umbrae.space/3k/{AUTHOR_H}/tools.umbrae.post/a$b"),
+        format!("at:space/{OWNER_H}/tools.umbrae.space/3k/handle.example/tools.umbrae.post/3k"),
         format!("{}?x=1", hidden()),
     ] {
         assert_eq!(read_tier(&malformed), ReadTier::Hidden, "{malformed}");
@@ -591,6 +664,13 @@ fn only_a_post_in_an_umbrae_group_is_moderable() {
 async fn hidden_uri_sql_is_the_family_test(pool: PgPool) {
     for (uri, want) in [
         (hidden(), true),
+        (legacy(), true),
+        ("at:space".to_owned(), true),
+        ("AT:Space/x".to_owned(), true),
+        ("at:space./x".to_owned(), true),
+        ("at:spacecraft/x".to_owned(), false),
+        ("at:space.example.thing".to_owned(), false),
+        ("at:space-x".to_owned(), false),
         (format!("at://{OWNER_H}/space"), true),
         (format!("at://{DID}/app.bsky.feed.post/3k"), false),
         (format!("at://{DID}/{POST_PRIVATE}/3k"), false),

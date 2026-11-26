@@ -786,3 +786,107 @@ async fn a_label_on_a_hidden_repost_needs_a_held_version(pool: PgPool) {
     assert_eq!(records[1].2["val"], "spam");
     assert_eq!(count(&pool, "SELECT count(*) FROM label").await, 0);
 }
+
+/// Labels cairn wrote on the old spelling of a hidden post's URI: the ones
+/// still in force are issued again, once, in the new form (same value,
+/// expiry and event), so the post keeps its labels; the old records are
+/// kept, never read, and none is negated. A negated or expired one is not
+/// issued again.
+#[crate::testing::cairn_test]
+async fn old_form_labels_in_force_are_issued_again_in_the_new_form(pool: PgPool) {
+    let id = umbrae_labeler(&pool, "moderation").await;
+    let new = hidden_post();
+    let old = crate::model::subject::umbrae_uri::UmbraeRecordUri::parse(&new)
+        .unwrap()
+        .legacy_spelling();
+    let gone = old.replace("3kpostaaaaaa2", "3kpostaaaaaa3");
+    /// `(rkey, uri, val, neg, cts, exp)`.
+    type Row<'a> = (&'a str, &'a str, &'a str, bool, &'a str, Option<&'a str>);
+    let rows: [Row<'_>; 5] = [
+        (
+            "3kaaaaaaaaaa2",
+            old.as_str(),
+            "spam",
+            false,
+            "2026-11-01T00:00:00.000000Z",
+            Some("2099-01-01T00:00:00.000000Z"),
+        ),
+        (
+            "3kaaaaaaaaab2",
+            old.as_str(),
+            "she-her",
+            false,
+            "2026-11-01T00:00:00.000000Z",
+            None,
+        ),
+        (
+            "3kaaaaaaaaac2",
+            old.as_str(),
+            "she-her",
+            true,
+            "2026-11-02T00:00:00.000000Z",
+            None,
+        ),
+        (
+            "3kaaaaaaaaad2",
+            gone.as_str(),
+            "spam",
+            false,
+            "2026-11-01T00:00:00.000000Z",
+            Some("2026-11-02T00:00:00.000000Z"),
+        ),
+        (
+            "3kaaaaaaaaae2",
+            gone.as_str(),
+            "she-her",
+            true,
+            "2026-11-01T00:00:00.000000Z",
+            None,
+        ),
+    ];
+    for (rkey, uri, val, neg, cts, exp) in rows {
+        let mut v = serde_json::json!({
+            "$type": "tools.umbrae.label", "ver": 1, "src": ID, "uri": uri, "val": val,
+            "cts": cts,
+        });
+        if neg {
+            v["neg"] = true.into();
+        }
+        if let Some(e) = exp {
+            v["exp"] = e.into();
+        }
+        sqlx::query(
+            "INSERT INTO umbrae_record (labeler_id, collection, rkey, value, cid, seq, updated_at)
+             VALUES ($1, 'tools.umbrae.label', $2, $3, 'bafyold', nextval('umbrae_record_seq'),
+                     clock_timestamp())",
+        )
+        .bind(id)
+        .bind(rkey)
+        .bind(&v)
+        .execute(&pool)
+        .await
+        .unwrap();
+    }
+    assert_eq!(store::reissue_legacy_labels(&pool).await.unwrap(), 1);
+    assert_eq!(store::reissue_legacy_labels(&pool).await.unwrap(), 0);
+    let records = label_records(&pool, id).await;
+    assert_eq!(records.len(), 6, "the old records are kept");
+    let issued = &records[5].2;
+    assert_eq!(issued["uri"], new.as_str());
+    assert_eq!(issued["val"], "spam");
+    assert_eq!(issued["exp"], "2099-01-01T00:00:00.000000Z");
+    assert!(issued.get("neg").is_none());
+    let mut conn = pool.acquire().await.unwrap();
+    assert_eq!(
+        store::values_in_force(&mut conn, id, ID, &new)
+            .await
+            .unwrap(),
+        vec!["spam".to_owned()]
+    );
+    // Every label of the labeler reads, the old ones left out.
+    let all = super::labels::stored(&mut conn, id, ID, None)
+        .await
+        .unwrap();
+    assert_eq!(all.len(), 1);
+    assert_eq!(count(&pool, "SELECT count(*) FROM label").await, 0);
+}

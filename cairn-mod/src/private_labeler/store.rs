@@ -710,6 +710,113 @@ pub async fn delete_audience(
     }
 }
 
+/// The `service_state` key of the one-time issue of the old-form labels in
+/// force ([`reissue_legacy_labels`]): null until it is done.
+pub const REISSUE_KEY: &str = "umbrae_label_reissue";
+
+/// Issue again, in the `at:space/` form, every Umbrae label cairn wrote on
+/// the old spelling of a hidden URI that is still in force, once: Umbrae's
+/// rules no longer read the old form, so prism drops those labels. Each
+/// gets a new record with the same `val`, `exp`, `audience` and event, its
+/// subject's new form, and `cts` now. The old records are kept and never
+/// read again ([`super::labels::stored`]); none is negated.
+///
+/// In force by Umbrae's current-label rule over the old records alone: per
+/// `(labeler, subject, val)` the latest by `cts` then rkey, not a negation,
+/// not expired. A label whose audience is gone, or a repost's whose post
+/// cairn no longer holds, shows to nobody and is not issued again. Done
+/// under the chain-tip lock, with [`REISSUE_KEY`] set in the same
+/// transaction, so a second start (or a second instance) issues nothing.
+/// Returns how many labels were issued.
+///
+/// # Errors
+///
+/// A database error, or the chain-tip lock's.
+pub async fn reissue_legacy_labels(pool: &sqlx::PgPool) -> Result<u64, StoreError> {
+    let mut tx = OrderedTx::begin(pool).await?;
+    tx.lock_chain_tip().await?;
+    let now = tx.db_now().await?;
+    let state: Option<Value> = sqlx::query_scalar("SELECT value FROM service_state WHERE key = $1")
+        .bind(REISSUE_KEY)
+        .fetch_optional(&mut *tx.after_chain_tip()?)
+        .await?;
+    if state.is_none_or(|v| !v.is_null()) {
+        tx.rollback().await?;
+        return Ok(0);
+    }
+    let conn = tx.after_chain_tip()?;
+    let rows: Vec<(i64, String, Value, Option<i64>)> = sqlx::query_as(&format!(
+        "SELECT DISTINCT ON (labeler_id, subject, value ->> 'val')
+                labeler_id, subject, value, event_id
+         FROM umbrae_record
+         WHERE collection = $1 AND value IS NOT NULL AND {}
+         ORDER BY labeler_id, subject, value ->> 'val', value ->> 'cts' DESC, rkey DESC",
+        crate::model::subject::umbrae_uri::legacy_sql("subject")
+    ))
+    .bind(Collection::Label.nsid())
+    .fetch_all(&mut *conn)
+    .await?;
+    let mut issued = 0u64;
+    for (labeler_id, subject, value, event_id) in rows {
+        fn field<'v>(v: &'v Value, k: &str) -> Option<&'v str> {
+            v.get(k).and_then(Value::as_str)
+        }
+        let text = |k: &str| field(&value, k);
+        if value.get("neg").and_then(Value::as_bool) == Some(true) {
+            continue;
+        }
+        let exp = match text("exp") {
+            None => None,
+            Some(e) => match DateTime::parse_from_rfc3339(e) {
+                Ok(e) if e.with_timezone(&Utc) > now => Some(e.with_timezone(&Utc)),
+                _ => continue,
+            },
+        };
+        let (Some(src), Some(val), Some(uri)) = (
+            text("src"),
+            text("val"),
+            crate::model::subject::umbrae_uri::upgrade_legacy(&subject),
+        ) else {
+            continue;
+        };
+        let audience = text("audience");
+        if let Some(a) = audience
+            && !audience_live(conn, labeler_id, a).await?
+        {
+            continue;
+        }
+        let l = records::Label {
+            src,
+            uri: &uri,
+            val,
+            neg: false,
+            cts: now,
+            exp,
+            audience,
+        };
+        match label(conn, labeler_id, &l, event_id).await {
+            Ok(_) => issued += 1,
+            Err(StoreError::Db(e)) => return Err(StoreError::Db(e)),
+            Err(StoreError::Order(e)) => return Err(StoreError::Order(e)),
+            // Shown to nobody now, or refused by Umbrae's rules: not issued.
+            Err(e) => {
+                tracing::debug!(event = "umbrae_label_not_reissued", labeler_id, error = %e);
+            }
+        }
+    }
+    sqlx::query(
+        "UPDATE service_state SET value = jsonb_build_object('issued', $2::bigint), updated_at = $3
+         WHERE key = $1",
+    )
+    .bind(REISSUE_KEY)
+    .bind(i64::try_from(issued).unwrap_or(i64::MAX))
+    .bind(now)
+    .execute(&mut *tx.after_chain_tip()?)
+    .await?;
+    tx.commit().await?;
+    Ok(issued)
+}
+
 /// The values of the Umbrae labeler `labeler_id` in force on `uri` now, by
 /// Umbrae's current-label rule (the action panel's negation choices).
 ///

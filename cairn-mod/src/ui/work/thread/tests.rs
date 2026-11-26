@@ -525,7 +525,7 @@ async fn a_hidden_posts_quotes_are_its_own_umbrae_s_posts(pool: PgPool) {
     const OWNER: &str = "did:plc:threadownerzaaaaaaaaaaaa";
     const AT: &str = "2026-11-15T10:00:00.000Z";
     let in_group = |skey: &str, author: &str, rkey: &str| {
-        format!("at://{OWNER}/space/tools.umbrae.space/{skey}/{author}/tools.umbrae.post/{rkey}")
+        format!("at:space/{OWNER}/tools.umbrae.space/{skey}/{author}/tools.umbrae.post/{rkey}")
     };
     let anchor_uri = in_group("3kgroupaaaaa2", AUTHOR, "3kpostaaaaaa2");
     let quoting = in_group("3kgroupaaaaa2", REPLIER, "3kpostaaaaaa3");

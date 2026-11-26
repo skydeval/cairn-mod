@@ -118,7 +118,7 @@ where
     ///
     /// A database error.
     pub async fn due_rows(&self) -> Result<Vec<DueRow>, sqlx::Error> {
-        sqlx::query_as(
+        sqlx::query_as(&format!(
             "SELECT r.id, r.uri, e.subject_did AS did, r.attempts, r.next_attempt_at,
                     nullif(r.last_attempt_at, '-infinity') AS last_attempt_at,
                     e.created_at AS reported_at,
@@ -129,15 +129,15 @@ where
              WHERE r.status IN ('unavailable', 'not_found')
                AND r.next_attempt_at <> 'infinity'
                AND (r.next_attempt_at <= clock_timestamp()
-                    OR (NOT $2 AND (r.uri LIKE $3 OR (r.uri LIKE 'at://%'
-                                        AND split_part(r.uri, '/', 4) = 'space'))
+                    OR (NOT $2 AND (r.uri LIKE $3 OR {hidden})
                         AND least($1::timestamptz, s.e5_failing_since) + interval '30 minutes'
                             <= clock_timestamp()
                         AND r.last_attempt_at
                             < least($1::timestamptz, s.e5_failing_since) + interval '30 minutes'))
              ORDER BY r.next_attempt_at, r.id
              LIMIT $4",
-        )
+            hidden = crate::model::subject::hidden_uri_sql("r.uri")
+        ))
         .bind(self.e5_clock.since())
         .bind(self.config.snapshot.e5_absent)
         .bind(format!("at://%/{POST_PRIVATE}/%"))
@@ -376,8 +376,10 @@ async fn stored_parent(pool: &sqlx::PgPool, uri: &str) -> Result<Option<String>,
     Ok(block
         .and_then(|b| crate::model::record::decode_block(&b).ok())
         .and_then(|v| {
+            // A record value keeps the URIs it was written with: an old-form
+            // hidden parent is read in its new form.
             crate::model::context::reply_parent(&crate::model::record::value_to_json(&v))
-                .map(str::to_owned)
+                .map(|p| crate::model::subject::umbrae_uri::normalize_stored(p).into_owned())
         })
         .filter(|p| match crate::model::subject::read_tier(p) {
             // A hidden parent is read as hidden posts are (E5 alone); only a

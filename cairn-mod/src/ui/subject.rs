@@ -907,7 +907,8 @@ async fn record_parts(
          LEFT JOIN report t ON t.event_id = e.id
          LEFT JOIN report_queue q ON q.id = t.queue_id
          LEFT JOIN member_effective m ON m.did = t.assigned_to AND m.labeler_id = 1
-         WHERE e.action = 'modEventReport' AND e.subject_did = $1 AND e.subject_uri = $2
+         WHERE e.action = 'modEventReport' AND e.subject_did = $1
+           AND (e.subject_uri = $2 OR e.subject_uri = cairn_umbrae_legacy($2))
            AND e.labeler_id = $3
          ORDER BY e.id DESC",
     )
@@ -1329,7 +1330,9 @@ async fn views(conn: &mut PgConnection, uri: Option<&str>) -> Result<Vec<ViewLin
     );
     let rows: Vec<Row> = sqlx::query_as(
         "SELECT moderator_did, cid, basis, relation, rationale, created_at
-         FROM private_view WHERE subject_uri = $1 ORDER BY id DESC",
+         FROM private_view
+         WHERE subject_uri = $1 OR subject_uri = cairn_umbrae_legacy($1)
+         ORDER BY id DESC",
     )
     .bind(uri)
     .fetch_all(conn)
@@ -1517,6 +1520,7 @@ pub async fn subject(
         if !typed.is_empty()
             && !typed.starts_with("did:")
             && !typed.starts_with("at://")
+            && !crate::model::subject::is_hidden_uri(typed)
             && let Ok(a) = st.flows.account(typed).await
         {
             let mut to = url::form_urlencoded::Serializer::new(String::new());

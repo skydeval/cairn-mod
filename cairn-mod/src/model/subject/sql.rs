@@ -77,11 +77,16 @@ pub fn account_status_events_sql(alias: &str) -> String {
 /// The status key an event row folds into, as two expressions of the row:
 /// a record event on a synthetic conversation URI pairs with the
 /// conversation's `('', c)`, every other row with `(path, convo id or '')`.
+/// A hidden post's old-form path is read in its new form
+/// (`cairn_umbrae_canonical`, migration 0035): an event keeps the text it
+/// was written with, a status was rewritten.
 fn event_status_parts(e: &str) -> (String, String) {
     let synthetic =
         format!("{e}subject_type = 'record' AND {e}subject_record_path LIKE 'chat.bsky.convo/%'");
     (
-        format!("(CASE WHEN {synthetic} THEN '' ELSE {e}subject_record_path END)"),
+        format!(
+            "(CASE WHEN {synthetic} THEN '' ELSE cairn_umbrae_canonical({e}subject_record_path) END)"
+        ),
         format!(
             "(CASE WHEN {synthetic} THEN substr({e}subject_record_path, 17) \
              ELSE coalesce({e}subject_convo_id, '') END)"
@@ -115,8 +120,10 @@ pub fn event_status_key_sql(e: &str) -> String {
 
 /// The status-to-event join, written from the status side (status `s`
 /// outer, event `r` inner): `r`'s subject key bound against the status
-/// row's own columns. Two arms: the event whose key is the status's, and an
-/// imported record event on the conversation's synthetic URI.
+/// row's own columns. Three arms: the event whose key is the status's, an
+/// event on a hidden post written with the old spelling of its URI
+/// (`cairn_umbrae_legacy`, migration 0035), and an imported record event on
+/// the conversation's synthetic URI.
 pub fn status_event_join(s: &str, r: &str) -> String {
     let (s, r) = (dot(s), dot(r));
     format!(
@@ -126,6 +133,11 @@ pub fn status_event_join(s: &str, r: &str) -> String {
           AND {r}subject_record_path = {s}record_path \
           AND coalesce({r}subject_convo_id, '') = {s}convo_id \
           AND NOT ({r}subject_type = 'record' AND {r}subject_record_path LIKE 'chat.bsky.convo/%')) \
+         OR (left({r}subject_record_path, 64) = left(cairn_umbrae_legacy({s}record_path), 64) \
+          AND cairn_key_digest({r}subject_record_path) \
+              = cairn_key_digest(cairn_umbrae_legacy({s}record_path)) \
+          AND {r}subject_record_path = cairn_umbrae_legacy({s}record_path) \
+          AND {r}subject_type = 'record' AND {s}convo_id = '') \
          OR ({s}record_path = '' AND {s}convo_id <> '' \
           AND left({r}subject_record_path, 64) = left('chat.bsky.convo/' || {s}convo_id, 64) \
           AND cairn_key_digest({r}subject_record_path) \
@@ -253,13 +265,10 @@ pub fn events_by_param_sql(alias: &str, subject: &Subject) -> Pred {
             .and(Pred::sql(format!("{a}subject_type = 'convo'")))
             .and(Pred::sql(pre_empty(&format!("{a}subject_record_path"), 64)))
             .and(Pred::sql(format!("{a}subject_convo_id = ")).and_text(convo_id)),
-        SubjectKind::Hidden(h) => did
+        // Either spelling: an event keeps the text it was written with.
+        SubjectKind::Hidden(_) => did
             .and(Pred::sql(record_event_sql(alias)))
-            .and(Pred::prefixed(
-                &format!("{a}subject_record_path"),
-                64,
-                h.as_bind(),
-            )),
+            .and(subject.event_key().path_pred(alias)),
     }
 }
 

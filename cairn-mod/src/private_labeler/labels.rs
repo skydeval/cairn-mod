@@ -41,12 +41,17 @@ pub async fn stored(
     umbrae_id: &str,
     subject: Option<&str>,
 ) -> Result<Vec<Stored>, sqlx::Error> {
-    let rows: Vec<(String, serde_json::Value)> = sqlx::query_as(
+    // A label record on the old spelling of a hidden URI is kept, never
+    // read: Umbrae's rules no longer take it, and the ones in force were
+    // issued again in the new form ([`super::reissue`]).
+    let rows: Vec<(String, serde_json::Value)> = sqlx::query_as(&format!(
         "SELECT rkey, value FROM umbrae_record
          WHERE labeler_id = $1 AND collection = $2 AND value IS NOT NULL
            AND ($3::text IS NULL OR subject = $3)
+           AND NOT coalesce({}, false)
          ORDER BY seq",
-    )
+        crate::model::subject::umbrae_uri::legacy_sql("subject")
+    ))
     .bind(labeler_id)
     .bind(Collection::Label.nsid())
     .bind(subject)

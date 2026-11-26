@@ -407,11 +407,17 @@ impl<'r> FromRow<'r, PgRow> for StatusKey {
 /// One subject's events: `subject_did`, `subject_record_path` (its prefix,
 /// digest and value), `subject_type` and the convo id, Ozone's
 /// `eventSubjectFilter`.
+///
+/// A hidden post's events match either spelling of its URI: an event is
+/// never rewritten (the audit chain covers its columns), so one written
+/// before the `at:space/` form holds the old one.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct EventMatch {
     did: String,
     subject_type: SubjectType,
     record_path: String,
+    /// The old spelling of a hidden post's path.
+    legacy_path: Option<String>,
     convo_id: String,
 }
 
@@ -422,24 +428,29 @@ impl EventMatch {
         record_path: &str,
         convo_id: &str,
     ) -> Self {
+        let record_path = super::umbrae_uri::normalize_stored(record_path).into_owned();
+        let legacy_path = super::umbrae_uri::UmbraeRecordUri::parse(&record_path)
+            .ok()
+            .map(|r| r.legacy_spelling());
         Self {
             did: did.to_owned(),
             subject_type,
-            record_path: record_path.to_owned(),
+            record_path,
+            legacy_path,
             convo_id: convo_id.to_owned(),
         }
     }
 
     /// The predicate over `alias`'s event columns: `subject_did = $d AND
     /// pre(subject_record_path, 64, $p) AND subject_type = $t AND
-    /// coalesce(subject_convo_id, '') = $c`.
+    /// coalesce(subject_convo_id, '') = $c`, with `(pre(…, $p) OR pre(…,
+    /// $old))` for a hidden post.
     pub fn pred(&self, alias: &str) -> Pred {
         let a = dot(alias);
         let mut p = Pred::default();
-        p.equals(&format!("{a}subject_did"), &self.did)
-            .and_()
-            .pre(&format!("{a}subject_record_path"), 64, &self.record_path)
-            .and_()
+        p.equals(&format!("{a}subject_did"), &self.did);
+        let mut p = p.and(self.path_pred(alias));
+        p.and_()
             .push_sql(&format!(
                 "{a}subject_type = '{}'",
                 self.subject_type.as_str()
@@ -455,6 +466,26 @@ impl EventMatch {
     /// Append the predicate over `alias` to `qb`.
     pub fn push_where(&self, qb: &mut QueryBuilder<'_, Postgres>, alias: &str) {
         self.pred(alias).push(qb);
+    }
+
+    /// The path part of [`EventMatch::pred`]: `pre(subject_record_path, 64,
+    /// $p)`, or `(pre(…, $p) OR pre(…, $old))` for a hidden post.
+    pub fn path_pred(&self, alias: &str) -> Pred {
+        let col = format!("{}subject_record_path", dot(alias));
+        let mut p = Pred::default();
+        match &self.legacy_path {
+            None => {
+                p.pre(&col, 64, &self.record_path);
+            }
+            Some(old) => {
+                p.push_sql("((")
+                    .pre(&col, 64, &self.record_path)
+                    .push_sql(") OR (")
+                    .pre(&col, 64, old)
+                    .push_sql("))");
+            }
+        }
+        p
     }
 
     /// The stored type the predicate matches.
@@ -508,6 +539,28 @@ impl EventKey {
             message_id: message_id.map(str::to_owned),
             convo_id: convo_id.map(str::to_owned),
         }
+        .normalized()
+    }
+
+    /// The key with a hidden post's old-form path and URI read in the new
+    /// form: an event row keeps the text it was written with (the audit
+    /// chain covers it), and every key, status and report built from it
+    /// takes the one identity of the post.
+    fn normalized(mut self) -> Self {
+        if self.subject_type != SubjectType::Record {
+            return self;
+        }
+        if let Some(p) = super::umbrae_uri::upgrade_legacy(&self.record_path) {
+            self.record_path = p;
+        }
+        if let Some(u) = self
+            .uri
+            .as_deref()
+            .and_then(super::umbrae_uri::upgrade_legacy)
+        {
+            self.uri = Some(u);
+        }
+        self
     }
 
     /// The DID.
@@ -632,7 +685,8 @@ impl<'r> FromRow<'r, PgRow> for EventKey {
             uri: row.try_get("subject_uri")?,
             message_id: row.try_get("subject_message_id")?,
             convo_id: row.try_get("subject_convo_id")?,
-        })
+        }
+        .normalized())
     }
 }
 

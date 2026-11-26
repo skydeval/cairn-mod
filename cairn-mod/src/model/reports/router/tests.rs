@@ -628,7 +628,7 @@ async fn skewed_child() {
 fn a_hidden_post_report_is_keyed_by_its_author_and_full_uri() {
     let owner = "did:plc:ownerzaaaaaaaaaaaaaaaaaa";
     let uri = format!(
-        "at://{owner}/space/tools.umbrae.space/3kgroupaaaaa2/{PLAIN}/tools.umbrae.post/3kpostaaaaaa2"
+        "at:space/{owner}/tools.umbrae.space/3kgroupaaaaa2/{PLAIN}/tools.umbrae.post/3kpostaaaaaa2"
     );
     let ev = ReportEvent {
         id: 7,

@@ -18,7 +18,7 @@
       "description": "An Umbrae hidden post or hidden repost, as a report subject. Sent only in the body of a direct call to the moderation service, never through a PDS.",
       "required": ["uri"],
       "properties": {
-        "uri": { "type": "string", "format": "uri", "maxLength": 2048, "description": "The hidden post's or hidden repost's URI." },
+        "uri": { "type": "string", "format": "uri", "maxLength": 2048, "description": "The hidden post's or hidden repost's URI: at:space/<owner>/tools.umbrae.space/<key>/<author>/<collection>/<rkey>. Answers always carry this form; while the old at://<owner>/space/... spelling is still in use, a request may send it and it is read as the same post." },
         "cid": { "type": "string", "format": "cid", "description": "The version reported, when known." }
       }
     },

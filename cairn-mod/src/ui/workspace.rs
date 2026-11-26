@@ -593,7 +593,10 @@ pub async fn add_post(State(st): State<UiState>, headers: HeaderMap, body: Bytes
     let subject = match parse_subject(typed) {
         Some(s) => Some(s),
         // A handle: its account, resolved both ways.
-        None if !typed.is_empty() && !typed.starts_with("at://") => {
+        None if !typed.is_empty()
+            && !typed.starts_with("at://")
+            && !crate::model::subject::is_hidden_uri(typed) =>
+        {
             match st.flows.account(typed).await {
                 Ok(a) => parse_subject(&a.did),
                 Err(_) => None,
