@@ -343,6 +343,13 @@ public host under `/direct/xrpc/`.
   `{reports: []}` from `getMyDirectReports`. When membership can't be
   checked, `createDirectReport` is `503 MembershipUnavailable` and
   `getMyDirectReports` answers `{reports: []}`.
+- **A community labeler's members.** A report to a community labeler is
+  checked against prism's `tools.cairn.appview.checkCommunityMembership`
+  `{labeler, did}` answer: a non-member of its community gets `403
+  NotCommunityMember`, and when prism gives no answer the report is `503
+  MembershipUnavailable`. Nothing is stored either way. `getMyDirectReports`
+  leaves out a community labeler's entries unless prism answers that the
+  caller is a member.
 - **One answer for an unavailable labeler.** An unknown id, a labels-only,
   draft or disabled labeler, and every Umbrae id while Umbrae labelers are
   off, all get `400 InvalidRequest` "labeler not available".

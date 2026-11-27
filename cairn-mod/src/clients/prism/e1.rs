@@ -13,6 +13,13 @@
 //!   a redirect, an unresolvable or mismatched endpoint) is a failed read.
 //! - When a set takes several calls, any failed call fails the whole read,
 //!   and the scope is the last call's.
+//!
+//! **A community's membership.** `tools.cairn.appview.checkCommunityMembership`
+//! ([`COMMUNITY_NSID`]), a `POST` of `{labeler, did}` (the community
+//! labeler's Umbrae id and the account) on the interactive class, answers
+//! `{member}`. As with E1, only a `200` that parses against the committed
+//! lexicon is used; any other answer (`404`, `501`, an error, a timeout) is
+//! a failed read.
 
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
@@ -28,6 +35,8 @@ use crate::model::scope::{E1Caller, E1Failed, MemberStatus, MembershipSource, Me
 
 /// The method, also the `lxm`.
 pub const NSID: &str = "tools.cairn.appview.getMemberships";
+/// A community labeler's membership check, also the `lxm`.
+pub const COMMUNITY_NSID: &str = "tools.cairn.appview.checkCommunityMembership";
 /// The most DIDs one call may carry.
 pub const MAX_DIDS: usize = 100;
 /// One call's limits: 1 MiB, 10 s (every caller's budget is shorter
@@ -103,6 +112,23 @@ pub fn parse_answer(answer: &Answer) -> Result<Memberships, E1ParseError> {
     Ok(Memberships { scope, statuses })
 }
 
+/// Parse a `checkCommunityMembership` answer: its `member`.
+///
+/// # Errors
+///
+/// Any [`E1ParseError`]: each is a failed read.
+pub fn parse_community_answer(answer: &Answer) -> Result<bool, E1ParseError> {
+    if answer.status != 200 {
+        return Err(E1ParseError::Status(answer.status));
+    }
+    let json: serde_json::Value =
+        serde_json::from_slice(&answer.body).map_err(|_| E1ParseError::NotJson)?;
+    Lexicons::appview().validate_output(COMMUNITY_NSID, &json)?;
+    json.get("member")
+        .and_then(serde_json::Value::as_bool)
+        .ok_or(E1ParseError::NotJson)
+}
+
 /// The E1 client.
 #[derive(Debug, Clone)]
 pub struct E1Client {
@@ -158,6 +184,22 @@ impl MembershipSource for E1Client {
             all.statuses.extend(m.statuses);
         }
         Ok(all)
+    }
+
+    async fn community_member(&self, labeler: &str, did: &str) -> Result<bool, E1Failed> {
+        let body = serde_json::json!({"labeler": labeler, "did": did});
+        let outcome = match self
+            .prism
+            .procedure(COMMUNITY_NSID, &body, CallClass::Interactive, LIMITS)
+            .await
+        {
+            Ok(answer) => parse_community_answer(&answer).map_err(|e| e.to_string()),
+            Err(e) => Err(e.to_string()),
+        };
+        outcome.map_err(|reason| {
+            tracing::warn!(event = "community_membership_read_failed", reason);
+            E1Failed
+        })
     }
 }
 
@@ -370,6 +412,44 @@ mod tests {
                     .await,
                 Err(E1Failed)
             );
+        }
+    }
+
+    /// The community check is one signed `POST` of `{labeler, did}`; only a
+    /// lexicon-valid `200` is an answer, and every other one (no method,
+    /// `404`, an error, a malformed body) is a failed read.
+    #[tokio::test]
+    async fn the_community_check_posts_and_fails_on_anything_but_an_answer() {
+        const LABELER: &str = "did:web:mod.example:labeler:aaaaaaaaaaaaaaaaaaaaaaaaaa";
+        const DID: &str = "did:plc:azaaaaaaaaaaaaaaaaaaaaaa";
+        let path = format!("/xrpc/{COMMUNITY_NSID}");
+        for (reply, want) in [
+            (Reply::json(200, &json!({"member": true})), Ok(true)),
+            (Reply::json(200, &json!({"member": false})), Ok(false)),
+            (Reply::json(200, &json!({"member": "yes"})), Err(E1Failed)),
+            (Reply::json(200, &json!({})), Err(E1Failed)),
+            (
+                Reply::xrpc_error(501, "MethodNotImplemented", "later"),
+                Err(E1Failed),
+            ),
+            (Reply::xrpc_error(404, "NotFound", "no"), Err(E1Failed)),
+            (
+                Reply::xrpc_error(500, "InternalServerError", "db"),
+                Err(E1Failed),
+            ),
+        ] {
+            let (stub, prism) = stub_prism().await;
+            stub.script("POST", &path, [reply]);
+            let got = E1Client::new(prism).community_member(LABELER, DID).await;
+            assert_eq!(got, want);
+            let calls = stub.requests_to(&path);
+            assert_eq!(calls.len(), 1);
+            let body: serde_json::Value = serde_json::from_slice(&calls[0].body).unwrap();
+            assert_eq!(body, json!({"labeler": LABELER, "did": DID}));
+            let bearer = calls[0].headers["authorization"].to_str().unwrap();
+            let token = crate::auth::jwt::parse(bearer.strip_prefix("Bearer ").unwrap()).unwrap();
+            assert_eq!(token.claims.lxm, COMMUNITY_NSID);
+            assert_eq!(token.claims.aud, PRISM);
         }
     }
 }

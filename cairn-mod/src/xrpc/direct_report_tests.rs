@@ -1016,3 +1016,109 @@ async fn reports_are_filed_and_listed_by_labeler(pool: PgPool) {
     assert_eq!(left.len(), 1, "{v}");
     assert_eq!(left[0]["labeler"], SERVICE);
 }
+
+/// Make [`UMBRAE`] a community labeler.
+#[cfg(feature = "umbrae")]
+async fn make_community(pool: &PgPool, id: i64) {
+    let app = "did:web:prism.example#umbrae_app";
+    sqlx::query(
+        "UPDATE labeler SET umbrae_community_app = $2, umbrae_community_key = 'art',
+                            umbrae_policy = $3 WHERE id = $1",
+    )
+    .bind(id)
+    .bind(app)
+    .bind(crate::private_labeler::community::policy_for(app))
+    .execute(pool)
+    .await
+    .unwrap();
+}
+
+/// A community labeler takes reports from its community's members alone,
+/// by prism's answer: a non-member is `403 NotCommunityMember` and no
+/// answer is `503 MembershipUnavailable`, both with nothing stored. The
+/// list leaves its entries out unless prism says yes, asking once per
+/// labeler however many reports there are.
+#[cfg(feature = "umbrae")]
+#[crate::testing::cairn_test]
+async fn a_community_labeler_takes_reports_from_its_members_alone(pool: PgPool) {
+    let t = setup(&pool, true).await;
+    make_community(&pool, t.umbrae).await;
+    let who = t.e.issuer(REPORTER);
+    let e1 = &t.route.intake.membership;
+    let a = ask(&t, &who, CREATE_DIRECT_REPORT, &report(UMBRAE, repo_ref())).await;
+    assert_eq!(a.status, 403, "{}", a.body);
+    assert_eq!(a.body["error"], "NotCommunityMember");
+    assert_eq!(
+        *e1.community_calls.lock().unwrap(),
+        [(UMBRAE.to_owned(), REPORTER.to_owned())]
+    );
+    *e1.community_fail.lock().unwrap() = true;
+    let a = ask(&t, &who, CREATE_DIRECT_REPORT, &report(UMBRAE, repo_ref())).await;
+    assert_eq!(a.status, 503, "{}", a.body);
+    assert_eq!(a.body["error"], "MembershipUnavailable");
+    assert_eq!(events(&pool).await, 0, "nothing stored");
+    // A member's reports are stored.
+    *e1.community_fail.lock().unwrap() = false;
+    e1.community_members
+        .lock()
+        .unwrap()
+        .push(REPORTER.to_owned());
+    for _ in 0..2 {
+        let a = ask(&t, &who, CREATE_DIRECT_REPORT, &report(UMBRAE, repo_ref())).await;
+        assert_eq!(a.status, 200, "{}", a.body);
+    }
+    let reports: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM moderation_event WHERE action = 'modEventReport' AND labeler_id = $1",
+    )
+    .bind(t.umbrae)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(reports, 2);
+    let asked = || {
+        t.route
+            .intake
+            .membership
+            .community_calls
+            .lock()
+            .unwrap()
+            .len()
+    };
+    let before = asked();
+    let a = ask(&t, &who, GET_MY_DIRECT_REPORTS, &json!({})).await;
+    assert_eq!(a.body["reports"].as_array().unwrap().len(), 2, "{}", a.body);
+    assert_eq!(asked(), before + 1, "one check for the labeler");
+    // No longer a member, or no answer: its entries are left out.
+    e1.community_members.lock().unwrap().clear();
+    let a = ask(&t, &who, GET_MY_DIRECT_REPORTS, &json!({})).await;
+    assert_eq!(a.body, json!({"reports": []}));
+    e1.community_members
+        .lock()
+        .unwrap()
+        .push(REPORTER.to_owned());
+    *e1.community_fail.lock().unwrap() = true;
+    let a = ask(&t, &who, GET_MY_DIRECT_REPORTS, &json!({})).await;
+    assert_eq!(a.body, json!({"reports": []}));
+}
+
+/// A report to a labeler without a community, and the list of reports on
+/// one, ask prism nothing beyond the membership check they always made.
+#[cfg(feature = "umbrae")]
+#[crate::testing::cairn_test]
+async fn a_labeler_without_a_community_asks_no_community_check(pool: PgPool) {
+    let t = setup(&pool, true).await;
+    let who = t.e.issuer(REPORTER);
+    let a = ask(&t, &who, CREATE_DIRECT_REPORT, &report(UMBRAE, repo_ref())).await;
+    assert_eq!(a.status, 200, "{}", a.body);
+    let a = ask(&t, &who, GET_MY_DIRECT_REPORTS, &json!({})).await;
+    assert_eq!(a.body["reports"].as_array().unwrap().len(), 1, "{}", a.body);
+    assert!(
+        t.route
+            .intake
+            .membership
+            .community_calls
+            .lock()
+            .unwrap()
+            .is_empty()
+    );
+}

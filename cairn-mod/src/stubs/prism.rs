@@ -5,6 +5,7 @@
 //! ```json
 //! {"publicScope": "community",
 //!  "members": {"did:plc:azaaaaaaaaaaaaaaaaaaaaaa": "member"},
+//!  "communityMembers": {"<community labeler's Umbrae id>": ["did:plc:…"]},
 //!  "records": {"at://…": {"cid": "…", "value": {…}, "indexedAt": "…",
 //!                         "live": {"cid": "…", "at": "…"}, "pending": false,
 //!                         "verified": true, "answerUri": "at://…"}},
@@ -46,6 +47,13 @@
 //!   or `quoteOf` (the clear `quote.uri`, else the record-level
 //!   `embed.record.uri`), `limit` 1..=25, an offset cursor, newest
 //!   `createdAt` first, clear fields only, each item's `verified`.
+//! - A community's membership (`POST checkCommunityMembership` `{labeler,
+//!   did}`): `{member}` with `Cache-Control: private, no-store`, true only
+//!   when `communityMembers[labeler]` lists the DID (an unknown labeler, a
+//!   malformed DID or a removed member is `false`). A body without both
+//!   strings is `400 InvalidRequest`. The token,
+//!   `delayMs` and `fail` rules apply as for the other methods, so `fail`
+//!   with `501` is a prism without the method.
 //! - Every answer is checked against the committed lexicons before it is
 //!   sent; one that fails is `500 StubAnswerInvalid`.
 //!
@@ -80,6 +88,7 @@ const E1: &str = "tools.cairn.appview.getMemberships";
 const E5: &str = "tools.cairn.appview.getRecordVersions";
 const LIST: &str = "tools.cairn.appview.listPrivatePosts";
 const E6: &str = "tools.cairn.appview.getRestoreStates";
+const COMMUNITY: &str = "tools.cairn.appview.checkCommunityMembership";
 const GATED: [&str; 4] = ["text", "facets", "embed", "encodedContent"];
 
 /// Send `body` as the answer of `nsid`, if it is valid against the
@@ -163,6 +172,62 @@ async fn xrpc(
         E6 => restore_states(&st, &caller, &p),
         _ => xrpc_error(501, "MethodNotImplemented"),
     }
+}
+
+/// `POST /xrpc/{nsid}`: the community membership check, under the same
+/// token, stall, caller and failure rules as the `GET` methods.
+async fn xrpc_post(
+    State(c): State<Ctl>,
+    Path(nsid): Path<String>,
+    headers: HeaderMap,
+    body: axum::body::Bytes,
+) -> Response {
+    let input: Value = serde_json::from_slice(&body).unwrap_or(Value::Null);
+    c.record_with(
+        "POST",
+        &format!("/xrpc/{nsid}"),
+        None,
+        &headers,
+        json!({"body": input}),
+    );
+    if super::lxm_of(&headers).as_deref() != Some(nsid.as_str()) {
+        return xrpc_error(401, "InvalidToken");
+    }
+    let delay = c.state()["delayMs"]
+        .get(&nsid)
+        .and_then(Value::as_u64)
+        .unwrap_or(0);
+    if delay > 0 {
+        tokio::time::sleep(std::time::Duration::from_millis(delay)).await;
+    }
+    let st = c.state();
+    let caller = caller_of(&headers).unwrap_or_default();
+    if is_private(&st, &caller) {
+        return xrpc_error(401, "InvalidToken");
+    }
+    if let Some(status) = st["fail"].get(&nsid).and_then(Value::as_u64) {
+        return xrpc_error(u16::try_from(status).unwrap_or(500), "StubFailure");
+    }
+    match nsid.as_str() {
+        COMMUNITY => community_membership(&st, &input),
+        _ => xrpc_error(501, "MethodNotImplemented"),
+    }
+}
+
+fn community_membership(st: &Value, input: &Value) -> Response {
+    let (Some(labeler), Some(did)) = (input["labeler"].as_str(), input["did"].as_str()) else {
+        return xrpc_error(400, "InvalidRequest");
+    };
+    // An unknown labeler, a malformed DID or a removed member: `false`.
+    let member = st["communityMembers"][labeler]
+        .as_array()
+        .is_some_and(|m| m.iter().any(|d| d.as_str() == Some(did)));
+    let mut r = checked(COMMUNITY, json!({"member": member}));
+    r.headers_mut().insert(
+        axum::http::header::CACHE_CONTROL,
+        HeaderValue::from_static("private, no-store"),
+    );
+    r
 }
 
 /// The token's issuer DID, without the `#atproto_labeler` fragment.
@@ -444,7 +509,7 @@ async fn read_trusted_verifier(
 /// The prism stub's routes.
 pub fn router(ctl: Ctl) -> Router {
     Router::new()
-        .route("/xrpc/{nsid}", get(xrpc))
+        .route("/xrpc/{nsid}", get(xrpc).post(xrpc_post))
         .route("/_stub/labelers", axum::routing::post(edit_labelers))
         .route(
             "/_stub/read-trusted-verifier",
@@ -456,7 +521,7 @@ pub fn router(ctl: Ctl) -> Router {
 
 /// A starting state: community scope, nothing held.
 pub fn initial() -> Value {
-    json!({"publicScope": "community", "members": {}, "records": {}, "degraded": false, "fail": {},
+    json!({"publicScope": "community", "members": {}, "communityMembers": {}, "records": {}, "degraded": false, "fail": {},
            "delayMs": {}, "uriDelayMs": {}, "publicLabeler": null, "privateLabeler": null, "restoreStates": {},
            "labelers": {}})
 }

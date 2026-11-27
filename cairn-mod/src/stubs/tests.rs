@@ -446,6 +446,69 @@ fn an_invalid_e6_answer_fails_validation() {
     assert_eq!(r.status().as_u16(), 200);
 }
 
+/// The community check answers from `communityMembers`, refuses a token for
+/// another method, and fails on demand as a prism without the method.
+#[tokio::test]
+async fn the_prism_stub_answers_the_community_check_from_state() {
+    const COMMUNITY: &str = "tools.cairn.appview.checkCommunityMembership";
+    const LABELER: &str = "did:web:mod.example:labeler:aaaaaaaaaaaaaaaaaaaaaaaaaa";
+    let ctl = Ctl::new(prism::initial());
+    ctl.update(|s| s["communityMembers"][LABELER] = json!(["did:plc:azaaaaaaaaaaaaaaaaaaaaaa"]));
+    let base = up(prism::router(ctl.clone())).await;
+    let url = format!("{base}/xrpc/{COMMUNITY}");
+    let post = |did: &'static str, lxm: &'static str| {
+        let url = url.clone();
+        async move {
+            let resp = reqwest::Client::new()
+                .post(&url)
+                .bearer_auth(token(lxm))
+                .json(&json!({"labeler": LABELER, "did": did}))
+                .send()
+                .await
+                .unwrap();
+            let s = resp.status().as_u16();
+            (s, resp.json::<Value>().await.unwrap_or(Value::Null))
+        }
+    };
+    assert_eq!(
+        post("did:plc:azaaaaaaaaaaaaaaaaaaaaaa", COMMUNITY).await,
+        (200, json!({"member": true}))
+    );
+    assert_eq!(
+        post("did:plc:bzaaaaaaaaaaaaaaaaaaaaaa", COMMUNITY).await,
+        (200, json!({"member": false}))
+    );
+    assert_eq!(post("did:plc:azaaaaaaaaaaaaaaaaaaaaaa", E1).await.0, 401);
+    let resp = reqwest::Client::new()
+        .post(&url)
+        .bearer_auth(token(COMMUNITY))
+        .json(&json!({"labeler": LABELER, "did": "not a did"}))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(
+        resp.headers()["cache-control"].to_str().unwrap(),
+        "private, no-store"
+    );
+    assert_eq!(
+        resp.json::<Value>().await.unwrap(),
+        json!({"member": false})
+    );
+    let bad = reqwest::Client::new()
+        .post(&url)
+        .bearer_auth(token(COMMUNITY))
+        .json(&json!({"labeler": LABELER}))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(bad.status().as_u16(), 400);
+    ctl.update(|s| s["fail"][COMMUNITY] = json!(501));
+    assert_eq!(
+        post("did:plc:azaaaaaaaaaaaaaaaaaaaaaa", COMMUNITY).await.0,
+        501
+    );
+}
+
 #[test]
 fn a_stub_answer_for_a_stale_nsid_fails_validation() {
     let r = prism::checked(

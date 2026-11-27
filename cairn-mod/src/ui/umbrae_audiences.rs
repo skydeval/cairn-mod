@@ -72,6 +72,9 @@ struct AudiencesTemplate<'a> {
     action: String,
     audiences: Vec<AudienceView>,
     can_edit: bool,
+    /// Whose members the labels show to: `community` for a community
+    /// labeler, `Horizon` for any other.
+    who: &'static str,
 }
 
 fn not_found() -> Response {
@@ -108,9 +111,10 @@ pub async fn screen(
         let can = may(&st.pool, &s.did, Perm::Setup, id).await?;
         let mut c = st.pool.acquire().await?;
         let audiences = store::audiences(&mut c, id).await?;
-        Ok::<_, sqlx::Error>((status, can, audiences))
+        let community = umbrae_gate::community_of(&mut c, id).await?.is_some();
+        Ok::<_, sqlx::Error>((status, can, audiences, community))
     };
-    let (status, can_edit, audiences) = match gathered.await {
+    let (status, can_edit, audiences, community) = match gathered.await {
         Ok(v) => v,
         Err(e) => return Error::from(e).into_response(),
     };
@@ -140,6 +144,7 @@ pub async fn screen(
             action: path_of(id),
             audiences,
             can_edit,
+            who: if community { "community" } else { "Horizon" },
         },
     ))
 }

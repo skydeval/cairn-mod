@@ -630,6 +630,14 @@ stops the write: nothing is stored, so nothing reaches the app
   with the community and the policy in `listLabelers`;
 - keeps no member list for the community: who is a member is the app's
   answer, never cairn's;
+- takes reports only from the community's members. Each direct report to
+  the labeler is checked against the app's membership answer
+  (`tools.cairn.appview.checkCommunityMembership`) before anything is
+  stored. A non-member is refused (`403 NotCommunityMember`). When the app
+  can't answer (it is down, slow, or doesn't offer the method yet), the
+  report is refused too (`503 MembershipUnavailable`): it never fails
+  open. A member's list of their own reports leaves out the labeler's
+  entries the same way unless the app answers yes;
 - keeps takedowns: a community labeler flags to a public labeler, as
   every Umbrae moderation labeler does.
 

@@ -25,12 +25,13 @@ use std::sync::OnceLock;
 use serde_json::Value;
 
 /// The committed `tools.cairn.appview.*` lexicons.
-pub const APPVIEW_DOCS: [&str; 5] = [
+pub const APPVIEW_DOCS: [&str; 6] = [
     include_str!("../../lexicons/tools/cairn/appview/defs.json"),
     include_str!("../../lexicons/tools/cairn/appview/getMemberships.json"),
     include_str!("../../lexicons/tools/cairn/appview/getRecordVersions.json"),
     include_str!("../../lexicons/tools/cairn/appview/listPrivatePosts.json"),
     include_str!("../../lexicons/tools/cairn/appview/getRestoreStates.json"),
+    include_str!("../../lexicons/tools/cairn/appview/checkCommunityMembership.json"),
 ];
 
 /// A validation failure: where and which rule. Carries no value.

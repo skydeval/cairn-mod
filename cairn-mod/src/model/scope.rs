@@ -1,6 +1,7 @@
 //! Deployment modes and scope.
 //!
-//! - [`MembershipSource`]: E1, `getMemberships`.
+//! - [`MembershipSource`]: E1, `getMemberships`, and a community labeler's
+//!   `checkCommunityMembership`.
 //! - [`ScopeWatcher`]: reads prism's `publicScope` at startup (10 s), every
 //!   60 s, and every 10 s after a failed read; persists the observed scope in
 //!   `service_state`; publishes the effective mode (the observed scope, or
@@ -112,6 +113,18 @@ pub trait MembershipSource: Send + Sync {
         dids: &[String],
         caller: E1Caller,
     ) -> impl Future<Output = Result<Memberships, E1Failed>> + Send;
+
+    /// `tools.cairn.appview.checkCommunityMembership`: whether `did` is a
+    /// member of the community that the community labeler `labeler` (its
+    /// Umbrae id) serves, by prism's answer. A source without the method
+    /// fails every read, so its callers fail closed.
+    fn community_member(
+        &self,
+        _labeler: &str,
+        _did: &str,
+    ) -> impl Future<Output = Result<bool, E1Failed>> + Send {
+        std::future::ready(Err(E1Failed))
+    }
 }
 
 /// The mode a request reads.

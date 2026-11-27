@@ -9,7 +9,7 @@
 <h1>{{ name }}</h1>
 <nav class="tabs" aria-label="Labeler">{% for t in tabs %}<a href="{{ t.href }}"{% if t.current %} aria-current="page"{% endif %}>{{ t.label }}</a>{% endfor %}</nav>
 <div id="audiences-panel" hx-target="this">
-<p class="muted">An audience is a list of Horizon members. A label given an audience shows only to its members; every other label of this labeler shows to every Horizon member. Deleting an audience hides its labels from everyone until they are labeled again.</p>
+<p class="muted">An audience is a list of {{ who }} members. A label given an audience shows only to its members; every other label of this labeler shows to every {{ who }} member. Deleting an audience hides its labels from everyone until they are labeled again.</p>
 {% if !can_edit %}<p class="banner missing-permissions">Your role does not hold <code>labeler.setup</code>, which editing the audiences needs. You can read them.</p>{% endif %}
 {% if audiences.is_empty() %}<p class="empty">No audiences yet.</p>{% endif %}
 {% for a in audiences %}<section class="card audience" id="audience-{{ a.id }}"><h2>{{ a.name }}</h2>

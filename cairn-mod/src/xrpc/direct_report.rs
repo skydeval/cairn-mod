@@ -39,6 +39,16 @@
 //! `503 MembershipUnavailable` and `getMyDirectReports` is `{reports:
 //! []}`.
 //!
+//! **A community's members.** A community labeler takes reports from its
+//! community's members alone, and only prism knows who they are. Once the
+//! labeler is found, `createDirectReport` asks prism's
+//! `checkCommunityMembership` for the labeler and the caller: no is `403
+//! NotCommunityMember`, and no answer (prism down, a timeout, no method, any
+//! error) is `503 MembershipUnavailable`, with nothing stored either way. A
+//! report to any other labeler asks nothing more. `getMyDirectReports` asks
+//! once for each community labeler the caller has reported to, and leaves
+//! out the entries of each one whose answer is not yes.
+//!
 //! **CORS.** A browser call is allowed from `[service] horizon_url` and
 //! from each of `[service] horizon_origins` (Horizon's preview and test
 //! hosts): such an origin, matched exactly, is echoed in `Access-Control-Allow-Origin`, and a
@@ -253,6 +263,42 @@ pub async fn membership<M: MembershipSource>(source: &M, did: &str) -> Membershi
     }
 }
 
+/// `did`'s membership of the community that the community labeler
+/// `labeler` (its Umbrae id) serves, from prism's
+/// `checkCommunityMembership` within [`MEMBERSHIP_BUDGET`]. A failed read
+/// or a timeout is [`Membership::Unknown`].
+pub async fn community_membership<M: MembershipSource>(
+    source: &M,
+    labeler: &str,
+    did: &str,
+) -> Membership {
+    match tokio::time::timeout(MEMBERSHIP_BUDGET, source.community_member(labeler, did)).await {
+        Ok(Ok(true)) => Membership::Member,
+        Ok(Ok(false)) => Membership::NotMember,
+        _ => Membership::Unknown,
+    }
+}
+
+/// `403 NotCommunityMember`: a report to a community labeler from an
+/// account prism does not count among the community's members.
+pub fn not_community_member() -> XrpcError {
+    XrpcError::new(
+        StatusCode::FORBIDDEN,
+        "NotCommunityMember",
+        Some("only the community's members report to this labeler"),
+    )
+}
+
+/// Whether labeler `labeler_id` is a community labeler.
+async fn is_community(pool: &sqlx::PgPool, labeler_id: i64) -> Result<bool, XrpcError> {
+    let db = |e: sqlx::Error| Error::from(e).to_xrpc();
+    let mut c = pool.acquire().await.map_err(db)?;
+    umbrae_gate::community_of(&mut c, labeler_id)
+        .await
+        .map(|c| c.is_some())
+        .map_err(db)
+}
+
 pub(crate) fn membership_unavailable() -> XrpcError {
     XrpcError::unavailable(
         "MembershipUnavailable",
@@ -414,6 +460,16 @@ where
     let subject = parse_subject(&input.subject, st.config.prism.hidden_posts)?;
     let entry = reportable(st, &input.labeler).ok_or_else(not_available)?;
     let labeler = entry.labeler.get();
+    // A community labeler takes reports from its community's members alone,
+    // by prism's answer, asked before anything else about the report. An
+    // unknown answer refuses: nothing is stored without a yes.
+    if is_community(&st.pool, labeler.id).await? {
+        match community_membership(&*route.intake.membership, &input.labeler, &reporter).await {
+            Membership::Member => {}
+            Membership::NotMember => return Err(not_community_member()),
+            Membership::Unknown => return Err(membership_unavailable()),
+        }
+    }
     if APPEAL_REASONS.contains(&input.reason_type.as_str()) {
         return Err(XrpcError::bad_request(
             "InvalidReasonType",
@@ -582,6 +638,7 @@ async fn my_reports(
     pool: &sqlx::PgPool,
     did: &str,
     umbrae: bool,
+    left_out: &[i64],
     before: Option<i64>,
     limit: i64,
 ) -> Result<Vec<MineRow>, sqlx::Error> {
@@ -599,6 +656,7 @@ async fn my_reports(
            AND l.state <> 'deleted' AND NOT {}
            AND ((l.umbrae_id IS NOT NULL AND $2) OR (l.umbrae_id IS NULL AND h.event_id IS NOT NULL))
            AND ($3::bigint IS NULL OR e.id < $3)
+           AND NOT (l.id = ANY($5::bigint[]))
          ORDER BY e.id DESC LIMIT $4",
         event_key_columns("e"),
         umbrae_gate::unloadable_sql("l"),
@@ -607,8 +665,48 @@ async fn my_reports(
     .bind(umbrae)
     .bind(before)
     .bind(limit)
+    .bind(left_out)
     .fetch_all(pool)
     .await
+}
+
+/// The community labelers whose entries the caller `did` does not see: each
+/// community labeler it has reported to, unless prism answers that it is a
+/// member of that community. Each is asked once, side by side; an unknown
+/// answer leaves the labeler's entries out.
+///
+/// # Errors
+///
+/// A database error.
+async fn communities_left_out<M: MembershipSource>(
+    pool: &sqlx::PgPool,
+    source: &M,
+    did: &str,
+) -> Result<Vec<i64>, sqlx::Error> {
+    let labelers: Vec<(i64, String)> = sqlx::query_as(
+        "SELECT DISTINCT l.id, l.umbrae_id
+         FROM moderation_event e
+         JOIN labeler l ON l.id = e.labeler_id
+         WHERE e.action = 'modEventReport' AND e.created_by = $1
+           AND l.state <> 'deleted' AND l.umbrae_id IS NOT NULL
+           AND l.umbrae_community_app IS NOT NULL
+         ORDER BY l.id",
+    )
+    .bind(did)
+    .fetch_all(pool)
+    .await?;
+    let answers = futures_util::future::join_all(
+        labelers
+            .iter()
+            .map(|(_, umbrae_id)| community_membership(source, umbrae_id, did)),
+    )
+    .await;
+    Ok(labelers
+        .iter()
+        .zip(answers)
+        .filter(|(_, m)| *m != Membership::Member)
+        .map(|((id, _), _)| *id)
+        .collect())
 }
 
 async fn mine<M, I, R, A, D>(
@@ -643,9 +741,18 @@ where
                 .ok_or_else(|| XrpcError::invalid_request("cursor is not a report cursor"))
         })
         .transpose()?;
-    let mut rows = my_reports(&st.pool, &did, umbrae_on(st), before, limit + 1)
+    let umbrae = umbrae_on(st);
+    let db = |e: sqlx::Error| Error::from(e).to_xrpc();
+    let left_out = if umbrae {
+        communities_left_out(&st.pool, &*route.intake.membership, &did)
+            .await
+            .map_err(db)?
+    } else {
+        Vec::new()
+    };
+    let mut rows = my_reports(&st.pool, &did, umbrae, &left_out, before, limit + 1)
         .await
-        .map_err(|e| Error::from(e).to_xrpc())?;
+        .map_err(db)?;
     let more = i64::try_from(rows.len()).is_ok_and(|n| n > limit);
     rows.truncate(usize::try_from(limit).unwrap_or(usize::MAX));
     let reports: Vec<Value> = rows.iter().filter_map(MineRow::to_json).collect();

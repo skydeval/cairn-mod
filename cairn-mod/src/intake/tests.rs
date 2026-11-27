@@ -327,6 +327,12 @@ pub(crate) struct E1 {
     pub(crate) outsiders: Mutex<Vec<String>>,
     /// Each call's class and DIDs, in order.
     pub(crate) calls: Mutex<Vec<(E1Caller, Vec<String>)>>,
+    /// The DIDs prism counts among every community's members.
+    pub(crate) community_members: Mutex<Vec<String>>,
+    /// Whether the community check fails.
+    pub(crate) community_fail: Mutex<bool>,
+    /// Each community check's labeler and DID, in order.
+    pub(crate) community_calls: Mutex<Vec<(String, String)>>,
 }
 
 impl E1 {
@@ -337,6 +343,9 @@ impl E1 {
             delay: Mutex::new(Duration::ZERO),
             outsiders: Mutex::new(Vec::new()),
             calls: Mutex::new(Vec::new()),
+            community_members: Mutex::new(Vec::new()),
+            community_fail: Mutex::new(false),
+            community_calls: Mutex::new(Vec::new()),
         }
     }
 }
@@ -365,6 +374,22 @@ impl MembershipSource for E1 {
                 })
                 .collect(),
         })
+    }
+
+    async fn community_member(&self, labeler: &str, did: &str) -> Result<bool, E1Failed> {
+        self.community_calls
+            .lock()
+            .unwrap()
+            .push((labeler.to_owned(), did.to_owned()));
+        if *self.community_fail.lock().unwrap() {
+            return Err(E1Failed);
+        }
+        Ok(self
+            .community_members
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|d| d == did))
     }
 }
 
