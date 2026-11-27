@@ -421,6 +421,20 @@ fn parse_legacy_segments(input: &str) -> Result<Parsed, UriError> {
     build(&rest)
 }
 
+/// Whether `key` has the shape of an Umbrae community key: `c-` and 32
+/// characters of `[a-z2-7]` (Umbrae's `is_community_skey`). Each member
+/// keeps their records for a community in their own Umbrae under it, so two
+/// owners' Umbrae with the same type and such a key are one community's.
+/// Which community it is takes the community's app, which checks it.
+pub fn is_community_key(key: &str) -> bool {
+    key.strip_prefix("c-").is_some_and(|rest| {
+        rest.len() == 32
+            && rest
+                .bytes()
+                .all(|b| b.is_ascii_lowercase() || (b'2'..=b'7').contains(&b))
+    })
+}
+
 /// atproto DID syntax: `did:{method}:{id}`, at most 2048 bytes.
 pub fn is_valid_did(s: &str) -> bool {
     if s.len() > 2048 {

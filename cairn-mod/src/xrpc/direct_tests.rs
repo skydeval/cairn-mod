@@ -963,3 +963,40 @@ async fn the_holder_lists_follow_the_resolved_grants(pool: PgPool) {
     .await;
     assert_eq!(cached.status, 304);
 }
+
+/// A community labeler is listed with its community and its labeler
+/// Umbrae's policy, so prism can check the policy names it; any other
+/// Umbrae labeler carries neither. Only prism's token reads either.
+#[cfg(feature = "umbrae")]
+#[crate::testing::cairn_test]
+async fn a_community_labeler_is_listed_with_its_community(pool: PgPool) {
+    let (e, base) = env(&pool, true).await;
+    let prism = e.issuer(PRISM);
+    let lex = lex();
+    let (horizon, community) = (umbrae_id('a'), umbrae_id('b'));
+    labeler(&pool, "a", "moderation", "active", true, Some(&horizon)).await;
+    let id = labeler(&pool, "b", "labels_only", "active", true, Some(&community)).await;
+    let app = "did:web:prism.example#umbrae_app";
+    let policy = json!({"$type": "com.atproto.managedspace.policy",
+                        "managingApp": app, "publishPolicy": true});
+    sqlx::query(
+        "UPDATE labeler SET umbrae_community_app = $2, umbrae_community_key = 'art',
+                            umbrae_policy = $3 WHERE id = $1",
+    )
+    .bind(id)
+    .bind(app)
+    .bind(&policy)
+    .execute(&pool)
+    .await
+    .unwrap();
+    let r = ask(&base, &prism, LIST_LABELERS, &Value::Null).await;
+    lex.validate_output(LIST_LABELERS, &r.body).unwrap();
+    assert_eq!(
+        r.body,
+        json!({"labelers": [
+            {"id": horizon, "kind": "moderation", "state": "active"},
+            {"id": community, "kind": "labels_only", "state": "active",
+             "community": {"app": app, "key": "art"}, "policy": policy},
+        ]})
+    );
+}

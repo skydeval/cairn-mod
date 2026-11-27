@@ -25,7 +25,17 @@
       "properties": {
         "id": { "type": "string", "format": "did", "description": "The labeler's Umbrae id: DID-shaped, never resolved. Its labels' src." },
         "kind": { "type": "string", "knownValues": ["moderation", "labels_only"] },
-        "state": { "type": "string", "knownValues": ["active", "retired"], "description": "A retired labeler's labels still show to members; it takes no reports." }
+        "state": { "type": "string", "knownValues": ["active", "retired"], "description": "A retired labeler's labels still show to members; it takes no reports." },
+        "community": { "type": "ref", "ref": "#community", "description": "A community labeler only: the Umbrae community whose members alone may see its labels, as the community's app answers. A labeler without it is for every Horizon member." },
+        "policy": { "type": "unknown", "description": "A community labeler only: its labeler Umbrae's policy object, a com.atproto.managedspace.policy whose managingApp is the community's app. The app checks it names the app before serving any label." }
+      }
+    },
+    "community": {
+      "type": "object",
+      "required": ["app", "key"],
+      "properties": {
+        "app": { "type": "string", "description": "The managing app's service ref (did#serviceId)." },
+        "key": { "type": "string", "description": "The community's key within the app." }
       }
     }
   }

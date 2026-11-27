@@ -42,6 +42,16 @@ pub fn repost_not_held() -> XrpcError {
     XrpcError::bad_request("SubjectOutOfScope", REPOST_NOT_HELD)
 }
 
+/// The refusal text of a write under a community labeler's policy that fails
+/// Umbrae's check.
+pub const POLICY_REFUSED: &str = "this community labeler's Umbrae policy fails Umbrae's check, \
+     so nothing is written; nothing reaches the community's app until it passes";
+
+/// `400 UmbraeLabelerPolicy` with [`POLICY_REFUSED`].
+pub fn policy_refused() -> XrpcError {
+    XrpcError::bad_request("UmbraeLabelerPolicy", POLICY_REFUSED)
+}
+
 /// Whether a label event's subject is one Umbrae's rules take a label on:
 /// any subject but a hidden one, and a hidden one only when Umbrae reads it
 /// as a hidden post or repost ([`super::subject::hidden_kind`]).

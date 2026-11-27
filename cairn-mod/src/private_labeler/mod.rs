@@ -14,12 +14,14 @@
 //! under the chain-tip lock, and the settings saves (profile, audiences) in
 //! [`settings`]; what an Umbrae labeler refuses is in [`refuse`]. Umbrae's
 //! reading of the hidden posts and reposts cairn reads from prism is in
-//! [`hidden`].
+//! [`hidden`]. A community labeler, serving one Umbrae community, is in
+//! [`community`].
 //!
 //! The Umbrae crates are `umbrae`, `umbrae_core` and `umbrae_lexicons`. No
 //! cairn module is named `umbrae`, so a path never resolves two ways.
 
 pub mod check;
+pub mod community;
 pub mod hidden;
 pub mod labels;
 pub mod lex;

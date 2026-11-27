@@ -31,7 +31,8 @@
 //!   quoting it from E5 `quoteOf` ([`ListBy::QuoteOf`]), never the public
 //!   appview, only when the post has a basis of its own in cairn's log
 //!   ([`own_basis`]). A hidden post's quotes are kept only when they are
-//!   hidden posts in its own Umbrae. Each one's text comes from the versions
+//!   hidden posts in its own Umbrae, or in a community, in another member's
+//!   Umbrae of the same community. Each one's text comes from the versions
 //!   cairn holds, for the moderation team only. A public post's quotes are
 //!   not listed.
 //! - **Each message's actions** are the registry's own offers on that post
@@ -595,10 +596,27 @@ fn umbrae_of(uri: &str) -> Option<[&str; 3]> {
     }
 }
 
+/// Whether two hidden records' Umbrae ([`umbrae_of`]) are one for a quote:
+/// the same Umbrae, or two members' Umbrae of one community (the same type
+/// and community key, each member writing in their own). Which community a
+/// key is, prism checks before it serves either.
+fn same_umbrae(a: Option<[&str; 3]>, b: Option<[&str; 3]>) -> bool {
+    match (a, b) {
+        (Some(a), Some(b)) => {
+            a == b
+                || (a[1] == b[1]
+                    && a[2] == b[2]
+                    && crate::model::subject::umbrae_uri::is_community_key(a[2]))
+        }
+        _ => false,
+    }
+}
+
 /// One page of the posts quoting `anchor` (see the module docs): from E5
 /// `quoteOf` only, never the public appview, for a hidden post or a
 /// private post with a basis of its own. A hidden post's quotes are kept
-/// only when they are hidden posts in its own Umbrae; a private post's only
+/// only when they are hidden posts in its own Umbrae (or another member's
+/// Umbrae of the same community); a private post's only
 /// when they are private posts. A public post's are not listed, and nothing
 /// is read for it.
 ///
@@ -641,8 +659,7 @@ pub async fn read_quotes(
                     .filter(|p| {
                         if hidden {
                             HiddenUri::parse_post(&p.uri).is_some()
-                                && home.is_some()
-                                && umbrae_of(&p.uri) == home
+                                && same_umbrae(home, umbrae_of(&p.uri))
                         } else {
                             private_uri(&p.uri)
                         }

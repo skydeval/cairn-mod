@@ -134,7 +134,7 @@ from `listLabelers`. The methods are on the primary's public host
 
 | Method | Answers |
 |---|---|
-| `GET tools.cairn.umbrae.listLabelers` | `{labelers: [{id, kind, state}]}`: every active Umbrae labeler, and every disabled one that was once active. Drafts and deleted labelers are left out. |
+| `GET tools.cairn.umbrae.listLabelers` | `{labelers: [{id, kind, state}]}`: every active Umbrae labeler, and every disabled one that was once active. Drafts and deleted labelers are left out. A [community labeler](labelers.md#community-labelers) also carries `community` (`{app, key}`) and `policy`, its labeler Umbrae's managedspace policy. |
 | `POST tools.cairn.umbrae.pullRecords` `{cursor?, limit?}` | The listed labelers' records changed after `cursor`, in order, deletions as `deleted: true`, and the next `cursor`. `limit` is 1 to 1000 (default 500). No cursor is a full pull. A cursor ahead of cairn's own is `400 CursorAhead`: the database was restored, and prism starts a full pull. |
 | `POST tools.cairn.umbrae.getImage` `{labeler, cid}` | A profile image's bytes and type, or `400 ImageNotFound`. |
 | `POST tools.cairn.umbrae.getRevealHolders` `{labeler}` | `{labeler, holders, updatedAt}`: the members holding `horizon.reveal` on an Umbrae moderation labeler. Anything else is `400 InvalidRequest` "labeler not available". |
@@ -172,8 +172,19 @@ URI to prism only in `POST` bodies (`getRecordVersions`,
 public labelers, take hidden-post readers from `getHiddenPostReaders`, and
 show Umbrae labels and profiles to member viewers only, on calls Horizon
 makes to prism directly. A label on a hidden repost is shown only through
-Umbrae's `can_view_repost_label`, with the post the repost reposts and the
-repost's own Umbrae; without either, to nobody.
+Umbrae's `can_view_repost_label`, with the repost's Umbrae and the
+reposted post's (in a community, two members' Umbrae of it); without
+either, to nobody.
+
+**Community labelers.** A labeler listed with `community` is for that
+community's members only, never every Horizon member. prism, as the
+community's app, checks that `policy` is a published managedspace policy
+naming its own app (`check_labeler_policy`, then `managingApp`), maps the
+labeler to the communities that name it, and shows its labels only to
+their members, through `can_view_label` and `can_view_repost_label`,
+label audiences included. The labeler's records reach prism only through
+the direct methods above. See
+[Labelers](labelers.md#community-labelers).
 
 ## Community PDSes
 

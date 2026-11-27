@@ -496,7 +496,8 @@ fn hidden_in(skey: &str, collection: &str, rkey: &str) -> String {
 
 /// The fail-closed arms: of every Umbrae record kind, only a post and a
 /// repost are subjects; every other kind (an earlier release and v0.4.2 lists,
-/// exemptions, profiles, follows and gates among them) is refused as a
+/// exemptions, profiles, follows and gates, community feeds and list
+/// subscriptions among them) is refused as a
 /// subject, read as no label subject, and refused by Umbrae's reading of a
 /// version. A label on a repost passes the record check and the Umbrae
 /// refusals, read as Umbrae's hidden-repost subject.
@@ -514,6 +515,8 @@ fn only_posts_and_reposts_are_hidden_subjects() {
         umbrae_lexicons::FOLLOW,
         umbrae_lexicons::THREADGATE,
         umbrae_lexicons::POSTGATE,
+        umbrae_lexicons::FEED,
+        umbrae_lexicons::LIST_SUBSCRIPTION,
         "tools.umbrae.somethingNew",
     ] {
         let uri = hidden_of(collection, "3kpostaaaaaa3");
@@ -770,7 +773,8 @@ fn repost_labels_follow_the_repost_and_its_post() {
     let audiences = Audiences::default();
     let open = Blocks(&[]);
     let sees = |viewer: Option<&str>, s: Option<&SpaceState>, ctx: &Blocks| {
-        can_view_repost_label(viewer, &label, &reposted, s, &audiences, ctx)
+        // Outside communities the repost and its post share one Umbrae.
+        can_view_repost_label(viewer, &label, &reposted, s, s, &audiences, ctx)
     };
     assert!(sees(Some(MEMBER), Some(&state), &open));
     assert!(!sees(Some(STRANGER), Some(&state), &open));
@@ -796,4 +800,291 @@ fn repost_labels_follow_the_repost_and_its_post() {
         &audiences,
         &open
     ));
+}
+
+/// The community used by the community tests: prism's app, key `art`.
+const APP: &str = "did:web:prism.example#umbrae_app";
+/// Another app, for lookalikes.
+const OTHER_APP: &str = "did:web:other.example#umbrae_app";
+
+fn art() -> umbrae_lexicons::CommunityRef {
+    umbrae_lexicons::CommunityRef::new(APP, "art").unwrap()
+}
+
+/// `author`'s own Umbrae for `community`: where a member keeps every record
+/// they write for it.
+fn community_record(
+    community: &umbrae_lexicons::CommunityRef,
+    author: &str,
+    collection: &str,
+    rkey: &str,
+) -> String {
+    umbrae::space::community_space(author, community)
+        .unwrap()
+        .record(author, collection, rkey)
+        .unwrap()
+        .to_string()
+}
+
+/// In a community each member writes in their own Umbrae: a repost, or a
+/// quote, in Bob's names Alice's post in hers, and Umbrae's reading takes
+/// it. One naming a post in another community's Umbrae is refused. A post
+/// sent to a community feed is still a post; the feed itself, and a list
+/// subscription, are no subjects and no moderable records (fail closed).
+#[test]
+fn community_records_are_read_by_umbrae_rules() {
+    use super::hidden::{HiddenRead, HiddenRecord, HiddenRef, classify, read};
+    use crate::model::subject::{ReadTier, Subject, SubjectError, read_tier};
+    const BOB: &str = "did:plc:bobzaaaaaaaaaaaaaaaaaaaa";
+    let at = "2026-11-27T10:00:00.000Z";
+    let alices = community_record(&art(), AUTHOR, umbrae_lexicons::POST, "3kpostaaaaaa2");
+    let repost = community_record(&art(), BOB, umbrae_lexicons::REPOST, "3krepostaaaa2");
+    let quoting = community_record(&art(), BOB, umbrae_lexicons::POST, "3kpostaaaaaa3");
+    let sref = |uri: &str| json!({"uri": uri, "cid": CID});
+    let reposting =
+        |uri: &str| json!({"$type": "tools.umbrae.repost", "subject": sref(uri), "createdAt": at});
+    let quote = |uri: &str| {
+        json!({"$type": "tools.umbrae.post", "text": "look", "createdAt": at,
+               "embed": {"$type": "app.bsky.embed.record", "record": sref(uri)}})
+    };
+    let named = HiddenRef {
+        uri: alices.clone(),
+        cid: CID.to_owned(),
+    };
+    assert_eq!(
+        classify(&repost, &reposting(&alices)),
+        Some(HiddenRecord::Repost {
+            subject: named.clone()
+        })
+    );
+    assert_eq!(
+        classify(&quoting, &quote(&alices)),
+        Some(HiddenRecord::Post { quote: Some(named) })
+    );
+    // Another community's Umbrae (another key, or another app) is not this
+    // one.
+    let music = umbrae_lexicons::CommunityRef::new(APP, "music").unwrap();
+    let elsewhere = community_record(&music, AUTHOR, umbrae_lexicons::POST, "3kpostaaaaaa2");
+    let other = umbrae_lexicons::CommunityRef::new(OTHER_APP, "art").unwrap();
+    let lookalike = community_record(&other, AUTHOR, umbrae_lexicons::POST, "3kpostaaaaaa2");
+    for far in [&elsewhere, &lookalike] {
+        assert_eq!(classify(&repost, &reposting(far)), None, "{far}");
+        assert_eq!(classify(&quoting, &quote(far)), None, "{far}");
+    }
+    // A post sent to a feed in its community is read as a post.
+    let feed = community_record(&art(), AUTHOR, umbrae_lexicons::FEED, "3kfeedaaaaaa2");
+    let sent = json!({"$type": "tools.umbrae.post", "text": "to the feed", "createdAt": at,
+                      "feeds": [sref(&feed)]});
+    let post = community_record(&art(), BOB, umbrae_lexicons::POST, "3kpostaaaaaa4");
+    assert_eq!(
+        classify(&post, &sent),
+        Some(HiddenRecord::Post { quote: None })
+    );
+    assert!(matches!(read(&post, &sent), HiddenRead::Post(p) if p.text == "to the feed"));
+    assert!(Subject::hidden(&post).is_ok());
+    // The feed and a list subscription: hidden, never public, never a
+    // subject, never moderable.
+    let feed_value = json!({"$type": "tools.umbrae.feed", "name": "Art",
+                            "authors": [AUTHOR], "createdAt": at});
+    let list = community_record(&art(), AUTHOR, umbrae_lexicons::LIST, "3klistaaaaaa2");
+    let subscription = umbrae::space::only_me_space(BOB)
+        .unwrap()
+        .record(BOB, umbrae_lexicons::LIST_SUBSCRIPTION, "3ksubaaaaaaa2")
+        .unwrap()
+        .to_string();
+    let sub_value =
+        json!({"$type": "tools.umbrae.listSubscription", "list": sref(&list), "createdAt": at});
+    for (uri, value) in [(&feed, &feed_value), (&subscription, &sub_value)] {
+        assert_eq!(read_tier(uri), ReadTier::Hidden, "{uri}");
+        assert_eq!(
+            Subject::hidden(uri),
+            Err(SubjectError::UnknownCollection),
+            "{uri}"
+        );
+        assert_eq!(subject::hidden_kind(uri), None, "{uri}");
+        assert_eq!(kind_for_uri(uri), Err(RouteError::OutOfScope), "{uri}");
+        assert_eq!(classify(uri, value), None, "{uri}");
+        assert_eq!(read(uri, value), HiddenRead::Refused, "{uri}");
+    }
+}
+
+/// A label on a community repost, read as the app must read it: the repost
+/// is in the reposter's Umbrae and its post in the poster's, so
+/// `can_view_repost_label` takes both states. A member of the community
+/// sees it; an outsider doesn't; with the post's state taken from a
+/// lookalike naming another app, or with the repost's state passed for
+/// both, nobody does.
+#[test]
+fn community_repost_labels_take_both_umbrae() {
+    use super::hidden::{HiddenRecord, classify};
+    use umbrae::access::{SpaceState, Tri, ViewContext};
+    use umbrae::labeler::{Audiences, can_view_repost_label};
+    use umbrae_core::uri::SpaceRecordUri;
+    struct Open;
+    impl ViewContext for Open {
+        fn is_active(&self, _did: &str) -> Tri {
+            Tri::Yes
+        }
+        fn blocked(&self, _a: &str, _b: &str) -> Tri {
+            Tri::No
+        }
+    }
+    const BOB: &str = "did:plc:bobzaaaaaaaaaaaaaaaaaaaa";
+    const MEMBER: &str = "did:plc:memberzaaaaaaaaaaaaaaaaa";
+    const STRANGER: &str = "did:plc:strangerzaaaaaaaaaaaaaaa";
+    let state_of = |author: &str, app: &str| {
+        let mut s = SpaceState::new(
+            umbrae::space::community_space(author, &art()).unwrap(),
+            Some(umbrae::space::managed_policy(app)),
+        );
+        s.community = Some(art());
+        let rw = umbrae_core::policy::MemberAccess {
+            read: true,
+            write: true,
+        };
+        for m in [AUTHOR, BOB] {
+            s.members.insert(m, rw);
+        }
+        s.members.insert(
+            MEMBER,
+            umbrae_core::policy::MemberAccess {
+                read: true,
+                write: false,
+            },
+        );
+        s
+    };
+    let post = community_record(&art(), AUTHOR, umbrae_lexicons::POST, "3kpostaaaaaa2");
+    let repost = community_record(&art(), BOB, umbrae_lexicons::REPOST, "3krepostaaaa2");
+    let version = json!({"$type": "tools.umbrae.repost",
+        "subject": {"uri": post, "cid": CID}, "createdAt": "2026-11-27T10:00:00.000Z"});
+    let Some(HiddenRecord::Repost { subject }) = classify(&repost, &version) else {
+        panic!("not read as a repost");
+    };
+    let reposted = SpaceRecordUri::parse(&subject.uri).unwrap();
+    let label = umbrae_lexicons::Label {
+        ver: Some(1),
+        src: ID.to_owned(),
+        uri: repost.clone(),
+        cid: None,
+        val: "spam".to_owned(),
+        neg: false,
+        cts: "2026-11-27T10:00:00.000Z".to_owned(),
+        exp: None,
+        sig: None,
+        audience: None,
+    };
+    let (posters, reposters) = (state_of(AUTHOR, APP), state_of(BOB, APP));
+    let lookalike = state_of(AUTHOR, OTHER_APP);
+    let audiences = Audiences::default();
+    let sees = |v: &str, r: &SpaceState, s: &SpaceState| {
+        can_view_repost_label(
+            Some(v),
+            &label,
+            &reposted,
+            Some(r),
+            Some(s),
+            &audiences,
+            &Open,
+        )
+    };
+    assert!(sees(MEMBER, &reposters, &posters));
+    assert!(!sees(STRANGER, &reposters, &posters));
+    assert!(!sees(MEMBER, &reposters, &lookalike));
+    assert!(!sees(MEMBER, &reposters, &reposters));
+}
+
+/// Hidden profiles are not subjects. Under Umbrae an account has one
+/// hidden profile, in its profile Umbrae; the per-audience copies of 0.7
+/// (in its followers, group and everyone Umbrae) are legacy. Each is a URI
+/// of its own: hidden (never read or routed as public), refused as a
+/// subject, and taking no label (Umbrae's `label_subject` refuses a
+/// profile), so no copy's label can reach another, and no two are ever
+/// taken for one.
+#[test]
+fn profiles_and_their_copies_are_never_subjects() {
+    use crate::model::subject::{HiddenUri, ReadTier, Subject, SubjectError, read_tier};
+    let in_space = |space: umbrae_core::uri::SpaceRef| {
+        space
+            .record(AUTHOR, umbrae_lexicons::PROFILE, umbrae_lexicons::SELF_RKEY)
+            .unwrap()
+            .to_string()
+    };
+    let copies = [
+        in_space(umbrae::space::profile_space(AUTHOR).unwrap()),
+        in_space(umbrae::space::followers_space(AUTHOR).unwrap()),
+        in_space(umbrae::space::group_space(AUTHOR, "3kgroupaaaaa2").unwrap()),
+        in_space(umbrae::space::everyone_space(AUTHOR).unwrap()),
+    ];
+    let distinct: BTreeSet<&String> = copies.iter().collect();
+    assert_eq!(distinct.len(), copies.len());
+    for uri in &copies {
+        assert_eq!(read_tier(uri), ReadTier::Hidden, "{uri}");
+        assert_eq!(
+            Subject::hidden(uri),
+            Err(SubjectError::UnknownCollection),
+            "{uri}"
+        );
+        assert!(HiddenUri::parse(uri).is_none(), "{uri}");
+        assert_eq!(umbrae_lexicons::label_subject(uri), None, "{uri}");
+        assert_eq!(subject::hidden_kind(uri), None, "{uri}");
+        assert_eq!(kind_for_uri(uri), Err(RouteError::OutOfScope), "{uri}");
+    }
+}
+
+/// A community labeler's policy: the one cairn makes passes; one that is
+/// unpublished, names another app, is a memberspace policy, or isn't a
+/// policy at all fails, and so does a community Umbrae's rules refuse.
+#[test]
+fn community_labeler_policies_are_checked() {
+    use super::community::{Community, PolicyRefused, check, community_ref, policy_for};
+    let c = Community {
+        app: APP.to_owned(),
+        key: "art".to_owned(),
+    };
+    let good = policy_for(APP);
+    assert_eq!(good["$type"], "com.atproto.managedspace.policy");
+    assert_eq!(good["managingApp"], APP);
+    assert_eq!(good["publishPolicy"], true);
+    assert_eq!(check(ID, &c, &good), Ok(()));
+    let mut unpublished = good.clone();
+    unpublished["publishPolicy"] = json!(false);
+    assert!(matches!(
+        check(ID, &c, &unpublished),
+        Err(PolicyRefused::Misconfigured(_))
+    ));
+    assert_eq!(
+        check(ID, &c, &policy_for(OTHER_APP)),
+        Err(PolicyRefused::WrongApp)
+    );
+    let member = json!({"$type": "com.atproto.memberspace.policy", "publicRead": false,
+        "publicWrite": false, "allowedApps": ["https://prism.example/client.json"],
+        "publishPolicy": true, "publishMembers": false});
+    assert_eq!(check(ID, &c, &member), Err(PolicyRefused::WrongApp));
+    for bad in [
+        json!({"$type": "com.example.policy"}),
+        json!({"managingApp": APP}),
+        json!("not an object"),
+    ] {
+        assert!(
+            matches!(check(ID, &c, &bad), Err(PolicyRefused::Unreadable(_))),
+            "{bad}"
+        );
+    }
+    for (app, key) in [
+        ("did:web:prism.example", "art"),
+        ("https://prism.example#umbrae_app", "art"),
+        (APP, "Art"),
+        (APP, ""),
+    ] {
+        assert!(community_ref(app, key).is_err(), "{app} {key}");
+        let c = Community {
+            app: app.to_owned(),
+            key: key.to_owned(),
+        };
+        assert!(matches!(
+            check(ID, &c, &good),
+            Err(PolicyRefused::Community(_))
+        ));
+    }
 }

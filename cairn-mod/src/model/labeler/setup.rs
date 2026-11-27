@@ -178,9 +178,16 @@ pub async fn create(
 /// (profile, policies, reasons) written in the same transaction. It has no
 /// identity and never will; its records reach prism once it is activated.
 ///
+/// With `community` (`{app, key}`), a community labeler: its labels are
+/// for one Umbrae community's members, as the community's managing app
+/// answers. Its labeler Umbrae's policy, a managedspace policy naming the
+/// app, is built and checked ([`super::umbrae_gate::community_policy`])
+/// before anything is written, and stored with the community.
+///
 /// # Errors
 ///
-/// As [`create`]; in a build without Umbrae support, always refused.
+/// As [`create`]; a community Umbrae's rules refuse, or a policy that fails
+/// the check; in a build without Umbrae support, always refused.
 pub async fn create_umbrae(
     pool: &PgPool,
     actor: &str,
@@ -188,12 +195,36 @@ pub async fn create_umbrae(
     slug: &str,
     name: &str,
     host: &str,
+    community: Option<(&str, &str)>,
 ) -> Result<i64, SetupError> {
     if !super::umbrae_gate::SUPPORTED {
         return Err(refused("This build has no Umbrae support."));
     }
     let id = super::umbrae_gate::new_umbrae_id(host);
-    create_draft(pool, actor, kind, slug, name, Some(&id)).await
+    let community = match community {
+        None => None,
+        Some((app, key)) => {
+            let (app, key) = (app.trim(), key.trim());
+            let policy = super::umbrae_gate::community_policy(&id, app, key).map_err(refused)?;
+            Some(UmbraeCommunity { app, key, policy })
+        }
+    };
+    create_draft(
+        pool,
+        actor,
+        kind,
+        slug,
+        name,
+        Some((id.as_str(), community)),
+    )
+    .await
+}
+
+/// A new community labeler's community and policy.
+struct UmbraeCommunity<'a> {
+    app: &'a str,
+    key: &'a str,
+    policy: Value,
 }
 
 async fn create_draft(
@@ -202,8 +233,10 @@ async fn create_draft(
     kind: Kind,
     slug: &str,
     name: &str,
-    umbrae_id: Option<&str>,
+    umbrae: Option<(&str, Option<UmbraeCommunity<'_>>)>,
 ) -> Result<i64, SetupError> {
+    let umbrae_id = umbrae.as_ref().map(|(id, _)| *id);
+    let community = umbrae.as_ref().and_then(|(_, c)| c.as_ref());
     let (slug, name) = (slug.trim(), name.trim());
     if !well_formed_slug(slug) {
         return Err(refused(
@@ -228,8 +261,9 @@ async fn create_draft(
         return Err(refused(format!("The slug {slug} is already in use.")));
     }
     let id: i64 = sqlx::query_scalar(
-        "INSERT INTO labeler (slug, display_name, kind, state, created_at, created_by, umbrae_id)
-         VALUES ($1, $2, $3, 'draft', $4, $5, $6) RETURNING id",
+        "INSERT INTO labeler (slug, display_name, kind, state, created_at, created_by, umbrae_id,
+                              umbrae_community_app, umbrae_community_key, umbrae_policy)
+         VALUES ($1, $2, $3, 'draft', $4, $5, $6, $7, $8, $9) RETURNING id",
     )
     .bind(slug)
     .bind(name)
@@ -237,14 +271,21 @@ async fn create_draft(
     .bind(at)
     .bind(actor)
     .bind(umbrae_id)
+    .bind(community.map(|c| c.app))
+    .bind(community.map(|c| c.key))
+    .bind(community.map(|c| &c.policy))
     .fetch_one(&mut *conn)
     .await?;
     // An Umbrae labeler's profile record, named as the labeler; `finish`
-    // writes its policies and reasons records.
+    // writes its policies and reasons records. A community labeler's every
+    // write checks its policy first.
     let mut body = json!({"slug": slug, "name": name, "kind": kind_str(kind)});
     if let Some(u) = umbrae_id {
         super::umbrae_gate::create_profile(&mut tx, id, u, name, at).await?;
         body["umbrae"] = true.into();
+    }
+    if let Some(c) = community {
+        body["community"] = json!({"app": c.app, "key": c.key});
     }
     finish(tx, id, actor, "labeler_created", body).await?;
     Ok(id)

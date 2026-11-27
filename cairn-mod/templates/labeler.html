@@ -22,6 +22,7 @@
 {% if !notice.is_empty() %}<p class="banner labeler-notice" data-notice>{{ notice }}</p>{% endif %}
 {% if tab.is_empty() || tab == "twin" %}
 {% if tab == "twin" %}{% if !has_twin %}<p class="muted no-twin">This labeler has no private twin: it does not moderate private posts.{% if draft && can_setup %} <a href="/ui/labelers/{{ id }}/setup/2?side=private">Add a twin</a>.{% else %} A twin is added during setup; adding one to an active labeler is not available yet.{% endif %}</p>{% endif %}{% endif %}
+{% if tab.is_empty() && !community.is_empty() %}<p class="labeler-community">A community labeler, for {{ community }}. Its labels show only to the community's members, as the community's app says; cairn keeps no member list for it. The app's checks decide who reads it, and cairn checks its Umbrae policy before every write.</p>{% endif %}
 {% if tab.is_empty() %}{% if let Some(r) = reportable %}{% include "reportable.html" %}{% endif %}<p><a href="/ui/labelers/{{ id }}?check=1">Check each origin's reachability</a></p>{% endif %}
 {% for i in identities %}
 <section class="card identity" id="identity-{{ i.side }}"><h2>{{ i.side }} identity</h2>

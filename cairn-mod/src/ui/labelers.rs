@@ -904,6 +904,8 @@ struct LabelerTemplate<'a> {
     form: EntryForm,
     /// The "Who can report" form.
     reporting: ReportingView,
+    /// A community labeler's community, in words (empty for any other).
+    community: String,
 }
 
 /// The "Who can report" form's values (the tab and wizard step 7).
@@ -1235,6 +1237,19 @@ async fn labeler_page_with(
         Ok(p) => p,
         Err(e) => return Error::from(e).into_response(),
     };
+    let community = if umbrae_gate::is_umbrae(&l) && tab.is_empty() {
+        let found = match st.pool.acquire().await {
+            Ok(mut c) => umbrae_gate::community_of(&mut c, id).await,
+            Err(e) => Err(e),
+        };
+        match found {
+            Ok(Some((app, key))) => format!("the community {key} at {app}"),
+            Ok(None) => String::new(),
+            Err(e) => return Error::from(e).into_response(),
+        }
+    } else {
+        String::new()
+    };
     no_store(render(
         status_code,
         &LabelerTemplate {
@@ -1271,6 +1286,7 @@ async fn labeler_page_with(
             summary,
             form,
             reporting: ReportingView::of(&l.reporting),
+            community,
         },
     ))
 }
@@ -1929,7 +1945,9 @@ fn step_views(id: i64, p: Progress, current: u8) -> Vec<StepView> {
 }
 
 /// `POST /ui/labelers/new` (CSRF): step 1, the draft (form: `kind`
-/// `moderation` or `labels_only`, `name`, `slug`).
+/// `moderation` or `labels_only`, `name`, `slug`; for a private labeler
+/// `umbrae`, and `umbrae_for` `community` with `community_app` and
+/// `community_key` for a community labeler).
 pub async fn new_post(State(st): State<UiState>, headers: HeaderMap, body: Bytes) -> Response {
     let s = match signed_in(&st.pool, &headers).await {
         Ok(s) => s,
@@ -1964,10 +1982,23 @@ pub async fn new_post(State(st): State<UiState>, headers: HeaderMap, body: Bytes
     // A private (Umbrae) labeler only with `[umbrae] enabled`; it skips every
     // identity, account, key, publish and proxy step.
     let umbrae = f.on("umbrae");
+    // A community labeler: its labels are for one Umbrae community's
+    // members, as the community's managing app answers.
+    let community = (f.get("umbrae_for") == "community")
+        .then(|| (f.get("community_app"), f.get("community_key")));
     let created = match (umbrae, p.umbrae_host()) {
         (false, _) => setup::create(&st.pool, &s.did, kind, f.get("slug"), f.get("name")).await,
         (true, Some(host)) => {
-            setup::create_umbrae(&st.pool, &s.did, kind, f.get("slug"), f.get("name"), host).await
+            setup::create_umbrae(
+                &st.pool,
+                &s.did,
+                kind,
+                f.get("slug"),
+                f.get("name"),
+                host,
+                community,
+            )
+            .await
         }
         (true, None) => Err(SetupError::Refused(
             "Private (Umbrae) labelers are not enabled on this instance.".into(),

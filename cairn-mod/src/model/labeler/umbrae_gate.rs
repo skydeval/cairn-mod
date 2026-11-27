@@ -93,6 +93,62 @@ pub fn umbrae_shaped(did: &str) -> bool {
         .is_some()
 }
 
+/// The policy of a new community labeler whose Umbrae id is `umbrae_id`,
+/// serving the Umbrae community `{app, key}`: a managedspace policy naming
+/// `app`, as its policy object, checked by Umbrae's rules
+/// (`private_labeler::community::check`) before it is returned.
+///
+/// # Errors
+///
+/// What is wrong, in words for the form: the app or key Umbrae's rules
+/// refuse, or a policy that fails the check; in a build without Umbrae
+/// support, always.
+pub fn community_policy(
+    umbrae_id: &str,
+    app: &str,
+    key: &str,
+) -> Result<serde_json::Value, String> {
+    #[cfg(feature = "umbrae")]
+    {
+        use crate::private_labeler::community::{self, Community};
+        community::community_ref(app, key).map_err(|e| e.to_string())?;
+        let policy = community::policy_for(app);
+        let c = Community {
+            app: app.to_owned(),
+            key: key.to_owned(),
+        };
+        community::check(umbrae_id, &c, &policy).map_err(|e| e.to_string())?;
+        Ok(policy)
+    }
+    #[cfg(not(feature = "umbrae"))]
+    {
+        let _ = (umbrae_id, app, key);
+        Err("This build has no Umbrae support.".to_owned())
+    }
+}
+
+/// The community a community labeler serves, `(app, key)`: `None` for any
+/// other labeler.
+///
+/// # Errors
+///
+/// A database error.
+pub async fn community_of(
+    conn: &mut PgConnection,
+    labeler_id: i64,
+) -> Result<Option<(String, String)>, sqlx::Error> {
+    let row: Option<(Option<String>, Option<String>)> = sqlx::query_as(
+        "SELECT umbrae_community_app, umbrae_community_key FROM labeler WHERE id = $1",
+    )
+    .bind(labeler_id)
+    .fetch_optional(conn)
+    .await?;
+    Ok(match row {
+        Some((Some(app), Some(key))) => Some((app, key)),
+        _ => None,
+    })
+}
+
 /// The SQL test that labeler `alias` (a `labeler` row) is one this build
 /// treats as absent: an Umbrae labeler in a build without Umbrae support,
 /// nothing in a build with it.

@@ -15,7 +15,8 @@
 //! **A hidden post or repost** (an open Umbrae subject with a basis of its
 //! own, the same rule): its subject screen shows the hidden post its held
 //! versions name, as Umbrae's rules read them ([`hidden_named`]): a post's
-//! quote of a hidden post in its own Umbrae, or a repost's post. It is read
+//! quote of a hidden post in its own Umbrae (or, in a community, the same
+//! community), or a repost's post. It is read
 //! from E5 alone, never a public source, and shown to the moderation team
 //! only. The posts quoting it are listed in the Thread lens's Quoted by
 //! section (E5 `quoteOf`), not here.
@@ -610,8 +611,8 @@ pub struct HiddenNamedTemplate<'a> {
 
 /// The hidden posts the held versions of the hidden record `anchor` name,
 /// as Umbrae's rules read each version: a post's quote of a hidden post, or
-/// a repost's post, each always in `anchor`'s own Umbrae (Umbrae refuses any
-/// other). `(relation, URI, CID, the versions naming it)`. None in a build
+/// a repost's post, each in `anchor`'s own Umbrae, or in a community, in
+/// another member's Umbrae of it (Umbrae refuses any other). `(relation, URI, CID, the versions naming it)`. None in a build
 /// without Umbrae support.
 ///
 /// # Errors

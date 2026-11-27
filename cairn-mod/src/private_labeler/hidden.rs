@@ -6,7 +6,12 @@
 //! repost's post, from the same reading, as the Post card takes a hidden
 //! post's text ([`read`]). Only a post and a repost are
 //! moderable; every other Umbrae record (a like, a list, a profile, a
-//! follow, a gate) and any type a later Umbrae adds is refused.
+//! follow, a gate, a community feed, a list subscription) and any type a
+//! later Umbrae adds is refused.
+//!
+//! In a community, each member writes in their own Umbrae for it, so a
+//! post's quote, or a repost's post, may be in another member's Umbrae of
+//! the same community: Umbrae's rules take it there, and nowhere else.
 
 use umbrae_core::drisl::Value;
 use umbrae_core::uri::SpaceRecordUri;
@@ -26,14 +31,15 @@ pub struct HiddenRef {
 /// A moderable hidden record, as Umbrae's rules read it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum HiddenRecord {
-    /// A hidden post, and the hidden post it quotes, if any (always one in
-    /// its own Umbrae: Umbrae refuses any other).
+    /// A hidden post, and the hidden post it quotes, if any (one in its own
+    /// Umbrae, or in a community, in the same community: Umbrae refuses any
+    /// other).
     Post {
         /// The quoted hidden post. A quote of a public record is `None`.
         quote: Option<HiddenRef>,
     },
-    /// A hidden repost, and the post it reposts (always one in its own
-    /// Umbrae).
+    /// A hidden repost, and the post it reposts (in its own Umbrae, or in a
+    /// community, in the same community).
     Repost {
         /// The reposted post.
         subject: HiddenRef,
@@ -81,7 +87,8 @@ pub fn classify(uri: &str, value: &serde_json::Value) -> Option<HiddenRecord> {
             hidden_ref(&r.subject).map(|subject| HiddenRecord::Repost { subject })
         }
         // Not moderable here: a like, a group, a bookmark, a list or its
-        // entry, an exemption, a profile, a follow, a gate.
+        // entry, an exemption, a profile, a follow, a gate, a community
+        // feed, a list subscription.
         Ok(Some(
             Record::Like(_)
             | Record::Group(_)
@@ -92,7 +99,9 @@ pub fn classify(uri: &str, value: &serde_json::Value) -> Option<HiddenRecord> {
             | Record::Profile(_)
             | Record::Follow(_)
             | Record::Threadgate(_)
-            | Record::Postgate(_),
+            | Record::Postgate(_)
+            | Record::Feed(_)
+            | Record::ListSubscription(_),
         )) => None,
         // A record type a later Umbrae adds: refused until cairn knows it.
         Ok(Some(_)) => None,

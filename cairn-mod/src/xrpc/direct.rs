@@ -10,7 +10,9 @@
 //! - **`GET tools.cairn.umbrae.listLabelers`**: `{labelers: [{id, kind,
 //!   state}]}`, every [listed](LISTED_SQL) labeler: active ones, and retired
 //!   ones that were once active. Drafts, disabled drafts (retired, never
-//!   active) and deleted labelers are left out.
+//!   active) and deleted labelers are left out. A community labeler also
+//!   carries `community` (`{app, key}`) and `policy`, its labeler Umbrae's
+//!   managedspace policy naming the app.
 //! - **`POST tools.cairn.umbrae.pullRecords`** `{cursor?, limit?}` (`limit`
 //!   1–1000, default 500): the listed labelers' records with `seq` above
 //!   `cursor`, in `seq` order, tombstones as `deleted: true`. The answer's
@@ -153,9 +155,19 @@ pub(crate) fn body_json<T: serde::de::DeserializeOwned>(body: &Bytes) -> Result<
 
 async fn list(st: &AppState, headers: &HeaderMap) -> Result<Response, XrpcError> {
     prism(st, headers, LIST_LABELERS).await?;
-    let rows: Vec<(String, String, String)> = if umbrae_on(st) {
+    type Row = (
+        String,
+        String,
+        String,
+        Option<String>,
+        Option<String>,
+        Option<Value>,
+    );
+    let rows: Vec<Row> = if umbrae_on(st) {
         sqlx::query_as(&format!(
-            "SELECT l.umbrae_id, l.kind, l.state FROM labeler l WHERE {LISTED_SQL}
+            "SELECT l.umbrae_id, l.kind, l.state, l.umbrae_community_app,
+                    l.umbrae_community_key, l.umbrae_policy
+             FROM labeler l WHERE {LISTED_SQL}
              ORDER BY l.umbrae_id"
         ))
         .fetch_all(&st.pool)
@@ -167,7 +179,16 @@ async fn list(st: &AppState, headers: &HeaderMap) -> Result<Response, XrpcError>
     tracing::debug!(event = "umbrae_list_labelers", labelers = rows.len());
     let labelers: Vec<Value> = rows
         .into_iter()
-        .map(|(id, kind, state)| json!({"id": id, "kind": kind, "state": state}))
+        .map(|(id, kind, state, app, key, policy)| {
+            let mut l = json!({"id": id, "kind": kind, "state": state});
+            // A community labeler: the community it serves and its Umbrae's
+            // policy, which the app checks names it.
+            if let (Some(app), Some(key), Some(policy)) = (app, key, policy) {
+                l["community"] = json!({"app": app, "key": key});
+                l["policy"] = policy;
+            }
+            l
+        })
         .collect();
     Ok(axum::Json(json!({ "labelers": labelers })).into_response())
 }

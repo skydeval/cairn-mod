@@ -598,6 +598,148 @@ async fn a_deleted_audience_is_a_tombstone(pool: PgPool) {
     );
 }
 
+/// A community labeler, set up as the wizard sets one up: a community
+/// Umbrae's rules refuse creates nothing; a good one stores the community
+/// and a managedspace policy naming its app. Its labels are records in its
+/// labeler Umbrae only, never a `label` row. Once its stored policy fails
+/// Umbrae's check (unpublished, another app's, a memberspace policy), every
+/// write is refused and nothing is written: no label record, no audience,
+/// no tombstone, no `label` row.
+#[crate::testing::cairn_test]
+async fn a_community_labeler_writes_only_under_its_policy(pool: PgPool) {
+    use crate::model::labeler::registry::Kind;
+    use crate::model::labeler::setup::{self, SetupError};
+    const APP: &str = "did:web:prism.example#umbrae_app";
+    for (app, key) in [("did:web:prism.example", "art"), (APP, "Art"), (APP, "")] {
+        let err = setup::create_umbrae(
+            &pool,
+            MODERATOR,
+            Kind::LabelsOnly,
+            "tags",
+            "Tags",
+            "cairn.example",
+            Some((app, key)),
+        )
+        .await
+        .unwrap_err();
+        assert!(matches!(err, SetupError::Refused(_)), "{err:?}");
+    }
+    assert_eq!(
+        count(&pool, "SELECT count(*) FROM labeler WHERE slug = 'tags'").await,
+        0
+    );
+    let id = setup::create_umbrae(
+        &pool,
+        MODERATOR,
+        Kind::LabelsOnly,
+        "tags",
+        "Tags",
+        "cairn.example",
+        Some((APP, "art")),
+    )
+    .await
+    .unwrap();
+    let (umbrae_id, app, key, policy): (String, String, String, Value) = sqlx::query_as(
+        "SELECT umbrae_id, umbrae_community_app, umbrae_community_key, umbrae_policy
+         FROM labeler WHERE id = $1",
+    )
+    .bind(id)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!((app.as_str(), key.as_str()), (APP, "art"));
+    assert_eq!(
+        policy,
+        serde_json::json!({"$type": "com.atproto.managedspace.policy",
+                           "managingApp": APP, "publishPolicy": true})
+    );
+    sqlx::query(
+        "UPDATE labeler SET state = 'active', activated_at = clock_timestamp() WHERE id = $1",
+    )
+    .bind(id)
+    .execute(&pool)
+    .await
+    .unwrap();
+    let defs = LabelValues::from_toml(
+        "[[values]]\nidentifier = \"she-her\"\nseverity = \"inform\"\nblurs = \"none\"\n",
+    )
+    .unwrap();
+    let mut conn = pool.acquire().await.unwrap();
+    insert_definitions(&mut conn, id, &defs, "operator", chrono::Utc::now())
+        .await
+        .unwrap();
+    let labelers = Labelers::new(
+        "did:web:mod.example",
+        Arc::new(SigningKey::from_bytes([7; 32])),
+        "did:web:labels-private.mod.example",
+        Arc::new(SigningKey::from_bytes([9; 32])),
+    )
+    .with_umbrae(id, &umbrae_id);
+    let s = HoldSubject::parse(AUTHOR).unwrap();
+    let w = holding::apply(&pool, &labelers, id, &s, "she-her", None, MODERATOR)
+        .await
+        .unwrap();
+    assert!(w.label.is_none() && w.umbrae_seq.is_some());
+    let members: BTreeSet<String> = [MODERATOR.to_owned()].into();
+    let audience = settings::save_audience(&pool, MODERATOR, id, None, "A", &members)
+        .await
+        .unwrap();
+    assert_eq!(label_records(&pool, id).await.len(), 1);
+    assert_eq!(
+        label_records(&pool, id).await[0].2["src"],
+        umbrae_id.as_str()
+    );
+    assert_eq!(count(&pool, "SELECT count(*) FROM label").await, 0);
+
+    let records = |pool: PgPool| async move {
+        sqlx::query_as::<_, (String, String, Option<i64>, Option<Value>)>(
+            "SELECT collection, rkey, seq, value FROM umbrae_record ORDER BY seq",
+        )
+        .fetch_all(&pool)
+        .await
+        .unwrap()
+    };
+    let before = records(pool.clone()).await;
+    let member_policy = serde_json::json!({"$type": "com.atproto.memberspace.policy",
+        "publicRead": false, "publicWrite": false,
+        "allowedApps": ["https://prism.example/client.json"],
+        "publishPolicy": true, "publishMembers": false});
+    for broken in [
+        serde_json::json!({"$type": "com.atproto.managedspace.policy",
+                           "managingApp": APP, "publishPolicy": false}),
+        serde_json::json!({"$type": "com.atproto.managedspace.policy",
+                           "managingApp": "did:web:other.example#umbrae_app",
+                           "publishPolicy": true}),
+        member_policy,
+    ] {
+        sqlx::query("UPDATE labeler SET umbrae_policy = $2 WHERE id = $1")
+            .bind(id)
+            .bind(&broken)
+            .execute(&pool)
+            .await
+            .unwrap();
+        let err = holding::apply(&pool, &labelers, id, &s, "she-her", None, MODERATOR)
+            .await
+            .unwrap_err();
+        assert!(
+            format!("{err:?}").contains("UmbraeLabelerPolicy"),
+            "{err:?}"
+        );
+        assert!(
+            settings::save_audience(&pool, MODERATOR, id, None, "B", &members)
+                .await
+                .is_err()
+        );
+        assert!(
+            settings::delete_audience(&pool, MODERATOR, id, &audience)
+                .await
+                .is_err()
+        );
+        assert_eq!(records(pool.clone()).await, before, "{broken}");
+        assert_eq!(count(&pool, "SELECT count(*) FROM label").await, 0);
+    }
+}
+
 /// A public labeler's text that its moderators read through their PDS
 /// never names a hidden post: an event's comment and tags, and a report
 /// activity's note, are refused `400 HiddenPostUriInText`; an Umbrae

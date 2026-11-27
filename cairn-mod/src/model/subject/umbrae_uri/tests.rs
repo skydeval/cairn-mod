@@ -272,3 +272,33 @@ fn agrees_with_umbrae() {
         }
     }
 }
+
+/// The community-key shape is Umbrae's own (`is_community_skey`), for keys
+/// Umbrae makes and for lookalikes.
+#[cfg(feature = "umbrae")]
+#[test]
+fn community_keys_agree_with_umbrae() {
+    let app = "did:web:prism.example#umbrae_app";
+    let made =
+        umbrae_lexicons::community_skey(&umbrae_lexicons::CommunityRef::new(app, "art").unwrap());
+    let upper = made.to_ascii_uppercase();
+    let short = &made[..made.len() - 1];
+    let one = format!("{short}1");
+    for key in [
+        made.as_str(),
+        upper.as_str(),
+        short,
+        one.as_str(),
+        "community",
+        "c-",
+        "3kgroupaaaaa2",
+        "self",
+    ] {
+        assert_eq!(
+            is_community_key(key),
+            umbrae_lexicons::is_community_skey(key),
+            "{key}"
+        );
+    }
+    assert!(is_community_key(&made));
+}

@@ -192,8 +192,8 @@ pub fn hidden_uri_sql(column: &str) -> String {
 /// The Umbrae collection of a hidden post, and its group type.
 pub const HIDDEN_POST_COLLECTION: &str = "tools.umbrae.post";
 
-/// The Umbrae collection of a hidden repost (always in the reposted post's
-/// own Umbrae).
+/// The Umbrae collection of a hidden repost (in the reposted post's own
+/// Umbrae, or in a community, in the reposter's own Umbrae for it).
 pub const HIDDEN_REPOST_COLLECTION: &str = "tools.umbrae.repost";
 
 /// The group type a moderable hidden post lives in.

@@ -358,6 +358,9 @@ to holders of `instance.labelers`. The choice is fixed once the labeler is
 created.
 
 - **Type**: moderation or labels-only, as for any labeler (below).
+- **Whose labeler**: Horizon's (every Horizon member), or one Umbrae
+  community's (see [Community labelers](#community-labelers)). Fixed once
+  the labeler is created.
 - The setup has three steps: **type and name**, **definitions** (and
   reasons, for a moderation labeler), and **activate**. There is no
   identity, account, key, proxy, twin or publish step.
@@ -488,8 +491,9 @@ post, and every report, flag or event that names one is refused
 - An account takedown at a public labeler leaves the author's hidden posts
   out of what it captures.
 
-**Hidden reposts** (`tools.umbrae.repost`, always in the reposted post's
-own Umbrae) are subjects too, under every rule above: read from prism only,
+**Hidden reposts** (`tools.umbrae.repost`, in the reposted post's own
+Umbrae, or in a community, in the reposter's own Umbrae for it) are
+subjects too, under every rule above: read from prism only,
 reported, flagged and acted on as hidden posts are, and filed on the
 reposter's account at a public labeler. A moderation Umbrae labeler labels
 them too. A label on a repost is shown only to people who may see both the
@@ -497,8 +501,16 @@ repost and the post it reposts, and the label doesn't carry that post, so
 cairn writes one only while it holds a version of the repost that names
 it. Until then the label is refused (`400 SubjectOutOfScope`); label the
 reposted post, or flag the account. A negation always goes out. Every
-other Umbrae record (likes, lists, profiles, follows, gates) is not a
-subject.
+other Umbrae record (likes, lists, profiles, follows, gates, community
+feeds, list subscriptions) is not a subject, and neither is any kind of
+record a later Umbrae adds: a report or event naming one is refused.
+
+**Profiles.** An account has one hidden profile, in its profile Umbrae;
+the per-audience copies older clients wrote are legacy. A hidden profile,
+or any copy, is not a subject and takes no label (Umbrae labels only
+accounts, public records, hidden posts and hidden reposts). Report or label
+the account instead. Each copy is its own URI, so nothing about one is
+ever taken for another.
 
 **What the team sees.** The Post card on the subject and report screens,
 and every work layout's case, shows a hidden post's text, links, mentions
@@ -509,7 +521,8 @@ says cairn holds no copy of the post yet. Anyone off the moderation team
 sees only that the content is for the team.
 
 **Quotes and reposted posts.** A hidden post's subject screen shows the
-hidden post it quotes (always one in its own Umbrae), and a repost's shows
+hidden post it quotes (one in its own Umbrae, or in a community, in another
+member's Umbrae of it), and a repost's shows
 the post it reposts, read from prism and shown to the moderation team,
 once the subject has an event of its own in cairn's log or on its author's
 account.
@@ -576,6 +589,65 @@ paths, hidden-post media paths included.
 track yet reads it from its PDS or an appview, as for any labeler. Those
 services see that a read happened, with no labeler named. A hidden post is
 never read there.
+
+### Community labelers
+
+An Umbrae community is a membership kept by its **managing app** (prism
+today), named by `{app, key}`: the app's service ref (`did#serviceId`) and
+the community's key in it. It has no account. A community labeler is an
+Umbrae labeler for one community: its labels show only to that
+community's members. Run one cairn instance per community.
+
+**Setting one up.** Configure → Labelers → **New labeler**, tick
+**Private (Umbrae)**, then under **Whose labeler** choose **A
+community's** and give:
+
+- **Managing app**: the app's service ref, such as
+  `did:web:prism.example#umbrae_app`;
+- **Community key**: the community's key at that app, 1 to 63 lowercase
+  letters, digits and dashes.
+
+No file change is needed. Both are checked by Umbrae's rules before
+anything is saved, and fixed once the labeler is created. The rest of the
+setup is an Umbrae labeler's. Its Overview names the community.
+
+**Its policy.** The labeler's Umbrae (`tools.umbrae.labeler` at `self`,
+under its Umbrae id) has a published managedspace policy naming the
+community's app. cairn builds it at creation and checks it with Umbrae's
+`check_labeler_policy`, and that its `managingApp` is the community's app,
+before every write of one of the labeler's records. A policy that fails
+stops the write: nothing is stored, so nothing reaches the app
+(`400 UmbraeLabelerPolicy`).
+
+**What cairn does:**
+
+- is the labeler's authority and its only writer: labels, profile,
+  policies, reasons and audiences, as for any Umbrae labeler, under
+  Umbrae's rules (`label_subject`, label audiences);
+- writes its labels only as records of its labeler Umbrae, never to a
+  public labeler, a label stream or `queryLabels`;
+- serves them to prism alone, over the direct methods and prism's token,
+  with the community and the policy in `listLabelers`;
+- keeps no member list for the community: who is a member is the app's
+  answer, never cairn's;
+- keeps takedowns: a community labeler flags to a public labeler, as
+  every Umbrae moderation labeler does.
+
+**What the app does:**
+
+- checks the policy names it, and maps the labeler to the communities that
+  name it as their labeler;
+- is the only reader: cairn's Umbrae labelers have no network presence,
+  so the app reads the labeler's records from cairn directly, with its own
+  token, and nobody else can. (Were the labeler's Umbrae on a PDS, the
+  app would answer `checkAccess` for it with nothing for any account, and
+  read for its own attested client only.)
+- shows the labels to the community's members only, through Umbrae's
+  `can_view_label` and `can_view_repost_label`, label audiences included.
+  Members get labels only through the app.
+
+An audience (above) still narrows a label to its own members, within the
+community.
 
 ### Disabling and deleting
 

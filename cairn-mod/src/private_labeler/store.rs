@@ -6,6 +6,9 @@
 //! visible in `seq` order, and a `seq` is never reused (a rolled-back write
 //! leaves a gap). Every value passes [`check`] first; one that fails is a
 //! bug, and the write fails with the event or the save that asked for it.
+//! A community labeler's every write, tombstones included, also needs its
+//! policy to pass ([`super::community::gate`]); one that fails writes
+//! nothing.
 //!
 //! - **Labels** are append-only: every apply and every negation is a new
 //!   `tools.umbrae.label` record whose rkey is the TID of its `cts` with clock
@@ -60,6 +63,10 @@ pub enum StoreError {
     /// holds no version of the repost, or its versions disagree.
     #[error("no version of the repost is held")]
     RepostNotHeld,
+    /// A community labeler's policy fails its check
+    /// ([`super::community::gate`]).
+    #[error(transparent)]
+    Policy(#[from] super::community::PolicyRefused),
 }
 
 impl From<TxError> for StoreError {
@@ -79,6 +86,10 @@ impl From<StoreError> for LabelError {
             StoreError::UnknownAudience => Self::Refused(umbrae_gate::unknown_audience()),
             StoreError::TakedownValue => Self::Refused(umbrae_gate::cannot_take_down()),
             StoreError::RepostNotHeld => Self::Refused(super::refuse::repost_not_held()),
+            StoreError::Policy(e) => {
+                tracing::debug!(event = "umbrae_policy_refused", error = %e);
+                Self::Refused(super::refuse::policy_refused())
+            }
             StoreError::Record(e) => {
                 // An Umbrae labeler's line, at DEBUG (the log rule).
                 tracing::debug!(event = "umbrae_record_refused", error = %e);
@@ -109,6 +120,7 @@ async fn put(
     now: DateTime<Utc>,
 ) -> Result<(), StoreError> {
     let checked = check(umbrae_id, collection, rkey, value)?;
+    super::community::gate(&mut *conn, labeler_id).await??;
     sqlx::query(
         "INSERT INTO umbrae_record
              (labeler_id, collection, rkey, value, cid, event_id, seq, updated_at)
@@ -139,6 +151,7 @@ async fn tombstone(
     rkey: &str,
     now: DateTime<Utc>,
 ) -> Result<bool, StoreError> {
+    super::community::gate(&mut *conn, labeler_id).await??;
     let n = sqlx::query(
         "UPDATE umbrae_record
          SET value = NULL, cid = NULL, event_id = NULL,
