@@ -219,7 +219,10 @@ async fn label(
     l: &records::Label<'_>,
     event_id: Option<i64>,
 ) -> Result<i64, StoreError> {
-    if l.val == TAKEDOWN || l.val == SUSPEND {
+    let community = super::community::of(&mut *conn, labeler_id)
+        .await?
+        .map(|(c, _)| c);
+    if (l.val == TAKEDOWN || l.val == SUSPEND) && !takes_down(community.as_ref(), l) {
         return Err(StoreError::TakedownValue);
     }
     if !l.neg
@@ -242,7 +245,25 @@ async fn label(
         l.cts,
     )
     .await?;
+    // A community labeler's label on one of its community's posts also
+    // goes into the post's Umbrae, through the outbox.
+    if let Some(c) = &community {
+        super::in_space::note(
+            conn, labeler_id, c, l.uri, l.val, l.neg, l.audience, l.cts, l.exp, &rkey,
+        )
+        .await?;
+    }
     Ok(seq)
+}
+
+/// Whether the `!takedown` or `!suspend` label `l` may be written: only a
+/// community labeler's unrestricted `!takedown` on a post or repost in its
+/// community's Umbrae, which Umbrae counts as the community's takedown. No
+/// other Umbrae label takes anything down.
+fn takes_down(community: Option<&super::community::Community>, l: &records::Label<'_>) -> bool {
+    l.val == TAKEDOWN
+        && l.audience.is_none()
+        && community.is_some_and(|c| super::in_space::home(l.uri, c).is_some())
 }
 
 /// Check that `audience`, when given, is a live audience of the labeler.
@@ -279,10 +300,14 @@ pub async fn emit_for_event(
     audience: Option<&str>,
 ) -> Result<(), StoreError> {
     let conn = tx.after_chain_tip()?;
-    if matches!(ev.kind, EventType::Takedown | EventType::ReverseTakedown) {
+    // A community labeler's takedown of one of its community's posts is its
+    // `!takedown` label there, and its reversal that label's negation
+    // ([`takes_down`] refuses every other one).
+    let takedown = matches!(ev.kind, EventType::Takedown | EventType::ReverseTakedown);
+    if takedown && (audience.is_some() || ev.timed_hours().is_some()) {
         return Err(StoreError::TakedownValue);
     }
-    if ev.kind != EventType::Label {
+    if ev.kind != EventType::Label && !takedown {
         return Ok(());
     }
     check_audience(conn, ev.labeler_id, audience).await?;
@@ -291,6 +316,19 @@ pub async fn emit_for_event(
         return Ok(());
     };
     let now = written.created_at;
+    if takedown {
+        let l = records::Label {
+            src: umbrae_id,
+            uri: &uri,
+            val: TAKEDOWN,
+            neg: ev.kind == EventType::ReverseTakedown,
+            cts: now,
+            exp: None,
+            audience: None,
+        };
+        label(conn, ev.labeler_id, &l, Some(written.event_id)).await?;
+        return Ok(());
+    }
     let exp = ev
         .timed_hours()
         .map(|h| now + TimeDelta::hours(i64::from(h)));

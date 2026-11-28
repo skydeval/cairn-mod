@@ -1002,14 +1002,17 @@ fn the_client_metadata_declares_the_publish_scopes() {
         m["scope"],
         "atproto repo:app.bsky.labeler.service repo:tools.cairn.report.reasonSet \
          repo:app.bsky.actor.profile blob:image/* identity:* \
-         repo:app.bsky.graph.verification repo:app.nearhorizon.verification.badge"
+         repo:app.bsky.graph.verification repo:app.nearhorizon.verification.badge \
+         space:tools.umbrae.space?authority=*&collection=com.atproto.label.record \
+         rpc:tools.umbrae.community.getCommunity?aud=*"
     );
     assert_eq!(
         m["redirect_uris"],
         json!([
             "https://mod.example/ui/oauth/callback",
             "https://mod.example/ui/oauth/publish-callback",
-            "https://mod.example/ui/oauth/verifier-callback"
+            "https://mod.example/ui/oauth/verifier-callback",
+            "https://mod.example/ui/oauth/label-writer-callback"
         ])
     );
 }

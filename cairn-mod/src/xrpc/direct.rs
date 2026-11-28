@@ -12,7 +12,8 @@
 //!   ones that were once active. Drafts, disabled drafts (retired, never
 //!   active) and deleted labelers are left out. A community labeler also
 //!   carries `community` (`{app, key}`) and `policy`, its labeler Umbrae's
-//!   managedspace policy naming the app.
+//!   managedspace policy naming the app, and `writer`, the account signed in
+//!   to write its labels into community posts, when there is one.
 //! - **`POST tools.cairn.umbrae.pullRecords`** `{cursor?, limit?}` (`limit`
 //!   1–1000, default 500): the listed labelers' records with `seq` above
 //!   `cursor`, in `seq` order, tombstones as `deleted: true`. The answer's
@@ -162,11 +163,12 @@ async fn list(st: &AppState, headers: &HeaderMap) -> Result<Response, XrpcError>
         Option<String>,
         Option<String>,
         Option<Value>,
+        Option<String>,
     );
     let rows: Vec<Row> = if umbrae_on(st) {
         sqlx::query_as(&format!(
             "SELECT l.umbrae_id, l.kind, l.state, l.umbrae_community_app,
-                    l.umbrae_community_key, l.umbrae_policy
+                    l.umbrae_community_key, l.umbrae_policy, l.umbrae_writer_did
              FROM labeler l WHERE {LISTED_SQL}
              ORDER BY l.umbrae_id"
         ))
@@ -179,13 +181,18 @@ async fn list(st: &AppState, headers: &HeaderMap) -> Result<Response, XrpcError>
     tracing::debug!(event = "umbrae_list_labelers", labelers = rows.len());
     let labelers: Vec<Value> = rows
         .into_iter()
-        .map(|(id, kind, state, app, key, policy)| {
+        .map(|(id, kind, state, app, key, policy, writer)| {
             let mut l = json!({"id": id, "kind": kind, "state": state});
             // A community labeler: the community it serves and its Umbrae's
-            // policy, which the app checks names it.
+            // policy, which the app checks names it; and the account that
+            // writes its labels into community posts, when one is signed
+            // in (the app names it as the community's labeler).
             if let (Some(app), Some(key), Some(policy)) = (app, key, policy) {
                 l["community"] = json!({"app": app, "key": key});
                 l["policy"] = policy;
+                if let Some(w) = writer {
+                    l["writer"] = json!(w);
+                }
             }
             l
         })

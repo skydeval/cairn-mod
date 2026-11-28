@@ -906,6 +906,28 @@ struct LabelerTemplate<'a> {
     reporting: ReportingView,
     /// A community labeler's community, in words (empty for any other).
     community: String,
+    /// A community labeler's "Labels in community posts" card.
+    writer: WriterView,
+}
+
+/// A community labeler's "Labels in community posts" card on its Overview:
+/// the labeler account's kept session and the in-space outbox.
+#[derive(Debug, Clone, Default)]
+pub struct WriterView {
+    /// Signed in as (its DID), or empty.
+    pub did: String,
+    /// Since when, in words.
+    pub since: String,
+    /// The last write through it, in words, or empty.
+    pub last_write: String,
+    /// Why the last session ended, when it expired.
+    pub expired: String,
+    /// Labels written into community posts now.
+    pub written: i64,
+    /// Labels waiting to be written or removed.
+    pub waiting: i64,
+    /// The latest failure, or empty.
+    pub problem: String,
 }
 
 /// The "Who can report" form's values (the tab and wizard step 7).
@@ -1250,6 +1272,19 @@ async fn labeler_page_with(
     } else {
         String::new()
     };
+    // A community labeler's in-space labels: its account's session and
+    // what waits.
+    #[cfg(feature = "umbrae")]
+    let writer = if community.is_empty() {
+        WriterView::default()
+    } else {
+        match super::label_writer::view(&st.pool, id).await {
+            Ok(w) => w,
+            Err(e) => return Error::from(e).into_response(),
+        }
+    };
+    #[cfg(not(feature = "umbrae"))]
+    let writer = WriterView::default();
     no_store(render(
         status_code,
         &LabelerTemplate {
@@ -1287,6 +1322,7 @@ async fn labeler_page_with(
             form,
             reporting: ReportingView::of(&l.reporting),
             community,
+            writer,
         },
     ))
 }

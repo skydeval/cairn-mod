@@ -221,6 +221,18 @@ pub(super) fn check_hidden(
     evidence: Option<&(HiddenUri, Option<String>)>,
     reads: crate::config::HiddenPosts,
 ) -> Result<(), XrpcError> {
+    check_hidden_for(ev, evidence, reads, false)
+}
+
+/// [`check_hidden`], except that `community_takedown` (a community
+/// labeler's takedown, or its reversal, of a post in its community's
+/// Umbrae: its `!takedown` label there) is not refused as a takedown.
+pub(super) fn check_hidden_for(
+    ev: &Event,
+    evidence: Option<&(HiddenUri, Option<String>)>,
+    reads: crate::config::HiddenPosts,
+    community_takedown: bool,
+) -> Result<(), XrpcError> {
     if evidence.is_some() && ev.kind != EventType::Report {
         tracing::error!(event = "hidden_evidence_misused", kind = ?ev.kind);
         return Err(XrpcError::internal());
@@ -240,7 +252,7 @@ pub(super) fn check_hidden(
             "this hidden post cannot be acted on here",
         ));
     }
-    if matches!(ev.kind, EventType::Takedown | EventType::ReverseTakedown) {
+    if matches!(ev.kind, EventType::Takedown | EventType::ReverseTakedown) && !community_takedown {
         return Err(XrpcError::invalid_request(
             "a hidden post is never taken down",
         ));
@@ -579,10 +591,15 @@ where
     // Event types outside the arms take the common path.
     #[allow(clippy::wildcard_enum_match_arm)]
     pub async fn emit(&self, ev: &Event, opts: &EmitOptions<'_, I>) -> Result<Emitted, XrpcError> {
-        check_hidden(
+        let community_takedown = self
+            .umbrae_community(ev, opts)
+            .await?
+            .is_some_and(|(app, key)| umbrae_gate::community_takedown(ev, &app, &key));
+        check_hidden_for(
             ev,
             opts.hidden_evidence.as_ref(),
             self.config.prism.hidden_posts,
+            community_takedown,
         )?;
         let Prelude { tracked, scoped_at } = self.prelude(ev, opts, true).await?;
         // A divert sends before it records: only its own path
@@ -601,8 +618,12 @@ where
         // 4 and 5.
         // A conversation's takedown writes the event and its fold only: no
         // capture, label or outbox row (the transaction is the common one).
+        // A community labeler's takedown of a hidden post is its label
+        // there: the common path.
         match ev.kind {
-            EventType::Takedown if !is_chat(&ev.subject) => self.emit_takedown(ev, opts).await,
+            EventType::Takedown if !is_chat(&ev.subject) && ev.subject.hidden_uri().is_none() => {
+                self.emit_takedown(ev, opts).await
+            }
             EventType::Report => self.emit_report(ev, opts).await,
             EventType::Email => self.emit_email(ev, opts, tracked, scoped_at).await,
             _ => self.emit_other(ev, opts, tracked).await,
@@ -630,7 +651,11 @@ where
         // hidden post.
         let identity = match opts.labelers.umbrae_id(ev.labeler_id) {
             Some(_) => {
-                umbrae_gate::admit_event(ev)?;
+                let community = self.umbrae_community(ev, opts).await?;
+                umbrae_gate::admit_event_as(
+                    ev,
+                    community.as_ref().map(|(a, k)| (a.as_str(), k.as_str())),
+                )?;
                 if let Some(a) = opts.audience.filter(|_| ev.kind == EventType::Label) {
                     let mut c = self.pool.acquire().await.map_err(db_error)?;
                     if !umbrae_gate::audience_live(&mut c, ev.labeler_id, a)
@@ -715,6 +740,25 @@ where
             .map_err(|e| e.to_xrpc())?;
         }
         Ok(Prelude { tracked, scoped_at })
+    }
+
+    /// The community `(app, key)` of `ev`'s labeler when `ev` is a takedown
+    /// or its reversal on an Umbrae labeler that is a community labeler;
+    /// `None` otherwise (no read).
+    async fn umbrae_community(
+        &self,
+        ev: &Event,
+        opts: &EmitOptions<'_, I>,
+    ) -> Result<Option<(String, String)>, XrpcError> {
+        if opts.labelers.umbrae_id(ev.labeler_id).is_none()
+            || !matches!(ev.kind, EventType::Takedown | EventType::ReverseTakedown)
+        {
+            return Ok(None);
+        }
+        let mut c = self.pool.acquire().await.map_err(db_error)?;
+        umbrae_gate::community_of(&mut c, ev.labeler_id)
+            .await
+            .map_err(db_error)
     }
 
     /// Step 3 (module docs), with no lock; the takedown state only when
@@ -1644,6 +1688,16 @@ where
         match ev.kind {
             EventType::Label => {
                 emit_for_event_to(tx, opts.labelers, &ev, &written, opts.audience)
+                    .await
+                    .map_err(label_error)?;
+            }
+            // A community labeler's takedown of a hidden post, or its
+            // reversal: its `!takedown` label there (the prelude refused
+            // every other takedown of a hidden post).
+            EventType::Takedown | EventType::ReverseTakedown
+                if ev.subject.hidden_uri().is_some() =>
+            {
+                emit_for_event_to(tx, opts.labelers, &ev, &written, None)
                     .await
                     .map_err(label_error)?;
             }

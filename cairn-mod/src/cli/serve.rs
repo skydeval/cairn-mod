@@ -1417,10 +1417,31 @@ where
         }
     };
     // Its DID document check, listener and reconcile, restarted on a change.
-    let verifier_tasks = vec![tokio::spawn(crate::verification::live::supervise(
+    #[allow(unused_mut)]
+    let mut verifier_tasks = vec![tokio::spawn(crate::verification::live::supervise(
         verifier.clone(),
         jetstream_policy(loaded),
     ))];
+    // A community labeler's kept sessions (its account, for in-space
+    // labels), read back from the key directory, and their outbox writer.
+    #[cfg(feature = "umbrae")]
+    let label_writers = {
+        let w = Arc::new(ui::label_writer::LabelWriters::new(
+            pool.clone(),
+            flows.clone(),
+            loaded.config.labelers.key_dir.clone(),
+        ));
+        w.load().await;
+        if loaded.config.umbrae.enabled {
+            let session: Arc<dyn crate::private_labeler::in_space::Session> = w.clone();
+            verifier_tasks.push(tokio::spawn(w.worker().run(
+                session,
+                std::time::Duration::from_secs(15),
+                stop.clone(),
+            )));
+        }
+        w
+    };
     // A hidden post's media: prism's `getHiddenBlob` alone, only while
     // hidden-post reads are on.
     let hidden_blobs = Arc::new(crate::media::hidden::PrismHiddenBlobs::new(
@@ -1834,6 +1855,8 @@ where
             signin: Some(signin.clone()),
         },
     )));
+    #[cfg(feature = "umbrae")]
+    let ui_routes = ui_routes.layer(axum::Extension(label_writers.clone()));
     let public = metrics
         .router()
         .merge(xrpc::router(state.clone()))

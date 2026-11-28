@@ -478,6 +478,7 @@ pub async fn delete(
             OR report_event IN (SELECT id FROM moderation_event WHERE labeler_id = $1)",
         "DELETE FROM umbrae_record WHERE labeler_id = $1",
         "DELETE FROM umbrae_image WHERE labeler_id = $1",
+        "DELETE FROM umbrae_space_label WHERE labeler_id = $1",
     ] {
         rows += run(&mut *conn, sql, id).await?;
     }

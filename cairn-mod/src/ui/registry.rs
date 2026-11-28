@@ -612,7 +612,12 @@ impl Build<'_> {
         }
         let mut ev = Event::new(kind, subject.clone(), self.c.me);
         ev.create_label_vals = create.iter().map(|v| (*v).to_owned()).collect();
-        umbrae_gate::admit_event(&ev).is_ok()
+        let community = self
+            .panel
+            .umbrae_community
+            .as_ref()
+            .map(|(a, k)| (a.as_str(), k.as_str()));
+        umbrae_gate::admit_event_as(&ev, community).is_ok()
     }
 
     /// The fields every post carries: the CSRF token and the `return_to`.

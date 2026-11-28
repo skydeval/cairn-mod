@@ -422,9 +422,12 @@ pub struct ActionPanel {
     /// [`super::automated::CANT_EMAIL`] when a template is
     /// configured but the account cannot be emailed, else empty.
     pub cant_email: String,
-    /// The labeler is an Umbrae labeler: no takedown controls, and the
-    /// label form's audience field.
+    /// The labeler is an Umbrae labeler: no takedown controls (except a
+    /// community labeler's, on its community's posts), and the label form's
+    /// audience field.
     pub umbrae: bool,
+    /// A community labeler's community, `(app, key)`.
+    pub umbrae_community: Option<(String, String)>,
     /// The Umbrae labeler's live audiences, the label form's audience
     /// choices.
     pub audiences: Vec<AudienceChoice>,
@@ -516,6 +519,8 @@ pub struct LabelerFacts {
     pub umbrae_id: Option<String>,
     /// This build may load it ([`crate::model::labeler::umbrae_gate::loadable`]).
     pub loadable: bool,
+    /// A community labeler's community, `(app, key)`.
+    pub community: Option<(String, String)>,
 }
 
 impl LabelerFacts {
@@ -538,12 +543,18 @@ impl LabelerFacts {
         .await?;
         let (name, kind, twin, umbrae_id) =
             row.unwrap_or_else(|| (String::new(), "moderation".into(), true, None));
+        let community = if umbrae_id.is_some() {
+            crate::model::labeler::umbrae_gate::community_of(&mut *conn, labeler_id).await?
+        } else {
+            None
+        };
         Ok(Self {
             name,
             moderation: kind == "moderation",
             twin,
             loadable: crate::model::labeler::umbrae_gate::loadable(umbrae_id.as_deref()),
             umbrae_id,
+            community,
         })
     }
 }
@@ -608,7 +619,17 @@ impl ActionPanel {
         // offers it nothing at all.
         if l.umbrae_id.is_some() {
             p.umbrae = true;
-            p.can_takedown = false;
+            // Only a community labeler takes anything down: a post in its
+            // community's Umbrae, as its `!takedown` label there.
+            p.umbrae_community.clone_from(&l.community);
+            let community_post = l.community.as_ref().is_some_and(|(app, key)| {
+                crate::model::labeler::umbrae_gate::community_takedown(
+                    &Event::new(EventType::Takedown, subject.clone(), ""),
+                    app,
+                    key,
+                )
+            });
+            p.can_takedown = p.can_takedown && community_post;
             // An Umbrae labeler holds no age assurance.
             p.can_age_override = false;
             p.can_age_purge = false;

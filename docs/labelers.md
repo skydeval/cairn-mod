@@ -624,8 +624,10 @@ stops the write: nothing is stored, so nothing reaches the app
 - is the labeler's authority and its only writer: labels, profile,
   policies, reasons and audiences, as for any Umbrae labeler, under
   Umbrae's rules (`label_subject`, label audiences);
-- writes its labels only as records of its labeler Umbrae, never to a
-  public labeler, a label stream or `queryLabels`;
+- writes its labels as records of its labeler Umbrae, and, with its
+  account signed in, its open labels on community posts into those posts'
+  own Umbrae too ([below](#labels-in-community-posts)); never to a public
+  labeler, a label stream or `queryLabels`;
 - serves them to prism alone, over the direct methods and prism's token,
   with the community and the policy in `listLabelers`;
 - keeps no member list for the community: who is a member is the app's
@@ -638,8 +640,12 @@ stops the write: nothing is stored, so nothing reaches the app
   report is refused too (`503 MembershipUnavailable`): it never fails
   open. A member's list of their own reports leaves out the labeler's
   entries the same way unless the app answers yes;
-- keeps takedowns: a community labeler flags to a public labeler, as
-  every Umbrae moderation labeler does.
+- takes down only posts in its own community: a takedown (or its
+  reversal) of a hidden post or repost in the community's Umbrae is the
+  labeler's `!takedown` label on it, which Umbrae counts as the community's
+  takedown (below). It is permanent until reversed: a timed takedown is
+  refused. Anything else it flags to a public labeler, as every Umbrae
+  moderation labeler does.
 
 **What the app does:**
 
@@ -656,6 +662,71 @@ stops the write: nothing is stored, so nothing reaches the app
 
 An audience (above) still narrows a label to its own members, within the
 community.
+
+#### Labels in community posts
+
+Umbrae gives a community labeler's labels a second home: the community
+post's own Umbrae, as a `com.atproto.label.record` the labeler's account
+writes there. Apps that serve the community read labels from there; a
+`!takedown` there counts as the community's takedown.
+
+**Signing in.** On the labeler's Overview, under **Labels in community
+posts**, give the labeler account (the account the community's app names
+as its labeler, a handle or a DID) and press **Sign in as the labeler
+account to write labels into community posts**. It needs
+`labeler.setup` on the labeler. cairn asks for
+`space:tools.umbrae.space?authority=*&collection=com.atproto.label.record`
+and `rpc:tools.umbrae.community.getCommunity?aud=*` (both declared in its
+client metadata), and keeps the session only when:
+
+- the account that signed in is the one named (any other is refused and
+  revoked);
+- the token answer itself grants both scopes. A PDS that drops the
+  `space:` scope silently (one without Umbrae writes) is refused with
+  "this PDS doesn't support Umbrae label writes", and revoked.
+
+The session is kept in the key directory, one file per labeler
+(`label-writer-<id>.json`, mode `0600`); no token reaches the database, a
+page, a log or an audit row. The Overview shows who is signed in, since
+when, the last write and how many labels are written, and offers **Sign
+out**, which revokes it. prism sees the account as `writer` in
+`listLabelers`.
+
+**What goes in-space.** Only an unrestricted label on a hidden post or
+repost in this community's own Umbrae. Everything else stays in the
+labeler's Umbrae only: a label with an audience, a label on an account or
+a public record, and every label on group and followers posts. A
+restricted label that replaces an open one removes the open one's
+in-space copy.
+
+**How.** Each label, as it is written, also marks what its in-space copy
+should be. A worker then, every 15 seconds:
+
+1. checks that a session is held whose granted scope covers the label
+   records; without one, nothing is called;
+2. asks the community's app, through the account's PDS, whom it names as
+   the community's labeler (`getCommunity`, kept for 10 minutes). The
+   account's own PDS answers 200 even for a write the Umbrae won't take, so
+   cairn writes only while the app names the signed-in account;
+3. checks the labeler's Umbrae policy, as for every write;
+4. writes each missing label with `com.atproto.space.createRecord` into the
+   post's own Umbrae, and keeps the record's URI and CID against the label;
+5. deletes each label no longer in force with
+   `com.atproto.space.deleteRecord`. Removal is always a delete: no record
+   with `neg` is ever written (Umbrae ignores one).
+
+**Failures.** Nothing in-space ever holds up a label: every label still
+reaches prism over the direct methods, as before, so apps that read only
+those keep working. A label that could not be written or removed waits,
+with its reason, and is tried again (after 30 seconds, doubling up to an
+hour). The Overview shows how many wait and why, with **Retry now**. A
+label written by another account than the one signed in now can only be
+removed by signing in as that account again.
+
+**Other writers' labels.** cairn never reads in-space labels back: what it
+wrote is in its own records, so no other writer's label is ever taken as
+cairn's. A `com.atproto.label.record` met among hidden records is never a
+moderation subject.
 
 ### Disabling and deleting
 

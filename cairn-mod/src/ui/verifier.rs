@@ -88,12 +88,12 @@ const NOT_SIGNED_IN: &str = "nobody is signed in as the verifier";
 const EXPIRED: &str =
     "the verifier's sign-in has expired; sign in again on Configure → Verification";
 
-fn random(n: usize) -> String {
+pub(crate) fn random(n: usize) -> String {
     use base64::Engine;
     base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(proto_blue::crypto::random_bytes(n))
 }
 
-fn same(a: &str, b: &str) -> bool {
+pub(crate) fn same(a: &str, b: &str) -> bool {
     a.len() == b.len()
         && a.bytes()
             .zip(b.bytes())
@@ -102,11 +102,11 @@ fn same(a: &str, b: &str) -> bool {
 }
 
 /// The session held in memory.
-struct Held {
-    did: String,
-    pds: Url,
-    since: DateTime<Utc>,
-    tokens: Tokens,
+pub(crate) struct Held {
+    pub(crate) did: String,
+    pub(crate) pds: Url,
+    pub(crate) since: DateTime<Utc>,
+    pub(crate) tokens: Tokens,
 }
 
 /// A sign-in started from the screen.
@@ -153,20 +153,20 @@ impl std::fmt::Debug for VerifierSignIn {
     }
 }
 
-fn time_of(v: &Value, k: &str) -> Option<DateTime<Utc>> {
+pub(crate) fn time_of(v: &Value, k: &str) -> Option<DateTime<Utc>> {
     v.get(k)
         .and_then(Value::as_str)
         .and_then(|t| DateTime::parse_from_rfc3339(t).ok())
         .map(|t| t.with_timezone(&Utc))
 }
 
-fn io_why(path: &Path, e: &std::io::Error) -> String {
+pub(crate) fn io_why(path: &Path, e: &std::io::Error) -> String {
     format!("{}: {}", path.display(), e.kind())
 }
 
 /// Write `body` to `path` whole: a new temporary file (mode `0600`),
 /// `fsync`ed, renamed over the old one, then the directory `fsync`ed.
-fn write_whole(path: &Path, body: &[u8]) -> Result<(), String> {
+pub(crate) fn write_whole(path: &Path, body: &[u8]) -> Result<(), String> {
     fn write(dir: &Path, tmp: &Path, body: &[u8], to: &Path) -> std::io::Result<()> {
         use std::io::Write as _;
         use std::os::unix::fs::{OpenOptionsExt as _, PermissionsExt as _};
@@ -182,7 +182,10 @@ fn write_whole(path: &Path, body: &[u8]) -> Result<(), String> {
         std::fs::File::open(dir)?.sync_all()
     }
     let dir = path.parent().ok_or("the session file has no directory")?;
-    let tmp = dir.join(format!(".{SESSION_FILE}.{}.tmp", std::process::id()));
+    let name = path
+        .file_name()
+        .map_or_else(|| SESSION_FILE.into(), |n| n.to_string_lossy());
+    let tmp = dir.join(format!(".{name}.{}.tmp", std::process::id()));
     let written = write(dir, &tmp, body, path);
     if written.is_err() {
         let _ = std::fs::remove_file(&tmp);
@@ -191,7 +194,7 @@ fn write_whole(path: &Path, body: &[u8]) -> Result<(), String> {
 }
 
 /// The kept session read back under the key-file rules.
-fn read_kept(path: &Path) -> Result<Held, String> {
+pub(crate) fn read_kept(path: &Path) -> Result<Held, String> {
     use std::os::unix::fs::MetadataExt;
     let meta = std::fs::metadata(path).map_err(|e| io_why(path, &e))?;
     if crate::auth::key::check_mode_and_owner(
@@ -217,7 +220,7 @@ fn read_kept(path: &Path) -> Result<Held, String> {
     held.ok_or_else(|| "not a kept session".to_owned())
 }
 
-fn held_of(v: &Value) -> Option<Held> {
+pub(crate) fn held_of(v: &Value) -> Option<Held> {
     Some(Held {
         did: v.get("did")?.as_str()?.to_owned(),
         pds: Url::parse(v.get("pds")?.as_str()?).ok()?,
@@ -227,7 +230,7 @@ fn held_of(v: &Value) -> Option<Held> {
 }
 
 /// The file's text for `h` (zeroized when dropped).
-fn kept_text(h: &Held) -> Option<Zeroizing<String>> {
+pub(crate) fn kept_text(h: &Held) -> Option<Zeroizing<String>> {
     let tokens = h.tokens.kept()?;
     let mut v = json!({"did": h.did, "pds": h.pds.as_str(),
                        "since": h.since.to_rfc3339(), "tokens": tokens.as_str()});

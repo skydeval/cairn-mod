@@ -44,7 +44,18 @@ pub const OUTCOME: &str = "outcome";
 pub const MAX_RETURN: usize = 2048;
 
 /// The sentences [`outcome`] shows, by word.
-const OUTCOMES: [(&str, &str); 12] = [
+const OUTCOMES: [(&str, &str); 15] = [
+    (
+        "writer-signed-in",
+        "Signed in as the labeler account: cairn writes this labeler's labels into community \
+         posts with this session.",
+    ),
+    (
+        "writer-signed-out",
+        "Signed out of the labeler account: the session was revoked. Labels still reach the \
+         community's app.",
+    ),
+    ("retrying", "Trying the waiting labels again now."),
     (
         "signed-in",
         "Signed in as the verifier: cairn writes its records with this session.",

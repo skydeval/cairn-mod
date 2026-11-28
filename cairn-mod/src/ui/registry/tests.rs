@@ -72,6 +72,7 @@ fn labelers() -> Vec<(&'static str, LabelerFacts)> {
         twin: true,
         umbrae_id: None,
         loadable: true,
+        community: None,
     };
     vec![
         ("moderation", base.clone()),

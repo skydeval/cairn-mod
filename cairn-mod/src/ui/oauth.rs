@@ -27,16 +27,19 @@
 //!
 //! **Flow kinds.** Each pending flow is tagged with its
 //! kind ([`FlowKind`]): a member sign-in, a publish session's sign-in as
-//! a labeler account, or an admin's sign-in as the instance's verifier. Each
+//! a labeler account, an admin's sign-in as the instance's verifier, or a
+//! sign-in as a community labeler's account for in-space labels. Each
 //! kind has its own redirect URI ([`CALLBACK_PATH`],
-//! [`PUBLISH_CALLBACK_PATH`], [`VERIFIER_CALLBACK_PATH`]), and a callback
+//! [`PUBLISH_CALLBACK_PATH`], [`VERIFIER_CALLBACK_PATH`],
+//! [`LABEL_WRITER_CALLBACK_PATH`]), and a callback
 //! takes only a flow of the kind its route expects ([`Flows::take`]); a
 //! `state` presented to another route is refused and the flow dropped, so
 //! one flow's `state` cannot complete another. The client metadata's `scope`
 //! declares the publish and verifier scopes too (`atproto`,
 //! `repo:app.bsky.labeler.service`, `repo:tools.cairn.report.reasonSet`,
 //! `identity:*`, `repo:app.bsky.graph.verification`,
-//! `repo:app.nearhorizon.verification.badge`), since a request may ask only
+//! `repo:app.nearhorizon.verification.badge`, [`SPACE_LABEL_SCOPE`] and
+//! [`GET_COMMUNITY_SCOPE`]), since a request may ask only
 //! for scopes the metadata declares; a member sign-in still asks for
 //! `atproto` alone. The PKCE verifier, the DPoP key and the tokens live only
 //! in memory and are zeroized when dropped, except the verifier's kept
@@ -76,14 +79,86 @@ pub const CALLBACK_PATH: &str = "/ui/oauth/callback";
 pub const PUBLISH_CALLBACK_PATH: &str = "/ui/oauth/publish-callback";
 /// The redirect path of a sign-in as the verifier.
 pub const VERIFIER_CALLBACK_PATH: &str = "/ui/oauth/verifier-callback";
+/// The redirect path of a sign-in as a community labeler's account.
+pub const LABEL_WRITER_CALLBACK_PATH: &str = "/ui/oauth/label-writer-callback";
 /// What a sign-in as the verifier asks for: its two award collections.
 pub const VERIFIER_SCOPE: &str =
     "atproto repo:app.bsky.graph.verification repo:app.nearhorizon.verification.badge";
+/// The `space:` scope of in-space label writes: `com.atproto.label.record`
+/// in `tools.umbrae.space` Umbrae of any authority.
+pub const SPACE_LABEL_SCOPE: &str =
+    "space:tools.umbrae.space?authority=*&collection=com.atproto.label.record";
+/// The `rpc:` scope of asking a community's app, through the account's PDS,
+/// whom it names as the community's labeler.
+pub const GET_COMMUNITY_SCOPE: &str = "rpc:tools.umbrae.community.getCommunity?aud=*";
+/// What a sign-in as a community labeler's account asks for.
+pub const LABEL_WRITER_SCOPE: &str = "atproto \
+     space:tools.umbrae.space?authority=*&collection=com.atproto.label.record \
+     rpc:tools.umbrae.community.getCommunity?aud=*";
 /// Every scope the client metadata declares (with the
-/// profile and its images, and the verifier's collections).
+/// profile and its images, the verifier's collections, and in-space label
+/// writes).
 pub const DECLARED_SCOPE: &str = "atproto repo:app.bsky.labeler.service \
      repo:tools.cairn.report.reasonSet repo:app.bsky.actor.profile blob:image/* identity:* \
-     repo:app.bsky.graph.verification repo:app.nearhorizon.verification.badge";
+     repo:app.bsky.graph.verification repo:app.nearhorizon.verification.badge \
+     space:tools.umbrae.space?authority=*&collection=com.atproto.label.record \
+     rpc:tools.umbrae.community.getCommunity?aud=*";
+
+/// One granted scope token split into its prefix, resource and parameters
+/// (`space:tools.umbrae.space?authority=*&collection=…`).
+/// A scope token's prefix, resource and parameters.
+type ScopeParts<'a> = (&'a str, &'a str, Vec<(String, String)>);
+
+fn scope_parts(token: &str) -> Option<ScopeParts<'_>> {
+    let (prefix, rest) = token.split_once(':')?;
+    let (resource, query) = rest.split_once('?').unwrap_or((rest, ""));
+    let params = url::form_urlencoded::parse(query.as_bytes())
+        .map(|(k, v)| (k.into_owned(), v.into_owned()))
+        .collect();
+    Some((prefix, resource, params))
+}
+
+/// Whether `scope` (as granted, space separated) lets the session write and
+/// delete `com.atproto.label.record`s in `tools.umbrae.space` Umbrae of any
+/// authority: a `space:` token for that type whose authority is `*`, whose
+/// collections include the label record (or `*`), and whose actions, when
+/// named, include create and delete. A server may spell the token its own
+/// way, so it is read, not compared.
+pub fn grants_space_labels(scope: &str) -> bool {
+    scope
+        .split(' ')
+        .filter_map(scope_parts)
+        .any(|(p, r, params)| {
+            let all = |k: &str| -> Vec<&str> {
+                params
+                    .iter()
+                    .filter(|(n, _)| n == k)
+                    .map(|(_, v)| v.as_str())
+                    .collect()
+            };
+            let has = |k: &str, v: &str| all(k).iter().any(|x| *x == v || *x == "*");
+            let actions = all("action");
+            p == "space"
+                && r == "tools.umbrae.space"
+                && all("authority").contains(&"*")
+                && has("collection", "com.atproto.label.record")
+                && (actions.is_empty()
+                    || (actions.contains(&"create") && actions.contains(&"delete")))
+        })
+}
+
+/// Whether `scope` (as granted) lets the session call
+/// `tools.umbrae.community.getCommunity` through its PDS at any audience.
+pub fn grants_get_community(scope: &str) -> bool {
+    scope
+        .split(' ')
+        .filter_map(scope_parts)
+        .any(|(p, r, params)| {
+            p == "rpc"
+                && (r == "tools.umbrae.community.getCommunity" || r == "*")
+                && params.iter().any(|(k, v)| k == "aud" && v == "*")
+        })
+}
 /// How long a started sign-in may take.
 pub const FLOW_TTL: Duration = Duration::from_secs(600);
 /// Each OAuth call's limits.
@@ -238,12 +313,18 @@ impl Client {
         format!("{}{VERIFIER_CALLBACK_PATH}", self.base)
     }
 
+    /// The redirect URI of a sign-in as a community labeler's account.
+    pub fn label_writer_redirect_uri(&self) -> String {
+        format!("{}{LABEL_WRITER_CALLBACK_PATH}", self.base)
+    }
+
     /// The redirect URI of a flow of `kind`.
     pub fn redirect_for(&self, kind: FlowKind) -> String {
         match kind {
             FlowKind::SignIn => self.redirect_uri(),
             FlowKind::Publish => self.publish_redirect_uri(),
             FlowKind::Verifier => self.verifier_redirect_uri(),
+            FlowKind::LabelWriter => self.label_writer_redirect_uri(),
         }
     }
 
@@ -257,7 +338,7 @@ impl Client {
             "grant_types": ["authorization_code", "refresh_token"],
             "response_types": ["code"],
             "redirect_uris": [self.redirect_uri(), self.publish_redirect_uri(),
-                              self.verifier_redirect_uri()],
+                              self.verifier_redirect_uri(), self.label_writer_redirect_uri()],
             "scope": DECLARED_SCOPE,
             "token_endpoint_auth_method": "private_key_jwt",
             "token_endpoint_auth_signing_alg": "ES256",
@@ -366,6 +447,9 @@ pub enum FlowKind {
     Publish,
     /// An admin signing in as the instance's verifier (a kept session).
     Verifier,
+    /// A member signing in as a community labeler's account, to write its
+    /// labels into community posts (a kept session).
+    LabelWriter,
 }
 
 /// A started flow taken back at its callback ([`Flows::take`]): what the
@@ -1094,6 +1178,61 @@ impl Flows {
                 .http
                 .post_bytes(url, h, content_type, body.to_vec(), LIMITS)
                 .await?;
+            if let Some(n) = a.header("dpop-nonce") {
+                t.rs_nonce = Some(n.to_owned());
+            }
+            let wants_nonce = a.status == 401
+                && (a
+                    .header("www-authenticate")
+                    .is_some_and(|w| w.contains("use_dpop_nonce"))
+                    || json_of(&a)
+                        .and_then(|v| v.get("error").and_then(Value::as_str).map(str::to_owned))
+                        .as_deref()
+                        == Some("use_dpop_nonce"));
+            if !wants_nonce {
+                return Ok(a);
+            }
+            last = Some(a);
+        }
+        Ok(last.expect("two tries"))
+    }
+
+    /// A resource-server `GET` of `url` with the tokens, as
+    /// [`Self::rs_post`], adding `atproto-proxy: proxy` when given (a call
+    /// the PDS forwards to that service).
+    ///
+    /// # Errors
+    ///
+    /// The fetch failed.
+    pub async fn rs_get(
+        &self,
+        t: &mut Tokens,
+        url: &Url,
+        proxy: Option<&str>,
+    ) -> Result<Answer, crate::clients::http::FetchError> {
+        let mut last = None;
+        for _ in 0..2 {
+            let mut h = HeaderMap::new();
+            let proof = dpop_proof_for(
+                &t.dpop,
+                "GET",
+                url.as_str(),
+                t.rs_nonce.as_deref(),
+                Some(&t.access),
+            );
+            if let Ok(v) = HeaderValue::from_str(&proof) {
+                h.insert("dpop", v);
+            }
+            if let Ok(mut v) = HeaderValue::from_str(&format!("DPoP {}", t.access.as_str())) {
+                v.set_sensitive(true);
+                h.insert(reqwest::header::AUTHORIZATION, v);
+            }
+            if let Some(p) = proxy
+                && let Ok(v) = HeaderValue::from_str(p)
+            {
+                h.insert("atproto-proxy", v);
+            }
+            let a = self.http.get(url, h, LIMITS).await?;
             if let Some(n) = a.header("dpop-nonce") {
                 t.rs_nonce = Some(n.to_owned());
             }

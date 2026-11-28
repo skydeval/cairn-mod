@@ -27,7 +27,8 @@
         "kind": { "type": "string", "knownValues": ["moderation", "labels_only"] },
         "state": { "type": "string", "knownValues": ["active", "retired"], "description": "A retired labeler's labels still show to members; it takes no reports." },
         "community": { "type": "ref", "ref": "#community", "description": "A community labeler only: the Umbrae community whose members alone may see its labels, as the community's app answers. A labeler without it is for every Horizon member." },
-        "policy": { "type": "unknown", "description": "A community labeler only: its labeler Umbrae's policy object, a com.atproto.managedspace.policy whose managingApp is the community's app. The app checks it names the app before serving any label." }
+        "policy": { "type": "unknown", "description": "A community labeler only: its labeler Umbrae's policy object, a com.atproto.managedspace.policy whose managingApp is the community's app. The app checks it names the app before serving any label." },
+        "writer": { "type": "string", "format": "did", "description": "A community labeler only, while someone is signed in as it: the labeler account that writes its unrestricted labels on the community's posts into each post's own community Umbrae (com.atproto.label.record), in addition to the labels served here. The app names this account as the community's labeler (getCommunity.labeler, checkAccess rule 4a)." }
       }
     },
     "community": {

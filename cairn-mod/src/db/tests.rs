@@ -147,6 +147,8 @@ async fn migrations_apply_on_an_empty_database_and_are_idempotent(pool: PgPool) 
         "ui_team_default",
         // The verifier set up in the UI (0034).
         "verifier_settings",
+        // In-space labels (0037).
+        "umbrae_space_label",
     ];
     want.sort();
     assert_eq!(tables, want);

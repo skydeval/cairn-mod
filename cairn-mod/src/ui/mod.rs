@@ -109,6 +109,8 @@ pub mod flag;
 pub mod handles;
 pub mod home;
 pub mod inbox;
+#[cfg(feature = "umbrae")]
+pub mod label_writer;
 pub mod labelers;
 pub mod labels;
 pub mod layout;
@@ -536,6 +538,9 @@ fn routes(state: UiState) -> Router {
     // An Umbrae labeler's Audiences page, in a build with Umbrae support.
     #[cfg(feature = "umbrae")]
     let base = umbrae_audiences::routes(base);
+    // A community labeler's sign-in as its account, for in-space labels.
+    #[cfg(feature = "umbrae")]
+    let base = label_writer::routes(base);
     base
         // The templates screen.
         .route(communication::TEMPLATES_PATH, get(communication::list))

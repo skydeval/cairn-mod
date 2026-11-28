@@ -15,7 +15,9 @@
 //! [`settings`]; what an Umbrae labeler refuses is in [`refuse`]. Umbrae's
 //! reading of the hidden posts and reposts cairn reads from prism is in
 //! [`hidden`]. A community labeler, serving one Umbrae community, is in
-//! [`community`].
+//! [`community`], and its labels' second home in the community's own
+//! Umbrae, written through the labeler account's kept session, in
+//! [`in_space`].
 //!
 //! The Umbrae crates are `umbrae`, `umbrae_core` and `umbrae_lexicons`. No
 //! cairn module is named `umbrae`, so a path never resolves two ways.
@@ -23,6 +25,7 @@
 pub mod check;
 pub mod community;
 pub mod hidden;
+pub mod in_space;
 pub mod labels;
 pub mod lex;
 pub mod records;
@@ -33,5 +36,7 @@ pub mod subject;
 
 #[cfg(test)]
 mod flow_tests;
+#[cfg(test)]
+mod in_space_tests;
 #[cfg(test)]
 mod tests;

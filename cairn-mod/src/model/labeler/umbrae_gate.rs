@@ -370,6 +370,51 @@ pub fn admit_event(ev: &Event) -> Result<(), XrpcError> {
     }
 }
 
+/// [`admit_event`] for an Umbrae labeler that may serve a community:
+/// `community` is its `(app, key)` when it is a community labeler, whose
+/// permanent takedown (and reversal) of a post in its community's Umbrae is
+/// taken (`private_labeler::refuse::event_as`).
+///
+/// # Errors
+///
+/// As [`admit_event`].
+pub fn admit_event_as(ev: &Event, community: Option<(&str, &str)>) -> Result<(), XrpcError> {
+    #[cfg(feature = "umbrae")]
+    {
+        let c = community.map(|(app, key)| crate::private_labeler::community::Community {
+            app: app.to_owned(),
+            key: key.to_owned(),
+        });
+        crate::private_labeler::refuse::event_as(ev, c.as_ref())
+    }
+    #[cfg(not(feature = "umbrae"))]
+    {
+        let _ = (ev, community);
+        Err(unsupported())
+    }
+}
+
+/// Whether the community labeler of `(app, key)` may take `ev`'s subject
+/// down: a post or repost in its community's Umbrae (always `false` in a
+/// build without Umbrae support).
+pub fn community_takedown(ev: &Event, app: &str, key: &str) -> bool {
+    #[cfg(feature = "umbrae")]
+    {
+        crate::private_labeler::refuse::community_takedown(
+            ev,
+            &crate::private_labeler::community::Community {
+                app: app.to_owned(),
+                key: key.to_owned(),
+            },
+        )
+    }
+    #[cfg(not(feature = "umbrae"))]
+    {
+        let _ = (ev, app, key);
+        false
+    }
+}
+
 /// The labels of the Umbrae labeler `umbrae_id`'s event `ev`, just written
 /// in the same transaction (`private_labeler::store::emit_for_event`).
 ///

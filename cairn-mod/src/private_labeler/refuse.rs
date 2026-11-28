@@ -13,6 +13,11 @@
 //! | any event on a `tools.kryphocron.*` record | `400 SubjectOutOfScope` |
 //! | a label on a hidden record Umbrae takes no label on (anything but a hidden post or repost) | `400 SubjectOutOfScope` |
 //!
+//! One exception ([`event_as`]): a community labeler takes down a hidden
+//! post or repost in its own community's Umbrae, permanently, and reverses
+//! that takedown. Its takedown is a `!takedown` label there, which Umbrae
+//! counts as the community's takedown.
+//!
 //! A label on a hidden repost is taken here, and written only while cairn
 //! holds a version of the repost that names the post it reposts
 //! ([`REPOST_NOT_HELD`], checked where the label is stored).
@@ -60,6 +65,39 @@ fn labelable(ev: &Event) -> bool {
         h.label_uri()
             .is_some_and(|u| super::subject::hidden_kind(u).is_some())
     })
+}
+
+/// Whether the community labeler serving `community` may take down (or
+/// reverse the takedown of) `ev`'s subject: a hidden post or repost in its
+/// community's Umbrae, permanently (no duration). Its takedown is its
+/// `!takedown` label there, which Umbrae counts as the community's.
+pub fn community_takedown(ev: &Event, community: &super::community::Community) -> bool {
+    matches!(ev.kind, EventType::Takedown | EventType::ReverseTakedown)
+        && ev.timed_hours().is_none()
+        && ev
+            .subject
+            .label_target()
+            .is_some_and(|u| super::in_space::home(&u, community).is_some())
+}
+
+/// Whether an Umbrae labeler may emit `ev`, `community` being the community
+/// it serves when it is a community labeler: as [`event`], except that a
+/// community labeler's [`community_takedown`] is taken.
+///
+/// # Errors
+///
+/// The refusal of the module table.
+pub fn event_as(
+    ev: &Event,
+    community: Option<&super::community::Community>,
+) -> Result<(), XrpcError> {
+    if community.is_some_and(|c| community_takedown(ev, c)) {
+        if kind_for_subject(&ev.subject) == LabelerKind::Private {
+            return Err(XrpcError::bad_request("SubjectOutOfScope", OUT_OF_SCOPE));
+        }
+        return Ok(());
+    }
+    event(ev)
 }
 
 /// Whether an Umbrae labeler may emit `ev`.

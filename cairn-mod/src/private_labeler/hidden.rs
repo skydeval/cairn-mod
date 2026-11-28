@@ -103,6 +103,10 @@ pub fn classify(uri: &str, value: &serde_json::Value) -> Option<HiddenRecord> {
             | Record::Feed(_)
             | Record::ListSubscription(_),
         )) => None,
+        // Another writer's in-space label (or one of cairn's own, read
+        // back): never moderable, and never read as cairn's label. cairn
+        // knows what it wrote from its own outbox.
+        Ok(Some(Record::SpaceLabel(_))) => None,
         // A record type a later Umbrae adds: refused until cairn knows it.
         Ok(Some(_)) => None,
         Ok(None) | Err(_) => None,

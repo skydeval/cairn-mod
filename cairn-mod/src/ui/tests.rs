@@ -691,7 +691,8 @@ async fn the_client_metadata_and_jwks_are_published(pool: PgPool) {
         json!([
             "https://mod.example/ui/oauth/callback",
             "https://mod.example/ui/oauth/publish-callback",
-            "https://mod.example/ui/oauth/verifier-callback"
+            "https://mod.example/ui/oauth/verifier-callback",
+            "https://mod.example/ui/oauth/label-writer-callback"
         ])
     );
     assert_eq!(m["jwks_uri"], "https://mod.example/ui/oauth/jwks.json");
