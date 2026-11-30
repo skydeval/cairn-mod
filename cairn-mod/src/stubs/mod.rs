@@ -1,5 +1,5 @@
-//! Integration stubs (stubs that behave as prism's spec says), run beside `cairn serve` with `cairn stubs` (a build with
-//! the `stubs` feature; never a release build).
+//! Integration stubs, run beside `cairn serve` with `cairn stubs` (a build
+//! with the `stubs` feature; never a release build).
 //!
 //! Each stub is an HTTP server whose behaviour is a JSON state document,
 //! driven over its own control routes so a scenario is a few `curl`s:
@@ -88,7 +88,7 @@
 //! and keeps the strict rules). Each is logged at startup as
 //! `media_test_switch`. Never run either against real data.
 //!
-//! **Tiny chunks, and the backpressure repeat with HTTP/2 offered.** The TLS
+//! **A source that sends tiny TLS records and offers HTTP/2.** The TLS
 //! media source writes its test CA to `--tls-ca-out`
 //! (default `cairn-stub-ca.pem` in the temp directory) at every start, so
 //! start the stubs first and restart `serve` after any stubs restart.
@@ -107,8 +107,8 @@
 //!    (as designed), logs a refusal and closes, so without it the request
 //!    fails (curl 55 or 56) and the log gets `h2` refusal entries that look
 //!    like a client taking HTTP/2.
-//! 4. Run the case (a 2 MiB image, then a 300 MiB
-//!    video; or the backpressure reader). Then `curl --http1.1 --cacert …
+//! 4. Fetch the media through cairn (a 2 MiB image, then a 300 MiB
+//!    video; or with a slow reader). Then `curl --http1.1 --cacert …
 //!    https://127.0.0.1:7108/_stub/log`: each fetch's entry has `"tls":
 //!    true` and `"alpn": "http/1.1"` (the stub offered `h2` first; an entry
 //!    with `"alpn": "h2"` and `refused` would mean a client took HTTP/2).
@@ -122,14 +122,15 @@
 //!    `media_test_switch` (`media_allow_http10`).
 //! 2. Run nginx from `deploy/nginx/cairn.conf` with `proxy_http_version
 //!    1.1` changed to `1.0` in `location /ui/` and `location /ui/media/`.
-//! 3. Run the mismatch case with no source length: serve a wrong-bytes copy
+//! 3. Fetch a blob whose bytes do not match its CID, with no source
+//!    length: serve a wrong-bytes copy
 //!    under the CID (a file of the same size whose MP4 head, the first
 //!    4096 bytes, is intact and whose later bytes differ, given in
 //!    `blobFiles`) with no `contentLength` (so the body is chunked to cairn
 //!    and close-delimited from cairn to nginx). Not `blobCtl`'s `corrupt`:
 //!    it flips every byte, the MP4 head included, so cairn refuses the
 //!    answer with `415` (`x-cairn-media-failure: type`) before any body
-//!    byte, which is not the abort case. Through this nginx the client sees
+//!    byte, which is not a mid-body abort. Through this nginx the client sees
 //!    a clean end of body (curl exit 0): the fault the test looks for is
 //!    visible.
 //! 4. Put `proxy_http_version 1.1` back (the shipped template) and repeat:

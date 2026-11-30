@@ -5,7 +5,7 @@
 //!   layout on this device ([`super::prefs::Prefs::work_layout`]): on a
 //!   narrow screen their narrow layout (the Card stack unless they chose
 //!   another, or `same`), else their wide one; `?force=wide` asks for the
-//!   wide one there. A layout not built yet, or one the team hides, opens
+//!   wide one there. A layout that is not built, or one the team hides, opens
 //!   Classic, the Reports screen.
 //! - **Each layout** is its own module ([`focus`], [`inbox`], [`board`],
 //!   [`wall`], [`thread`], [`stack`], [`rows`], [`thumb`]) with its own
@@ -64,7 +64,7 @@ use super::{UiState, no_store, see_other, signed_in};
 /// Where a member's case layout opens.
 pub const WORK_PATH: &str = "/ui/work";
 
-/// Whether any case layout is built yet. Until one is, nothing of them is
+/// Whether any case layout is built. With none built, nothing of them is
 /// offered: no menu item, no landing choice, no shortcuts switch.
 pub const ANY_BUILT: bool = focus::BUILT
     || inbox::BUILT
@@ -92,7 +92,7 @@ pub fn built(w: Work) -> bool {
     }
 }
 
-/// Whether the menu shows its Work item: once a layout is built.
+/// Whether the menu shows its Work item: when a layout is built.
 #[must_use]
 pub fn offered() -> bool {
     ANY_BUILT

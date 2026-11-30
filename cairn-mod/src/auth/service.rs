@@ -1,5 +1,4 @@
-//! Inbound service-auth verification (a port of legacy
-//! `auth/{mod,did,cache}.rs`, with the `aud` fragment form added).
+//! Inbound service-auth verification.
 //!
 //! A request arriving through a PDS proxy carries `Authorization: Bearer
 //! <jwt>`. It is accepted only when, in this order:
@@ -13,8 +12,7 @@
 //!    is not more than [`SKEW`] ahead;
 //! 4. `lxm` equals the method's NSID (a missing `lxm` fails step 1);
 //! 5. `aud` is cairn's service DID or `<service DID>#atproto_labeler`. Which
-//!    form was sent is logged (`event = "service_jwt_aud_form"`), to
-//!    confirm which one PDSes send;
+//!    form was sent is logged (`event = "service_jwt_aud_form"`);
 //! 6. `(iss, jti)` has not been seen before: it is remembered until `exp`
 //!    plus [`SKEW`], the whole time the token could be accepted.
 //!

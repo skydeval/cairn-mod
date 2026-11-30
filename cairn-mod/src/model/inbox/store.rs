@@ -3,7 +3,7 @@
 //! [`insert_notification`] runs in the transaction of the event or activity
 //! that causes it, after that path's rows, `ON CONFLICT (source_key) DO
 //! NOTHING`. An insert error is returned, never swallowed: the caller's
-//! transaction fails with it (a stated divergence from Ozone's savepoint).
+//! transaction fails with it (a deliberate divergence from Ozone's savepoint).
 //!
 //! **Failure injection**: a test, or a `stubs` build
 //! with `CAIRN_STUB_FAIL_NOTIFICATIONS_FOR` set, can make the insert fail for

@@ -852,8 +852,8 @@ async fn the_pds_stub_log_shows_cairns_read_order() {
         ]
     );
 
-    // Taken down: step 1 ends the read; the appview version is never asked
-    // for, so never seen.
+    // Taken down: the account check (`getRepoStatus`) ends the read; the
+    // appview version is never asked for, so never seen.
     ctl.update(|s| s["takedowns"]["did:plc:azaaaaaaaaaaaaaaaaaaaaaa"] = json!({"applied": true}));
     let before = ctl.log().len();
     let r = read(&client).await;

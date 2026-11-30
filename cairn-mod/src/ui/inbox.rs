@@ -27,7 +27,7 @@
 //! actioned subject the author could appeal now (`availableActions`), and on
 //! the subject screen of a subject with an appealable action ([`form_for`]):
 //! the action picked from the history, an optional reason, calling
-//! `appealActionedSubject` as the member. A step-8 refusal
+//! `appealActionedSubject` as the member. A scope or membership refusal
 //! (`400 SubjectOutOfScope`, `503 MembershipUnavailable`) is shown with the
 //! note that the author can still appeal themselves.
 
@@ -60,7 +60,7 @@ pub const APPEAL_PATH: &str = "/ui/inbox/appeal";
 /// What the appeal form says (as the stock form), word for word.
 pub const FILED_AS_AUTHOR: &str =
     "The appeal is filed in the author's name and goes to the moderation queue.";
-/// The note under a step-8 refusal, word for word.
+/// The note under a scope or membership refusal, word for word.
 pub const AUTHOR_CAN_STILL: &str = "The author can still appeal themselves.";
 /// The notice after an appeal was filed.
 pub const APPEAL_FILED: &str = "Appeal filed for the account.";

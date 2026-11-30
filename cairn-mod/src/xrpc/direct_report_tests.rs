@@ -1,6 +1,6 @@
 //! Horizon's member methods: the member's own token alone, with `aud`
 //! exactly the service DID; membership before anything the body names, so
-//! a non-member learns nothing; CORS for `[service] horizon_url` alone; an
+//! a non-member learns nothing; CORS open to any origin; an
 //! Umbrae post never in a public labeler's report text; and the reports
 //! each kind of labeler files and lists.
 

@@ -461,7 +461,7 @@ async fn a_document_without_a_key_settles_no_key(pool: PgPool) {
 // ---------------------------------------------------------------------------
 
 /// While the worker waits on a slow `did:web` host, the consumer's
-/// next frame is applied at once. 15e: that frame (signed with a key
+/// next frame is applied at once. That frame (signed with a key
 /// rotated in after the fetch started) is parked after the fetch, so the
 /// fetch does not settle it (it would be `bad_signature`); the next fetch
 /// verifies it.
@@ -521,7 +521,7 @@ async fn a_slow_host_does_not_stall_the_consumer(pool: PgPool) {
 // Row states, replay, purge race; dated by the frame
 // ---------------------------------------------------------------------------
 
-/// 15e: a copy refused (`deferred_cap`, its relay full) while another
+/// A copy refused (`deferred_cap`, its relay full) while another
 /// relay's bundle of the row is parked leaves the row `pending`; the parked
 /// bundle then verifies it.
 #[crate::testing::cairn_test]
@@ -563,7 +563,7 @@ async fn a_refused_copy_leaves_a_row_with_a_parked_bundle_pending(pool: PgPool) 
     assert_eq!(class_at(&pool, &uri("a"), &rev).await, "verified");
 }
 
-/// 15e: a settle racing a purge settles nothing: the worker's fetch
+/// A settle racing a purge settles nothing: the worker's fetch
 /// finishes after the DID's bundles are gone, and a settle of a removed
 /// bundle writes nothing.
 #[crate::testing::cairn_test]
@@ -605,7 +605,7 @@ async fn a_settle_racing_a_purge_settles_nothing(pool: PgPool) {
     assert!(!gapped(&pool, did).await);
 }
 
-/// 15h (the parts not tied to the takedown flag): a late settle is dated by
+/// Apart from the takedown flag (tested elsewhere), a late settle is dated by
 /// its bundle's `created_at` (the frame's arrival), never the settle.
 #[crate::testing::cairn_test]
 async fn a_late_settle_is_dated_by_its_bundle(pool: PgPool) {
@@ -644,7 +644,7 @@ async fn a_late_settle_is_dated_by_its_bundle(pool: PgPool) {
 
 /// The 21st pending bundle for a URI from one relay is
 /// `deferred_cap` with a DID gap, while a replayed frame parks nothing and
-/// uses no bound (15e); relay A at its 2,000-bundle or 64 MiB bound does not
+/// uses no bound; relay A at its 2,000-bundle or 64 MiB bound does not
 /// stop relay B's op being parked and verified.
 #[crate::testing::cairn_test]
 async fn park_bounds_per_uri_and_per_relay(pool: PgPool) {
@@ -827,7 +827,7 @@ async fn budgets_are_per_relay(pool: PgPool) {
 // A did:web author whose host answers 429
 // ---------------------------------------------------------------------------
 
-/// 15i: a `did:web` author whose host answers `429`, with large parked
+/// A `did:web` author whose host answers `429`, with large parked
 /// bundles on every relay: its own ops go `deferred_cap` past 4 MiB on each
 /// relay, another DID's op on the same relay still parks and verifies; the
 /// host's `429` is an attempt; its bundles settle `identity_unavailable` at
@@ -908,7 +908,7 @@ async fn a_did_web_429_author_fills_only_its_own_share(pool: PgPool) {
 // The failing-DID pool
 // ---------------------------------------------------------------------------
 
-/// 15k: sixteen `did:web` DIDs park the relay full before their first fetch
+/// Sixteen `did:web` DIDs park the relay full before their first fetch
 /// fails (half with a `429` from their host, half with a `502`): during
 /// that pass a resolving DID's op is `deferred_cap` with a gap; after the
 /// fetches the excess over the pool's quarter settles `deferred_cap` at once,
@@ -1016,7 +1016,7 @@ async fn failing_dids_hold_the_room_only_until_their_fetch(pool: PgPool) {
     assert_eq!(class_at(&pool, &uri("b"), &rev_b).await, "verified");
 }
 
-/// 15k: a plc.directory `429` for many `did:plc` DIDs makes none of them
+/// A plc.directory `429` for many `did:plc` DIDs makes none of them
 /// failing and evicts nothing.
 #[crate::testing::cairn_test]
 async fn a_directory_429_evicts_nothing(pool: PgPool) {
@@ -1135,7 +1135,7 @@ async fn a_slow_fetch_does_not_delay_the_missing_rev_deadline_or_the_followup(po
     // A missing rev past its 60 s deadline, and a due follow-up read.
     let seen = (Utc::now() - TimeDelta::minutes(2)).to_rfc3339();
     sqlx::query("INSERT INTO relay_chain (relay, did, missing_revs) VALUES ($1, $2, $3)")
-        .bind
+        .bind(R1)
         .bind(DID)
         .bind(json!([{"rev": "3kaaaaaaaaa22", "first_seen_at": seen}]))
         .execute(&pool)

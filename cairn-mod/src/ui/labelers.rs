@@ -13,7 +13,7 @@
 //!   warning while prism has not confirmed the identity), Definitions (the
 //!   editor, with live validation), Reasons (moderation), Kryphocron twin
 //!   (moderation), Keys, Publish ([`super::publish`]), Team, and Requests
-//!   and rules (labels-only; not available yet).
+//!   and rules (labels-only; the tab only says they are not available).
 //! - **The wizard** (`/ui/labelers/new`, `/ui/labelers/{id}/setup/{step}`),
 //!   in the spirit of Ozone's `ConfigurationFlow`: one step per screen,
 //!   each saved as a draft and resumable at its first step not done

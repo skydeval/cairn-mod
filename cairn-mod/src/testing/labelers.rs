@@ -12,7 +12,8 @@ use crate::model::labeler::registry::Kind;
 use crate::model::labeler::{Registry, notify};
 use crate::model::reasons::ReasonList;
 
-/// The test primary's public key (as `config_with`'s callers use it).
+/// The test primary's public-labeler signing key (as `config_with`'s
+/// callers use it).
 pub fn primary_key() -> SigningKey {
     SigningKey::from_bytes([0x42; 32])
 }

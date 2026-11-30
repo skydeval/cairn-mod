@@ -10,7 +10,8 @@
 //! - [`apply`]: inside the event transaction, after the event is written
 //!   and folded (so after the chain-tip lock) and before label, outbox and
 //!   notification rows: the subject's matching reports locked `FOR UPDATE`
-//!   in ascending id (closing or not, a stated divergence), the `ids` check
+//!   in ascending id (closing or not, a deliberate divergence from Ozone),
+//!   the `ids` check
 //!   (either error fails the whole event transaction), the event rule per
 //!   report (refused transitions skipped silently), and per updated report
 //!   the event id appended to `action_event_ids`, `action_note` set (null

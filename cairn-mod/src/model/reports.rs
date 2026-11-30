@@ -332,8 +332,8 @@ pub enum ClosedAtChange {
 
 /// The `closed_at` rule: set on every move to `closed`; cleared on a
 /// move to `open`; cleared on any other move made by an event, since Ozone's
-/// bulk update writes `closedAt = null` for every non-closed target
-/// (Ozone's); otherwise kept.
+/// bulk update writes `closedAt = null` for every non-closed target;
+/// otherwise kept.
 pub fn closed_at_change(to: ReportStatus, by_event: bool) -> ClosedAtChange {
     match to {
         ReportStatus::Closed => ClosedAtChange::Set,

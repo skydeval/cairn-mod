@@ -144,8 +144,8 @@ fn the_permission_list_is_fixed_and_cases_view_is_labeler_scope() {
         Perms::from_ids(["cases.view", "later.thing"]).ids(),
         ["cases.view"]
     );
-    // skydeval's example "admin": every permission but five (and
-    // `horizon.reveal`, added later).
+    // An example custom "admin": every permission but five and
+    // `horizon.reveal`.
     let example = OWNER_PERMS.minus(Perms::of(&[
         Permission::InstanceLabelers,
         Permission::InstanceRoles,

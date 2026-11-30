@@ -443,8 +443,8 @@ impl From<SubjectError> for XrpcError {
 pub fn moderable_collection(nsid: &str) -> Result<CollectionTier, SubjectError> {
     let parsed = Nsid::new(nsid).map_err(|_| SubjectError::UnknownCollection)?;
     if nsid == POST_PRIVATE {
-        // Guard: the substrate's registry must agree the collection is
-        // kryphocron-tier.
+        // Guard: the `kryphocron_lexicons` registry must agree the
+        // collection is kryphocron-tier.
         return match Tier::from_nsid(&parsed) {
             Ok(Tier::Private) => Ok(CollectionTier::Private),
             _ => Err(SubjectError::UnknownCollection),
@@ -460,8 +460,7 @@ pub fn moderable_collection(nsid: &str) -> Result<CollectionTier, SubjectError> 
     Ok(CollectionTier::Public)
 }
 
-/// The tier of a stored record's collection, whatever the allowlist says
-/// today.
+/// The tier of a stored record's collection, whatever the allowlist says.
 fn stored_tier(collection: &str) -> CollectionTier {
     if collection == POST_PRIVATE {
         CollectionTier::Private
@@ -1003,8 +1002,8 @@ impl Subject {
                 convo_id: Some(convo_id.clone()),
                 message_id: None,
             },
-            // A record row whose path and URI are both the full URI (0030's
-            // CHECKs for a non-empty path).
+            // A record row whose path and URI are both the full URI
+            // (migration 0030's CHECKs for a non-empty path).
             SubjectKind::Hidden(h) => StoredSubject {
                 subject_type: SubjectType::Record,
                 did,

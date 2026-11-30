@@ -6,8 +6,6 @@ asserts that cairn produces byte-identical `.cbor` and `.sig` for every
 fixture, and that every reference signature verifies in cairn.
 `tests/signing_kat.rs` is an independent known-answer test over fixture 01.
 
-Kept unchanged.
-
 ## Reference versions
 
 Resolved when the fixtures were generated (2026-04-22); `package.json` pins

@@ -607,7 +607,7 @@ async fn an_expired_label_ref(pool: PgPool) {
     assert_eq!(state(&pool).await, before);
 }
 
-/// "Offered = accepted": a ticket closed without an answering
+/// What is offered is what is accepted: a ticket closed without an answering
 /// event keeps the flag, so a new label offers nothing and a submission is
 /// refused; once an acknowledge clears the flag, both say yes.
 #[crate::testing::cairn_test]

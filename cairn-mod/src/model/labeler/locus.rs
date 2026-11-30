@@ -24,8 +24,7 @@
 //!   record loosely (`$type`, a `subject` DID, `createdAt`, at most 16 KB);
 //!   a failure is `400 InvalidRecord`, a real error with no fallback. The
 //!   write notice (`notifyRecordWritten`) names the collection, the rkey
-//!   and, on a put, the CID. An
-//!   account cairn does not manage
+//!   and, on a put, the CID. An account cairn does not manage is
 //!   `403 NotManagedByThisCairn`, a Locus that has not pinned cairn's key
 //!   `403 KeyNotPinned`. `429 RateLimitExceeded` (30 blobs per account an
 //!   hour) is retryable.
@@ -42,7 +41,7 @@
 //!   (the old one is `401 BadJwtIss`, a missing or wrong `bodyHash` `401
 //!   BadJwtBodyHash`);
 //! - **label key** (before pinning): `iss` `<did>#atproto_labeler`, signed
-//!   with the label key, as before.
+//!   with the label key.
 //!
 //! Which form a PDS takes is probed ([`TrustLink::form_for`]):
 //! `getLabelerAccess` signed with the Locus key; `200` means pinned, and
@@ -115,8 +114,8 @@ pub mod error {
 /// The claim binding a POST's token to its body.
 pub const BODY_HASH_CLAIM: &str = "bodyHash";
 
-/// The collections the record writes take (the reason set since Locus
-/// d79cc0d, which checks only its `$type` and a 64 KB cap).
+/// The collections the record writes take (the reason set too: Locus
+/// checks only its `$type` and a 64 KB cap).
 pub const ALLOWED_COLLECTIONS: [&str; 3] = [
     "app.bsky.labeler.service",
     "app.bsky.actor.profile",

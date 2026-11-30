@@ -1,5 +1,5 @@
 //! UI sign-in with atproto OAuth: cairn is a confidential
-//! client (`private_key_jwt`, ES256) using PAR, PKCE and DPoP. Only
+//! client (`private_key_jwt`, ES256) using PAR, PKCE (S256) and DPoP. Only
 //! the identity is used: the tokens are revoked as soon as the sign-in
 //! completes.
 //!
@@ -42,9 +42,10 @@
 //! [`GET_COMMUNITY_SCOPE`]), since a request may ask only
 //! for scopes the metadata declares; a member sign-in still asks for
 //! `atproto` alone. The PKCE verifier, the DPoP key and the tokens live only
-//! in memory and are zeroized when dropped, except the verifier's kept
-//! session ([`Tokens::kept`]): its refresh token and DPoP key are kept in
-//! the key directory (`crate::ui::verifier`), and refreshed on use
+//! in memory and are zeroized when dropped, except a kept session
+//! ([`Tokens::kept`]; the verifier's, a community labeler account's): its
+//! refresh token and DPoP key are kept in the key directory
+//! (`crate::ui::verifier`, `crate::ui::label_writer`), and refreshed on use
 //! ([`Flows::refresh`]).
 
 use std::collections::HashMap;
@@ -106,7 +107,6 @@ pub const DECLARED_SCOPE: &str = "atproto repo:app.bsky.labeler.service \
 
 /// One granted scope token split into its prefix, resource and parameters
 /// (`space:tools.umbrae.space?authority=*&collection=…`).
-/// A scope token's prefix, resource and parameters.
 type ScopeParts<'a> = (&'a str, &'a str, Vec<(String, String)>);
 
 fn scope_parts(token: &str) -> Option<ScopeParts<'_>> {
@@ -376,7 +376,7 @@ pub fn dpop_proof(key: &EcKey, method: &str, url: &str, nonce: Option<&str>) -> 
 }
 
 /// A DPoP proof for a resource-server call presenting `access` (its `ath`
-/// claim, RFC 9449), with the server's `nonce` when it gave one.
+/// claim, RFC 9449 §4.2), with the server's `nonce` when it gave one.
 pub fn dpop_proof_for(
     key: &EcKey,
     method: &str,
@@ -558,10 +558,10 @@ impl Tokens {
     }
 
     /// The kept form of these tokens, for a session that outlives its
-    /// sign-in (the verifier's): the refresh token, the DPoP key, the `sub`,
-    /// the scope and the authorization server, as JSON. The access token is
-    /// not kept. `None` when no refresh token was issued. Zeroized when
-    /// dropped; never logged or shown.
+    /// sign-in (the verifier's, a community labeler account's): the refresh
+    /// token, the DPoP key, the `sub`, the scope and the authorization
+    /// server, as JSON. The access token is not kept. `None` when no refresh
+    /// token was issued. Zeroized when dropped; never logged or shown.
     pub fn kept(&self) -> Option<Zeroizing<String>> {
         let refresh = self.refresh.as_ref()?;
         let dpop = self.dpop.secret_hex();
@@ -1364,7 +1364,7 @@ mod tests {
 
     #[test]
     fn the_thumbprint_is_rfc_7638() {
-        // RFC 7638 example uses RSA; check the EC member order and
+        // RFC 7638 §3.1's example uses RSA; check the EC member order and
         // that it is stable and 43 characters (SHA-256, base64url).
         let k = EcKey::from_bytes(&[7u8; 32]).unwrap();
         assert_eq!(k.thumbprint(), k.thumbprint());

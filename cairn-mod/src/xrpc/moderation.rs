@@ -21,16 +21,15 @@
 //! `comment`, `ignoreSubjects`, `queueCount`/`queueIndex`/`queueSeed`,
 //! `sortField` (`lastReportedAt`, `lastReviewedAt`, `priorityScore`; the
 //! count sorts fall back to `lastReportedAt`), `sortDirection`, `limit`,
-//! `cursor`, and `ageAssuranceState`. The stats minimums and hosting
+//! `cursor`, `minPriorityScore`, `minStrikeCount` and `ageAssuranceState`;
+//! `onlyMuted` takes a muted reporter too. The stats minimums and hosting
 //! filters are accepted and ignored (cairn keeps none of those facts).
 //! `queryEvents` supports `subject` (+ `includeAllUserRecords`), `subjectType`,
 //! `collections`, `types`, `createdBy`, `createdAfter`/`Before`,
 //! `sortDirection`, `hasComment`, `comment` (`||` = or), `addedLabels`,
 //! `removedLabels`, `addedTags`, `removedTags`, `reportTypes`, `limit`,
-//! `cursor`, `withStrike` and `policies`, and on
-//! `queryStatuses` `minPriorityScore`, `minStrikeCount`, `sortField:
-//! priorityScore` and the reporter half of `onlyMuted`, and
-//! `modTool` and `batchId`, and on `queryEvents` `ageAssuranceState`
+//! `cursor`, `withStrike`, `policies`, `modTool`, `batchId` and
+//! `ageAssuranceState`
 //! (an attempt's `status` in its detail row, an override's in `meta`, so a
 //! purged attempt never matches).
 //!
@@ -442,7 +441,7 @@ pub async fn search_repos_body(st: &AppState, p: &Params) -> Result<Value, Error
     if let Some(c) = p.one("cursor") {
         params.push(("cursor", c));
     }
-    // A stated divergence: Ozone signs this search with a service token
+    // A deliberate divergence: Ozone signs this search with a service token
     // for its AppView; cairn's AppView client is unauthenticated, so the
     // search reads as the public does.
     let client = st.appview.as_ref().ok_or_else(|| {
@@ -886,7 +885,7 @@ pub struct EventRow {
     pub strike_count: Option<i32>,
     /// When the strikes expire.
     pub strike_expires_at: Option<DateTime<Utc>>,
-    /// A takedown's joined policies string `J`.
+    /// A takedown's policies, stored comma-joined.
     pub policies: Option<String>,
     /// A priority score event's `score`.
     pub priority_score: Option<i32>,
@@ -927,8 +926,8 @@ const EVENT_COLUMNS: &str = "e.id, e.action, e.subject_did, e.subject_record_pat
      aa.payload AS age_detail, e.detail_purged_by, \
      e.subject_type, e.subject_uri, e.subject_message_id, e.subject_convo_id";
 
-/// A stored `J`'s policies as served: `J.split(',')` when
-/// `J` is non-empty, else none.
+/// A stored comma-joined policies string as served: split on `,` when
+/// it is non-empty, else none.
 pub fn split_policies(j: Option<&str>) -> Vec<String> {
     match j {
         Some(j) if !j.is_empty() => j.split(',').map(str::to_owned).collect(),
@@ -1003,8 +1002,8 @@ fn event_object_whole(r: &EventRow) -> Value {
             if meta_true("acknowledgeAccountSubjects") {
                 ev["acknowledgeAccountSubjects"] = true.into();
             }
-            // The stored `J`, split; an older row keeps its `meta.policies` array,
-            // served as written.
+            // The stored policies string, split; an older row keeps its
+            // `meta.policies` array, served as written.
             let policies = split_policies(r.policies.as_deref());
             if !policies.is_empty() {
                 ev["policies"] = json!(policies);
@@ -1024,7 +1023,7 @@ fn event_object_whole(r: &EventRow) -> Value {
         "modEventReverseTakedown" => strike_fields(&mut ev, r),
         // As Ozone's views: `subjectLine`
         // (`""` included), `content` when stored, `isDelivered`, the
-        // policies from `J` and the strike fields.
+        // policies from the stored string and the strike fields.
         "modEventEmail" => {
             ev["subjectLine"] = r.email_subject_line.clone().unwrap_or_default().into();
             if let Some(c) = &r.email_content {
@@ -1343,7 +1342,8 @@ pub async fn query_event_rows_with(
     }
     // `withStrike` present, whatever its value (Ozone's
     // `false` behaves as `true`), keeps strike events; `policies` keeps
-    // events whose stored `J` contains one of them, case-insensitively.
+    // events whose stored policies string contains one of them,
+    // case-insensitively.
     if p.one("withStrike").is_some() {
         qb.push(" AND e.strike_count IS NOT NULL");
     }

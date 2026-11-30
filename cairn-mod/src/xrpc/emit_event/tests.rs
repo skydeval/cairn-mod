@@ -1027,7 +1027,7 @@ async fn a_labels_blob_cids_are_checked_against_the_record(pool: PgPool) {
     assert_eq!(snapshot, "matched", "an untracked subject is snapshotted");
 }
 
-/// The types that came with the import's parity are each gated by their
+/// The event types beyond the core moderation ones are each gated by their
 /// own permission (a role without it is `401`) and then admitted: every
 /// type of the union is written live, so nothing is `400
 /// UnsupportedEvent` past its gate, the owner included.

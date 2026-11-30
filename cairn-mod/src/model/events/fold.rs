@@ -106,7 +106,7 @@ fn hours(h: i32) -> TimeDelta {
 ///   closes, and an existing row never returns to `none`.
 /// - `appealed`: an appeal report sets `true`; an answering event
 ///   ([`EventType::answers_appeal`]) changes it only when it is `true`, to
-///   `false` (a stated divergence: Ozone's resolveAppeal writes `false`
+///   `false` (a deliberate divergence: Ozone's resolveAppeal writes `false`
 ///   unconditionally, and Ozone's acknowledge and reverseTakedown leave it).
 /// - takedown: `takendown`, `suspend_until = now + duration` or null (a
 ///   `durationInHours` of 0 is permanent: null);

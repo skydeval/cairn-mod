@@ -595,7 +595,7 @@ async fn gate(st: &UiState, headers: &HeaderMap, body: &[u8], id: i64) -> Result
 }
 
 /// What the Umbrae layer card says, and a sign-in is refused with, when
-/// the labeler's account is on Locus, which has no Umbrae support.
+/// the labeler's account is on a PDS without Umbrae support, such as a Locus.
 pub const LOCUS_NO_UMBRAE: &str = "This labeler's account is on Locus, which has no Umbrae \
      support, so it can't sign in to write labels into Umbrae communities. Its labels still \
      reach prism directly.";

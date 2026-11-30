@@ -4,7 +4,7 @@
   "defs": {
     "main": {
       "type": "procedure",
-      "description": "A community member's report sent directly to the moderation service, never through a PDS: to an Umbrae moderation labeler (any subject), or about a hidden post to a public moderation labeler (filed on the author's account, with the post attached as evidence). Auth: the member's own service JWT, aud the service's DID exactly, lxm this method. Served at /direct/xrpc/ on the service's own origin only. The caller's membership is checked before the body is read: a non-member gets InvalidRequest 'labeler not available' whatever the body names.",
+      "description": "A community member's report sent directly to the moderation service, never through a PDS: to an Umbrae moderation labeler (any subject), or about an Umbrae post to a public moderation labeler (filed on the author's account, with the post attached as evidence). Auth: the member's own service JWT, aud the service's DID exactly, lxm this method. Served at /direct/xrpc/ on the service's own origin only. The caller's membership is checked before the body is read: a non-member gets InvalidRequest 'labeler not available' whatever the body names.",
       "input": {
         "encoding": "application/json",
         "schema": {
@@ -22,7 +22,7 @@
               "description": "A public labeler takes only a hiddenPostRef here."
             },
             "reasonType": { "type": "string", "description": "One of the labeler's reason types. Appeal reasons are not accepted." },
-            "reason": { "type": "string", "maxLength": 20000, "description": "The reporter's text. To a public labeler it must not name a hidden post." }
+            "reason": { "type": "string", "maxLength": 20000, "description": "The reporter's text. To a public labeler it must not name an Umbrae post." }
           }
         }
       },
@@ -43,7 +43,7 @@
                 "com.atproto.repo.strongRef",
                 "tools.cairn.moderation.defs#hiddenPostRef"
               ],
-              "description": "What was reported; a hidden post as its hiddenPostRef."
+              "description": "What was reported; an Umbrae post as its hiddenPostRef."
             },
             "reportedBy": { "type": "string", "format": "did" },
             "createdAt": { "type": "string", "format": "datetime" }
@@ -51,14 +51,14 @@
         }
       },
       "errors": [
-        { "name": "InvalidRequest", "description": "labeler not available: an unknown, labels-only, draft or retired labeler, or any labeler to a non-member; or a subject other than a hidden post to a public labeler." },
+        { "name": "InvalidRequest", "description": "labeler not available: an unknown, labels-only, draft or retired labeler, or any labeler to a non-member; or a subject other than an Umbrae post to a public labeler." },
         { "name": "MembershipUnavailable", "description": "The caller's membership, or for a community labeler its community membership, could not be checked; try again." },
         { "name": "NotCommunityMember", "description": "A community labeler, and the caller is not a member of its community." },
         { "name": "InvalidReasonType", "description": "Not one of the labeler's reason types." },
         { "name": "SubjectOutOfScope", "description": "A kryphocron post, on an Umbrae labeler." },
-        { "name": "UnknownCollection", "description": "A hiddenPostRef that is not a hidden post in a group." },
-        { "name": "HiddenPostUriInText", "description": "The reason names a hidden post, and the labeler is public." },
-        { "name": "HiddenPostsUnavailable", "description": "Hidden posts are not available on this service." },
+        { "name": "UnknownCollection", "description": "A hiddenPostRef that is not an Umbrae post in a group." },
+        { "name": "HiddenPostUriInText", "description": "The reason names an Umbrae post, and the labeler is public." },
+        { "name": "HiddenPostsUnavailable", "description": "Umbrae posts are not available on this service." },
         { "name": "AccountTakedown", "description": "The reporter's account is taken down at the public labeler." },
         { "name": "AuthenticationRequired", "description": "Not the member's service JWT for this method, addressed to this service." }
       ]

@@ -8,7 +8,7 @@
 //! appeal on the primary's origin (`filing_labelers`). After the
 //! commit, the answer is the subject's `subjectView` itself, `isRead`
 //! against the subject DID's `subjects` watermark, its `subject` the
-//! appealed subject with the step-5 CID (step 10). The appeal writes no
+//! appealed subject with the CID the checks decided. The appeal writes no
 //! notification; its ticket's close does.
 
 use std::sync::Arc;
@@ -86,7 +86,7 @@ fn reasons_of(app: &AppState, id: i64) -> Option<Arc<ReasonList>> {
 /// cannot tell which labeler acted, since every PDS takedown is pushed by
 /// the service identity) is filed in every moderation labeler whose
 /// takedown of the account is in force; with none, in the primary, whose
-/// checks refuse it as before. Every other appeal, and every appeal on
+/// checks refuse it. Every other appeal, and every appeal on
 /// another labeler's origin, is filed in the origin's labeler.
 ///
 /// # Errors
@@ -233,7 +233,7 @@ where
                     filed = Some((plan, l.clone()));
                 }
             }
-            // A refusal under the lock (step 9) is that labeler's; any other
+            // A refusal under the chain-tip lock is that labeler's; any other
             // error ends the request.
             Err(e) if e.status().is_client_error() => {
                 refused.get_or_insert(e);
@@ -244,7 +244,7 @@ where
     let Some((plan, l)) = filed else {
         return Err(refused.unwrap_or_else(not_appealable));
     };
-    // Step 10: read back after the commit, in the first filing's labeler.
+    // The answer: read back after the commit, in the first filing's labeler.
     let now = crate::xrpc::compat::db_now(pool).await.map_err(db)?;
     let ctx = Ctx::of(&st.app, now).with(&l);
     let did = plan.subject.did();

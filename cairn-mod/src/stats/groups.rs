@@ -3,9 +3,9 @@
 //! A group is `(queueId, moderatorDid, reportTypes)`, each null when not
 //! that dimension. Its `group_key` is Ozone's `groupKey` string:
 //! `<queueId|null>|<moderatorDid|null>|<JSON.stringify(reportTypes)|null>`,
-//! the array in its stored order, as JSON with no spaces (a gap:
-//! serde_json's compact form, which escapes as `JSON.stringify` does
-//! for every string Rust can hold).
+//! the array in its stored order, as JSON with no spaces (serde_json's
+//! compact form, which escapes as `JSON.stringify` does for every string
+//! Rust can hold).
 
 use sqlx::PgPool;
 
@@ -186,8 +186,8 @@ pub fn report_type_groups() -> Vec<Group> {
 /// order (`enumerateGroups`): the aggregate; each of its queues that is
 /// enabled and not deleted, strict queues included (by id);
 /// the unqueued reports (`-1`); each active member (not disabled) whose role
-/// is admin, moderator or triage (by DID; the instance roster until roles
-/// are per labeler); the nine report-type groups.
+/// is admin, moderator or triage (by DID; the primary's roster, for every
+/// labeler); the nine report-type groups.
 ///
 /// # Errors
 ///

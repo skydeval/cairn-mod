@@ -1,4 +1,4 @@
-//! The expand migration's tests: the expand migration under the old
+//! The expand migration's tests: the schema change under the old
 //! binary, the import and backfill, the registry and its live reload, and
 //! the proof that nothing published changes.
 
@@ -82,7 +82,7 @@ async fn import_defaults(pool: &PgPool) -> Imported {
     .await
 }
 
-/// Take `subject` down through today's event path: one `!takedown` label,
+/// Take `subject` down through the event path: one `!takedown` label,
 /// signed and sequenced by the subject's labeler. Returns its `seq`.
 async fn takedown(pool: &PgPool, subject: Subject) -> i64 {
     let mut ev = Event::new(
@@ -513,7 +513,7 @@ locales = [{ lang = "en", name = "Spam", description = "Spam" }]
 
 /// Once imported, `publish-service-record` reads the database and
 /// no longer reads the files, which log `labeler_config_superseded`; before
-/// the import, the files are read as today.
+/// the import, the files are read.
 #[crate::testing::cairn_test]
 async fn after_the_import_the_files_are_superseded(pool: PgPool) {
     use crate::cli::publish_service_record::current_lists;

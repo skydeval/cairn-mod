@@ -146,8 +146,9 @@ pub trait UiService: Send + Sync + 'static {
     }
 
     /// One page of `did`'s `postPrivate` records from the author's PDS:
-    /// steps 1–2 of "Reading the author's PDS" first, then `listRecords` (5
-    /// per page) only for an active repo. Display data only.
+    /// the account check first (`getRepoStatus`, then `getLatestCommit`),
+    /// then `listRecords` (5 per page) only for an active repo. Display data
+    /// only.
     fn list_pds<'a>(&'a self, _did: &'a str, _cursor: Option<String>) -> BoxFuture<'a, PdsListing> {
         Box::pin(async { PdsListing::Failed("no listing source".into()) })
     }

@@ -9,7 +9,7 @@
 //!   row has: `404` with an empty body on every
 //!   path. A host a known identity holds always wins over a lost one, so the
 //!   primary's origin can never be made lost;
-//! - **any other host**: the primary's public origin, as today, so a proxy
+//! - **any other host**: the primary's public origin, so a proxy
 //!   that rewrites `Host` can only make other identities unreachable, never
 //!   serve one identity's labels on another's origin. While `key_dir` cannot
 //!   be read at all, such a host answers `404` instead, except loopback

@@ -18,7 +18,7 @@
 //! - No template text reaches a log line or an error message: errors
 //!   name the field, never its value (the duplicate name, which Ozone's
 //!   message quotes, is the one value echoed back to the caller, as Ozone).
-//! - Gap: every template write checks `[ui] strike_email_template_id`
+//! - Every template write checks `[ui] strike_email_template_id`
 //!   and logs `strike_email_template_missing` when it names no template
 //!   ([`check_strike_template`]); `cairn serve` runs the same check at start.
 

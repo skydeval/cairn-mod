@@ -437,7 +437,7 @@ async fn create_call(
                  Locus admin to raise the cap. Nothing was created."
             )
         } else if said.recreate && words.starts_with("AlreadyExists") {
-            // A Locus deletes an account in a job; until it has run, the DID
+            // A Locus deletes an account asynchronously; until it has, the DID
             // still has a repo there.
             format!(
                 "Locus is still deleting the old account; try again in a minute ({words}). \

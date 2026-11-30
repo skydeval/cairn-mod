@@ -126,7 +126,7 @@ async fn a_did_web_rename_moves_rows_and_merges_collisions(pool: PgPool) {
     assert_eq!(all(&pool).await, rows, "idempotent");
 }
 
-/// R's reversal is pending its negation and R's row under `a`
+/// A record R's reversal is pending its negation and R's row under `a`
 /// is `dead`; a later row for R under `b`. One row remains, not `dead`,
 /// claimable at `b`; the pending negation points at it with its new
 /// generation, once. Blob rows union their parents.

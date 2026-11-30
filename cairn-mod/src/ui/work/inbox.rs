@@ -46,8 +46,8 @@ use crate::ui::{UiState, no_store, render, see_other};
 #[cfg(test)]
 mod tests;
 
-/// Whether its screens exist. Only a built layout is offered, and one
-/// chosen before it is built opens Classic.
+/// Whether its screens exist. Only a built layout is offered; a member's
+/// choice of one that is not built opens Classic.
 pub const BUILT: bool = true;
 
 /// Where the Inbox opens.

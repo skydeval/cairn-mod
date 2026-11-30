@@ -1,5 +1,4 @@
-//! The consumer stays alive after every hostile case (no panic, consumer
-//! alive).
+//! The consumer stays alive after every hostile case, with no panic.
 //!
 //! One consumer reads every hostile frame the suite builds, through
 //! [`Consumer::handle`] as it reads them off the socket. After each case

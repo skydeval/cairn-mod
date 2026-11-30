@@ -69,10 +69,8 @@
 //! leave an [`OutboxNote`] for the Outbox screen's count. A reversal never
 //! resolves: it updates the subject's existing rows at every target.
 //!
-//! A `!takedown` outside `full` no longer edits an account row's
-//! `negation_released_unconfirmed_uris`: those columns were removed with the
-//! restore-state check (migration 0007), and no takedown path here
-//! writes a row of a subject whose PDS matched no target.
+//! No takedown path here writes a row of a subject whose PDS matched no
+//! target.
 //!
 //! CIDs here are canonical CIDv1 base32 strings. A refusal never carries a
 //! submitted CID: every message is fixed text. The covered-set walk

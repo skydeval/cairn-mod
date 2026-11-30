@@ -1,4 +1,4 @@
-//! The import's first steps against an Ozone-shaped source: a database of
+//! The import's run against an Ozone-shaped source: a database of
 //! its own on the test server, beside the test's target database.
 
 use std::sync::Arc;
@@ -95,7 +95,7 @@ impl Source {
         PgConnection::connect(&self.url).await.expect("source")
     }
 
-    /// The source's client sessions, other than `except`.
+    /// The source's client sessions whose `application_name` is like `like`.
     async fn sessions(&self, like: &str) -> i64 {
         let mut a = admin().await;
         let n: i64 = sqlx::query_scalar(
@@ -753,7 +753,7 @@ async fn a_lost_instance_lock_is_exit_70_at_each_stage(pool: PgPool) {
 }
 
 /// The identity, key and config steps inside a run: a crashed run's file
-/// is removed at step 1, the files are written under the marker during the
+/// is removed in the first step, the files are written under the marker during the
 /// watch, and every ending before a commit removes them, a lost lock's
 /// included.
 #[crate::testing::cairn_test(migrations = false)]

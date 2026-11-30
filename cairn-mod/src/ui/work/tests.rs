@@ -480,7 +480,7 @@ fn work_picks_the_layout_per_screen_once_built() {
                 Work::Narrow(n)
             };
             assert_eq!(p.work_layout_in(Viewport::Narrow, false, all), narrow);
-            // A pick not built yet opens the wide layout, else Classic.
+            // A pick that is not built opens the wide layout, else Classic.
             for v in [Viewport::Narrow, Viewport::Wide] {
                 for force in [false, true] {
                     let w = p.work_layout(v, force);
@@ -536,7 +536,7 @@ fn work_picks_the_layout_per_screen_once_built() {
     );
     assert_eq!(target(Work::Wide(Layout::Classic), &q), "/ui/reports");
     assert_eq!(target(Work::Narrow(NarrowLayout::Same), &q), "/ui/reports");
-    // The layouts are offered once one besides Classic is built; the
+    // The layouts are offered when one besides Classic is built; the
     // Inbox is.
     let any = Layout::ALL
         .iter()
@@ -580,7 +580,7 @@ async fn work_sends_each_member_to_their_layout_here(pool: PgPool) {
     let (s, loc, _) = go("/ui/work", String::new()).await;
     assert_eq!((s, loc.as_str()), (303, "/ui/login"));
     // A member who chose Focus and the Card stack: Classic on every screen
-    // while neither is built, else Focus.
+    // when neither is built, else Focus.
     let focus = if built(Work::Wide(Layout::Focus)) {
         "/ui/work/focus"
     } else {
@@ -598,7 +598,7 @@ async fn work_sends_each_member_to_their_layout_here(pool: PgPool) {
     )
     .await
     .unwrap();
-    // On a narrow screen the Card stack, once it is built.
+    // On a narrow screen the Card stack, when it is built.
     let stack = if built(Work::Narrow(NarrowLayout::Stack)) {
         "/ui/work/stack"
     } else {
@@ -640,7 +640,7 @@ async fn work_sends_each_member_to_their_layout_here(pool: PgPool) {
     .unwrap();
     let (s, loc, _) = go("/ui/work?queue=2&tab=mine", b.cookie.clone()).await;
     assert_eq!((s, loc.as_str()), (303, "/ui/work/inbox?queue=2&tab=mine"));
-    // The menu has its Work item once a layout is built.
+    // The menu has its Work item when a layout is built.
     let (s, html) = e.get("/ui/queue", &a).await;
     assert_eq!(s, 200);
     assert_eq!(html.contains("href=\"/ui/work\""), offered(), "{html}");

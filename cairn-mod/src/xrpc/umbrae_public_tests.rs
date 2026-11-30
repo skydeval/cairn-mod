@@ -130,8 +130,9 @@ async fn record(pool: &PgPool, labeler: i64, collection: &str, rkey: &str, value
     .unwrap();
 }
 
-/// The two Umbrae labelers and everything a feature build writes for them:
-/// a profile with an avatar, an audience, label records on the account and
+/// The two Umbrae labelers and everything a build with Umbrae support
+/// writes for them: a profile with an avatar, an audience, label records on
+/// the account and
 /// the post (one restricted to the audience), label and mute events, and a
 /// member's report, closed and reopened through the report layer.
 async fn umbrae_work(pool: &PgPool) -> [i64; 2] {

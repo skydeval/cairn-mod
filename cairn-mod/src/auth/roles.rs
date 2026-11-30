@@ -451,7 +451,7 @@ pub const ADMIN_PERMS: Perms = Perms::all().minus_const(Perms::of(&[
     Permission::HorizonReveal,
 ]));
 
-/// The built-in `moderator`: today's moderator gates.
+/// The built-in `moderator`: every permission a moderator gate checks.
 pub const MODERATOR_PERMS: Perms = Perms::of(&[
     Permission::CasesView,
     Permission::CasesTriage,
@@ -476,7 +476,7 @@ pub const MODERATOR_PERMS: Perms = Perms::of(&[
     Permission::HorizonHiddenPosts,
 ]);
 
-/// The built-in `triage`: today's triage gates.
+/// The built-in `triage`: every permission a triage gate checks.
 pub const TRIAGE_PERMS: Perms = Perms::of(&[
     Permission::CasesView,
     Permission::CasesTriage,
@@ -799,7 +799,7 @@ pub const CALL_SITES: &[CallSite] = {
             T,
             P::CasesTriage,
         ),
-        // The types cairn does not write yet: gated, then refused.
+        // The divert, age-assurance and credential-revocation types.
         held(
             "xrpc/emit_event.rs authorize: modEventDivert (then authorize_takedown)",
             &[A, M],

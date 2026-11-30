@@ -1,8 +1,8 @@
 //! Horizon's moderation methods: the member's own token alone; one answer,
 //! and nothing written, for every labeler that is not there for the caller;
 //! the permission per event type as the action panel checks it; a label's
-//! audience in its record and in prism's pull; CORS for Horizon's origins
-//! alone; and one case per method.
+//! audience in its record and in prism's pull; CORS for any origin, with no
+//! credentials; and one case per method.
 
 #![cfg_attr(not(feature = "umbrae"), allow(dead_code, unused_imports))]
 

@@ -81,7 +81,7 @@ pub const CLOUDFRONT_REGION: &str = "us-east-1";
 /// The SigV4 service name.
 pub const CLOUDFRONT_SERVICE: &str = "cloudfront";
 
-/// Where the fixed APIs are (their real hosts, but in tests).
+/// Where the fixed APIs are (their real hosts, except in tests).
 #[derive(Debug, Clone)]
 pub struct Endpoints {
     /// Bunny's API origin.

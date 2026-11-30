@@ -185,9 +185,9 @@ with where it came from.
   come from another source or from the [relay log](running.md#relays).
 - **Umbrae posts** come from prism only.
 
-**`[snapshot] e5 = "absent"`** tells cairn that prism's record endpoint
-isn't deployed yet. Kryphocron posts are then read from their authors'
-PDSes straight away. Remove it as soon as prism has the endpoint.
+**`[snapshot] e5 = "absent"`** is for a prism that doesn't serve the
+record endpoint. Kryphocron posts are then read from their authors' PDSes
+straight away. Leave it out for a prism that has the endpoint.
 
 ### Re-index checks
 
@@ -275,9 +275,10 @@ its usual signed calls to prism, and only with:
 hidden_posts = "read"
 ```
 
-Set it once prism serves Umbrae posts to cairn. Until then leave it at
-`"off"`: cairn makes no request about an Umbrae post, and refuses every
-report, flag or event that names one (`400 HiddenPostsUnavailable`).
+Set it only for a prism that serves Umbrae posts to cairn. At `"off"`,
+the default, cairn makes no request about an Umbrae post, and refuses
+every report, flag or event that names one
+(`400 HiddenPostsUnavailable`).
 
 **Community membership.** For a community labeler, cairn asks prism
 `tools.cairn.appview.checkCommunityMembership` `{labeler, did}` before it
@@ -469,8 +470,8 @@ writes for this cairn. One cairn didn't ask for raises a red banner in the
 status header and an audit entry: treat that as a sign the trust link is
 being misused.
 
-Aurora Locus has no Umbrae support, so an account there can't be used to
-write labels into community posts.
+An account on a Locus without Umbrae support can't be used to write
+labels into community posts.
 
 ## Link services
 
@@ -615,6 +616,6 @@ cairn also calls methods that prism implements, under
 `listPrivatePosts`, `getRestoreStates`, `getHiddenBlob` and
 `checkCommunityMembership`. Their lexicons are in the same folder.
 
-Four methods have no lexicon file yet: `getPrivateProfile`,
+Four methods have no lexicon file: `getPrivateProfile`,
 `getPrivateProfileBlob`, `notifyRecordWritten` and
 `notifyAccountReleased`.

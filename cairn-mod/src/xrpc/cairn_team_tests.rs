@@ -1,5 +1,5 @@
 //! `tools.cairn.team.*` over HTTP: the
-//! answers match the committed lexicons; skydeval's example roles; each
+//! answers match the committed lexicons; the example roles; each
 //! change needs its permission and the hierarchy; refusals write nothing.
 
 use serde_json::{Value, json};
@@ -83,7 +83,7 @@ async fn reads_are_for_members_and_match_the_lexicons(pool: PgPool) {
     assert_eq!(e.get(LIST_ASSIGNMENTS, "", Some(&t)).await.0, 401);
 }
 
-/// skydeval's example roles through the API; an "admin"
+/// The example roles through the API; an "admin"
 /// cannot edit roles or tick what it lacks; a role editor's token caps it;
 /// nobody assigns to themselves; every change is a `config_change` row and
 /// the chain verifies; refusals write nothing.
@@ -101,7 +101,7 @@ async fn role_changes_follow_permissions_and_the_hierarchy(pool: PgPool) {
     e.member("did:plc:targetzaaaaaaaaaaaaaaaaa", Role::Triage)
         .await;
     let lex = lex();
-    // skydeval's "admin": everything but instance.labelers, instance.roles
+    // The example "admin": everything but instance.labelers, instance.roles
     // and the three labeler setup permissions.
     let perms: Vec<&str> = crate::auth::roles::Permission::ALL
         .iter()

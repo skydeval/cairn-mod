@@ -389,7 +389,7 @@ async fn the_same_commit_from_both_relays_writes_one_row_and_each_chain_is_its_o
     );
     assert_eq!(count(&pool, "SELECT count(*) FROM hosting_event").await, 2);
     // No current document (the idle resolver), so each op is pending:
-    // one bundle per (row, relay, commit), and the replay parks nothing new
+    // one bundle per (row, relay, commit), and the replay parks nothing new;
     // nothing is stored until a bundle settles.
     assert_eq!(
         count(
@@ -439,7 +439,7 @@ async fn an_update_with_its_block_is_stored_as_relay_evidence_and_never_live(poo
     .unwrap();
     assert_eq!(
         (source.as_str(), provenance.as_str(), relay.as_deref()),
-        ("relay", "source_asserted", Some)
+        ("relay", "source_asserted", Some(R1))
     );
     let (current, state_at, due): (
         Option<String>,

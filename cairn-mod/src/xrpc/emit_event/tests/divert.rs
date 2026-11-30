@@ -232,7 +232,7 @@ async fn a_failed_upload_writes_no_event_and_settles_its_intent(pool: PgPool) {
 
 /// A recording run that finds its intent row already `recorded` (an
 /// earlier run's commit landed unseen) writes nothing and answers that
-/// event: the divert's step 3 then goes on to its one takedown.
+/// event: the divert then goes on to its one follow-up takedown.
 #[crate::testing::cairn_test]
 async fn a_run_after_a_landed_commit_records_nothing_twice(pool: PgPool) {
     use crate::outside::intent::{self, Kind, NewIntent};

@@ -1,4 +1,4 @@
-//! The two media routes and their gates.
+//! The three media routes and their gates.
 //!
 //! - `GET /ui/media/private/<did>/<cid>`: a decoded kryphocron post's media.
 //!   Served only to a member of the moderation team, for a CID that a stored
@@ -7,17 +7,21 @@
 //! - `GET /ui/media/public/<did>/<cid>`: served only for a CID that a stored
 //!   version of an `app.bsky.*` record of that DID references anywhere in
 //!   its value ([`public_refs`]). A `postPrivate` ref never qualifies.
+//! - `GET /ui/media/hidden/<did>/<cid>`: an Umbrae post's media. Served only
+//!   to a member of the moderation team, for a CID that a stored version of
+//!   an Umbrae post by that DID references ([`hidden_refs`]), and fetched
+//!   from prism alone ([`hidden_route`]).
 //!
-//! Order, on both: an HTTP/1.0 request is `505` with no body (a media body is
+//! Order, on each: an HTTP/1.0 request is `505` with no body (a media body is
 //! never close-delimited; a `stubs` build can switch this off for a
 //! positive control test, `[dev] media_allow_http10`); `HEAD` and every
 //! other method are `405` (an explicit `HEAD` handler, since axum's `get`
 //! would answer it); then a
 //! signed-in session of an active member, else `401`, before any lookup;
 //! then the gate, else `404`. Only a request that passed its gate reaches
-//! [`super::Serve`], so no slot, fetch or refusal that needs no fetch is
-//! reached by a request that would be refused anyway. Refusals carry no
-//! body.
+//! [`super::Serve`] (or, on the Umbrae route, prism), so no slot, fetch or
+//! refusal that needs no fetch is reached by a request that would be
+//! refused anyway. Refusals carry no body.
 //!
 //! **Logging.** The request is logged by path prefix only
 //! (`media_request`), with no token, DID, CID or byte count.

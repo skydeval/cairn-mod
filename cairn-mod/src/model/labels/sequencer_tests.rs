@@ -481,7 +481,7 @@ fn src_of(frame: &[u8]) -> String {
 #[crate::testing::cairn_test]
 async fn each_stream_carries_its_own_labeler_only(pool: PgPool) {
     let seq = start(&pool).await;
-    // Before: public 1, private 1, 2.
+    // Before: public 1, kryphocron 1, 2.
     takedown(&pool, 1, Duration::ZERO).await;
     private_takedown(&pool, 1).await;
     private_takedown(&pool, 2).await;
@@ -497,7 +497,7 @@ async fn each_stream_carries_its_own_labeler_only(pool: PgPool) {
         .await
         .unwrap();
     tokio::time::sleep(Duration::from_millis(200)).await;
-    // Live: private 3, public 2.
+    // Live: kryphocron 3, public 2.
     private_takedown(&pool, 3).await;
     takedown(&pool, 2, Duration::ZERO).await;
 
@@ -540,7 +540,7 @@ async fn future_cursor_is_judged_per_labeler(pool: PgPool) {
     let seq = start(&pool).await;
     takedown(&pool, 1, Duration::ZERO).await; // public head 1
     for n in 1..=3 {
-        private_takedown(&pool, n).await; // private head 3
+        private_takedown(&pool, n).await; // kryphocron head 3
     }
     let run = |src: &'static str, kind: LabelerKind, cursor: &'static str| {
         let pool = pool.clone();
@@ -697,7 +697,7 @@ async fn the_private_stream_answers_prism_only(pool: PgPool) {
     assert_eq!(list[0]["cursor"], "0");
 }
 
-/// The private `queryLabels` checks the token on every request.
+/// The kryphocron `queryLabels` checks the token on every request.
 #[crate::testing::cairn_test]
 async fn the_private_query_labels_answers_prism_only(pool: PgPool) {
     let seq = start(&pool).await;

@@ -340,9 +340,9 @@ fn load_labeler_identity(
 }
 
 /// The two labelers may not share a DID, a host or a key file path.
-/// Hosts are compared without the port: the labelers are told
-/// apart by `Host`, and "the two hosts differ". The key bytes are compared
-/// when the keys are loaded (`cairn serve`).
+/// Hosts are compared without the port, since the labelers are told
+/// apart by `Host`. The key bytes are compared when the keys are loaded
+/// (`cairn serve`).
 fn check_labelers(
     public: &ServiceConfig,
     private: &PrivateLabelerConfig,

@@ -1,6 +1,6 @@
-//! The prism clients: the shared base every E1 and E5
+//! The prism clients: the shared base every E1, E5 and E6
 //! call goes through. The methods themselves build on [`PrismClient::query`]:
-//! [`e1`] (`getMemberships`, the scope and membership source) and [`e5`]
+//! [`e1`] (`getMemberships`, the scope and membership source), [`e5`]
 //! (`getRecordVersions`, the index source, and `listPrivatePosts`) and [`e6`]
 //! (`getRestoreStates`, the restore signal), each answer checked against the
 //! committed `tools.cairn.appview.*` lexicons ([`crate::clients::lexicon`]).

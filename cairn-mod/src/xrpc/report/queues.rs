@@ -54,7 +54,7 @@ pub const CREATE_QUEUE: &str = "tools.ozone.queue.createQueue";
 /// `tools.ozone.queue.updateQueue`.
 pub const UPDATE_QUEUE: &str = "tools.ozone.queue.updateQueue";
 
-/// The subject types a queue may name (the chat ones never match in cairn).
+/// The subject types a queue may name.
 pub const SUBJECT_TYPES: [&str; 4] = ["account", "record", "message", "conversation"];
 
 fn db(e: sqlx::Error) -> XrpcError {

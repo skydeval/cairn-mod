@@ -11,7 +11,7 @@
 //!   place) and for a null (done by the table's mapper).
 //! - [`COPY_COLUMNS`]: each `COPY`'s columns, each with its declared
 //!   source, from which the statement is built.
-//! - The tests hold the three against the column inventory
+//! - The tests hold both, and [`NOT_CARRIED`], against the column inventory
 //!   ([`super::columns::OZONE_COLUMNS`]) at every prefix of the known
 //!   migrations.
 

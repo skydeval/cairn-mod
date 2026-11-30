@@ -7,9 +7,10 @@
 //!   `[prism] did`'s DID document (checked against `[prism] url` when set,
 //!   as every prism read is). It is kept for [`FRESH_FOR`], an unusable
 //!   answer for [`RETRY_AFTER`].
-//! - **The fallback.** While prism cannot be reached, or does not have the
-//!   method yet (`404`, or `MethodNotImplemented`), the list is the default
-//!   badge alone ([`fallback`]), so the stock grant keeps working.
+//! - **The fallback.** While prism cannot be reached, or answers that it
+//!   does not have the method (`404`, or `MethodNotImplemented`), the list
+//!   is the default badge alone ([`fallback`]), so the stock grant keeps
+//!   working.
 //! - **What is kept of an entry:** an `id` prism takes (1 to 64 bytes, no
 //!   whitespace, `|`, `,` or `=`; any other entry is dropped, and so is a
 //!   repeated id), written unchanged; the
@@ -114,8 +115,8 @@ pub fn parse_list(body: &Value) -> Option<Vec<Badge>> {
 
 /// Where the list is read.
 pub trait BadgeSource: Send + Sync + 'static {
-    /// prism's badges; `Ok(None)` when prism does not have the method
-    /// (yet); `Err` when it could not be read.
+    /// prism's badges; `Ok(None)` when prism answers that it does not have
+    /// the method; `Err` when it could not be read.
     fn fetch(&self) -> BoxFuture<'_, Result<Option<Vec<Badge>>, String>>;
 }
 
@@ -284,7 +285,7 @@ impl Badges {
             Ok(None) => Listed {
                 badges: fallback(),
                 from_prism: false,
-                problem: "prism does not serve badges yet".to_owned(),
+                problem: "prism does not serve badges".to_owned(),
             },
             Err(why) => {
                 tracing::warn!(event = "verification_badges_unavailable", why = %why);

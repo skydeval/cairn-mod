@@ -459,12 +459,11 @@ pub fn labelers_from(
 /// 1. every multi-labeler index valid and ready, else exit 78 naming them (re-run
 ///    `cairn migrate`);
 /// 2. on the first start, the import of labeler 1, reading `[reports]
-///    reasons_file` and `[labels] definitions_file` as today's start does
+///    reasons_file` and `[labels] definitions_file`
 ///    (a file that does not load is exit 78), with each identity's uuid
 ///    from a `key_dir` sidecar naming its DID, and its TOML key, or no key
 ///    row when that key did not load and the sidecar's uuid has a key file
-///    (a TOML key that did not load with no such fallback is exit 78, as
-///    today);
+///    (a TOML key that did not load with no such fallback is exit 78);
 /// 3. the database's primary pair against the TOML (exit 78 on a
 ///    difference), and `labeler_config_superseded` for a list file still
 ///    set after the import;
@@ -505,8 +504,7 @@ pub async fn labeler_start(
     drop(conn);
     let config = &loaded.config;
     if !was_imported {
-        // The import source, read exactly as today's start reads it: a file
-        // that does not load refuses the start.
+        // The import source: a file that does not load refuses the start.
         let reasons = ReasonList::load(config.reports.reasons_file.as_deref()).map_err(|e| {
             tracing::error!(event = "reasons_file_refused", error = %e);
             eprintln!("cairn serve: [reports] reasons_file: {e}");
@@ -585,7 +583,7 @@ pub async fn labeler_start(
             }
         }
     }
-    // Today's roles: in the import's transaction above, or here
+    // The members' roles: in the import's transaction above, or here
     // for a labeler 1 an earlier binary imported without them.
     let members_now = match import::import_members(pool).await {
         Ok(Some(m)) => {
@@ -2283,7 +2281,7 @@ mod tests {
         );
         assert_eq!(load_labelers(&same).unwrap_err(), ExitCode::from(78));
 
-        // The private file under the same rules as the public one.
+        // The kryphocron twin's key file under the same rules as the public one.
         std::fs::set_permissions(&private, std::fs::Permissions::from_mode(0o640)).unwrap();
         assert_eq!(load_labelers(&loaded).unwrap_err(), ExitCode::from(78));
     }
@@ -2485,7 +2483,7 @@ mod tests {
         let labelers = test_labelers();
         let public_url = NormalizedUrl::parse("https://mod.example").unwrap();
         let private_url = NormalizedUrl::parse("https://labels-private.mod.example").unwrap();
-        // What today's binary serves: built from the configuration.
+        // What a start before the import serves: built from the configuration.
         let before = |did: &str, origin: &NormalizedUrl, key: &SigningKey| {
             serde_json::to_vec(
                 &discovery::served_document(discovery::Published {

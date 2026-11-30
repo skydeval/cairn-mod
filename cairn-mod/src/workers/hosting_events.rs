@@ -11,7 +11,7 @@
 //! - **Commit lag.** A row is read only once it is [`COMMIT_LAG`] old by
 //!   the database clock, and a pass stops at the first row that is not, so
 //!   by the time a row is read every lower id has committed (a relay
-//!   transaction open longer than that could still be passed: a documented
+//!   transaction open longer than that could still be passed: a known
 //!   limit).
 //! - **One transaction per row.** A row that the read alone shows writes
 //!   nothing (a `create` op, a `#sync` row, a record op not yet `verified`,

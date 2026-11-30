@@ -13,7 +13,7 @@
 //!   every failure. A client that goes away during the fetch ends it at
 //!   once: the copy is dropped and the grant released, and the body may be
 //!   read on as a drain ([`drain`]), hashing and keeping nothing, until the
-//!   request's 120 s wait ("Finishing the check").
+//!   request's 120 s wait.
 //! - **Check.** The SHA-256 is compared with the CID before anything, the
 //!   status line included, is sent.
 //! - **Send.** `200` with `Content-Length`, from a task that owns the copy
@@ -126,7 +126,7 @@ pub struct DrainState {
     received: u64,
 }
 
-/// How an image drain ended ("Finishing the check").
+/// How an image drain ended.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum DrainEnd {
     /// The body ended and hashed to the CID: its size.

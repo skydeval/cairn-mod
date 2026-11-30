@@ -1,5 +1,4 @@
-//! The reversal order and the negation release (the reversal order;
-//! the author-account hold).
+//! The reversal order, the negation release and the author-account hold.
 
 use sqlx::PgPool;
 

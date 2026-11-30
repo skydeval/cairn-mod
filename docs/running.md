@@ -160,7 +160,7 @@ The same rules apply however you start it.
   the only way in.
 - The database URL comes from the environment variable named by
   `[database] url_env` (default `CAIRN_DATABASE_URL`). It is the only
-  environment variable cairn reads.
+  environment variable cairn takes a setting from.
 - Every command reads the file given with `--config` (default
   `/etc/cairn/cairn.toml`).
 - A database that can't be reached at startup is retried every 5 seconds.
@@ -310,7 +310,7 @@ How cairn treats a bad value depends on the key:
 | `mode` | follow prism | A ceiling on what cairn treats prism as indexing: `kryphocron_only`, `community` or `full`. See [Architecture](architecture.md#modes). |
 | `profile_link` | `https://bsky.app/profile/{actor}` | Where `/` on every public labeler host redirects. An https template with `{actor}` exactly once, filled with the labeler's handle or DID. |
 | `horizon_url` | none | A fallback for the client that "Open in" links lead to: an https origin with no path. The client is normally set in the UI, and the value saved there wins. See [Integrations](integrations.md#choosing-the-client). |
-| `horizon_origins` | `[]` | No longer used. Still accepted so older files load. |
+| `horizon_origins` | `[]` | Not used. A list of https origins is accepted, so older files load; any other value stops the start. |
 
 `[private_labeler]` is the primary's kryphocron twin. It is required and
 takes `did`, `public_url`, `signing_key_path`, and optionally `pds_url`
@@ -329,7 +329,7 @@ also a startup error, because keys must be files.
 | `[prism]` | `did` | required | prism's DID. Strict. |
 | | `url` | from prism's DID document | If set, it must equal the `#bsky_appview` endpoint in that document, or every read from prism fails. Strict. |
 | | `restore_grace_hours` | 25 | Keep it one hour above prism's `restore_wait_hours`. See [Integrations](integrations.md#prism). |
-| | `hidden_posts` | `"off"` | `"read"` lets cairn read Umbrae posts from prism. Set it once prism serves them. See [Integrations](integrations.md#umbrae). |
+| | `hidden_posts` | `"off"` | `"read"` lets cairn read Umbrae posts from prism. Set it when your prism serves them to cairn. See [Integrations](integrations.md#umbrae). |
 | `[umbrae]` | `enabled` | `false` | Turns Umbrae on. Needs a build with [Umbrae support](#umbrae-support-in-the-build); `true` on a build without it exits 78. |
 | `[labelers]` | `key_dir` | none | The key directory. Without it, no labeler can be added. See [Labelers](labelers.md#the-key-directory). |
 | `[relays]` | `urls` | `wss://bsky.network`, `wss://relay.fire.hose.cam` | The relays cairn follows; `[]` turns the relay log off. See [Relays](#relays). |
@@ -339,7 +339,7 @@ also a startup error, because keys must be files.
 | `[hydration]` | `appview_url` | none | The appview cairn reads profiles and context from (usually prism's). |
 | | `fallback_appview_url` | `https://api.bsky.app` | Used when the first doesn't answer. |
 | `[snapshot]` | `public_sources` | `["prism", "pds", "appview:https://api.bsky.app"]` | Where cairn reads public records from, in order: `prism`, `pds`, `record_cache:<https URL>`, `appview:<https URL>`. |
-| | `e5` | unset | Set to `"absent"` while prism's record endpoint isn't deployed. See [Integrations](integrations.md#where-captures-come-from). |
+| | `e5` | unset | Set to `"absent"` when your prism doesn't serve its record endpoint. See [Integrations](integrations.md#where-captures-come-from). |
 | `[media]` | `max_image_bytes` | 10485760 | The largest image cairn shows. |
 | | `max_video_bytes` | 300000000 | The largest video it streams. |
 | | `max_concurrent_streams` | 32 | Media streams at once, in all. |

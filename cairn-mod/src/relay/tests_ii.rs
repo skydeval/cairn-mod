@@ -391,7 +391,7 @@ pub(super) async fn pds() -> Pds {
                                              "serviceEndpoint": stub.url()}]}),
         )],
     );
-    // Steps 1–2 of reading the author's PDS: active by default.
+    // `getRepoStatus` and `getLatestCommit`: active by default.
     stub.script(
         "GET",
         "/xrpc/com.atproto.sync.getRepoStatus",
@@ -1069,7 +1069,8 @@ async fn forged_revs_never_move_a_chain_or_switch_off_gap_detection(pool: PgPool
 }
 
 /// The follow-up path runs the PDS-read order. With the account taken down
-/// or deactivated (at step 1, or at step 2 while step 1 says active), no
+/// or deactivated (at getRepoStatus, or at getLatestCommit while
+/// getRepoStatus says active), no
 /// getRecord is sent (so the appview pass-through version is never stored),
 /// the read fails and is retried, no deleted_at is set, and with no cairn
 /// row for the DID `pds_account_inactive` is logged.
@@ -1255,8 +1256,8 @@ impl OwnTakedownCheck for RecordingOwn {
     }
 }
 
-/// The own-takedown rule on the follow-up path is judged with step
-/// 1's send time; a check the pass already made for the DID is reused.
+/// The own-takedown rule on the follow-up path is judged with the
+/// getRepoStatus send time; a check the pass already made for the DID is reused.
 #[crate::testing::cairn_test]
 async fn the_followup_judges_the_rule_with_step_ones_send_time(pool: PgPool) {
     track_priv(&pool, "t").await;

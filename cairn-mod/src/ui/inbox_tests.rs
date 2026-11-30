@@ -2,7 +2,7 @@
 //! author's behalf: each section renders, the tab writes
 //! nothing and moves no watermark, a kryphocron post shows only its clear
 //! fields, and the appeal form files as the member in the author's name,
-//! with its CSRF check and the step-8 refusals.
+//! with its CSRF check and the scope and membership refusals.
 
 use serde_json::json;
 use sqlx::PgPool;

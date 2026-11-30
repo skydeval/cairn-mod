@@ -12,7 +12,7 @@
 //!   definitions_file` and `[reports] reasons_file` are read once, as the
 //!   primary's import source, and ignored afterwards
 //!   (`labeler_config_superseded`, [`store`]).
-//! - **The first start** of this binary imports labeler 1 from
+//! - **The first start** after the migration imports labeler 1 from
 //!   `[service]` and `[private_labeler]`, then backfills the shared tables
 //!   ([`import`]).
 //! - **Keys**: the key directory, its sidecars, generation and the

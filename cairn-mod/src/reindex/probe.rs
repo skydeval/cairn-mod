@@ -4,8 +4,8 @@
 //! `labeler_identity.prism_confirmed_at` is set. cairn sets it when an E6
 //! call signed as that identity is answered `200`: the **probe**, which asks
 //! about the identity's own DID (prism answers `none` by E6's visibility
-//! rule, so it reveals nothing; for a twin this is the one exception to
-//! "for its subjects only"), sent at start and then hourly, always
+//! rule, so it reveals nothing; for a twin this is the one call about a
+//! subject that is not its own), sent at start and then hourly, always
 //! ([`run`]), or at once by `cairn admin labeler probe <did>`. A `401`
 //! clears it (prism does not list the identity, or has not re-read its
 //! document after a key switch); any other failure changes only

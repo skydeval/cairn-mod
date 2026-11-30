@@ -2,8 +2,9 @@
 //!
 //! - **Database.** Tests that need Postgres use [`cairn_test`]: each gets a
 //!   fresh database in the scratch Postgres named by `DATABASE_URL`
-//!   (see the README's Development section), cloned from a migrated template, or
-//!   empty when the test says `migrations = false` ([`db`]).
+//!   (see "Building and testing" in `docs/architecture.md`), cloned from a
+//!   migrated template, or empty when the test says `migrations = false`
+//!   ([`db`]).
 //! - **Rows.** [`fixtures`] inserts raw subjects' events, stored versions and
 //!   outbox rows.
 //! - **Clock.** [`crate::clock::ManualClock`] stands in for the process

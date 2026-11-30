@@ -84,7 +84,7 @@ pub enum PdsListing {
         /// The next page's cursor.
         cursor: Option<String>,
     },
-    /// Steps 1–2 showed the account taken down, deactivated or gone: nothing
+    /// The account check showed it taken down, deactivated or gone: nothing
     /// is listed (the PDS would pass `listRecords` through).
     Inactive(&'static str),
     /// The listing failed.

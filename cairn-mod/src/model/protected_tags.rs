@@ -29,8 +29,8 @@ fn has(list: Option<&Vec<String>>, v: &str) -> bool {
 /// `assertTagAuth`: for each protected tag the event adds or removes, a
 /// configured `moderators` list must hold the caller; then, with `roles`,
 /// a moderator needs `roleModerator`, **else** any member `roleTriage`
-/// (Ozone's cumulative flags). An admin passes: `settings.admin`;
-/// the tier compared is the caller's Ozone token.
+/// (Ozone's cumulative flags). A holder of `settings.admin` (an admin)
+/// passes. The tier compared is the caller's Ozone token.
 ///
 /// # Errors
 ///

@@ -21,7 +21,7 @@
 //! AppealWindowExpired`); (5) the subjects agree, and a non-member is the
 //! subject's DID; (6) the subject has a status row and a public action;
 //! (7) the queue ([`select_queue`], outside any transaction); (7a) a
-//! lock-free pre-check of step 9's eligibility.
+//! lock-free pre-check of the eligibility decided under the chain-tip lock.
 //!
 //! **Under the chain-tip lock** ([`under_lock`]): a `takedownRef`'s
 //! takedown is re-checked in force; Ozone's ticket history
@@ -499,7 +499,8 @@ pub async fn check(
     )
     .await
     .map_err(db)?;
-    // 7a. The lock-free pre-check of step 9's eligibility.
+    // 7a. The lock-free pre-check of the eligibility decided under the
+    // chain-tip lock.
     eligible(
         &mut c,
         labeler_id,
@@ -521,8 +522,8 @@ pub async fn check(
     })
 }
 
-/// Step 9's eligibility on `conn` (lock-free in step 7a, under the
-/// chain-tip lock in step 9): Ozone's ticket history for the resolved
+/// An appeal's eligibility on `conn` (lock-free in step 7a, then again
+/// under the chain-tip lock): Ozone's ticket history for the resolved
 /// action's time, or with no action the newest appealable event after the
 /// last close still in its window; then the pending flags.
 ///
@@ -638,7 +639,7 @@ pub async fn select_queue(
     ))
 }
 
-/// Step 9 under the chain-tip lock (module docs).
+/// The checks under the chain-tip lock (module docs).
 ///
 /// # Errors
 ///

@@ -156,7 +156,8 @@ struct PdsCheck {
     fetched_at: DateTime<Utc>,
     /// The answer.
     read: Read<RecordAnswer>,
-    /// Steps 1–2, when the author's PDS was known.
+    /// The account check (`getRepoStatus`, then `getLatestCommit`), when the
+    /// author's PDS was known.
     account: Option<AccountRead>,
 }
 
@@ -371,8 +372,9 @@ where
         Ok(booked)
     }
 
-    /// Step 3: steps 1–2 at the author's PDS, then `getRecord` for an
-    /// active repo, outside any lock, within the attempt's budget.
+    /// Step 3: the account check (`getRepoStatus`, then `getLatestCommit`)
+    /// at the author's PDS, then `getRecord` for an active repo, outside any
+    /// lock, within the attempt's budget.
     async fn pds_check(
         &self,
         uri: &str,

@@ -1,4 +1,4 @@
-//! The PDS stub's Locus trust link as the proposed contract has it
+//! The PDS stub's Locus trust link, the calls cairn's client makes
 //! ([`crate::model::labeler::locus`]): who may call, and a managed
 //! account's record writes.
 //!
@@ -18,8 +18,8 @@
 //! `400 CollectionNotAllowed` outside the labeler collections and the two
 //! verifier collections (`app.bsky.graph.verification` and
 //! `app.nearhorizon.verification.badge`), which any managed account may
-//! write unless `accountCtl.verificationWrites` is `false` (a Locus from
-//! before they were added: those too are `CollectionNotAllowed`). The
+//! write unless `accountCtl.verificationWrites` is `false` (a Locus that
+//! does not take them: those too are `CollectionNotAllowed`). The
 //! labeler collections take `rkey: "self"` only and the verifier
 //! collections a TID only; the wrong kind is `400 InvalidRequest` naming
 //! the rkey. A put to a verifier collection is checked: a verification
@@ -199,9 +199,9 @@ pub const BADGE: &str = VERIFIER_COLLECTIONS[1];
 /// The largest badge record the loose check takes.
 pub const MAX_BADGE_BYTES: usize = 16 * 1024;
 
-/// Whether this Locus writes the verifier collections: every Locus since the
-/// change, unless `accountCtl.verificationWrites` is `false` (one from
-/// before it).
+/// Whether this Locus writes the verifier collections: yes, unless
+/// `accountCtl.verificationWrites` is `false` (a Locus that does not take
+/// them).
 fn verifier_writes(st: &Value) -> bool {
     st["accountCtl"]["verificationWrites"].as_bool() != Some(false)
 }

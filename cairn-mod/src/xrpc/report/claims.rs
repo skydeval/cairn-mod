@@ -19,8 +19,9 @@
 //!   active temporary claim, whoever's, becomes this DID's permanent one;
 //!   else a new one. `assigned_to`/`assigned_at` are set and an
 //!   `assignmentActivity` (`meta {assignedTo}`) moves the report to
-//!   `assigned`; when the state machine refuses that move the claim is kept, no activity
-//!   is written and the call succeeds (a stated divergence).
+//!   `assigned`; when the state machine refuses that move the claim is
+//!   kept, no activity is written and the call succeeds (a deliberate
+//!   divergence from Ozone).
 //!
 //! **`unassignModerator`**: any member, any claim. A missing report is `400
 //! InvalidAssignment`; under the report's lock, then the active claim's, no

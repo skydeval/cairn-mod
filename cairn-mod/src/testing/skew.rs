@@ -24,7 +24,8 @@ pub const OFFSET_ENV: &str = "CAIRN_SKEW_OFFSET_SECS";
 /// The line a child prints when its checks passed.
 pub const OK_MARK: &str = "CAIRN_SKEW_OK";
 
-/// The two skews  asks for: 5 minutes ahead and 5 minutes behind.
+/// The two skews the skewed-clock tests run: 5 minutes ahead and 5 minutes
+/// behind.
 pub const SKEWS: [i64; 2] = [300, -300];
 
 /// Run the child test `test_path` (its full path in the test binary) with

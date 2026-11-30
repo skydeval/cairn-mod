@@ -259,7 +259,7 @@ async fn each_outcome_is_counted_by_relay_and_class(pool: PgPool) {
     assert!(!line(R1, "pending"), "{text}");
 }
 
-/// "Deleted under a takedown": the relay delivers the delete. It is a relay
+/// A record deleted under a takedown: the relay delivers the delete. It is a relay
 /// deletion: the mark clears, `deleted_at` stays null (no PDS reading), and
 /// the note says the relay log shows no record in the author's signed repo,
 /// not confirmed by the PDS.

@@ -182,8 +182,8 @@ pub struct Labeler {
     pub state: String,
     /// Whether it is the primary.
     pub is_primary: bool,
-    /// A retired labeler deleted from the UI: left out of every list, its
-    /// host still served.
+    /// A retired labeler an earlier version hid (`labeler.hidden_at`): left
+    /// out of every list, its host still served.
     pub hidden: bool,
     /// Its identities, the public one first.
     pub identities: Vec<Identity>,
@@ -243,10 +243,10 @@ impl std::fmt::Debug for Registry {
     }
 }
 
-/// Read one labeler, or `None` when no row has `id`.
 /// What [`read`] reads of one labeler.
 type Read = (Labeler, LabelValues, ReasonList, Profiles);
 
+/// Read one labeler, or `None` when no row has `id`.
 async fn read(conn: &mut PgConnection, id: i64) -> Result<Option<Read>, sqlx::Error> {
     type LabelerRow = (
         String,

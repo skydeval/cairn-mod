@@ -213,7 +213,7 @@ async fn served(pool: &PgPool) -> i64 {
         .unwrap()
 }
 
-/// (a) Only prism, with this method's `lxm` and the origin's labeler as
+/// Only prism, with this method's `lxm` and the origin's labeler as
 /// `aud`, is answered; everyone else the one 401, before anything is
 /// written. A wrong `labeler` is 400 after the auth; a twin's host never
 /// serves it.
@@ -350,7 +350,7 @@ async fn only_prism_is_answered_on_each_labelers_origin(pool: PgPool) {
     assert_eq!(a.status, 404);
 }
 
-/// (b) The holders are exactly the members whose resolved permissions on
+/// The holders are exactly the members whose resolved permissions on
 /// THAT labeler hold `horizon.reveal`: owners and an instance role count on
 /// every labeler, a labeler role on its labeler only; the built-ins below
 /// owner, a disabled member and a set labeler flag do not.
@@ -516,7 +516,7 @@ async fn holders_and_my_permissions_follow_the_resolved_grants(pool: PgPool) {
     }
 }
 
-/// (c) The `ETag` and `304`, `no-store` on both; `updatedAt` is the stored
+/// The `ETag` and `304`, `no-store` on both; `updatedAt` is the stored
 /// time, unchanged while the list is, and moves when it changes.
 #[crate::testing::cairn_test]
 async fn the_etag_answers_304_and_updated_at_moves_only_with_the_list(pool: PgPool) {

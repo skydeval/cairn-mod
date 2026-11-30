@@ -21,7 +21,7 @@
 //! twin's host, and `--pds-url` (with `--repo-key`), `--repo-key` and
 //! `--handle` complete a did:web document cairn serves.
 //!
-//! This build runs the import's checks, its read of the source and its
+//! A run makes the import's checks, its read of the source and its
 //! identity, key and config steps: the instance lock, the target-is-source
 //! and emptiness tests, a crashed run's files, the source's catalog,
 //! version, locks and snapshot, the DID document and the owner, the config

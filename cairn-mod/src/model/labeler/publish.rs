@@ -3,12 +3,12 @@
 //! the publish plan an admin confirms.
 //!
 //! - **The record cairn writes** for an identity ([`local_records`]):
-//!   a moderation labeler's public identity gets today's
+//!   a moderation labeler's public identity gets its
 //!   `app.bsky.labeler.service` from its labeler's definitions and reasons,
 //!   accounts and records, `subjectCollections` left out with a twin
 //!   (every collection) and the public collections apps report without one,
 //!   and its `tools.cairn.report.reasonSet`; a twin gets
-//!   today's kryphocron record from its parent's definitions; a labels-only
+//!   the kryphocron record from its parent's definitions; a labels-only
 //!   labeler gets `policies` with empty `reasonTypes`, `subjectTypes` and
 //!   `subjectCollections`. No record depends on the mode.
 //! - **Read-back** ([`read_back`]): an unauthenticated

@@ -270,7 +270,7 @@ async fn tabs_follow_the_selected_labeler(pool: PgPool) {
     let select = |l: i64| {
         let pool = pool.clone();
         async move {
-            // The switcher offers only labelers the member holds a role on
+            // The switcher offers only labelers the member holds a role on:
             // the same role as on the primary.
             crate::testing::labelers::same_roles_everywhere(&pool).await;
             sqlx::query("UPDATE ui_session SET labeler_id = $1 WHERE did = $2")

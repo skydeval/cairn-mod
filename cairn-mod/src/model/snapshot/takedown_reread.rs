@@ -917,9 +917,8 @@ mod tests {
         );
     }
 
-    /// Status: the
-    /// `not_found` list holds only relay-evidence updates and deletes after
-    /// the report, through the one predicate.
+    /// The `not_found` status's list holds only relay-evidence updates and
+    /// deletes after the report, through the one predicate.
     #[crate::testing::cairn_test]
     async fn the_not_found_list_holds_relay_evidence_only(pool: sqlx::PgPool) {
         let uri = "at://did:plc:evidencezaaaaaaaaaaaaaaa/app.bsky.feed.post/3kevidence";

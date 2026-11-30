@@ -31,8 +31,8 @@
 //! vendored script at [`COPY_SCRIPT_PATH`] copies that element's text.
 //!
 //! **Sharing note.** Every add, edit and remove form shows
-//! [`SHARING_NOTE`]. No form is pre-filled from a reveal, and no other screen
-//! offers a rule action.
+//! [`SHARING_NOTE`]. No form is pre-filled from a post's content, and no
+//! other screen offers a rule action.
 
 use askama::Template;
 use axum::body::Bytes;
@@ -52,7 +52,7 @@ use crate::model::safelink::{Action, DEFAULT_SOURCE, EventRow, Pattern, Reason, 
 
 /// The tab.
 pub const SAFELINK_PATH: &str = "/ui/configure/safelink";
-/// The Configure screen (leads to its one tab).
+/// The Configure screen (opens its first tab, Labelers).
 pub const CONFIGURE_PATH: &str = "/ui/configure";
 /// The rules list's filters and paging (`POST`).
 pub const RULES_PATH: &str = "/ui/configure/safelink/rules";

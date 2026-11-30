@@ -19,7 +19,7 @@
 //! - a message takes no label or takedown reversal, as the server refuses.
 //!
 //! So the registry offers at most what Classic offers, never more, and the
-//! server re-checks every post as before.
+//! server re-checks every post.
 //!
 //! **Every offer posts to an existing handler**, with the form's
 //! `return_to`: after a written change the handler goes on to that path

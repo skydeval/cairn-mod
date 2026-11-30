@@ -15,8 +15,8 @@
 //! - an XRPC error body `{"error": "RecordNotFound"}` with status **400**.
 //!
 //! Everything else is [`IndexAnswer::Failed`]: the same body at any other
-//! status (a `404` included), a `400` with another error, `501` before
-//! prism's E5 ships, `401`, `429`, `500`, a redirect, an endpoint problem, a
+//! status (a `404` included), a `400` with another error, the `501` of a
+//! prism without E5, `401`, `429`, `500`, a redirect, an endpoint problem, a
 //! body over the cap or not valid against the lexicon, an answer about
 //! another URI, a version whose value's `$type` is not the URI's collection.
 //!
@@ -170,7 +170,7 @@ pub fn parse_versions(uri: &str, answer: &Answer) -> IndexAnswer {
     let Ok(body) = serde_json::from_value::<VersionsBody>(json) else {
         return failed("the answer does not parse");
     };
-    // An answer may still spell an Umbrae post's URI the old way.
+    // An answer may spell an Umbrae post's URI in its legacy form.
     if crate::model::subject::umbrae_uri::accept_legacy_input(&body.uri) != uri {
         return failed("the answer is about another record");
     }

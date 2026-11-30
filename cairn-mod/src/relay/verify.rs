@@ -76,7 +76,7 @@ const TID_ALPHABET: &[u8; 32] = b"234567abcdefghijklmnopqrstuvwxyz";
 /// A verification class, as recorded on a hosting row.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Class {
-    /// All five steps hold.
+    /// The commit checks, the signature and the MST lookup all hold.
     Verified,
     /// Waiting for a fetched document; a state, never final for a record op.
     Pending,
@@ -361,7 +361,7 @@ pub fn check_commit(
     index: &mut CarIndex<'_>,
     frame: FrameKind<'_>,
 ) -> Result<CheckedCommit, Class> {
-    // Step 1: the root, its form, and a block that hashes to it.
+    // The root, its form, and a block that hashes to it.
     let root = index.first_root().cloned().ok_or(Class::CommitMissing)?;
     if let FrameKind::Commit { commit, .. } = frame
         && commit != Some(&root)
@@ -373,7 +373,7 @@ pub fn check_commit(
     }
     let block = index.block(&root).ok_or(Class::CommitMissing)?;
 
-    // Step 2: a strict v3 commit.
+    // A strict v3 commit.
     let value = lex_cbor::decode(block).map_err(|_| Class::CommitInvalid)?;
     let LexValue::Map(mut map) = value else {
         return Err(Class::CommitInvalid);

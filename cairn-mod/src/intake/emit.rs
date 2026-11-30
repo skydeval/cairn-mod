@@ -155,7 +155,7 @@ pub struct OutsideCalls {
 pub struct EmitOptions<'a, I> {
     /// The outside calls' stop and recording budget.
     pub outside: OutsideCalls,
-    /// Both labelers (each label goes to its subject's).
+    /// The labelers' identities (each label goes to its subject's).
     pub labelers: &'a Labelers,
     /// The request's deadline (10 s from its start).
     pub deadline: Instant,
@@ -443,7 +443,7 @@ pub(crate) async fn autotag(
 struct Prelude {
     /// Whether the subject is tracked.
     tracked: bool,
-    /// When scope was asked (an email's step 6a times it).
+    /// When scope was asked (an email's scope re-check times it).
     scoped_at: Instant,
 }
 
@@ -723,7 +723,7 @@ where
             )
             .await?;
         }
-        // An email's step 6a times the scope answer from here.
+        // An email's scope re-check times the scope answer from here.
         let scoped_at = Instant::now();
         // 3. The lock-free pre-check.
         self.precheck(ev, taken_down).await?;
@@ -787,8 +787,8 @@ where
             check_taken_down(ev.kind, taken)?;
         }
         // `reportAction`'s lock-free `ids` check, after
-        // every check before it and before the external-id check (the
-        // stated ordering difference) and any external read.
+        // every check before it and before the external-id check (a
+        // deliberate ordering) and any external read.
         crate::model::reports::action::precheck(&self.pool, ev).await?;
         check_external_id(&mut c, ev).await.map_err(event_error)
     }
@@ -1398,11 +1398,11 @@ where
         })
     }
 
-    /// An email's steps 4 (an untracked subject's reads), 6 (the send),
-    /// 6a (scope again after a long send), 7 (the event transaction) and 8
-    /// (`email_sent_unrecorded`). Steps 1–3 and 5's checks ran in
-    /// [`Self::emit`] with no lock; the send runs in no transaction and
-    /// holds no pooled connection.
+    /// An email: an untracked subject's reads (step 4 of the module docs),
+    /// the send, scope again after a long send, the event transaction
+    /// (step 5), and `email_sent_unrecorded` when a sent email has no
+    /// event. Steps 0–3 ran in [`Self::emit`] with no lock; the send runs
+    /// in no transaction and holds no pooled connection.
     async fn emit_email(
         &self,
         ev: &Event,
@@ -1426,7 +1426,7 @@ where
         // The scheduler's email was sent before this call; it
         // runs no auto-tagger, so it fetches no feed either.
         let scheduler = opts.scheduled.is_some();
-        // Step 5's last part: the author-feed prefetch, started now and
+        // Step 4's last part: the author-feed prefetch, started now and
         // run beside the send; it cannot refuse the request (a failed one is
         // no feed), and one not done 10 s after the send ends is dropped
         // (no `lang:` tag), so the transaction makes no network call.
@@ -1497,12 +1497,12 @@ where
                 .unwrap_or_default(),
         };
         let result: Result<Wrote, Spent> = async {
-            // Step 6a: a scope answer used at step 4 (a punitive email, or an
-            // untracked subject) is asked again when it is older than the
-            // request budget. It only refuses, never widens: the subject
-            // keeps step 4's tracked state. An account
-            // is always admitted, so for an email's account this never
-            // refuses; it is kept for the rule's shape.
+            // Scope again: a scope answer the request relied on (a punitive
+            // email, or an untracked subject) is asked again when it is older
+            // than the request budget. It only refuses, never widens: the
+            // subject keeps its tracked state. An account is always admitted,
+            // so for an email's account this never refuses; the check is
+            // kept so every subject takes the same path.
             let used_scope = scope::emit_path(&ev) == scope::Path::Punitive || !tracked;
             if !scheduler && used_scope && scoped_at.elapsed() > EMAIL_RECHECK_AFTER {
                 let mode = self.scope.current().mode;
@@ -1569,7 +1569,7 @@ where
         let (Some(id), Some(s)) = (intent_id, sent.as_ref()) else {
             return Err(spent.error);
         };
-        // Step 8: the email may have gone out and no event records it. The
+        // The email may have gone out and no event records it. The
         // row is settled first; a row already `recorded` is the last run's
         // commit, landed unseen.
         let delivered = s.outcome.is_delivered();

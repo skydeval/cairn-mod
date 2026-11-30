@@ -345,7 +345,7 @@ async fn shape_resolve_appeal_and_permanent_takedown(pool: PgPool) {
     assert!(out["id"].is_i64());
 }
 
-/// The stated ordering difference: a
+/// Where cairn's check order differs from Ozone's: a
 /// request failing both `DuplicateExternalId` and the `ids` check gets the
 /// `reportAction` error.
 #[crate::testing::cairn_test]

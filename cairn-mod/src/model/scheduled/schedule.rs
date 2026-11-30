@@ -1,22 +1,21 @@
 //! `scheduleAction`'s service layer,
 //! called by the XRPC handler and the UI's workspace alike. The request's
-//! role and shape checks are the caller's; [`schedule`] runs:
+//! role and shape checks are the caller's. There is no scope step: every
+//! subject is a DID, an account, and an account is a public subject,
+//! admitted in every mode, member or not, with no E1 call. [`schedule`]
+//! runs:
 //!
-//! 1. **no scope step**: every subject is a DID, an
-//!    account, and an account is a public subject, admitted in every mode,
-//!    member or not, with no E1 call;
-//! 2. **untracked snapshots**: a DID with no status row is an untracked
+//! 1. **untracked snapshots**: a DID with no status row is an untracked
 //!    account, snapshotted through the snapshot sources at most 8 at a time,
-//!    all within the request's one budget (a stated reading: one budget for
-//!    the request, not per DID), each stored in its own transaction under
-//!    the profile URI's lock and committed before the DID's event
-//!    transaction; a DID whose snapshot is not read in time is scheduled
-//!    without it;
-//! 3. **per DID, in order of `subjects`**, one transaction
+//!    all within the request's one budget (not one per DID), each stored in
+//!    its own transaction under the profile URI's lock and committed before
+//!    the DID's event transaction; a DID whose snapshot is not read in time
+//!    is scheduled without it;
+//! 2. **per DID, in order of `subjects`**, one transaction
 //!    (`model::scheduled::schedule_did`); every failure is listed, never
 //!    raised.
 //!
-//! Before all of them, an Umbrae labeler is refused `400
+//! Before both, an Umbrae labeler is refused `400
 //! UmbraeLabelerCannotTakeDown`: it takes nothing down.
 //!
 //! Not checked, as in Ozone: that the account is not already taken down,
@@ -100,7 +99,7 @@ where
         tracked.insert(d.clone(), t);
     }
 
-    // Step 2: the untracked DIDs' snapshots, 8 at a time within the
+    // Step 1: the untracked DIDs' snapshots, 8 at a time within the
     // request's budget.
     let mut untracked: Vec<String> = req
         .subjects
@@ -126,7 +125,7 @@ where
         .collect::<Vec<()>>()
         .await;
 
-    // Step 3.
+    // Step 2.
     for did in &req.subjects {
         schedule_did(
             &intake.pool,

@@ -88,9 +88,9 @@ pub fn classify(uri: &str, value: &serde_json::Value) -> Option<HiddenRecord> {
         }
         // Not moderable here: a like, a group, a bookmark, a list or its
         // entry, an exemption, a profile, a follow, a gate, a community
-        // feed, a list subscription; and the kinds Umbrae added (a
-        // hidden block, status, verification, feed generator, starter pack
-        // and list opt-out), which Umbrae's label rule takes no label on.
+        // feed, a list subscription; and the newer kinds (an Umbrae block,
+        // status, verification, feed generator, starter pack and list
+        // opt-out), which Umbrae's label rule takes no label on.
         Ok(Some(
             Record::Like(_)
             | Record::Group(_)

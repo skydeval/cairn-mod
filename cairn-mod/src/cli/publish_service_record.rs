@@ -20,7 +20,7 @@
 //!    the reading clamps with `mode_ceiling_above_prism`. A `[prism]
 //!    url` that does not match prism's DID document is a failed read (the E1
 //!    client's rule).
-//! 3. Per identity: sign in to its account's PDS (the legacy flow, ported,
+//! 3. Per identity: sign in to its account's PDS (an app-password session,
 //!    below), **read each record back first** (an unauthenticated
 //!    `getRecord`), then write it with `putRecord` and `swapRecord` = the CID
 //!    read, or `createRecord` at rkey `self` when there was none; a
@@ -41,12 +41,10 @@
 //! written first. `--labeler <did>` names any identity in the database;
 //! it signs in with `--password-file`.
 //!
-//! **Authentication.** The legacy command logged in with
-//! `com.atproto.server.createSession` (an app password, via a separate
-//! login command that stored the session in a file) and wrote with
-//! `com.atproto.repo.putRecord`. Ported as one step: the app password is
+//! **Authentication.** One step: the app password is
 //! read from a file (`--password-file`, mode 0600 and owned by the
-//! effective UID, as the key files), the session is created with the
+//! effective UID, as the key files), the session is created
+//! (`com.atproto.server.createSession`) with the
 //! identity's DID as the identifier, used for the reads and writes and
 //! deleted; nothing about it is kept. The PDS is the identity's `pds_url`
 //! (the TOML's `[service]` / `[private_labeler] pds_url` before the import)
@@ -148,7 +146,8 @@ pub enum PublishError {
     /// A configuration problem (exit 78).
     #[error("{0}")]
     Config(String),
-    /// Neither a live nor a persisted scope (exit 69).
+    /// Neither a live nor a persisted scope (`publish_mode`'s answer;
+    /// `publish` logs it and goes on without a mode).
     #[error("prism's scope is unknown (E1 unreachable and no persisted scope); nothing to publish")]
     NoScope,
     /// The database failed (exit 70).

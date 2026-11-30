@@ -308,10 +308,10 @@ pub struct ServiceConfig {
     /// card's "Open in" link while none is set in the UI (Configure →
     /// Client, whose value wins). Optional.
     pub horizon_url: Option<String>,
-    /// `horizon_origins`: more https origins (no path, query or fragment)
-    /// allowed for CORS on Horizon's direct report methods only, each
-    /// matched exactly; `horizon_url`, when set, is always allowed too.
-    /// Empty by default. A bad entry fails the load.
+    /// `horizon_origins`: a list of https origins (no path, query or
+    /// fragment). It is checked at load (a bad entry fails the load) and
+    /// limits nothing: the direct methods answer a browser call from any
+    /// origin. Empty by default.
     pub horizon_origins: Vec<String>,
 }
 
@@ -370,9 +370,10 @@ pub struct ChatConfig {
     pub did: Did,
 }
 
-/// `[prism] hidden_posts`: Umbrae-post reads from prism. Set to `"read"`
-/// once prism serves Umbrae posts to cairn; until then cairn makes no
-/// request about an Umbrae post.
+/// `[prism] hidden_posts`: Umbrae-post reads from prism. `"read"` is for a
+/// prism that serves Umbrae posts to cairn; under `"off"` cairn makes no
+/// request about an Umbrae post, and refuses a write that names one
+/// (`HiddenPostsUnavailable`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum HiddenPosts {
     /// `"off"`, the default: no Umbrae-post reads.

@@ -1,12 +1,13 @@
 //! The inbox's takedown `policies` (Ozone's).
 //!
-//! Each element of the takedown's stored `J.split(',')` resolves, in order,
+//! Each element of the takedown's stored policies string, split on `,`,
+//! resolves, in order,
 //! to the instance `policyList` entry whose key is the element (Ozone's
 //! lookup), else whose `name` equals it exactly, else whose key is the stock
 //! UI's `nameToKey` of it; ties go to the smallest key by byte order. A
 //! resolved entry is served once, at its first place, as `policyView {key,
 //! displayName, link}`; a string that resolves to nothing is not served
-//! (cairn).
+//! (cairn's choice).
 
 use serde_json::{Map, Value, json};
 

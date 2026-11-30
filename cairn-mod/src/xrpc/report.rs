@@ -13,12 +13,11 @@
 //!   `getAssignments`.
 //! - [`queues`]: `listQueues`, `createQueue`, `updateQueue`.
 //! - [`moves`]: `deleteQueue`, `reassignQueue`, `routeReports`.
+//! - [`stats`]: `getLiveStats`, `getHistoricalStats`, `refreshStats`,
+//!   `moderation.getReporterStats` and `moderation.getAccountTimeline`.
 //!
 //! [`routes`] adds them to the public origin's router. Every handler is a
 //! report-layer call: no E1 call, no mode check, no admission.
-//!
-//! - [`stats`]: `getLiveStats`, `getHistoricalStats`, `refreshStats`,
-//!   `moderation.getReporterStats` and `moderation.getAccountTimeline`.
 
 pub mod activities;
 pub mod claims;

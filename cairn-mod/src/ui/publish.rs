@@ -37,7 +37,7 @@
 //!    exchange; the token's `sub` must be the identity's DID and the issuer
 //!    its authority, from a fresh resolution, and the token's resource
 //!    server its `#atproto_pds`; every scope asked must be granted. Then the
-//!    writes (step 4): the plan re-computed and its hash compared; per
+//!    writes: the plan re-computed and its hash compared; per
 //!    record, a fresh `getRecord` whose CID must be the plan's read-back
 //!    (else "the record changed at the PDS"), then `putRecord` with
 //!    `swapRecord`, or `createRecord` at `self` when there was none.
@@ -67,9 +67,7 @@
 //! when it ends. A process exit during a publish loses them unrevoked; they
 //! lapse at the server.
 //!
-//! **Permission.** `labeler.publish` on the labeler. Until the
-//! permission model lands it is today's gate for it: an active
-//! admin ([`may_publish`]).
+//! **Permission.** `labeler.publish` on the labeler ([`may_publish`]).
 
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex, PoisonError};

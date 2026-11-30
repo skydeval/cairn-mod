@@ -25,7 +25,7 @@
 //! **A label event** ([`LabelValues::check_event`]) creates only configured
 //! values and `!`-prefixed system values, and never `!takedown` or
 //! `!suspend` (created or negated): those are `400 UseTakedownEvent`, a
-//! stated divergence from Ozone, so every takedown is captured first
+//! deliberate divergence from Ozone, so every takedown is captured first
 //! and every negation follows the reversal order. Negated values are not
 //! checked against the configured set, so a value removed from the
 //! configuration can still be negated.

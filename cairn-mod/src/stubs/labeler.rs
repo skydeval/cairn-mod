@@ -1,4 +1,4 @@
-//! The test labeler (prism ingest and source binding): a
+//! The test labeler, for prism's ingest and source binding: a
 //! labeler that emits whatever signed labels its state scripts, misrouted
 //! ones included, so the label-consumer stub ([`super::labels`]) can show
 //! that prism's source binding drops them. cairn never emits such a label;
@@ -14,8 +14,9 @@
 //!              "neg": false, "cid": null}]}
 //! ```
 //!
-//! - Two streams, `GET /xrpc/com.atproto.label.subscribeLabels` (public) and
-//!   `GET /private/xrpc/com.atproto.label.subscribeLabels` (private); each
+//! - Two streams, `GET /xrpc/com.atproto.label.subscribeLabels` (`public`) and
+//!   `GET /private/xrpc/com.atproto.label.subscribeLabels` (`private`, the
+//!   kryphocron twin's); each
 //!   sends, as one `#labels` frame per label, the labels whose `stream` is its
 //!   own, numbered `1, 2, …` in that stream's order, those above `cursor`
 //!   only, then any added later.

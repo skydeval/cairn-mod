@@ -12,8 +12,8 @@
 //! - [`Event`]: one event as cairn writes it, and [`Event::validate`], the
 //!   checks that need no stored state (the label value character rule, a
 //!   mute's required duration).
-//! - [`fold()`]: the pure status fold, Ozone's rules with cairn's stated
-//!   divergences.
+//! - [`fold()`]: the pure status fold, Ozone's rules with cairn's
+//!   deliberate divergences.
 //! - [`write_event`]: the event-write step inside an [`crate::db::OrderedTx`]
 //!   (event row and audit link, fold, `tracked_account`, and the
 //!   inbox notifications, [`crate::model::inbox::producer`]).
@@ -148,10 +148,10 @@ impl EventType {
         Self::Record,
     ];
 
-    /// Whether cairn writes events of this type yet, from `emitEvent` and
-    /// the UI: every type of the union now. Kept as the one place a type the
-    /// log holds before its behaviour is in place would be refused, so none
-    /// is logged without it.
+    /// Whether cairn writes events of this type from `emitEvent` and the
+    /// UI: every type of [`Self::ALL`]. It is the one place where a type the
+    /// log can hold but whose behaviour is not in place would be refused, so
+    /// none is logged without it.
     pub fn written_live(self) -> bool {
         match self {
             Self::Report
@@ -538,7 +538,7 @@ impl Event {
                 .is_some_and(|r| APPEAL_REASONS.contains(&r))
     }
 
-    /// The stored policies string `J`: `join(",")` of a
+    /// The stored policies string: `join(",")` of a
     /// takedown's or an email's non-empty list, else `None`
     /// (a reversal's are not stored).
     pub fn policies_joined(&self) -> Option<String> {

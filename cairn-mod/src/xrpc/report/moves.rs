@@ -2,14 +2,15 @@
 //! `tools.ozone.queue.routeReports`.
 //!
 //! - `deleteQueue` (moderator+, `401`): `migrateToQueueId` equal to
-//!   `queueId` is `400 InvalidRequest` (a stated divergence); both queues
+//!   `queueId` is `400 InvalidRequest` (a deliberate divergence from
+//!   Ozone); both queues
 //!   are locked in ascending id and must be live (`400 QueueNotFound`) and
 //!   visible (`400 QueueNotFound`). The queue's non-closed reports move to
 //!   the target (`queued_at = now`) or to `-1` (`queued_at` null), status
 //!   unchanged, in batches of at most [`BATCH`] committed separately, each
 //!   re-locking and re-checking both queues; the last batch moves every
 //!   non-closed report still there and soft-deletes the queue in the same
-//!   transaction. Not atomic (a stated divergence).
+//!   transaction. Not atomic (a deliberate divergence from Ozone).
 //! - `reassignQueue` (triage+): the target is `-1` or a live, enabled
 //!   queue (`400 QueueNotFound`, `400 QueueDisabled`); under the report's
 //!   lock, `400 ReportNotFound`, `400 ReportClosed`, `400

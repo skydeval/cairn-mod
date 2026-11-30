@@ -58,8 +58,9 @@
 //! it is `503 MembershipUnavailable`, and `getDirectPermissions` answers
 //! `{labelers: []}`.
 //!
-//! **CORS** as [`super::direct_report`]: any origin, `POST`,
-//! `Authorization` and `Content-Type`, no credentials, `Vary: Origin`, and
+//! **CORS** as [`super::direct_report`]: any origin
+//! (`Access-Control-Allow-Origin: *` on every answer, so no `Vary`), `POST`
+//! with `Authorization` and `Content-Type`, no credentials, and
 //! `Cache-Control: no-store` on every answer.
 //!
 //! Lines about these methods are at `DEBUG` with the numeric labeler id

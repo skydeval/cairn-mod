@@ -321,7 +321,7 @@ pub struct ChainInput<'a> {
     /// E5's own cap within the budget (5 s while the fallback is open, 3 s
     /// on intake's capture read; [`super::e5::e5_cap`]).
     pub e5_cap: Option<Duration>,
-    /// Steps 1–2 of "Reading the author's PDS" already made for this DID in
+    /// The account check ([`account_check`]) already made for this DID in
     /// this request (an account takedown's capture, the re-index check's
     /// probe URIs): used instead of a new check when made at the same host.
     pub account: Option<&'a AccountRead>,
@@ -469,8 +469,8 @@ pub fn unfinished_account(host: &Url, why: &str) -> AccountRead {
     }
 }
 
-/// Steps 1–2 of "Reading the author's PDS" for `did` at `host`, cut at
-/// `deadline`: `known` when it was made at that host, else a new check.
+/// The account check (`getRepoStatus`, then `getLatestCommit`) for `did` at
+/// `host`, cut at `deadline`: `known` when it was made at that host, else a new check.
 pub async fn account_check<R: RecordSource>(
     pds: &R,
     host: &Url,
@@ -597,10 +597,9 @@ where
         )
     };
     let resolve = within(deadline, None, resolve, || None);
-    // Steps 1–2 of "Reading the author's PDS" need only the DID: on a
-    // capture read (intake, the capture before a takedown) they start
-    // beside the E5 read once the DID is resolved; otherwise just before
-    // step 3.
+    // The account check needs only the DID: on a capture read (intake,
+    // the capture before a takedown) it starts beside the E5 read once
+    // the DID is resolved; otherwise just before `getRecord`.
     let resolve = async {
         let host = resolve.await;
         let account = match &host {

@@ -1,5 +1,5 @@
-//! Failure memory, bounds, drains and blob facts: the
-//! media bounds, the `subject_blob` facts and the worker's blob check.
+//! Failure memory, the media bounds, drains, the `subject_blob` facts and
+//! the worker's blob check.
 
 use std::sync::Arc;
 use std::time::Duration;

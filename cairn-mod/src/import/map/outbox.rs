@@ -22,8 +22,8 @@
 //! the primary; a blob row's `parents` are every in-force imported
 //! takedown that covers its blob (the per-kind test admitting the row's
 //! target kind), so a blob row another takedown still covers is not lifted.
-//! Blob rows that meet on one canonical key are folded with the rename's
-//! merge.
+//! Blob rows that meet on one canonical key are folded with the outbox
+//! rename's merge (`crate::outbox::rename::merge`).
 //!
 //! The network answers they need are read before either pass
 //! ([`NetAnswers::read`]).
@@ -216,8 +216,8 @@ impl NetAnswers {
         let mut out = Self::default();
         let targets = ctx.config.enforcement.pds.clone();
         // The DIDs: PDS push rows not lifted, the record takedowns that
-        // admit a PDS row, and the account takedowns of the selector's
-        // source form.
+        // admit a PDS row, and the taken-down accounts that have no PDS
+        // push row with a ref.
         let mut push_dids: BTreeSet<String> = BTreeSet::new();
         for t in [R, D, B] {
             if !ctx.shape.has_table(t) {
@@ -1311,7 +1311,7 @@ async fn push_table(
 }
 
 /// Fold the blob rows of one `(target_did, did, blob_cid)` into one, by the
-/// rename's merge, `dead` only when every row was.
+/// outbox rename's merge, `dead` only when every row was.
 fn fold(rows: Vec<Built>, items: &mut Vec<DataItem>) -> Vec<Built> {
     let mut groups: BTreeMap<(String, String, String), Vec<Built>> = BTreeMap::new();
     for b in rows {

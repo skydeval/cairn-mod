@@ -1,5 +1,5 @@
 //! The home screen: the sentence's counts, urgent work first, pinned queues
-//! and labelers first, the quiet line, and the calm menu (every former
+//! and labelers first, the quiet line, and the side menu (every former
 //! destination still linked; hidden sections gone from the menu and the
 //! lanes).
 

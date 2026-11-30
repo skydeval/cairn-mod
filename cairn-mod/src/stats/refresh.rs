@@ -3,8 +3,8 @@
 //! in-process).
 //!
 //! `startDate` and `endDate` are each a `YYYY-MM-DD` date or an RFC 3339
-//! datetime, taken as its UTC date (both stated divergences from Ozone's raw
-//! `new Date()` loop). An `endDate` after today on the database clock is
+//! datetime, taken as its UTC date (both deliberate divergences from Ozone's
+//! raw `new Date()` loop). An `endDate` after today on the database clock is
 //! refused; start after end computes nothing; more than [`MAX_DAYS`] days is
 //! refused. Each date, in order, is one forced computation with its own
 //! snapshot; the call is not atomic across dates. A refresh never sets the
@@ -16,7 +16,7 @@ use sqlx::PgPool;
 use super::compute::{Mode, compute_date};
 use crate::error::{Error, XrpcError};
 
-/// The most days one refresh computes (a stated tightening).
+/// The most days one refresh computes (cairn's own bound).
 pub const MAX_DAYS: i64 = 100;
 
 /// A `startDate` / `endDate` value's UTC date.

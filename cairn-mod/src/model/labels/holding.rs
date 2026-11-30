@@ -1,8 +1,9 @@
 //! A labels-only labeler's labels and why they are held (`label_holding`).
 //!
 //! A labels-only labeler's label is written by a **source**: the team by
-//! hand (`manual`); user requests and rules (`request:<id>`, `rule:<id>`)
-//! come later. Per `(labeler, subject, value)` a `label_holding` row keeps
+//! hand (`manual`). The set has room for user requests and rules
+//! (`request:<id>`, `rule:<id>`), sources no code writes.
+//! Per `(labeler, subject, value)` a `label_holding` row keeps
 //! the set of sources that want the label and a `suppressed` flag. The label
 //! is **in force** while the set is not empty, the row is not suppressed and
 //! the labeler's `labels_suppressed` is not set; cairn writes the label when

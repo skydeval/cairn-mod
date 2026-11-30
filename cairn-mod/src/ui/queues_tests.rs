@@ -1,6 +1,6 @@
 //! The Queues screen: role-gated controls (triage sees the list
-//! only), the collection marks following the effective mode, and every form posting
-//! through the queue service functions with CSRF.
+//! only), the collection marks (the same in every mode), and every form
+//! posting through the queue service functions with CSRF.
 
 use sqlx::PgPool;
 

@@ -21,7 +21,8 @@
 //! 20 connections, so under parallel load a test could time out waiting for
 //! a connection before it started (`PoolTimedOut`). The scratch
 //! Postgres must allow enough connections for every test thread's pool
-//! (`max_connections=400`; see the README's Development section).
+//! (`max_connections=400`; see "Building and testing" in
+//! `docs/architecture.md`).
 
 use std::future::Future;
 use std::str::FromStr;

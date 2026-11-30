@@ -254,7 +254,7 @@ async fn changes(pool: &PgPool, kind: &str) -> i64 {
         .unwrap()
 }
 
-/// File modes: the row is reserved, the
+/// Generation: the row is reserved, the
 /// file written 0600 and read back, the sidecar updated, then the public
 /// key committed; the sidecar holds no secret.
 #[crate::testing::cairn_test]

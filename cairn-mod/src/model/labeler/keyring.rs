@@ -19,7 +19,7 @@
 //!   identity, and everything else keeps serving. Never an exit while
 //!   serving.
 //! - **The primary pair at startup**: a failure to load its active key (or
-//!   having none) is exit 78, as today, unless a newer key exists for that
+//!   having none) is exit 78, unless a newer key exists for that
 //!   identity ([`KeyRing::start`]'s refusals); then it starts unable to sign.
 //!   Once its active key is a `key_dir` file the TOML path is not read, and
 //!   a path still set logs `labeler_config_superseded` once.

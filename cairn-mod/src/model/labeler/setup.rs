@@ -343,7 +343,7 @@ fn resolved_identity(input: &IdentityInput) -> Result<(String, String, String), 
                     "That is the did:web of the origin host; choose a did:web cairn hosts.",
                 ));
             }
-            // The shape of a kryphocron twin's id is never a public one's.
+            // The shape of an Umbrae id is never a public identity's.
             if super::umbrae_gate::umbrae_shaped(&did) {
                 return Err(refused(
                     "A did:web with a :labeler: segment is reserved; choose another did:web.",

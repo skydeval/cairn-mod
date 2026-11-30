@@ -392,8 +392,8 @@ async fn callback(State(st): State<UiState>, Query(q): Query<Callback>) -> Respo
             return no_store(page(StatusCode::BAD_REQUEST, "sign in", &e.to_string()));
         }
     };
-    // Sign-in needs an effective assignment on at least one labeler
-    // a DID not on the roster is refused, as before.
+    // Sign-in needs an effective assignment on at least one labeler;
+    // a DID not on the roster is refused.
     match roles::can_sign_in(&st.pool, &did).await {
         Ok(true) => {}
         Ok(false) => {

@@ -846,7 +846,7 @@ mod tests {
             "the stub-origin relaxation is compiled into a build without the stubs feature"
         );
         assert!(!cfg!(feature = "stubs"));
-        // The only clients serve builds are strict, and a `[dev]` section is
+        // The only clients `cairn serve` builds are strict, and a `[dev]` section is
         // set aside: the http stub URL it would admit is refused (exit 78).
         assert_eq!(HttpClient::new().policy(), FetchPolicy::STRICT);
         let text = r#"

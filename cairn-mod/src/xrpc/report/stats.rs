@@ -5,8 +5,8 @@
 //! Every call needs an active team member (triage+, `401` otherwise);
 //! `moderatorDid` needs an admin (`403 Forbidden` "Unauthorized", as
 //! Ozone's `ForbiddenError`); `refreshStats` needs moderator+ (`401
-//! AuthenticationRequired`; Ozone throws a plain error, a `500`; a stated
-//! divergence). Each is a read of `report_stat`, `report`, `report_activity`,
+//! AuthenticationRequired`; Ozone throws a plain error, a `500`; a
+//! deliberate divergence). Each is a read of `report_stat`, `report`, `report_activity`,
 //! `moderation_event` and `hosting_event`: no E1, E5, prism, PDS or
 //! appview call, no mode check, and the timeline's only network call
 //! is the PLC audit log.

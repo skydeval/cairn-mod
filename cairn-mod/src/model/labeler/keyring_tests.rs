@@ -69,7 +69,7 @@ async fn count(pool: &PgPool, table: &str) -> i64 {
         .unwrap()
 }
 
-/// A takedown of `subject` through today's event path, signed by its
+/// A takedown of `subject` through the event path, signed by its
 /// labeler; rolled back when a label write is refused.
 async fn takedown(
     pool: &PgPool,
@@ -593,7 +593,7 @@ async fn a_sidecar_the_database_does_not_know_makes_its_host_lost(pool: PgPool) 
     );
 }
 
-/// One that cannot be read at all, or an
+/// A `key_dir` that cannot be read at all, or an
 /// unset one once the database lists a generated key, closes unknown hosts
 /// and leaves the identities whose keys live there unable to sign; a
 /// read-only one is read and named in the header.
@@ -649,7 +649,7 @@ async fn after_a_rotation_the_toml_key_is_not_read(pool: PgPool) {
     let rotated = SigningKey::generate();
     let file = format!("{}-1.key", public.uuid);
     rotated.write_new(&dir.join(&file)).unwrap();
-    // The rotation's end state, as 9-13's switch leaves it.
+    // The rotation's end state, as the switch to the new key leaves it.
     sqlx::query("UPDATE labeler_key SET state = 'retired' WHERE identity_id = $1")
         .bind(public.id)
         .execute(&pool)

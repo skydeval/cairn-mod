@@ -401,10 +401,9 @@ fn a_hidden_posts_answer_is_checked_against_tools_umbrae_post() {
     ));
 }
 
-/// While the old spelling is still in use, an answer that spells the
-/// post's URI the old way is about the same post, and a listed Umbrae post
-/// is kept in its new form; the old spelling is still masked for the
-/// lexicon check.
+/// An answer that spells the post's URI in its legacy form is about the
+/// same post, and a listed Umbrae post is kept in its new form; the legacy
+/// spelling is masked for the lexicon check too.
 #[cfg(feature = "umbrae")]
 #[test]
 fn an_old_spelling_in_an_answer_is_the_same_post() {

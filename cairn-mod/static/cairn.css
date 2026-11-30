@@ -405,7 +405,7 @@ td.actions button { padding: 0.3rem 0.7rem; font-size: 0.85rem; }
 /* A row of buttons (a div: cairn's outbox rows are li.row). */
 div.row { display: flex; gap: 0.75rem; align-items: center; flex-wrap: wrap; margin-top: 1.25rem; }
 
-/* A row's further actions  */
+/* A row's further actions. */
 details.more { display: inline-block; margin-left: 0.35rem; vertical-align: middle; }
 details.more .menu { display: flex; flex-direction: column; gap: 0.35rem; align-items: flex-end; margin-top: 0.45rem; }
 

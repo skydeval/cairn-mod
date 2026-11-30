@@ -146,7 +146,7 @@ async fn a_generated_config_and_its_files() {
     let _ = std::fs::remove_dir_all(&d);
 }
 
-/// A crash after step 3 leaves the marker; the next run's step 1 removes
+/// A crash after the file step leaves the marker; the next run's first step removes
 /// exactly the listed files, and its config step never reads the crashed
 /// run's config as the operator's. A dry run plans as if they were gone.
 #[tokio::test]

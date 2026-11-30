@@ -32,7 +32,7 @@ use crate::model::labeler::keyring::{Blocked, KeyRing};
 use crate::model::subject::Enforceable;
 
 /// One labeler's signer: its DID (`src`) and `#atproto_label` key. The write
-/// entry points take both labelers and route each label to its subject's
+/// entry points take every labeler and route each label to its subject's
 /// ([`super::identity::kind_for_uri`]).
 #[derive(Debug, Clone, Copy)]
 pub struct Labeler<'a> {

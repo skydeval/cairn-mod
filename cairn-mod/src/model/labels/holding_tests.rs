@@ -121,7 +121,7 @@ async fn manual_apply_remove_restore_with_sources(pool: PgPool) {
     assert!(again.label.is_none());
     assert_eq!(count(&pool, "label_action").await, 1);
 
-    // Another source wants it too (a rule, written as its worker will).
+    // Another source wants it too (a rule, written straight into the row).
     sqlx::query("UPDATE label_holding SET sources = sources || '{rule:7}'")
         .execute(&pool)
         .await

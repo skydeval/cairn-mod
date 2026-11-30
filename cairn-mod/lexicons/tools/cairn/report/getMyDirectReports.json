@@ -4,7 +4,7 @@
   "defs": {
     "main": {
       "type": "procedure",
-      "description": "The caller's own reports filed directly with the moderation service: those on Umbrae labelers, and those on public labelers that carry a hidden post. Newest first. Same auth as createDirectReport. A non-member, or a caller whose membership cannot be checked, gets no entries.",
+      "description": "The caller's own reports filed directly with the moderation service: those on Umbrae labelers, and those on public labelers that carry an Umbrae post. Newest first. Same auth as createDirectReport. A non-member, or a caller whose membership cannot be checked, gets no entries.",
       "input": {
         "encoding": "application/json",
         "schema": {
@@ -44,7 +44,7 @@
             "com.atproto.repo.strongRef",
             "tools.cairn.moderation.defs#hiddenPostRef"
           ],
-          "description": "What was reported; a hidden post as its hiddenPostRef, never its author's account."
+          "description": "What was reported; an Umbrae post as its hiddenPostRef, never its author's account."
         },
         "state": { "type": "string", "knownValues": ["open", "closed"], "description": "open until the report is closed." },
         "createdAt": { "type": "string", "format": "datetime" },

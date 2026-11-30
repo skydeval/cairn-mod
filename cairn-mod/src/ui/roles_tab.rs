@@ -64,7 +64,7 @@ pub struct RoleCard {
     pub labeler: Vec<PermBox>,
     /// Why the role cannot be edited, or empty.
     pub locked: &'static str,
-    /// It can move up (below the viewer) / down.
+    /// It can move up (below the viewer).
     pub can_up: bool,
     /// It can move down.
     pub can_down: bool,

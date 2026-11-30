@@ -476,8 +476,8 @@ mod tests {
         assert_eq!(r.did, DID);
     }
 
-    /// The failure: the well-known is the site's HTML homepage, and the
-    /// handle is verified by DNS.
+    /// A site that serves its HTML homepage at the well-known path: the page
+    /// is no answer, and the handle resolves through its DNS TXT record.
     #[tokio::test]
     async fn an_html_homepage_with_a_txt_record_resolves_through_dns() {
         let txt = format!("did={DID}");

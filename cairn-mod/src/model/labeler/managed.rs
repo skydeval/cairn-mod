@@ -6,7 +6,7 @@
 //!   answer that says this path is not open here ([`WriteError::Fallback`]:
 //!   `403 NotManagedByThisCairn`, `KeyNotPinned` or `NotRegisteredLabeler`,
 //!   `400 AccountManaged`, `404`, `501`) writes nothing, and the caller signs
-//!   in as the account instead (path b); [`remember`] keeps the answer per
+//!   in as the account instead (the OAuth path); [`remember`] keeps the answer per
 //!   identity, so the next publish goes straight to the path that worked.
 //!   Not for an account cairn made through the trust link
 //!   ([`trust_link_made`]): it has no password, so a sign-in can never

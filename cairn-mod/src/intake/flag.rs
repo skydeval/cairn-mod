@@ -155,7 +155,7 @@ where
         let evidence = hidden.map(|h| (h, flag.cid.clone()));
         check_hidden(&esc, None, self.config.prism.hidden_posts)?;
         check_hidden(&report, evidence.as_ref(), self.config.prism.hidden_posts)?;
-        // Step 0 of each event: the Umbrae labeler's refusals; the target's
+        // Each event's first checks: the Umbrae labeler's refusals; the target's
         // identity for the subject, and its text.
         if labelers.umbrae_id(flag.labeler_id).is_none() {
             return Err(XrpcError::invalid_request("labeler not available"));

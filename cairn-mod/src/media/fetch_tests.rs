@@ -1,6 +1,6 @@
-//! Fetch, video streaming and ranges: full span, short answer, relaxed
-//! answers, ranges, over the cap and the
-//! view part of "wrong head", against a scriptable blob source.
+//! Fetch, video streaming and ranges against a scriptable blob source: a
+//! full span, a short answer, relaxed answers, ranges, a body over the cap,
+//! and a view of a blob whose head is not the declared type.
 
 use std::sync::{Arc, Mutex};
 use std::time::Duration;

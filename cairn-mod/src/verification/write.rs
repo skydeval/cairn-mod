@@ -7,7 +7,7 @@
 //! the path is not open here writes nothing: `403 NotManagedByThisCairn`,
 //! `KeyNotPinned` or `NotRegisteredLabeler`, `400 AccountManaged`, `400
 //! CollectionNotAllowed` (or another `400` naming the rkey: a Locus that does
-//! not write verification records yet), `404` and `501`. Then the OAuth
+//! not write verification records), `404` and `501`. Then the OAuth
 //! session signed in as the verifier, while one is held (an expired one is
 //! not open: nothing is written through it); then the app password, when
 //! the file's `password_file` is set. The Locus answer is remembered
@@ -149,8 +149,8 @@ enum Op<'a> {
     Delete { collection: &'a str, rkey: &'a str },
 }
 
-/// Whether a Locus refusal means the path does not take this collection
-/// (yet): `CollectionNotAllowed`, or a `400` naming the rkey. An
+/// Whether a Locus refusal means the path does not take this collection:
+/// `CollectionNotAllowed`, or a `400` naming the rkey. An
 /// `InvalidRecord` is the record's own fault: a real error, never a reason
 /// to fall back.
 fn unsupported(words: &str) -> bool {

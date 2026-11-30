@@ -18,8 +18,8 @@
 //! Every button asks first: `?confirm=disable|enable|delete` shows what the
 //! step does in plain words with a "Yes" button that posts it. Disable,
 //! re-enable and delete need `instance.labelers`; unpublish
-//! needs `labeler.publish` or `instance.labelers`. The primary shows neither,
-//! with the reason.
+//! needs `labeler.publish` or `instance.labelers`. The primary can be
+//! unpublished but neither disabled nor deleted; the page gives the reason.
 
 use askama::Template;
 use axum::body::Bytes;

@@ -1,7 +1,7 @@
 //! Community labelers: an Umbrae labeler that serves one Umbrae community.
 //!
 //! A community is `{app, key}` (Umbrae's `CommunityRef`): the managing app's
-//! service ref (`did#serviceId`, prism today) and the community's key in
+//! service ref (`did#serviceId`; prism is one) and the community's key in
 //! it. The community has no account; the app keeps its membership. Its
 //! labeler is a `tools.umbrae.labeler` Umbrae at key `self` whose policy is
 //! a published managedspace policy naming the app (`managed_policy`), and

@@ -10,7 +10,8 @@
 //! filtered `meta` plus `resolution: "noAction"` and, on an appeal report,
 //! `appealOutcome: "denied"`). No event is written.
 //!
-//! **Batches, not atomic** (a stated divergence): each batch of at most
+//! **Batches, not atomic** (a deliberate divergence from Ozone): each batch
+//! of at most
 //! [`BATCH`] reports is its own report-layer transaction, selecting the
 //! candidates with `id >` the highest id the previous batch examined, locking
 //! them in ascending id, re-checking eligibility under the lock, and

@@ -10,7 +10,7 @@
 //!   the status row carries no reason), `tag` (`&&` = and, as
 //!   `queryStatuses`). 50 per page, keyset cursor. Each row also shows
 //!   "claimed by": the permanent assignees of the subject's non-closed
-//!   report tickets, a former member's marked, read for the
+//!   report tickets (a former member is marked as one), read for the
 //!   whole page in one query ([`claims_by_subject`]).
 //! - **Events** (`GET /ui/events`, every role): the global event log, newest
 //!   first. Filters: `subject` (a DID also matches its records' events),
@@ -175,7 +175,7 @@ pub struct QueueLine {
     /// Tags, comma-separated.
     pub tags: String,
     /// The permanent assignees of its non-closed report tickets,
-    /// a former member's marked, comma-separated.
+    /// comma-separated, a former member marked as one.
     pub claimed_by: String,
     /// The priority score.
     pub priority: i32,

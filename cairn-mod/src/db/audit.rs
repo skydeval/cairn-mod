@@ -1,5 +1,4 @@
-//! The audit chain, cairn's audit log to
-//! Postgres.
+//! The audit chain, in Postgres.
 //!
 //! `moderation_event` and `private_view` rows each carry a link in one hash
 //! chain: `hash = sha256(prev_hash || dag_cbor(row content))`, the content
@@ -32,8 +31,8 @@
 //! Every append holds the chain-tip lock ([`OrderedTx::lock_chain_tip`])
 //! before it reads its chain's tip and the next `chain_seq`. That lock is
 //! one lock for every chain: it serializes each labeler's appends (what a
-//! chain needs) and also the other invariants the lock order builds on
-//! so it stays as it was. [`verify`] recomputes every chain and
+//! chain needs) and also the other invariants the lock order builds on,
+//! so it is not split per chain. [`verify`] recomputes every chain and
 //! reports every broken link per labeler; nothing is repaired.
 //!
 //! Databases written before the split hold one global chain; the re-link
@@ -112,7 +111,7 @@ pub struct NewEvent {
     pub strike_count: Option<i32>,
     /// When the strikes expire.
     pub strike_expires_at: Option<DateTime<Utc>>,
-    /// A takedown's joined policies string `J`.
+    /// A takedown's policies, comma-joined.
     pub policies: Option<String>,
     /// A priority score event's `score`.
     pub priority_score: Option<i32>,
@@ -724,7 +723,7 @@ pub async fn append_event(tx: &mut OrderedTx, e: &NewEvent) -> Result<Appended, 
     })
 }
 
-/// The `service_state` key of the derived `modTool` columns' back-fill
+/// The `service_state` key of the derived `modTool` columns' back-fill:
 /// `null` before it starts, `{"after": <id>}` while it
 /// runs, `{"done": true}` once every older row is filled.
 pub const MOD_TOOL_BACKFILL_KEY: &str = "mod_tool_backfill";
@@ -1987,7 +1986,8 @@ mod tests {
     /// Email rows verify beside older
     /// rows; an in-place edit of `email_content` or `email_is_delivered` is
     /// reported; the view serves `subjectLine` (`""` kept), `content` only
-    /// when stored, `isDelivered`, policies from `J` and the strike fields.
+    /// when stored, `isDelivered`, policies from the stored string and the
+    /// strike fields.
     #[crate::testing::cairn_test]
     async fn email_columns_chain_and_view(pool: PgPool) {
         use crate::model::events::{Event, EventType};
@@ -2389,7 +2389,7 @@ mod tests {
     }
 
     /// `config_change` and `label_action` rows
-    /// join the one chain beside events and reveals: the tip reads them, the
+    /// are chain links beside events and reveals: the tip reads them, the
     /// verify scan walks them in `chain_seq` order, and an edit of either is
     /// reported on that row alone.
     #[crate::testing::cairn_test]

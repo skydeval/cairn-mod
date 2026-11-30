@@ -3,7 +3,7 @@
 //! In this order, each refusal writing no row:
 //!
 //! 1. the service JWT for this method and a team member;
-//! 2. the body's shape: `event` (one of the eleven core `$type`s, else
+//! 2. the body's shape: `event` (a `$type` of Ozone's `emitEvent` union, else
 //!    `400 UnsupportedEvent`), `subject` (a `repoRef`, a `strongRef` of a
 //!    moderable collection, a `messageRef` or a `convoRef`; a chat subject
 //!    answers `503 ContractPending` until the contract step has run),
@@ -21,8 +21,8 @@
 //!    moderator's age-assurance events and `cases.triage` for the user
 //!    flow's own; `credentials.revoke` for a credential revocation;
 //!    `cases.triage` for the hosting events. A role failure is `401
-//!    AuthenticationRequired`, so it runs before the value checks: a triage session's label naming `!takedown`
-//!    is `401`;
+//!    AuthenticationRequired`, so it runs before the value checks: a triage
+//!    session's label naming `!takedown` is `401`;
 //! 4. the values: a label event naming `!takedown` or `!suspend` is `400
 //!    UseTakedownEvent`, a created value must be configured or a system
 //!    value, label values carry no space, comma, semicolon or quote; a
@@ -436,8 +436,8 @@ pub(crate) fn authorize(role: Option<Grants>, ev: &Event) -> Result<Grants, Xrpc
             ev.negate_label_vals.iter().map(String::as_str),
         ),
         EventType::Mute | EventType::Unmute => roles::require(role, P::Mutes),
-        // Reporter mute and unmute need moderator+ (a stated
-        // tightening of Ozone, as the account mute); a priority score triage+.
+        // Reporter mute and unmute need moderator+ (stricter than Ozone,
+        // as the account mute is); a priority score triage+.
         EventType::MuteReporter | EventType::UnmuteReporter => roles::require(role, P::Mutes),
         EventType::PriorityScore => roles::require(role, P::CasesTriage),
         // Triage+, strike fields included, as in Ozone.
@@ -464,10 +464,10 @@ pub(crate) fn authorize(role: Option<Grants>, ev: &Event) -> Result<Grants, Xrpc
     }
 }
 
-/// Step 3: [`authorize`], then the types cairn does not write yet
-/// (`EventType::written_live`) refused, whoever asks. The wire's parse
-/// refuses them first; this keeps every other caller of the service layer
-/// to the same rule.
+/// Step 3: [`authorize`], then any type `EventType::written_live` does not
+/// list refused, whoever asks. It lists every type of the union, so this
+/// refuses none; it is the one place a type the log holds but cairn does
+/// not write would be refused, for every caller of the service layer.
 fn authorize_live(role: Option<Grants>, ev: &Event) -> Result<Grants, XrpcError> {
     let g = authorize(role, ev)?;
     if ev.kind.written_live() {

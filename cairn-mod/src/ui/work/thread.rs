@@ -40,10 +40,9 @@
 //!   Escalate when an open report on it is visible to the member, and Open
 //!   ([`row_offers`]). They go back to this case.
 //!
-//! The partials list their messages in sections ([`Section`]), so other
-//! kinds of related posts (Umbrae reposts) can be added beside the
-//! conversation and the quotes. Nothing here writes a row or logs a post's
-//! content.
+//! The partials list their messages in sections ([`Section`]), one per kind
+//! of related post: the conversation, the author's replies, the quotes.
+//! Nothing here writes a row or logs a post's content.
 
 #![deny(clippy::wildcard_enum_match_arm)]
 
@@ -82,8 +81,8 @@ use crate::ui::{UiState, nav, no_store, render};
 #[cfg(test)]
 mod tests;
 
-/// Whether its screens exist. Only a built layout is offered, and one
-/// chosen before it is built opens Classic.
+/// Whether its screens exist. Only a built layout is offered; a member's
+/// choice of one that is not built opens Classic.
 pub const BUILT: bool = true;
 
 /// The Thread lens.
@@ -507,7 +506,7 @@ pub async fn read_conversation(
 }
 
 /// One page of `did`'s other replies: public ones from the appviews, or with
-/// `umbrae` the kryphocron and Umbrae ones from E5 under the account basis.
+/// `umbrae` the kryphocron ones from E5 under the account basis.
 ///
 /// # Errors
 ///
@@ -1052,7 +1051,7 @@ pub async fn author(
 }
 
 /// `GET /ui/work/thread/quotes?uri=&cursor=`: one page of the posts quoting
-/// a Umbrae or kryphocron post (see the module docs).
+/// an Umbrae or kryphocron post (see the module docs).
 pub async fn quotes(
     State(st): State<UiState>,
     headers: HeaderMap,

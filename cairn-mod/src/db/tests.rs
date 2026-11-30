@@ -163,7 +163,7 @@ async fn migrations_apply_on_an_empty_database_and_are_idempotent(pool: PgPool) 
         .unwrap();
     assert_eq!(seq, 1);
 
-    // The report router's cursor row exists once, after two runs ().
+    // The report router's cursor row exists once, after two runs.
     let cursors: Vec<serde_json::Value> =
         sqlx::query_scalar("SELECT value FROM service_state WHERE key = 'report_router_cursor'")
             .fetch_all(&pool)

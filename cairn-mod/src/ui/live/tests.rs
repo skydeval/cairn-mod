@@ -179,7 +179,7 @@ async fn a_refused_live_save_is_a_notice_in_place(pool: PgPool) {
     );
     assert!(body.contains("comma"), "{body}");
     assert!(policies(&pool).await.is_empty());
-    // The same refusal without htmx is the refusal page, as before.
+    // The same refusal without htmx is the refusal page.
     let (s, _, page) = e.post(tab, &a, &form(&a, "A, B")).await;
     assert_eq!(s, 400);
     assert!(page.contains("<!doctype html>") && page.contains("comma"));

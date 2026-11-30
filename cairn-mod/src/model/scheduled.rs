@@ -9,7 +9,7 @@
 //!   server in a fixed key set and no other (unknown keys dropped, a
 //!   `durationInHours` of 0 dropped: 0 is permanent).
 //! - [`schedule`]: the per-DID transactions (the request-level
-//!   checks and scope are the caller's, [`schedule::schedule`]).
+//!   checks are the caller's, [`schedule::schedule`]).
 //! - [`list`]: `listScheduledActions` and [`view`]
 //!   (`scheduledActionView`).
 //! - [`cancel`]: `cancelScheduledActions`, one transaction per DID.
@@ -46,7 +46,7 @@ pub const ACTION_TAKEDOWN: &str = "takedown";
 pub const SCHEDULED_TAG: &str = "scheduled-takedown";
 /// At most this many subjects per call (the lexicons).
 pub const MAX_SUBJECTS: usize = 100;
-/// The built `event_data`'s bound as JSON, in bytes (a stated bound).
+/// The built `event_data`'s bound as JSON, in bytes (cairn's own bound).
 pub const MAX_EVENT_DATA_BYTES: usize = 64 * 1024;
 /// The four statuses.
 pub const STATUSES: [&str; 4] = ["pending", "executed", "cancelled", "failed"];
@@ -62,8 +62,8 @@ pub const ALREADY_PENDING: &str = "A pending scheduled action already exists for
 pub const BAD_WINDOW: &str = "executeAfter must be before executeUntil";
 /// The cancel refusal when nothing is pending.
 pub const NOTHING_PENDING: &str = "No pending scheduled actions found for subject";
-/// What a database error lists (a stated divergence: never the database's
-/// text).
+/// What a database error lists (a deliberate divergence from Ozone: never
+/// the database's text).
 pub const UNKNOWN_ERROR: &str = "Unknown error";
 
 fn invalid(msg: &'static str) -> XrpcError {

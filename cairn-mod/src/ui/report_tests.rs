@@ -2,8 +2,8 @@
 //! Re-open by status, claim and unclaim (an admin for a member, any member's
 //! unclaim, the former-member mark), the viewer claim (never made by the
 //! `GET`; a failure shows nothing), the viewers line, reassign, previous and
-//! next, strict access as `getReport`, CSRF refusals, and reveal from the
-//! report screen by the record or account basis with its warnings.
+//! next, strict access as `getReport`, CSRF refusals, and a kryphocron
+//! post shown decoded on the report screen with its note warnings.
 
 use chrono::{Duration, SubsecRound, Utc};
 use serde_json::json;

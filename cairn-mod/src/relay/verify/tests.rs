@@ -1287,7 +1287,7 @@ fn hostile_nodes_are_mst_invalid_only_after_the_signature() {
                 assert!(!Class::MstInvalid.gaps());
             }
 
-            // 12c: a bad signature over the same tree.
+            // A bad signature over the same tree.
             let mut sig = signature_of(&commit.1);
             sig[40] ^= 0x01;
             let forged = with_sig(&unsigned(DID, REV, &h.root), sig);
@@ -1504,7 +1504,7 @@ fn random_value(rng: &mut Rng, depth: u32, cids: &[Cid]) -> LexValue {
 /// The frame decoder plus the verifier on random bytes, on
 /// byte-level mutations of a genuine frame, and on random, correctly hashed
 /// node blocks under an author-signed commit: every input returns.
-/// (A panic would abort the test binary, failing QA.)
+/// (A panic would abort the test binary.)
 #[test]
 fn fuzz_the_decoder_and_verifier_without_panicking() {
     let a = &authors()[0];

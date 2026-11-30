@@ -8,8 +8,9 @@
 //!   nothing governs it any more the flag ends (`takedown_reread_ended`).
 //! - **The read** runs with no lock held, within [`READ_BUDGET`], and never
 //!   reads prism (prism holds nothing of a taken-down subject): a
-//!   `postPrivate` is read from the author's PDS alone (steps 1–2, then
-//!   `getRecord`), a public record from `public_sources` without `"prism"`.
+//!   `postPrivate` is read from the author's PDS alone (the account check,
+//!   `getRepoStatus` then `getLatestCommit`, then `getRecord`), a public
+//!   record from `public_sources` without `"prism"`.
 //!   A PDS read is an ordinary reading, not the E5 fallback: it sets no
 //!   `e5_reread_due`.
 //! - **The write** takes the URI's lock and applies the read as any path

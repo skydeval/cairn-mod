@@ -598,13 +598,13 @@ async fn the_current_version(pool: PgPool) {
     )
     .await
     .unwrap();
-    // Rule 2: strongest provenance, then latest observed_at (the weak one is
+    // Strongest provenance, then latest observed_at (the weak one is
     // newest but loses).
     assert_eq!(
         current_version(&mut c, &uri).await.unwrap().unwrap().cid,
         cid_of(&strong_new)
     );
-    // Rule 1: current_cid wins when held.
+    // current_cid wins when held.
     apply_live(
         &mut c,
         &uri,
@@ -619,7 +619,8 @@ async fn the_current_version(pool: PgPool) {
         current_version(&mut c, &uri).await.unwrap().unwrap().cid,
         cid_of(&strong_old)
     );
-    // A current_cid not held falls back to rule 2; so does a deletion.
+    // A current_cid not held falls back to provenance order; so does a
+    // deletion.
     apply_live(
         &mut c,
         &uri,
@@ -1047,8 +1048,8 @@ async fn a_did_that_no_longer_resolves_is_marked_until_a_pds_read(pool: PgPool) 
     assert_eq!(unresolved(pool.clone(), uri.clone()).await, None, "cleared");
 }
 
-/// Reading the author's PDS: with the account taken down or
-/// deactivated at its PDS, `getRecord` is never sent (so the version the
+/// A read of the author's PDS with the account taken down or
+/// deactivated there: `getRecord` is never sent (so the version the
 /// PDS would pass through from its appview is never stored), the read is
 /// failed, no `deleted_at` is set, `pds_account_inactive` is logged with
 /// the status, and the caller gets the account state.

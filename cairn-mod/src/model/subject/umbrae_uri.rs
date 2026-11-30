@@ -26,8 +26,7 @@
 //!   values (rows that may not be rewritten, and record values), which stay
 //!   old forever, so it stays.
 //! - [`accept_legacy_input`]: the same, for URIs arriving from outside (a
-//!   report, a prism answer). Only while the old form is still in use; its
-//!   removal is a one-line change in it.
+//!   report, a prism answer), which may still carry the old form.
 //!
 //! **The family test.** [`is_umbrae_uri`] and [`contains_umbrae_uri`] match
 //! the new form in any case and the old form too, so neither is ever taken
@@ -273,9 +272,7 @@ pub fn upgrade_legacy(input: &str) -> Option<String> {
 }
 
 /// A URI arriving from outside cairn, with an old-form Umbrae URI taken as
-/// its new form, while the old form is still in use. Anything else is
-/// returned as it came. Once the old form is gone, this returns `input`
-/// unchanged.
+/// its new form. Anything else is returned as it came.
 pub fn accept_legacy_input(input: &str) -> Cow<'_, str> {
     match upgrade_legacy(input) {
         Some(new) => Cow::Owned(new),

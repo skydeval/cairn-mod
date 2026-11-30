@@ -1,4 +1,4 @@
-# The decode boundary. Private content is decoded only inside
+# The decode boundary. Kryphocron content is decoded only inside
 # `decode::`, which alone carries the `#[expect]` for these lints. The paths
 # are the items' defining paths; the crate-root re-exports
 # (`kryphocron::ContentCodec`, `kryphocron::DecodeContext`) resolve to the same

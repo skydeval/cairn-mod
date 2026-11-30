@@ -23,9 +23,9 @@
 //! waits together are bounded by [`EmailRequest::wait`] ([`INTERACTIVE_WAIT`]
 //! for `emitEvent`, [`SCHEDULER_WAIT`] for the scheduler); a send still
 //! queued then is `busy` and never attempted. A send keeps its slots through
-//! its backoff. Gap: a `Mutex<HashMap>` of per-host
-//! semaphores beside one global semaphore; a host's entry is dropped when no
-//! send holds or waits for it.
+//! its backoff. The slots are a `Mutex<HashMap>` of per-host semaphores
+//! beside one global semaphore; a host's entry is dropped when no send holds
+//! or waits for it.
 //!
 //! **No transaction, no pooled connection.** The function runs outside every
 //! transaction and takes no lock. The database is touched only by step 1's

@@ -337,7 +337,7 @@ impl From<Failure> for Stop {
 /// One request across its sources.
 struct Attempt<'a> {
     req: &'a MediaRequest,
-    /// Known to be an image ("Which path").
+    /// Known to be an image, so it takes the image path.
     known: bool,
     /// The global image-check slot and session share, once granted; kept
     /// across a mismatch retry only under the slot-keeping rule.

@@ -1,15 +1,15 @@
 //! The run's identity, key and configuration steps, end to end.
 //!
-//! 1. **[`prepare`]**, at the end of step 1, before any network read: a
+//! 1. **[`prepare`]**, at the end of the run's first step, before any network read: a
 //!    crashed run's marker has been acted on; an existing `--config` is
 //!    loaded with cairn's loader (a refusal is `ImportConfigInvalid`) and
 //!    its identities checked against the env; the env is checked and
 //!    mapped (`generate::check`); the twin is taken or made; and every
 //!    path the run would create is checked to be free.
-//! 2. **[`complete`]**, in step 2's network reads: the DID document and the
+//! 2. **[`complete`]**, the run's network reads: the DID document and the
 //!    owner, then the generated config's full text, loaded with cairn's
 //!    loader before anything is written.
-//! 3. **[`Plan::write`]**, step 3: the key directory, then the files in
+//! 3. **[`Plan::write`]**, the file step: the key directory, then the files in
 //!    order (key files, secret files, the config), under the files marker.
 
 use std::path::{Path, PathBuf};
@@ -125,7 +125,7 @@ fn generated_paths(dir: &Path, config: &Path, plan: &EnvPlan) -> Vec<PathBuf> {
     out
 }
 
-/// Step 1's end (module docs). `recovered` is what step 1 did with a crashed
+/// Step 1 (module docs). `recovered` is what the run did with a crashed
 /// run's marker; in a dry run, its removable paths are planned as absent.
 ///
 /// # Errors
@@ -341,7 +341,7 @@ fn generated_headers(plan: &EnvPlan) -> PdsHeaders {
     }
 }
 
-/// Step 2's network reads and the config step's second part (module docs).
+/// Step 2 (module docs): the network reads and the config step's second part.
 /// `version` and `snapshot_at` go in the generated file's header.
 ///
 /// # Errors

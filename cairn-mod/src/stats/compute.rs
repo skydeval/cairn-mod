@@ -6,8 +6,8 @@
 //! date_trunc('milliseconds', clock_timestamp())`: that statement takes the
 //! snapshot and its value is `computed_at` (T) for every row written. The
 //! group enumeration, the existing-row read and the four queries all run in
-//! that snapshot, in order (Ozone runs the four concurrently; a stated
-//! divergence). Day bounds are bound as `timestamptz`
+//! that snapshot, in order (Ozone runs the four concurrently; a
+//! deliberate divergence from Ozone). Day bounds are bound as `timestamptz`
 //! built from the date in UTC, never through the session time zone, and
 //! every duration is a difference of `extract(epoch …)` on `timestamptz`
 //! (never a `::timestamp` cast).

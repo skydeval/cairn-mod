@@ -1,5 +1,5 @@
-//! Context and the Kryphocron posts listing: the context, bound and
-//! refusal bullets, decoded on capture: the parent, root and quoted posts of
+//! Context and the Kryphocron posts listing, their bound and their
+//! refusals, decoded on capture: the parent, root and quoted posts of
 //! an anchor shown decoded; Capture of an uncaptured one, its edge checked
 //! on stored or just-read values only (a quote from the clear `quote`, the
 //! record-level `embed` or the decoded content); the listings' per-page

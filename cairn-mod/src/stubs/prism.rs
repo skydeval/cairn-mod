@@ -1,4 +1,4 @@
-//! The prism stub: E1, E5 and E6 as prism's spec says.
+//! The prism stub: prism's E1, E5 and E6 endpoints.
 //!
 //! State:
 //!
@@ -118,7 +118,7 @@ async fn xrpc(
         json!({}),
     );
     // The badge list is public: no token. Without `badges` scripted, the
-    // method is not there yet.
+    // stub answers `501`, as a prism without the method.
     if nsid == crate::verification::badges::GET_BADGES {
         return match c.state().get("badges").filter(|b| b.is_array()) {
             Some(b) => axum::Json(json!({"badges": b})).into_response(),

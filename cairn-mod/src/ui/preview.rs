@@ -136,14 +136,13 @@ pub struct Segment {
 /// An image or video.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct MediaLine {
-    /// cairn's public or kryphocron media path.
+    /// cairn's public, kryphocron or Umbrae media path.
     pub src: String,
     /// The alt text, or empty.
     pub alt: String,
     /// Restricted: the card renders a placeholder and no media URL at all,
-    /// so nothing is fetched until a reveal. Nothing sets it yet; the
-    /// placeholder's Reveal button is inert until restricted cases fetch
-    /// their media on reveal.
+    /// so nothing is fetched. No code path sets it, and the placeholder's
+    /// Reveal button is inert.
     pub restricted: bool,
 }
 

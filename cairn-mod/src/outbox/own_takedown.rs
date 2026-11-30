@@ -17,7 +17,7 @@
 //! `reconcile_failed`).
 //!
 //! **The whole read.** The rule holds for an answer when the
-//! predicate holds when it is applied, or a matching row's
+//! predicate holds at the time the answer is judged, or a matching row's
 //! `pushed_confirmed_at` is at or after the read's send time less
 //! `[enforcement] reversal_settle_secs`, or the send time is in the 7-day
 //! restore window and the host is in the restore target set. The send time

@@ -3,11 +3,11 @@
 //! Over a reporter's reports with `created_at >= since`, where `since =
 //! clock_timestamp() − reporter_window_days × 86400` seconds (a fixed number
 //! of seconds, never a calendar interval), excluding both appeal tokens
-//! (a stated divergence: Ozone excludes only `tools.ozone.report.defs#`'s).
+//! (a deliberate divergence: Ozone excludes only `tools.ozone.report.defs#`'s).
 //! Muted reports count; a linked takedown later reversed still counts.
 //! Linked events are looked up by primary key; the reports are
 //! sought by the `report (reporter_did, created_at)` index. One SQL
-//! statement with CTEs, as Ozone's (a gap). A DID with no
+//! statement with CTEs, as Ozone's. A DID with no
 //! report in the window is absent; an empty `dids` answers nothing (the
 //! XRPC lexicon refuses an empty list, so only the UI reaches that case).
 

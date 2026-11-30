@@ -30,7 +30,7 @@
 //!   each with a chip saying what it shares.
 //!
 //! What a member may do on a case is the registry's; nothing here decides a
-//! permission, and the server checks each case's Resolve as before.
+//! permission, and the server checks each case's Resolve.
 
 use askama::Template;
 use axum::Router;
@@ -63,8 +63,8 @@ use crate::ui::{UiState, live, no_store, page, render, resolve, see_other, works
 #[cfg(test)]
 mod tests;
 
-/// Whether its screens exist. Only a built layout is offered, and one
-/// chosen before it is built opens Classic.
+/// Whether its screens exist. Only a built layout is offered; a member's
+/// choice of one that is not built opens Classic.
 pub const BUILT: bool = true;
 
 /// The Media wall.

@@ -7,7 +7,7 @@
 //!   (`screen.html` makes `<main>` the default; a tab panel, card or list
 //!   names itself), swapped `outerHTML`, and every request from inside
 //!   `<main>` carries [`LIVE_HEADER`] (`hx-headers`). The CSRF token goes
-//!   as before, in each form's hidden `csrf` field, which htmx sends.
+//!   in each form's hidden `csrf` field, which htmx sends.
 //! - **Handlers** are unchanged: they redirect back to their screen or
 //!   render it, as they do without script. [`layer`] turns a live request's
 //!   answer into what htmx swaps:
@@ -37,10 +37,8 @@
 //!   Preferences forms and the layout switcher (the page draws in the new
 //!   theme, the menu or the new layout), publish and
 //!   unpublish (they leave for the account's OAuth), Add and Recreate
-//!   account (the whole Publish screen changes), a reveal of kryphocron
-//!   content (its own `no-store` page, kept out of htmx's history with
-//!   `hx-history="false"`), the wizard's steps, and Link safety's Events
-//!   button (it opens the Events view for one rule).
+//!   account (the whole Publish screen changes), the wizard's steps, and
+//!   Link safety's Events button (it opens the Events view for one rule).
 //!
 //! - **A rename is a navigation** ([`Navigate`]): a live change that alters
 //!   a name the page shows outside the section it updates (the eyebrow
@@ -52,7 +50,7 @@
 //!   role's edit form; a set's create and delete do too (the trail names
 //!   the set shown).
 //!
-//! Without script, every form is a plain POST and redirect, as before; the
+//! Without script, every form is a plain POST and redirect; the
 //! redirect comes back to the section the form was in (`#<id>`, see
 //! [`super::nav`]).
 

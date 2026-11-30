@@ -226,10 +226,11 @@ async fn a_reports_mod_tool_is_stored_on_its_event(pool: PgPool) {
     assert_eq!(bytes, None);
 }
 
-/// A report the reporter's PDS proxies to L2
-/// (its token's `aud` L2) lands in L2's case space only: its event, status
-/// row, snapshot row and, after the router, its report; the primary's case
-/// space holds nothing. A token for the primary is refused on L2's origin.
+/// A report the reporter's PDS proxies to a second labeler (its token's
+/// `aud` that labeler) lands in that labeler's case space only: its event,
+/// status row, snapshot row and, after the router, its report; the primary's
+/// case space holds nothing. A token for the primary is refused on the
+/// second labeler's origin.
 #[crate::testing::cairn_test]
 async fn a_report_to_a_second_labeler_lands_in_its_case_space_only(pool: PgPool) {
     use crate::testing::labelers::L2_DID;
@@ -530,8 +531,8 @@ async fn a_third_partys_appeal_is_forbidden_before_the_reason_check(pool: PgPool
         (err.status().as_u16(), &*err.body().error),
         (403, "Forbidden")
     );
-    // Check 1 comes before check 2: an unlisted appeal reason is still
-    // Forbidden for a third party.
+    // The reporter check comes before the reason check: an unlisted appeal
+    // reason is still Forbidden for a third party.
     let list = ReasonList::from_toml(
         "[[groups]]\nid = \"other\"\nlocales = [{ lang = \"en\", name = \"Other\" }]\n\
          [[reasons]]\ntoken = \"tools.ozone.report.defs#reasonOther\"\ngroup = \"other\"\n\

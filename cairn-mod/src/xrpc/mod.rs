@@ -10,9 +10,10 @@
 //!   context ([`AppState::origin`]): its own Ozone instance, with
 //!   inbound service JWTs addressed to its DID only. The primary's
 //!   also carries the UI, `/metrics` and the OAuth client;
-//! - a twin, any labeler's: [`kryphocron_twin_router`], its DID document, two label
-//!   routes and its profile's two ([`labeler_profile`]), prism's service JWT
-//!   required on each, `404` for everything else;
+//! - a twin, any labeler's: [`kryphocron_twin_router`], its DID document,
+//!   two label routes and its profile's two ([`labeler_profile`]), prism's
+//!   service JWT required on the label and profile routes, `404` for
+//!   everything else;
 //! - a labels-only labeler: [`labels_only_router`].
 //!
 //! [`router`] serves:
@@ -344,7 +345,7 @@ async fn identity_atproto_did(State(r): State<IdentityRef>) -> Response {
 }
 
 /// A public identity's `/.well-known/atproto-did` (never a twin's: its
-/// host serves only its three paths).
+/// host serves only its document, its label routes and its profile).
 fn atproto_did_route(registry: &Registry, labeler: i64, identity: i64) -> Router {
     Router::new()
         .route("/.well-known/atproto-did", get(identity_atproto_did))
@@ -460,9 +461,10 @@ fn did_json_route(registry: &Registry, labeler: i64, identity: i64, public: bool
         .with_state(IdentityRef::new(registry, labeler, identity))
 }
 
-/// A twin's origin, for every twin: `/.well-known/did.json` and its two label routes,
-/// `auth` (prism's service JWT, `aud` the twin) required on both; every
-/// other path is `404` with an empty body.
+/// A twin's origin, for every twin: `/.well-known/did.json`, its two label
+/// routes and its profile's two, `auth` (prism's service JWT, `aud` the
+/// twin) required on the label and profile routes; every other path is
+/// `404` with an empty body.
 pub fn kryphocron_twin_router(
     state: &AppState,
     labeler: i64,

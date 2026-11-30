@@ -7,8 +7,9 @@
 //!    itself is not counted), purged age-assurance attempts left out.
 //!    Grouped by UTC day, record URI and type with `count(*)`, so every
 //!    account, conversation and message event of a type on a day is one
-//!    account summary; days descending, then (a gap) account entries
-//!    before record ones, then URI and type. A failure is the call's error.
+//!    account summary; days descending, then (cairn's own order) account
+//!    entries before record ones, then URI and type. A failure is the
+//!    call's error.
 //! 2. **Account history:** none (cairn has no PDS client for it).
 //! 3. **PLC history:** for a `did:plc`, the audit log (one bounded read);
 //!    `create`, `plc_operation` and `plc_tombstone` each count on the UTC day

@@ -7,7 +7,7 @@
 //!   a queue hidden from the caller by strict access answers `400
 //!   QueueNotFound`; without one, reports in hidden queues are listed, as in
 //!   Ozone. A `subject` that is neither an AT-URI nor a DID is `400
-//!   InvalidRequest` (Ozone's plain error surfaces as a `500`; a stated
+//!   InvalidRequest` (Ozone's plain error surfaces as a `500`; a deliberate
 //!   divergence). `isMuted` defaults to false. `reportedAfter` and
 //!   `reportedBefore` are exclusive. The sort is `createdAt` (default) or
 //!   `updatedAt`, `desc` (default) or `asc`, with `id` as the tie-breaker in

@@ -1,5 +1,6 @@
 //! The image check path and grants, end to end against blob stubs:
-//! image memory, grant, host share, session share and video-head-release.
+//! the copy's memory, the grant, the host and session shares, and the
+//! release of a grant whose head shows a video.
 
 use std::sync::Arc;
 use std::time::Duration;

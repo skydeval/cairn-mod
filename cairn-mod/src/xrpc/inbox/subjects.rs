@@ -8,7 +8,7 @@
 //!   commented on is not listed.
 //! - **`subjectView`** ([`Subject::base_view`]): `src`, `subject` (`strongRef` with the
 //!   status row's `record_cid`, or `repoRef`), `createdAt` (the first public
-//!   non-reversal event), `updatedAt` (the latest of the newest public event
+//!   non-reversal event), `updatedAt` (the latest of the newest public event,
 //!   reversals included, the status row's `updated_at`, and the appeal
 //!   ticket's `updated_at`, appeal time and resolution time), `isRead`
 //!   (`updatedAt` at or before the `subjects` watermark, at ms), the
@@ -130,7 +130,7 @@ pub struct PublicEvent {
     pub target_services: Option<String>,
     /// Its time.
     pub created_at: DateTime<Utc>,
-    /// A takedown's stored policies string `J`.
+    /// A takedown's policies, stored comma-joined.
     #[sqlx(default)]
     pub policies: Option<String>,
 }
@@ -152,7 +152,7 @@ pub struct Action {
     pub takedown_scope: Option<&'static str>,
     /// When it was reversed.
     pub reversed_at: Option<DateTime<Utc>>,
-    /// A takedown's stored policies string `J`, resolved into
+    /// A takedown's stored comma-joined policies string, resolved into
     /// [`Self::policies`] against the instance list.
     pub policies_joined: Option<String>,
     /// A takedown's resolved `policyView`s (empty: omitted).

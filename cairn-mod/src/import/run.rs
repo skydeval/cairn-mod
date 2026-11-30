@@ -1,4 +1,5 @@
-//! A run's first steps, in order, and the lock that spans them.
+//! A run, from the instance lock to the commit: its steps in order, and the
+//! lock that spans them.
 //!
 //! 1. **The instance lock** ([`InstanceLock::try_acquire`]): held by a
 //!    [`Holder`] task that polls its session from here on, so the target's
@@ -75,8 +76,9 @@ pub struct Options {
     pub watch_interval: Duration,
     /// The source locks' timings.
     pub locks: LockTiming,
-    /// `--owner`, checked for form. The steps of this build do not use it
-    /// yet; `None` only where a test runs the steps without the command.
+    /// `--owner`, checked for form, as the run row's options record it (the
+    /// identity steps take the owner from `setup`); `None` only where a
+    /// test runs the steps without the command.
     pub owner: Option<Owner>,
     /// `--prism-did`, checked for form; as `owner`.
     pub prism_did: Option<crate::config::Did>,
@@ -124,7 +126,8 @@ impl Owner {
 }
 
 impl Options {
-    /// The defaults for everything but the three databases' names.
+    /// The defaults for everything but the source URL, its schema and the
+    /// target URL.
     pub fn new(source_url: String, source_schema: String, target_url: String) -> Self {
         Self {
             source_url,
@@ -242,7 +245,7 @@ impl Summary {
     }
 }
 
-/// The files step 3 created, shared so that every ending of the run, the
+/// The files the file step created, shared so that every ending of the run, the
 /// watch's abort of the import task included, removes them.
 type FilesSlot = Arc<std::sync::Mutex<Option<Created>>>;
 
@@ -410,7 +413,7 @@ async fn under<T>(
     }
 }
 
-/// Run the import's first steps and its watch, as above.
+/// Run the import and its watch, as above.
 ///
 /// # Errors
 ///
@@ -650,8 +653,9 @@ struct ImportTask {
     schema: SchemaAsk,
 }
 
-/// The import task: in this build, the hooks, the quiet window, the stop
-/// of the watch and the pre-commit check.
+/// The import task: the test hooks, the network reads and the plan pass, the
+/// files, the schema and the data transaction, the quiet window, the stop of
+/// the watch, the pre-commit check and the commit.
 async fn import_task(
     go: tokio::sync::oneshot::Receiver<()>,
     t: ImportTask,
@@ -709,8 +713,8 @@ async fn import_task(
         helpers.push(second);
         std::future::pending::<()>().await;
     }
-    // Step 2's network reads and the config step's second part; then
-    // step 3, the files, unless this is a dry run.
+    // The network reads and the config step's second part; then the file
+    // step, unless this is a dry run.
     let mut summary = None;
     let mut data: Option<Data> = None;
     if let Some(p) = prepared {
@@ -750,7 +754,7 @@ async fn import_task(
             }
         }
     }
-    // Steps 4 and 5: the schema, then the one data transaction, left open
+    // The schema step, then the one data transaction, left open
     // for the commit after the pre-commit check.
     let mut open_tx: Option<OpenTx> = None;
     if let Some(d) = &data
@@ -825,7 +829,7 @@ async fn import_task(
         drop(target);
         return Err(Refusal::InstanceLockLost(lost).into());
     }
-    // Step 6: the commit, once the poll above passed. With no data
+    // The commit, once the poll above passed. With no data
     // transaction (a dry run, or a run without the identity steps) the
     // files made for it are removed as a failure's are.
     let mut committed = None;
@@ -1053,7 +1057,8 @@ fn options_json(opts: &Options) -> serde_json::Value {
     })
 }
 
-/// Step 4, the schema (each its own transaction), then step 5.
+/// The schema step (each of its parts its own transaction), then the data
+/// transaction.
 async fn write_steps(
     snapshot: &mut Snapshot,
     catalog: &Catalog,
@@ -1188,7 +1193,7 @@ async fn write_steps(
 /// The import task's request for the schema step, answered by [`run`].
 type SchemaAsk = tokio::sync::mpsc::Sender<tokio::sync::oneshot::Sender<Result<(), Refusal>>>;
 
-/// Step 4: the sqlx set, the index step and the contract step for an empty
+/// The schema step: the sqlx set, the index step and the contract step for an empty
 /// target, each its own transaction.
 async fn schema_step(url: &str) -> Result<(), Refusal> {
     let pool = crate::db::connect(url)

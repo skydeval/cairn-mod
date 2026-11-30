@@ -1,5 +1,5 @@
-//! This binary's first start:
-//! import labeler 1 from today's configuration, then backfill the shared
+//! The first start after the multi-labeler migration:
+//! import labeler 1 from the TOML configuration, then backfill the shared
 //! tables, all before the listener binds.
 //!
 //! 1. **Indexes.** `cairn serve` first checks every new index is valid
@@ -10,7 +10,7 @@
 //!    `repo_key`; the DIDs were already compared with, or on a fresh
 //!    install recorded in, `service_state.labeler_dids`), their keys (the
 //!    TOML key files, as `n = 0` rows marked `toml`), the definitions and
-//!    reasons exactly as today's `load()` resolves them (the file, or the
+//!    reasons exactly as `load()` resolves them (the file, or the
 //!    default set), the last publish from `service_state.published_mode`
 //!    into `labeler_publish`, and one `config_change` row, `imported`.
 //! 3. **Every start** compares the database's primary pair with the TOML
@@ -27,7 +27,7 @@
 //! **Nothing published changes.** The DIDs, keys, origins and label rows are
 //! the ones the TOML names; no label row is touched, so every identity's
 //! sequence and every subscriber's cursor continue, and the documents built
-//! from the imported rows are the ones served today.
+//! from the imported rows are the ones served before it.
 //!
 //! **Sidecars and the import without a key**.
 //! The import reuses the uuid of a `key_dir` sidecar naming the DID it
@@ -200,7 +200,7 @@ pub struct KeyPlan {
 /// write its TOML key when it loaded (`toml_loaded`); otherwise fall back to
 /// no key row when that sidecar's uuid has a key file in `key_dir`
 /// (`files`). `None`: the TOML key did not load and there is no fallback
-/// (the start exits 78, as today).
+/// (the start exits 78).
 pub fn plan_keys(
     did: &str,
     toml_loaded: bool,
@@ -451,7 +451,7 @@ pub async fn import(pool: &PgPool, sources: &Sources<'_>) -> Result<Imported, Tx
     })
 }
 
-/// The `service_state` key set once today's roles are imported.
+/// The `service_state` key set once the `member.role` roles are imported.
 pub const MEMBERS_IMPORTED_KEY: &str = "members_imported";
 
 /// The log event when no owner has an effective assignment on the primary
@@ -479,7 +479,7 @@ impl MembersImported {
     }
 }
 
-/// Import today's roles, once, in the caller's
+/// Import the `member.role` roles, once, in the caller's
 /// transaction: every `member` row whose `member.role` is set gets that
 /// built-in role on the primary; every enabled admin gets the built-in
 /// `admin` as instance role where it is still null; every disabled member
@@ -696,7 +696,7 @@ pub async fn backfilled(pool: &PgPool) -> Result<bool, sqlx::Error> {
     Ok(v == Some(serde_json::Value::Bool(true)))
 }
 
-/// The backfill of step 2, after the import: idempotent batches, then the
+/// The backfill (step 4), after the import: idempotent batches, then the
 /// marker. Run before the listener binds, after the old binary has stopped,
 /// so nothing it writes can miss it.
 ///

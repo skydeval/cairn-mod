@@ -210,7 +210,7 @@ async fn public_subjects_are_admitted_everywhere_without_e1() {
 
 /// Whether prism may hold a subject, for the prism-side
 /// steps that are skipped (never refused) when it does not. Unknown is
-/// "may", so the step runs as before.
+/// "may", so the step runs.
 #[tokio::test]
 async fn prism_may_hold_follows_what_prism_indexes() {
     let e1 = FakeE1::new(Some(Mode::Community));
@@ -236,7 +236,8 @@ async fn prism_may_hold_follows_what_prism_indexes() {
     assert!(prism_may_hold(&co, &public(OUTSIDER), &*e1).await);
 }
 
-/// Rows 1 and 3, 4 and 5 (in scope), for a kryphocron post: membership.
+/// The in-scope paths (every path on an untracked subject, and a non-appeal
+/// report on a tracked one), for a kryphocron post: membership.
 #[tokio::test]
 async fn in_scope_paths() {
     let e1 = FakeE1::new(Some(Mode::Community));
@@ -289,7 +290,7 @@ async fn in_scope_paths() {
     );
 }
 
-/// Row 2 and the restorative rows: tracked subjects need a moderable
+/// Appeals and restorative events on tracked subjects need a moderable
 /// collection only, with no E1 call, in every mode and after a narrowing.
 #[tokio::test]
 async fn tracked_appeals_and_restorative_events_need_no_membership() {

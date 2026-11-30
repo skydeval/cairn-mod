@@ -61,7 +61,7 @@ pub const UPDATE_MEMBER: &str = "tools.ozone.team.updateMember";
 /// `tools.ozone.team.deleteMember`.
 pub const DELETE_MEMBER: &str = "tools.ozone.team.deleteMember";
 
-/// A role token as its tier (the verifier role is not implemented).
+/// A role token as its tier (`roleVerifier` included).
 pub fn parse_role_token(token: &str) -> Option<Role> {
     Role::from_token(token)
 }
@@ -371,8 +371,9 @@ async fn member_view(st: &AppState, did: &str) -> Response {
 }
 
 /// The kryphocron twin's DID is never a member: it signs labels
-/// and nothing else. (After the import the roster rule of
-/// [`crate::model::team::identity_refusal`] also covers it.)
+/// and nothing else. This checks the configured twin's DID; the roster
+/// rule of [`crate::model::team::identity_refusal`] covers every twin
+/// recorded in the database.
 fn not_private_labeler(st: &AppState, did: &str) -> Result<(), XrpcError> {
     if did == st.config.private_labeler.did.as_str() {
         Err(XrpcError::invalid_request(

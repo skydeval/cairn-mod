@@ -3,7 +3,7 @@
 //! thresholds, beside the link-safety tab.
 //!
 //! Every write goes through the same service layer as the XRPC methods
-//! ([`crate::model::settings::upsert`], [`crate::model::sets`]), with CSRF
+//! ([`crate::model::settings::upsert`], [`crate::model::sets`]), with CSRF.
 //! The settings tabs edit for an admin only: another member sees
 //! the values and no edit controls, and a forged POST is `401` (the screen
 //! checks the role before the service layer, which would let a moderator

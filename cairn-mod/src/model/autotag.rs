@@ -114,8 +114,8 @@ pub fn code3_to_code2(lang: &str) -> String {
 /// no confidence threshold (as Ozone takes `lande`'s first), its ISO 639-3
 /// code mapped through [`code3_to_code2`]. `whatlang` gives nothing for
 /// text with no script it knows (digits, emoji), where `lande` always
-/// ranks something; the record is then tagged `lang:und` (a stated
-/// divergence).
+/// ranks something; the record is then tagged `lang:und` (a deliberate
+/// divergence from Ozone).
 pub fn detect(text: &str) -> Option<String> {
     whatlang::detect_lang(text).map(|l| code3_to_code2(l.code()))
 }

@@ -386,9 +386,9 @@ async fn a_token_for_one_labeler_is_refused_on_anothers_origin(pool: PgPool) {
 }
 
 /// Kryphocron twin access for every twin: L2's twin host serves its
-/// `did.json` and its two label routes only, those only to prism's service
-/// JWT addressed to that twin, with
-/// the one 401 for every refusal; every other path is `404` with no body.
+/// `did.json`, its two label routes and its profile only, the label routes
+/// only to prism's service JWT addressed to that twin, with the one 401 for
+/// every refusal; every other path is `404` with no body.
 #[crate::testing::cairn_test]
 async fn a_second_labelers_twin_keeps_every_private_labeler_rule(pool: PgPool) {
     let e = env(&pool).await;

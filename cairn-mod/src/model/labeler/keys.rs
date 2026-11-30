@@ -32,7 +32,7 @@
 //!   identity's uuid that no row of that identity names (not even a
 //!   `generating` or `dismissed` one) and whose `n` is above every row's.
 //! - **The operator's remedies** ([`plan_adopt`] and [`adopt`], [`dismiss`],
-//!   [`forget`]), which `cairn admin key` runs and the Keys screen will.
+//!   [`forget`]), which `cairn admin key` runs.
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};

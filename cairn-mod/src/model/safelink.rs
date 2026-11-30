@@ -208,7 +208,8 @@ impl SortDirection {
     ///
     /// # Errors
     ///
-    /// Any other value: `400 InvalidRequest` (a stated divergence).
+    /// Any other value: `400 InvalidRequest` (a deliberate divergence from
+    /// Ozone).
     pub fn parse(value: Option<&str>) -> Result<Self, XrpcError> {
         match value {
             None | Some("desc") => Ok(Self::Desc),
@@ -228,7 +229,7 @@ impl SortDirection {
     }
 }
 
-/// A cursor: absent or `""` is none; else a decimal `i64` (a stated
+/// A cursor: absent or `""` is none; else a decimal `i64` (a deliberate
 /// divergence from Ozone's lenient `parseInt`).
 ///
 /// # Errors

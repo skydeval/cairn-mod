@@ -52,9 +52,10 @@ no mode without prism.
 ```
 
 One binary, `cairn`, with the subcommands `serve`, `migrate`, `admin`,
-`import` and `publish-service-record`. Exactly one `cairn serve` runs per
-database: it holds a Postgres session lock for as long as it runs, and a
-second process waits for it to exit. Media tokens, the label sequencer and
+`import` and `publish-service-record` (test builds add `probe` and
+`stubs`). Exactly one `cairn serve` runs per database: it holds a Postgres
+session lock for as long as it runs, and a second process waits for it to
+exit. Media tokens, the label sequencer and
 the background workers all assume that one process.
 
 ## Labelers and identities
@@ -245,11 +246,12 @@ sqlx and HTML templates compiled into the binary.
 
 Some module, table and wire names say "private" for the kryphocron layer
 and "hidden" for Umbrae. They are older names kept for compatibility; see
-[Names you will see](labelers.md#names-you-will-see).
+[Names you will see](labelers.md#names-you-will-see). One exception: the
+module `src/private_labeler/` holds the Umbrae layer.
 
 Cargo features: `umbrae` (the Umbrae layer; needs the Umbrae crates, see
-[Running cairn](running.md#umbrae-support-in-the-build)), `stubs` and
-`probe` (test tooling), all off by default.
+[Running cairn](running.md#umbrae-support-in-the-build)), and `stubs`,
+`probe` and `ozone-sandbox` (test tooling), all off by default.
 
 ## Building and testing
 

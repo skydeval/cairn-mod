@@ -14,11 +14,12 @@
 //!   outside the own-takedown rule). Under the shared own-takedown rule
 //!   ([`OwnTakedownCheck`]; in production
 //!   [`crate::outbox::own_takedown::OwnTakedownRule`], judged for the host
-//!   the read was sent to with step 1's send time) a not-found or an
-//!   inactive account is a failed read, and a version under an account row
-//!   of cairn's is `source_asserted` with no live state. A failed read is retried on 5/5/15/60/240
-//!   minutes (the 1-minute step is 5: no read of a URI within 5 minutes of
-//!   the last), then dropped; a success or the drop resets the attempts.
+//!   the read was sent to with the `getRepoStatus` send time) a not-found
+//!   or an inactive account is a failed read, and a version under an account
+//!   row of cairn's is `source_asserted` with no live state. A failed read is
+//!   retried on 5/5/15/60/240 minutes (the 1-minute step is 5: no read of a
+//!   URI within 5 minutes of the last), then dropped; a success or the drop
+//!   resets the attempts.
 //! - **Gap serving** ([`serve_gaps_once`]): each `relay_gap` row queues a
 //!   follow-up of every tracked record of its DID (a relay gap also the
 //!   account's profile), each under the per-URI bound and in its own
@@ -76,7 +77,8 @@ fn failed_read(host: Option<Url>, why: &str) -> Read<RecordAnswer> {
     }
 }
 
-/// Steps 1–2 of "Reading the author's PDS" already made in one pass, by
+/// The account checks (`getRepoStatus`, then `getLatestCommit`) already
+/// made in one pass, by
 /// DID: a gap's re-reads of one DID (and any other due URIs of it in the
 /// same pass) share them.
 pub type AccountChecks = HashMap<String, AccountRead>;
@@ -145,7 +147,8 @@ pub async fn followup<R: RecordSource, O: OwnTakedownCheck>(
     }
     let now = tx.db_now().await?;
     // The own-takedown rule is judged by `apply_read` under this lock, for
-    // the host the read was sent to, from step 1's send time: a not-found or
+    // the host the read was sent to, from the `getRepoStatus` send time: a
+    // not-found or
     // an inactive account under it is a failed read, and a version under an
     // account row of cairn's is `source_asserted` with no live state.
     let completed = match &subject {

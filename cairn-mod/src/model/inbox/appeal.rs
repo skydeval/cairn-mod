@@ -19,7 +19,8 @@
 //!   `approved` for a reverseTakedown or a label with a non-blank
 //!   `negateLabelVals`, else `denied`; else none.
 //! - **The combined predicate** ([`AppealState::offered`], used by
-//!   `availableActions` and the inbox appeal's step 9): the window open,
+//!   `availableActions` and the inbox appeal's checks under the chain-tip
+//!   lock): the window open,
 //!   appeals not exhausted for the latest appealable event, the
 //!   `tools.ozone.report.defs#reasonAppeal` token in the configured reason
 //!   list, and neither pending flag set (the subject's status row, and for a
@@ -27,7 +28,7 @@
 //!
 //! Every read here is a plain read on the caller's connection: a pool
 //! connection on the read path, the event transaction's under its
-//! chain-tip lock for step 9.
+//! chain-tip lock for the inbox appeal's checks there.
 
 #![deny(clippy::wildcard_enum_match_arm)]
 
@@ -217,7 +218,7 @@ pub async fn latest_appealable_at(
 }
 
 /// The newest appealable event of labeler `labeler_id` on the subject after
-/// `after` (step 9 with no `action`), if any.
+/// `after` (an inbox appeal's eligibility with no `action`), if any.
 ///
 /// # Errors
 ///

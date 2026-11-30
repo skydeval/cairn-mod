@@ -289,7 +289,7 @@ fn priority_gate(key_is_priority: bool, scope: Scope, role: Grants) -> Result<()
             "Report priority settings must have instance scope",
         ));
     }
-    // "An admin passes" is `settings.admin`.
+    // An admin here is a holder of `settings.admin`.
     if !role.has(Permission::SettingsAdmin) {
         return Err(XrpcError::authentication_required_msg(
             "Only admins can manage report priorities",

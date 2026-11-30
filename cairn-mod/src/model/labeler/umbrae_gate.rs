@@ -455,8 +455,8 @@ impl Acting {
     }
 }
 
-/// The labeler row that carries out labeler `labeler_id`'s work on a subject
-/// that is hidden (a record inside an Umbrae) or not. One labeler has three
+/// The labeler row that carries out labeler `labeler_id`'s work on a subject,
+/// a record inside an Umbrae (`hidden`) or not. One labeler has three
 /// layers and its member never picks between them:
 ///
 /// - a moderation labeler hands an Umbrae subject to its Umbrae layer while

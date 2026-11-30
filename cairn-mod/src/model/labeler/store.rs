@@ -9,7 +9,7 @@
 //! not kept (a group lives on its reasons' rows). Both are lists
 //! `publish-service-record` refuses to publish (`problems()`), so no record
 //! ever published from a file can differ. A reason naming no group of its
-//! list keeps `group_position` null and, as today, is accepted but appears
+//! list keeps `group_position` null and is accepted but appears
 //! in no group of the reason set record.
 
 use std::collections::{BTreeMap, BTreeSet};

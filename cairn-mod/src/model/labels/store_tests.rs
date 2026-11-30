@@ -471,7 +471,7 @@ async fn q_on(
 /// `seq`.
 #[crate::testing::cairn_test]
 async fn query_labels_never_crosses_labelers(pool: PgPool) {
-    // Interleaved: public, private, public, private, public.
+    // Interleaved: public, kryphocron, public, kryphocron, public.
     let label = |s: Subject| {
         let mut ev = on(EventType::Label, s, Some("bafyv1"));
         ev.create_label_vals = vec!["spam".into()];

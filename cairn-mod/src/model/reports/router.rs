@@ -37,9 +37,10 @@
 //! the report event's `created_at` (a zero-hour mute is not, as the
 //! fold reads it).
 //!
-//! **A row that cannot be built** (a stored subject that no longer parses)
-//! is skipped: `event = "report_router_skipped"` with its id, counted in
-//! [`SKIPPED_METRIC`], and the cursor still advances past it. Any other
+//! **A row that cannot be built** (an Umbrae post whose stored URI the
+//! running build cannot parse) is skipped: `event = "report_router_skipped"`
+//! with its id, counted in [`SKIPPED_METRIC`], and the cursor still advances
+//! past it. Any other
 //! error fails the batch, which the caller rolls back.
 //!
 //! **Router notes**: the text is
@@ -297,8 +298,9 @@ pub(crate) struct NewReport {
 /// The tags of an account status row, by DID.
 pub(crate) type AccountTags = HashMap<String, Vec<String>>;
 
-/// The row for `ev`, routed against `queues`. A stored subject is read as
-/// stored, so no report is skipped. The routing type is Ozone's
+/// The row for `ev`, routed against `queues`; `None` only for an Umbrae
+/// post whose stored URI cannot be parsed. Every other stored subject is
+/// read as stored, so its report is never skipped. The routing type is Ozone's
 /// `subjectTypeFromEvent`: a message `message`, a conversation
 /// `conversation` (one with convo id `''`, whose status is the account's,
 /// `account`), a record `record`, else `account`.

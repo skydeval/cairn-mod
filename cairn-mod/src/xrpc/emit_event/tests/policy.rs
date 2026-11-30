@@ -475,7 +475,8 @@ async fn strikes_and_standing(pool: PgPool) {
 /// A moderator mutes a reporter (0 hours = 24);
 /// the reporter's next report is written flagged, changes no status, and
 /// its ticket is muted; the inbox gets `reportingRestricted` and standing
-/// changes; triage is 401 and a record subject 400; the non-member bases.
+/// changes; triage is 401 and a record subject 400; a non-member reporter
+/// is muted with E1 down, whether they filed a report or not.
 #[crate::testing::cairn_test]
 async fn reporter_mute(pool: PgPool) {
     let e = env(&pool).await;
@@ -662,10 +663,11 @@ async fn reporter_mute(pool: PgPool) {
     assert_eq!(last["standing"], "good");
 }
 
-/// Minus detection: a report on a post with `langs: [en-US]`
+/// The automatic tags: a report on a post with `langs: [en-US]`
 /// and an image writes one service-DID tag event `[report:…, lang:en,
 /// embed:image]`; a second report adds only its `report:` tag; removing
-/// `lang:en` re-adds it in the same transaction.
+/// `lang:en` re-adds it in the same transaction; a post without `langs`
+/// gets a detected `lang:` tag.
 #[crate::testing::cairn_test]
 async fn auto_tags(pool: PgPool) {
     let e = env(&pool).await;

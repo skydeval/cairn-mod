@@ -12,7 +12,7 @@
 //!   `{app, key}`).
 //! - **In addition, not instead.** Every label is still written to the
 //!   labeler's records and reaches the community's app over the direct
-//!   methods, as before. The in-space record is a second copy that apps
+//!   methods. The in-space record is a second copy that apps
 //!   syncing the post's Umbrae read.
 //! - **The outbox** (`umbrae_space_label`): one row per (labeler, subject,
 //!   value), set in the label's own transaction ([`note`]) to whether the

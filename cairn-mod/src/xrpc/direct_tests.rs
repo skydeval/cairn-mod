@@ -1064,8 +1064,8 @@ async fn an_umbrae_twin_is_listed_as_public_under_its_did(pool: PgPool) {
     assert_eq!(r.body["labeler"], L2_DID);
 }
 
-/// A community labeler is listed with its community and its labeler
-/// Umbrae's policy, so prism can check the policy names it; any other
+/// A community labeler is listed with its community and the policy of
+/// its own Umbrae, so prism can check the policy names it; any other
 /// Umbrae labeler carries neither. Only prism's token reads either.
 #[cfg(feature = "umbrae")]
 #[crate::testing::cairn_test]

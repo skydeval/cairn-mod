@@ -177,7 +177,7 @@ fn the_backoff_is_1_5_15_60_240_minutes_then_daily() {
     );
 }
 
-/// "Stale E5 after fallback": the PDS reported the deletion during the
+/// Stale E5 after a fallback: the PDS reported the deletion during the
 /// outage; the recovered E5 serves an older version indexed after that
 /// reading. The re-read reads the PDS again and the state stays deleted;
 /// with the PDS read failing nothing changes; once E5 agrees, no PDS read
@@ -225,7 +225,7 @@ async fn stale_e5_after_fallback(pool: PgPool) {
     assert!(s.deleted && !s.marker && !s.due, "{s:?}");
 }
 
-/// "Two-step drain": E5 serves v2, the re-read settles deleted from the PDS;
+/// A two-step drain: E5 serves v2, the re-read settles deleted from the PDS;
 /// E5 then serves v3, later: a refresh leaves the state deleted and the flags
 /// set (and brings the re-read forward); once E5 answers `RecordNotFound`,
 /// the next E5 read (any path) clears the marker and the next re-read clears
@@ -269,7 +269,7 @@ async fn two_step_drain(pool: PgPool) {
     assert!(!st(&pool).await.due);
 }
 
-/// "Created and deleted": v1 stored from the PDS as a
+/// Created and deleted: v1 stored from the PDS as a
 /// fallback version, then the PDS reports the deletion. A `RecordNotFound`
 /// (re-read or any other path) agrees with the deletion but settles
 /// nothing while v1 is held unindexed: the marker and the flag stay. When
@@ -339,7 +339,7 @@ async fn created_and_deleted_keeps_the_marker(pool: PgPool) {
     assert!(s.deleted && !s.marker && !s.due, "{s:?}");
 }
 
-/// "Not yet indexed, with a fallback version": v2 stored from the PDS as a
+/// Not yet indexed, with a fallback version: v2 stored from the PDS as a
 /// fallback version; the re-read's `RecordNotFound` keeps the flag (no PDS
 /// read); after the drain the next scheduled re-read gets v2, clears
 /// `e5_fallback` on it and clears the flag.
@@ -372,7 +372,7 @@ async fn not_yet_indexed_with_a_fallback_version(pool: PgPool) {
     assert_eq!(pds_calls(&h), 0, "agreement needs no PDS read");
 }
 
-/// "Not yet indexed" after the ordinary "E5 has no record" read: its PDS
+/// Not yet indexed, after the ordinary "E5 has no record" read: its PDS
 /// version is flagged too, so a `RecordNotFound`
 /// re-read keeps both the flag and the marker (no PDS read); when E5 later
 /// indexes a stale state, a refresh leaves the live state as the PDS said
@@ -509,7 +509,7 @@ async fn deleted_after_an_e5_no_record_read_stays_deleted(pool: PgPool) {
     );
 }
 
-/// "Lasting disagreement": E5 never processes the deletion. The PDS checks
+/// A lasting disagreement: E5 never processes the deletion. The PDS checks
 /// follow the backoff, then daily; at 30 days from `reread_since` the
 /// re-read stops with the "still disagrees" state; a disagreeing refresh
 /// does not restart it, a manual re-read does. With E5 failing on the
@@ -692,7 +692,7 @@ async fn no_reread_while_e5_is_down(pool: PgPool) {
     assert!(st(&pool).await.due);
 }
 
-/// The same rule at prism: the PDS check is a failed read under
+/// The own-takedown rule in the re-read: the PDS check is a failed read under
 /// cairn's own takedown (a record row for that PDS): the PDS cannot speak
 /// for the record, so the re-read takes E5's live state and clears the
 /// marker, with no "still disagrees" stop.
@@ -765,7 +765,7 @@ async fn apply_answers(h: &FakeIntake, answers: Vec<Answer>, e5_sent_at: Option<
     tx.commit().await.unwrap();
 }
 
-/// "Never captured, then a stale create": E5 and the PDS both answer
+/// Never captured, then a stale create: E5 and the PDS both answer
 /// `RecordNotFound`, so no version is stored and no flag can hold the
 /// deletion. A later `RecordNotFound` keeps the marker (no PDS call); prism's
 /// late create is held; the re-read settles it from the PDS; only once E5 has
@@ -848,7 +848,7 @@ async fn never_captured_then_a_stale_create(pool: PgPool) {
     );
     assert_eq!(served(&pool).await.1.as_deref(), Some("pds"));
 
-    // "Re-created at the same URI": the author re-creates
+    // Re-created at the same URI: the author re-creates
     // the post (v2) and deletes it before prism drains v2's create. The relay
     // stores v2; the follow-up's PDS-only reading records the deletion again
     // and resets the column, so prism's `RecordNotFound` keeps the marker
@@ -1101,7 +1101,7 @@ async fn a_row_from_before_the_migration_keeps_its_marker(pool: PgPool) {
 /// The re-read of a public record prism
 /// does not index is skipped, not failed: no E5 call, the episode stops as
 /// `not_held`. In `kryphocron_only` that is every public record; in
-/// `community` a non-member's; a member's is attempted as before.
+/// `community` a non-member's; a member's is attempted.
 #[crate::testing::cairn_test]
 async fn a_public_record_prism_does_not_hold_is_skipped(pool: PgPool) {
     let uri = format!("at://{AUTHOR}/app.bsky.feed.post/3kpub");

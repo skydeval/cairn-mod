@@ -3,7 +3,7 @@
 //!
 //! cairn reads it as an atproto data-model value and stores it once, as
 //! canonical DAG-CBOR; the audit chain hashes those stored bytes and
-//! responses decode them back to JSON. Stated tightenings over Ozone, which
+//! responses decode them back to JSON. It is stricter than Ozone, which
 //! stores any JSON:
 //!
 //! - `name` is a string of at most [`MAX_NAME_BYTES`] bytes; `meta`, when

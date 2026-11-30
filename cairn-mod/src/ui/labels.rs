@@ -5,8 +5,8 @@
 //! each with its sources, whether it is in force, suppressed, and the manual
 //! expiry.
 //!
-//! `POST /ui/labelers/{id}/labels` (CSRF), `labels.apply` (moderator and
-//! up, until the role table replaces the fixed roles): `op` is `apply`
+//! `POST /ui/labelers/{id}/labels` (CSRF), for a member whose role grants
+//! `labels.apply` on the labeler: `op` is `apply`
 //! (value, optional expiry in whole hours), `remove` or `restore`
 //! ([`crate::model::labels::holding`]). Answers back to the page. On an
 //! Umbrae labeler the apply form also takes an audience, and a removed label

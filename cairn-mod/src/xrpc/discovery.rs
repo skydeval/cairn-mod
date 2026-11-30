@@ -118,7 +118,8 @@ pub fn did_document(p: Published<'_>) -> serde_json::Value {
 /// The DID `/.well-known/atproto-did` answers on an identity's origin, its
 /// handle's proof (atproto's HTTPS handle resolution): for a cairn-hosted
 /// public `did:web` of its own origin's host whose stored handle is that
-/// host. A twin's host serves only its three paths, so never a twin's.
+/// host. A twin's host serves only its document, its label routes and its
+/// profile, so never a twin's.
 pub fn handle_proof(i: &Identity) -> Option<String> {
     use crate::model::labeler::registry::Side;
     if i.doc_mode != DocMode::CairnWeb || i.side != Side::Public {

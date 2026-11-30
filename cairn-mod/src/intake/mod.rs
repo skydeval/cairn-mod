@@ -10,8 +10,8 @@
 //! 3. the source read ([`Intake::read`]), outside any transaction, within
 //!    the request's deadline. It is a **capture read**: a failed E5
 //!    read goes on to the author's PDS at once, E5 gets at most 3 s, and the
-//!    account check of "Reading the author's PDS" starts beside E5 once the
-//!    DID is resolved. The author's DID document is resolved beside the
+//!    account check that comes before any read of the author's PDS starts
+//!    beside E5 once the DID is resolved. The author's DID document is resolved beside the
 //!    first E5 read. When E5 answers a version whose CID is not the
 //!    reported one, the author's PDS is read too (a kryphocron post, or a
 //!    public record whose answer came from `"prism"` with `"pds"` listed),
@@ -435,10 +435,10 @@ where
     }
 
     /// The read of [`Self::read`], as a capture read (`capture`) or as
-    /// an ordinary one (the subject-screen refresh): then the fallback is
-    /// open only as the clocks say, E5 has the
-    /// interactive cap, and the PDS is not read beside E5 or for an answer
-    /// without a version.
+    /// an ordinary one (the subject-screen refresh). For an ordinary read
+    /// the fallback is open only as the clocks say, E5 has the interactive
+    /// cap, and the PDS is not read beside E5 or for an answer without a
+    /// version.
     async fn read_as(
         &self,
         subject: &Subject,
@@ -709,14 +709,15 @@ where
     /// author's own appeal (`createReport` appeal on a tracked subject) or
     /// of one filed on the author's behalf (`emitEvent` `modEventReport`),
     /// the reads, then one event transaction: the URI's lock and versions,
-    /// the chain-tip lock, step 9's checks, the `modEventReport` with
+    /// the chain-tip lock, the checks under it, the `modEventReport` with
     /// `created_by` the subject DID and the appeal columns, its fold, the
     /// immediate ticket and the URI's joins. No notification is written.
     ///
     /// # Errors
     ///
     /// The scope refusals (`400 SubjectOutOfScope`, `503
-    /// MembershipUnavailable`), step 9's `403`s, or `500`. None writes a row.
+    /// MembershipUnavailable`), the `403`s of the checks under the chain-tip
+    /// lock, or `500`. None writes a row.
     pub async fn file_inbox_appeal(
         &self,
         plan: &crate::model::inbox::inbox_appeal::AppealPlan,

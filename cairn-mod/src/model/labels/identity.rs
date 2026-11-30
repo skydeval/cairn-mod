@@ -1,6 +1,6 @@
-//! The two labeler identities.
+//! Labeler identities and routing.
 //!
-//! One `cairn serve` is two labelers, each with its own DID and label key:
+//! The primary labeler is two identities, each with its own DID and label key:
 //! the **public** labeler (`[service]`, also cairn's service identity) and
 //! the **kryphocron** labeler (`[private_labeler]`, the labels on
 //! `tools.kryphocron.*` records, served to prism only).

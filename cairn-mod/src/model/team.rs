@@ -7,8 +7,7 @@
 //!   roster-wide `member.disabled` ([`set_labeler`], [`set_instance_role`],
 //!   [`set_disabled`]).
 //! - **The hierarchy**, for a member actor ([`Actor::Member`]); the
-//!   operator ([`Actor::Operator`], `cairn admin`) ignores it, as `cairn
-//!   admin` does today:
+//!   operator ([`Actor::Operator`], `cairn admin`) ignores it:
 //!   - a member's **rank on L** is the best (lowest) of their instance
 //!     role's rank and their role on L's; their **best rank anywhere** the
 //!     best of every role they hold;
@@ -1527,7 +1526,7 @@ pub async fn set_wire_default(
 }
 
 /// The test config's primary pair as identity rows, as `cairn serve`'s
-/// first start imports them (the CLI's "after the import" state).
+/// first start imports them (the state the CLI sees after the import).
 #[cfg(test)]
 pub(crate) async fn test_import_identities(pool: &PgPool) {
     for (side, did, origin, host) in [

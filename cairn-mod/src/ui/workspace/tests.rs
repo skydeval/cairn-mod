@@ -44,7 +44,7 @@ fn every_full_chunk_fits_the_budget() {
 /// With the strike follow-ups: a takedown or reversal
 /// chunk is cut so its worst case, each DID's events in order plus its
 /// account follow-up (two calls), fits the budget; without follow-ups the
-/// chunk is the full 25 as before.
+/// chunk is the full 25.
 #[test]
 fn an_enforcing_chunk_with_follow_ups_fits_the_budget() {
     let limit = crate::ui::LONG_READ_TIMEOUT_SECS - BUDGET_MARGIN_SECS;

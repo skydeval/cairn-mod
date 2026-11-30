@@ -17,6 +17,17 @@ membership; it is optional, off by default, and needs a build with the
 
 ### Added
 
+- **Umbrae labelers**, behind the optional `umbrae` cargo feature and
+  `[umbrae] enabled`: labelers with no DID document, host, key or account
+  of their own, whose labels and existence reach only Horizon's members,
+  or a chosen audience of them, through prism. Moderation and
+  labels-only kinds; flags to a public labeler in place of takedowns; and
+  visibility inside cairn limited to members with a role on the labeler.
+- **Reports from the client.** Horizon sends reports about Umbrae posts
+  to cairn directly (`tools.cairn.report.createDirectReport`,
+  `getMyDirectReports`).
+- **Umbrae posts read from prism** under `[prism] hidden_posts = "read"`,
+  and the `horizon.hidden_posts` permission for reading them in Horizon.
 - **Three layers for one labeler.** A moderation labeler's page has a
   Kryphocron tab and an Umbrae tab beside its Overview. Moderators pick a
   labeler, never a layer: whatever they do to a subject is carried out on
@@ -39,7 +50,8 @@ membership; it is optional, off by default, and needs a build with the
   labeler from the client (`tools.cairn.moderation.getDirectPermissions`,
   `getDirectLabeler`, `getDirectSubject`, `emitDirectEvent`).
 - **The `at:space/` address form** for Umbrae posts and reposts. cairn
-  writes only this form and still reads the older `at://…/space/…` one.
+  writes only this form and also reads the `at://…/space/…` one.
+- The proxy templates keep Umbrae media paths out of access logs.
 - **Verification.** One verifier account per instance. The team grants and
   revokes verifications, one at a time or in bulk, and cairn keeps an
   index of verifications other issuers have made. A built-in `verifier`
@@ -91,13 +103,10 @@ membership; it is optional, off by default, and needs a build with the
 ### Changed
 
 - **Naming.** The screens, messages and docs say kryphocron and Umbrae
-  throughout. What was called a private twin is a kryphocron twin, and
-  what were called private and hidden posts are kryphocron posts and
-  Umbrae posts. Stored and wire names are unchanged, so nothing that
-  talks to cairn needs to change; the docs list them under "Names you
+  throughout. Some stored and wire names say "private" for the kryphocron
+  layer and "hidden" for Umbrae; they are unchanged, so nothing that
+  talks to cairn needs to change, and the docs list them under "Names you
   will see".
-- A moderation labeler's Umbrae twin is no longer listed as a labeler of
-  its own. It is the labeler's Umbrae tab.
 - The methods a client calls directly (`/direct/xrpc/`) accept calls from
   any origin. `[service] horizon_origins` is no longer used.
 - A public labeler's `/.well-known/did.json` can be read from a browser on
@@ -111,9 +120,6 @@ membership; it is optional, off by default, and needs a build with the
 
 ### Fixed
 
-- Labeling an Umbrae post with a moderation labeler selected no longer
-  answers "this subject is not labeled here".
-- The proxy templates keep Umbrae media paths out of access logs.
 - The nginx template passes `Host` and the forwarding headers on
   WebSocket routes.
 
@@ -132,8 +138,8 @@ First public release.
   its own DID, signing key, label definitions and published service record.
   Publishing signs in as the labeler, writes the records, and keeps no
   secret.
-- Private twins of moderation labelers for kryphocron private posts; every
-  team member can read captured private content decoded.
+- Kryphocron twins of moderation labelers for kryphocron posts; every
+  team member can read captured kryphocron content decoded.
 - Reports: queues, claims, assignment, escalation, appeals, a reporter
   inbox, and a Resolve section that performs one or several outcomes and
   closes the reports in one submit.
@@ -150,16 +156,6 @@ First public release.
 - Integrations: Horizon (Reveal in Horizon, profile links), Aurora Locus
   community PDSes (community-only reporting, the trust link for labeler
   accounts), and prism.
-- Private (Umbrae) labelers, behind the optional `umbrae` cargo feature and
-  `[umbrae] enabled`: labelers with no DID document, host, key or account,
-  whose labels and existence reach only Horizon members (hidden) or a
-  chosen audience of them (super-hidden), through prism. Moderation and
-  labels-only kinds; flags to a public labeler in place of takedowns;
-  reports from Horizon sent to cairn directly
-  (`tools.cairn.report.createDirectReport`, `getMyDirectReports`); Umbrae
-  hidden posts read from prism under `[prism] hidden_posts = "read"`; the
-  `horizon.hidden_posts` permission; and visibility inside cairn limited to
-  members with a role on the labeler. Migration `0031_umbrae`.
 - Deployment templates for Docker Compose, Caddy and nginx; backup and
   restore with replay.
 

@@ -96,7 +96,7 @@ impl From<StoreError> for LabelError {
                 Self::Refused(super::refuse::policy_refused())
             }
             StoreError::Record(e) => {
-                // An Umbrae labeler's line, at DEBUG (the log rule).
+                // An Umbrae labeler's line is logged at DEBUG, never above.
                 tracing::debug!(event = "umbrae_record_refused", error = %e);
                 Self::Refused(XrpcError::internal())
             }

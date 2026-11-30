@@ -66,7 +66,7 @@ fn set_member(r: &Route, member: bool) {
     *r.intake.membership.member.lock().unwrap() = member;
 }
 
-/// The server half: a delivered email is sent once with
+/// A delivered email is sent once with
 /// the subject DID, subject line and content; the event stores and serves
 /// them with `isDelivered: true`; the account is told `communicationSent`;
 /// the status row is created `none`; no label or outbox row. Triage may

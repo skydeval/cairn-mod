@@ -113,7 +113,7 @@ fn a_narrow_screen_picks_the_narrow_layout_unless_same() {
         same.choose(Viewport::Narrow, false),
         Work::Wide(Layout::Inbox)
     );
-    // A pick not built yet opens the wide layout, else Classic.
+    // A pick that is not built opens the wide layout, else Classic.
     let wide = if Layout::Inbox.built() {
         Work::Wide(Layout::Inbox)
     } else {

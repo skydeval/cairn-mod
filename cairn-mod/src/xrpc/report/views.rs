@@ -14,7 +14,7 @@
 //!
 //! **`profile`** is built from stored data only: it
 //! is present exactly when cairn keeps a DID document for the DID (what
-//! account intake writes, its "account snapshot"), and is
+//! account intake writes, its account snapshot), and is
 //! `app.bsky.actor.defs#profileViewDetailed` `{did, handle, displayName?,
 //! description?}`, the last two from a stored `app.bsky.actor.profile/self`
 //! version when one is held. No avatar or banner: without an appview there
@@ -568,8 +568,9 @@ pub async fn report_assignment_view(pool: &PgPool, a: &AssignmentRow) -> Result<
     Ok(Value::Object(m))
 }
 
-/// `tools.ozone.queue.defs#assignmentView` of a queue membership. `None` when its queue is gone (Ozone
-/// fails the request: "Failed to hydrate queue").
+/// `tools.ozone.queue.defs#assignmentView` of a queue membership. `None`
+/// when its queue is gone (Ozone fails the request: "Failed to hydrate
+/// queue").
 ///
 /// # Errors
 ///

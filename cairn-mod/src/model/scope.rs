@@ -503,7 +503,7 @@ pub fn is_public(subject: &Subject) -> bool {
 /// indexes every account; `kryphocron_only` indexes no public record; in
 /// `community`, the author's E1 status (the background class, 5 s). An
 /// unknown answer (unscoped, E1 down, the DID missing from the answer) is
-/// `true`: the step runs as before. A kryphocron post is always `true`.
+/// `true`: the step runs. A kryphocron post is always `true`.
 pub async fn prism_may_hold<S: MembershipSource>(
     mode: &ModeView,
     subject: &Subject,

@@ -475,8 +475,8 @@ fn stop(e: Fail, wrote: bool) -> Stop {
     }
 }
 
-/// Step 4: the plan re-computed and its hash compared, then each record
-/// written (module docs).
+/// The publish's writes: the plan re-computed and its hash compared, then
+/// each record written (module docs).
 pub(super) async fn write_records(
     st: &UiState,
     p: &Publisher,

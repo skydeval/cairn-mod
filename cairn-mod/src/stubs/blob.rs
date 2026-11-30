@@ -1,5 +1,4 @@
-//! Blob answers shared by the PDS stub's `getBlob` and the media stub (for
-//! the media test cases).
+//! Blob answers shared by the PDS stub's `getBlob` and the media stub.
 //!
 //! A blob is found by its key (the PDS stub: the CID; the media stub:
 //! `<did>/<cid>`) in the state's `blobFiles` (a file path on the stub's

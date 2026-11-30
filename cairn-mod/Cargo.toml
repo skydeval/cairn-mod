@@ -20,23 +20,24 @@ path = "src/main.rs"
 # `cairn probe …`: the first-run probes.
 # Never in a release build.
 probe = []
-# `cairn stubs …`: the integration stubs. Never in a release
-# build.
+# `cairn stubs …`: the integration stubs. Never in a release build.
 stubs = []
 # The Ozone sandbox's test module (`ozone_sandbox`): the cases that run the
 # published Ozone image, run only by tests/ozone-sandbox/run.sh. Never in a
 # release build.
 ozone-sandbox = ["stubs"]
-# Umbrae labelers (`private_labeler`). Off by default: the default build has
-# no Umbrae support and needs no Umbrae crates. The Umbrae crates are not
+# Umbrae labelers (the `private_labeler` module; the `[private_labeler]`
+# config table is the kryphocron twin, not this). Off by default: the default
+# build has no Umbrae support and needs no Umbrae crates. The Umbrae crates are not
 # listed here; a build that enables this feature adds them to the manifest
 # itself (build.rs refuses the feature when they are missing).
 umbrae = []
 
 # Every version is pinned exactly. kryphocron-lexicons must be: it adds
 # struct fields in patch releases and rejects unknown NSIDs. The rest are
-# pinned so a build is the build that was reviewed. Its build needs
-# `proto-blue-codegen` on PATH; kryphocron's zstd-sys needs a C toolchain.
+# pinned so a build is the build that was reviewed. kryphocron-lexicons'
+# build needs `proto-blue-codegen` on PATH; kryphocron's zstd-sys needs a C
+# toolchain.
 [dependencies]
 # The UI's compile-time checked templates, from cairn-mod/templates/,
 # HTML-escaped by default.
@@ -83,8 +84,7 @@ rustls = { version = "=0.23.46", default-features = false, features = ["ring", "
 serde = { version = "=1.0.229", features = ["derive"] }
 serde_json = { version = "=1.0.154", features = ["float_roundtrip"] }
 # The path of a JSON input error (`rules[3].url`), so XRPC validation errors
-# name where the input failed without quoting it. Already
-# built by axum.
+# name where the input failed without quoting it. Already built by axum.
 serde_path_to_error = "=0.1.20"
 # PKCE challenges, DPoP `ath`, JWK thumbprints and the UI session token
 # hashes. Already built by proto-blue.

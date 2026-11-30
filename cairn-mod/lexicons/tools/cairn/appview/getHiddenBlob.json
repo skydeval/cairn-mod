@@ -4,14 +4,14 @@
   "defs": {
     "main": {
       "type": "procedure",
-      "description": "For a moderation service this AppView names: one blob of an Umbrae hidden post this AppView holds, by the post's URI and the blob's CID. The URI travels in the body, never in a URL. The moderation service checks the CID of the bytes itself. Same service auth as getMemberships.",
+      "description": "For a moderation service this AppView names: one blob of an Umbrae post this AppView holds, by the post's URI and the blob's CID. The URI travels in the body, never in a URL. The moderation service checks the CID of the bytes itself. Same service auth as getMemberships.",
       "input": {
         "encoding": "application/json",
         "schema": {
           "type": "object",
           "required": ["uri", "cid"],
           "properties": {
-            "uri": { "type": "string", "format": "uri", "description": "The hidden post's URI, always in the at:space/ form: at:space/<owner>/tools.umbrae.space/<key>/<author>/tools.umbrae.post/<rkey> (for example at:space/did:plc:owneraaaaaaaaaaaaaaaaaaa/tools.umbrae.space/3kgroupaaaaa2/did:plc:authoraaaaaaaaaaaaaaaaaa/tools.umbrae.post/3kpostaaaaaa2)." },
+            "uri": { "type": "string", "format": "uri", "description": "The Umbrae post's URI, always in the at:space/ form: at:space/<owner>/tools.umbrae.space/<key>/<author>/tools.umbrae.post/<rkey> (for example at:space/did:plc:owneraaaaaaaaaaaaaaaaaaa/tools.umbrae.space/3kgroupaaaaa2/did:plc:authoraaaaaaaaaaaaaaaaaa/tools.umbrae.post/3kpostaaaaaa2)." },
             "cid": { "type": "string", "format": "cid", "description": "A blob the post references." }
           }
         }

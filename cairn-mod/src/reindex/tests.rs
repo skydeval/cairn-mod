@@ -211,8 +211,8 @@ async fn pass(h: &FakeIntake, p: Option<&Prism>) -> super::worker::ReindexReport
 
 /// More open rows than one pass steps: the pass rotates, so a row past the
 /// first [`PASS_LIMIT`](crate::workers::snapshot::PASS_LIMIT) is stepped on
-/// the next pass (130 open rows from one mass reversal once left every
-/// later row unstepped, its fallback never run).
+/// the next pass (a mass reversal can open more rows than one pass steps,
+/// and every later row's fallback still runs).
 #[crate::testing::cairn_test]
 async fn the_pass_rotates_through_more_open_rows_than_it_steps(pool: PgPool) {
     let h = h(&pool);

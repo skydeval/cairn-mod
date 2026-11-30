@@ -532,7 +532,7 @@ where
                 }
             }
         }
-        // 5. No scope step: an account is a public subject. 6 and the
+        // 5. No scope step: an account is a public subject. Then the
         // fire: the ordinary account takedown.
         let action = row.takedown();
         let mut ev = action.takedown_event(subject, &row.created_by);

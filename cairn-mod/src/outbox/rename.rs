@@ -41,8 +41,7 @@
 //!   stored URL or DID is an identity of the other list.
 //!
 //! The rewrite is idempotent: on a later start no row differs from its
-//! target's current pair. The stamps a merge once kept are gone: those
-//! columns were removed with the restore-state check (migration 0007).
+//! target's current pair.
 
 use std::collections::BTreeMap;
 

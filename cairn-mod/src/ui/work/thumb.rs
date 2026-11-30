@@ -2,8 +2,9 @@
 //! thumb.
 //!
 //! - **`GET /ui/work/thumb?queue=&tab=&after=&skip=`** ([`PATH`]): Focus's
-//!   case (the same list read as [`focus::focus`] reads it): the list's first case after `after`,
-//!   leaving out the skipped ones and those another member has open, with
+//!   case, from the same list read as [`focus::focus`] reads it: the list's
+//!   first case after `after`, leaving out the skipped ones and those
+//!   another member has open, with
 //!   the same auto-advance (each action's `return_to` is this list after
 //!   the case, so the next case comes in on the same path) and the same
 //!   Skip. Only the frame differs.
@@ -46,8 +47,8 @@ use crate::ui::{UiState, no_store, render, see_other};
 #[cfg(test)]
 mod tests;
 
-/// Whether its screens exist. Only a built layout is offered, and one
-/// chosen before it is built opens Classic.
+/// Whether its screens exist. Only a built layout is offered; a member's
+/// choice of one that is not built opens Classic.
 pub const BUILT: bool = true;
 
 /// The Thumb-zone case.

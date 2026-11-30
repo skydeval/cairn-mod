@@ -454,7 +454,7 @@ async fn the_managed_path_falls_back_to_the_password(pool: PgPool) {
         "KeyNotPinned is never remembered"
     );
 
-    // Pinned, but this Locus does not write verification records yet.
+    // Pinned, but this Locus does not write verification records.
     locus_manages(&a, &did, Some("app-pass"));
     a.update(|s| s["accountCtl"]["verificationWrites"] = json!(false));
     let fresh = verifier(

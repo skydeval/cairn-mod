@@ -11,7 +11,7 @@
 //!   (a loose index scan, one probe per issuer), at most
 //!   [`Budget::issuers`] a run, in `issuer` order after
 //!   `verification_reconcile_after`, wrapping to the start; it cannot find an
-//!   issuer that has no row yet (a documented limit).
+//!   issuer that has no row yet (a known limit).
 //! - **A listed record** is added only when it passes the listener's checks;
 //!   one that does not is skipped with `verification_record_invalid` (the URI
 //!   only), and the rest of the listing still applies.

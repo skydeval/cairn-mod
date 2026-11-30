@@ -703,8 +703,8 @@ async fn a_continue_without_the_starting_session_is_refused_and_exchanges_nothin
 }
 
 /// A `publish` state presented to the member sign-in route is refused
-/// (the flow kinds), and that publish is ended: its callback then
-/// finds nothing, and no token was issued.
+/// (a callback takes only a flow of its own kind), and that publish is
+/// ended: its callback then finds nothing, and no token was issued.
 #[crate::testing::cairn_test]
 async fn a_publish_state_on_the_sign_in_route_is_refused(pool: PgPool) {
     let e = env(&pool).await;
@@ -992,8 +992,8 @@ async fn one_publish_per_labeler_cancel_revokes_and_a_stale_plan_is_refused(pool
     assert!(r.text().await.unwrap().contains("plan changed"));
 }
 
-/// The client metadata declares the publish scopes and both redirect
-/// URIs; member sign-in still asks for `atproto` alone.
+/// The client metadata declares the publish scopes and every redirect
+/// URI; member sign-in still asks for `atproto` alone.
 #[test]
 fn the_client_metadata_declares_the_publish_scopes() {
     let c = client();
@@ -1351,7 +1351,7 @@ async fn a_managed_account_publishes_its_profile_and_unpublish_restores_the_orig
             .encode(&white)
             .into();
     });
-    // The sword, set in cairn.
+    // The profile set in cairn: the name Sword and a sword avatar.
     let identity = e
         .publisher
         .registry()
@@ -1657,7 +1657,7 @@ async fn an_identity_without_an_account_is_no_account_not_a_failure(pool: PgPool
             .fetch_all(&pool)
             .await
             .unwrap();
-    // What a database may hold: a failed read of every record.
+    // An earlier failed read of every record.
     for id in &ids {
         sqlx::query(
             "INSERT INTO labeler_publish (identity_id, record_kind, read_at, read_state)
@@ -1756,7 +1756,7 @@ async fn add_account_serves_the_locus_key_before_activation(pool: PgPool) {
             && html.contains("as <code>eu.labelers.test</code>"),
         "{html}"
     );
-    // (b) Activation fails: deleted again, the document unchanged.
+    // Activation fails: deleted again, the document unchanged.
     let r = e
         .post_to(
             l,
@@ -1773,7 +1773,7 @@ async fn add_account_serves_the_locus_key_before_activation(pool: PgPool) {
     );
     assert_eq!(e.doc_of(l), before);
     assert!(e.public_of(l).pds_url.is_none());
-    // (a) It works: the document names the Locus's key and PDS, and did so
+    // It works: the document names the Locus's key and PDS, and did so
     // when the account was activated.
     e.pds.update(|s| {
         s["accountCtl"]["activate"] = Value::Null;
@@ -2076,7 +2076,7 @@ async fn a_trust_link_account_is_told_to_pin_the_key_and_never_offered_a_sign_in
 }
 
 /// A trust-link account the PDS released (`notifyAccountReleased`) can sign
-/// in again: Publish falls back to the OAuth sign-in as before.
+/// in again: Publish falls back to the OAuth sign-in.
 #[crate::testing::cairn_test]
 async fn a_released_trust_link_account_signs_in_again(pool: PgPool) {
     let (e, plan) = trust_link_env(&pool).await;

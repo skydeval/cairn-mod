@@ -88,7 +88,7 @@ impl Env {
         env
     }
 
-    /// Steps 1–2 answer an active repo.
+    /// `getRepoStatus` and `getLatestCommit` answer an active repo.
     fn active(&self) {
         self.stub.script(
             "GET",
@@ -591,7 +591,7 @@ async fn an_inactive_or_missing_repo_sends_no_sync_get_record(pool: PgPool) {
         assert_eq!(proof_rows(&pool).await, 0, "{what}");
         assert_eq!(untouchable(&pool).await, before, "{what}");
     }
-    // Step 2 is sent only after an active step 1.
+    // `getLatestCommit` is sent only after an active `getRepoStatus`.
     assert_eq!(env.stub.requests_to(LC).len(), 3);
 }
 

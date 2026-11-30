@@ -33,9 +33,9 @@
 //!   connect (`401`) counts in `authRefused` and is retried after 1 s with
 //!   a new token.
 //! - **Source binding**, with `publicDid` and `privateDid`: a public-DID
-//!   label on a `tools.kryphocron.*` URI, a private-DID label on any other
-//!   URI and any private-DID account label are dropped and counted in
-//!   `dropped`.
+//!   label on a `tools.kryphocron.*` URI, a kryphocron-twin-DID label on any
+//!   other URI and any kryphocron-twin-DID account label are dropped and
+//!   counted in `dropped`.
 //!
 //! **Signatures and replay generations.**
 //!
@@ -45,7 +45,7 @@
 //!   `verified` or `badSig`; a failing one is never applied, as prism never
 //!   applies a label that fails, and the first 100 are kept in `badSigs`
 //!   (`{stream, seq, src, uri, val}`). A label from an unlisted DID counts
-//!   in `unverifiable` and is applied as before.
+//!   in `unverifiable` and is applied.
 //! - `endAtTip: true`: each connect from cursor 0 (the first, and the replay
 //!   after `FutureCursor`) starts a **generation** in `generations`
 //!   (`{stream, startedAt, endedAt, lastSeq, labels, verified, badSig,
@@ -121,8 +121,8 @@ pub fn prism_token(state: &Value) -> Option<String> {
 }
 
 /// Whether a label breaks prism's source binding: a public-DID
-/// label on a `tools.kryphocron.*` URI, or a private-DID label on anything
-/// else (an account included), or either DID's label on a URI no identity
+/// label on a `tools.kryphocron.*` URI, or a kryphocron-twin-DID label on
+/// anything else (an account included), or either DID's label on a URI no identity
 /// serves. A label from neither DID is not judged.
 pub fn misrouted(src: &str, uri: &str, public_did: &str, private_did: &str) -> bool {
     if src.is_empty() {
@@ -495,8 +495,8 @@ fn request(
 /// second (a fresh token each time on the kryphocron one), resuming after the
 /// last `seq` that labeler sent, or from 0 after a `FutureCursor` answer
 /// (counted in `futureCursor`), as prism replays a restored labeler. prism
-/// also drops what the new generation does not re-issue; the stub keeps
-/// each subject's last state instead.
+/// also drops what the new generation does not re-issue: with `endAtTip`
+/// the stub does too; without it the stub keeps each subject's last state.
 async fn consume(c: Ctl, private: bool) {
     let mut cursor = 0i64;
     let stream = if private { "private" } else { "public" };

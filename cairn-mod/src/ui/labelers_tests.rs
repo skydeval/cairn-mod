@@ -1181,7 +1181,7 @@ fn reasons_form(groups: &[String], items: &[(String, String)]) -> Vec<(String, S
         .collect()
 }
 
-/// Drag and drop (`sort-1.js`): one request saves a list's whole order,
+/// Drag and drop (`sort-2.js`): one request saves a list's whole order,
 /// with the arrows' audit row, and the records cairn would publish follow
 /// it; a reason can move to another group and the groups can move. A wrong
 /// set of ids, another labeler's ids, a missing CSRF token or a member

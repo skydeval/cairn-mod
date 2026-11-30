@@ -14,7 +14,7 @@
 //!   makes of an author's PDS (`getRepoStatus`, `getLatestCommit`,
 //!   `getRecord`, `listRecords`, `sync.getRecord`, `getBlob`), each sent
 //!   regardless of the others so every answer is seen, plus cairn's account
-//!   check (steps 1–2 of "Reading the author's PDS"); printed as JSON and as
+//!   check (`getRepoStatus`, then `getLatestCommit`); printed as JSON and as
 //!   `| Read | Under | Answer |` rows, `--under` naming the case (a record,
 //!   blob or account takedown, a deactivation, a deleted account);
 //! - `pds-push`: one `updateSubjectStatus` push with cairn's service auth,
@@ -717,7 +717,8 @@ fn account_json(step: &AccountStep) -> serde_json::Value {
 
 /// Every PDS read for `uri` (and `blob`), each
 /// sent whatever the others answered, so the run sees every answer; then
-/// cairn's own account check (steps 1–2, which never sends getRecord).
+/// cairn's own account check (`getRepoStatus`, then `getLatestCommit`; it
+/// never sends getRecord).
 async fn pds_read_json(
     pds: &Pds,
     uri: &str,
@@ -1581,7 +1582,7 @@ mod tests {
         assert_eq!(row(5)["error"], "BlobNotFound");
         assert_eq!(v["rows"][0]["under"], "account takedown");
         assert_eq!(v["account_check"]["state"], "takendown");
-        // The account check stopped at step 1: one more getRepoStatus, no
+        // The account check stopped at its first read: one more getRepoStatus, no
         // more getLatestCommit, and it sent no getRecord.
         assert_eq!(
             stub.requests_to("/xrpc/com.atproto.sync.getRepoStatus")

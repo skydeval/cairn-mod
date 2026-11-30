@@ -4,7 +4,7 @@
   "defs": {
     "redacted": {
       "type": "object",
-      "description": "Stands in a compat API answer where a private-tier record's gated fields (text, facets, embed, encodedContent) were removed. The content is reachable only through the moderation service's own audited reveal.",
+      "description": "Stands in a compat API answer where a kryphocron record's gated fields (text, facets, embed, encodedContent) were removed. The content is reachable only through the moderation service's own audited reveal.",
       "properties": {
         "fields": {
           "type": "array",
@@ -15,21 +15,21 @@
     },
     "hiddenPostRef": {
       "type": "object",
-      "description": "An Umbrae hidden post or hidden repost, as a report subject. Sent only in the body of a direct call to the moderation service, never through a PDS.",
+      "description": "An Umbrae post or Umbrae repost, as a report subject. Sent only in the body of a direct call to the moderation service, never through a PDS.",
       "required": ["uri"],
       "properties": {
-        "uri": { "type": "string", "format": "uri", "maxLength": 2048, "description": "The hidden post's or hidden repost's URI: at:space/<owner>/tools.umbrae.space/<key>/<author>/<collection>/<rkey>. Answers always carry this form; while the old at://<owner>/space/... spelling is still in use, a request may send it and it is read as the same post." },
+        "uri": { "type": "string", "format": "uri", "maxLength": 2048, "description": "The Umbrae post's or Umbrae repost's URI: at:space/<owner>/tools.umbrae.space/<key>/<author>/<collection>/<rkey>. Answers always carry this form; a request may also send the older at://<owner>/space/... spelling, which is read as the same post." },
         "cid": { "type": "string", "format": "cid", "description": "The version reported, when known." }
       }
     },
     "flagEvent": {
       "type": "object",
-      "description": "A flag from an Umbrae moderation labeler to a public moderation labeler's moderators: an escalation on the Umbrae labeler's case and a report on the target (a hidden post as its author's account, with the post attached). Taken by emitDirectEvent only.",
+      "description": "A flag from an Umbrae moderation labeler to a public moderation labeler's moderators: an escalation on the Umbrae labeler's case and a report on the target (an Umbrae post as its author's account, with the post attached). Taken by emitDirectEvent only.",
       "required": ["target", "reasonType"],
       "properties": {
         "target": { "type": "string", "format": "did", "description": "An active public moderation labeler's public DID." },
         "reasonType": { "type": "string", "description": "One of the target's reason types." },
-        "comment": { "type": "string", "description": "For the target's moderators. It must not name a hidden post." },
+        "comment": { "type": "string", "description": "For the target's moderators. It must not name an Umbrae post." },
         "escalateTarget": { "type": "boolean", "default": false, "description": "Also escalate the target's case; it takes effect only where the caller holds cases.triage on the target." }
       }
     }

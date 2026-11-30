@@ -33,7 +33,7 @@
 //!   defaults) and the viewport script. The forms are plain posts, not
 //!   live: a saved choice changes the menu and the page itself.
 //! - **Only what works is offered:** a layout, landing page or setting
-//!   whose screen or effect does not exist yet is neither shown nor
+//!   whose screen or effect is not built is neither shown nor
 //!   accepted by the forms ([`Layout::built`], [`NarrowLayout::built`],
 //!   [`Landing::built`], [`DENSITY_SHIPPED`], [`KEYS_SHIPPED`],
 //!   [`VEIL_SHIPPED`]); a field not offered keeps its stored value.
@@ -67,11 +67,11 @@ pub const SCRIPT_INTEGRITY: &str =
 /// `cairn-mod/static/viewport-1.js`.
 pub static SCRIPT: &[u8] = include_bytes!("../../static/viewport-1.js");
 
-/// Whether the compact density changes anything yet: its styles are the
-/// case layouts' (`.work`), so the choice is offered once one is built.
+/// Whether the compact density changes anything: its styles are the
+/// case layouts' (`.work`), so the choice is offered when one is built.
 pub const DENSITY_SHIPPED: bool = super::work::ANY_BUILT;
-/// Whether the keyboard shortcuts work anywhere yet: they act on the case
-/// layouts, so the switch is offered once one is built.
+/// Whether the keyboard shortcuts work anywhere: they act on the case
+/// layouts, so the switch is offered when one is built.
 pub const KEYS_SHIPPED: bool = super::work::ANY_BUILT;
 /// Whether post media is blurred until shown, so the choice to see it clear
 /// ([`veil`], `<html data-veil>`) is offered.
@@ -111,7 +111,7 @@ macro_rules! named {
 named! {
     /// The layout a member works cases in on a wide screen.
     Layout {
-        /// Today's Queue, Reports and report screens.
+        /// The Queue, Reports and report screens.
         Classic = "classic",
         /// One case at a time.
         Focus = "focus",
@@ -127,8 +127,8 @@ named! {
 }
 
 impl Layout {
-    /// Whether its screens exist yet. Only a built layout is offered, and
-    /// one chosen before it is built opens Classic.
+    /// Whether its screens are built. Only a built layout is offered, and
+    /// a stored choice of one that is not built opens Classic.
     #[must_use]
     pub fn built(self) -> bool {
         super::work::built(Work::Wide(self))
@@ -186,7 +186,7 @@ named! {
 }
 
 impl NarrowLayout {
-    /// Whether it exists yet (`same` always does).
+    /// Whether it is built (`same` always is).
     #[must_use]
     pub fn built(self) -> bool {
         super::work::built(Work::Narrow(self))
@@ -260,7 +260,7 @@ named! {
 }
 
 impl Landing {
-    /// Whether its screen exists yet: the case layout once one is built.
+    /// Whether its screen exists: the case layout when one is built.
     #[must_use]
     pub fn built(self) -> bool {
         !matches!(self, Self::Work) || super::work::ANY_BUILT
@@ -289,7 +289,7 @@ impl Landing {
     }
 
     /// Where `/ui` sends a member who lands here: `None` for the home
-    /// screen itself (and for a landing whose screen is not built yet).
+    /// screen itself (and for a landing whose screen is not built).
     #[must_use]
     pub fn redirect(self) -> Option<&'static str> {
         match self {
@@ -330,9 +330,9 @@ named! {
 }
 
 impl Section {
-    /// Whether hiding it changes anything yet: the sections with a menu
-    /// item or tab today. The others are kept when stored, and offered once
-    /// their screen has a place to leave.
+    /// Whether hiding it changes anything: the sections with a menu item
+    /// or tab (Board and Wall when their layout is built; Audiences has
+    /// none). The others are kept when stored and not offered.
     #[must_use]
     pub fn offered(self) -> bool {
         !matches!(self, Self::Audiences)
@@ -541,7 +541,7 @@ impl Prefs {
     }
 
     /// [`Self::choose`], falling back to what exists: a narrow layout not
-    /// built yet gives the wide one; a wide one not built (or hidden by the
+    /// built gives the wide one; a wide one not built (or hidden by the
     /// team) gives Classic.
     #[must_use]
     pub fn work_layout(&self, viewport: Viewport, force_wide: bool) -> Work {

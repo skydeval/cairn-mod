@@ -1,5 +1,5 @@
-//! Intake against in-process fakes (the intake cases: matched,
-//! `not_found`, `gone`, `unavailable`; the refusals; the budget).
+//! Intake against in-process fakes: each snapshot status (`matched`,
+//! `not_found`, `gone`, `unavailable`), the refusals and the budget.
 
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -64,7 +64,7 @@ pub(crate) fn e5_version(v: &Value) -> IndexAnswer {
 
 /// What E5's parser makes of a `getRecordVersions` answer for `uri` whose one
 /// version is an `app.bsky.feed.post` value (its CID correct for that value):
-/// a wire answer seen stored.
+/// the wrong `$type` for a `uri` of any other collection.
 pub(crate) fn e5_wrong_type(uri: &str) -> IndexAnswer {
     let v = value("app.bsky.feed.post", 1);
     let at = (Utc::now() - TimeDelta::hours(1)).to_rfc3339();

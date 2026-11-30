@@ -1,7 +1,8 @@
 //! The event-write step, inside the caller's
 //! [`OrderedTx`].
 //!
-//! [`write_event`] takes, in cairn's lock order:
+//! [`write_event`] takes, in cairn's lock order (the numbered steps of
+//! [`OrderedTx`]'s module):
 //!
 //! 1. step 2, the DID's `tracked_account` row: created if absent (`INSERT …
 //!    ON CONFLICT DO NOTHING`), locked `FOR UPDATE`, and its `purging_at` /
@@ -416,7 +417,8 @@ pub async fn check_external_id(conn: &mut PgConnection, ev: &Event) -> Result<()
     };
     // Ozone's key, `(action, externalId, subjectDid)`, within the labeler:
     // the same id on another record or conversation of the DID is a
-    // duplicate too. The prefix states the lookup key's expression.
+    // duplicate too. The `left(external_id, 128)` test states the lookup
+    // key's expression.
     let seen: Option<i32> = sqlx::query_scalar(
         "SELECT 1 FROM moderation_event
          WHERE action = $1 AND left(external_id, 128) = left($2, 128) AND external_id = $2

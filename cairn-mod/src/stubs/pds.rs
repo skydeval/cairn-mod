@@ -1,4 +1,4 @@
-//! The PDS stub (reading the author's PDS).
+//! The PDS stub: the author's PDS, as cairn reads it and pushes to it.
 //!
 //! State:
 //!

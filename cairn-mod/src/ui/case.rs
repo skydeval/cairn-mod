@@ -280,7 +280,7 @@ pub struct CaseSummary {
     pub oldest_at: DateTime<Utc>,
     /// The first [`MEDIA_SHOWN`] images and videos, veiled.
     pub media: Vec<MediaRef>,
-    /// Restricted media (never sent before reveal): always false for now.
+    /// Restricted media (never sent before reveal): always false here.
     pub restricted: bool,
 }
 

@@ -1,5 +1,5 @@
-//! Media: blob fetch and serving to
-//! moderators, the image check, the kryphocron path and blob facts. **No media bytes are
+//! Media: blob fetch and serving to moderators, the image check, the
+//! kryphocron and Umbrae paths and blob facts. **No media bytes are
 //! kept**: not in the database, on disk, in a cache or a log. Bytes exist
 //! only in process memory, for the one response that fetched them.
 //!
@@ -70,8 +70,8 @@ pub struct MediaRequest {
     pub did: String,
     /// The blob.
     pub cid: BlobCid,
-    /// The declared facts of the qualifying refs (they choose the image
-    /// path, "Which path").
+    /// The declared facts of the qualifying refs (a declared `image/*`
+    /// chooses the image path).
     pub declared: Declared,
     /// Which route.
     pub path: PathKind,

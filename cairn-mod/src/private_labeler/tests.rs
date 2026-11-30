@@ -495,9 +495,9 @@ fn hidden_in(skey: &str, collection: &str, rkey: &str) -> String {
 }
 
 /// The fail-closed arms: of every Umbrae record kind, only a post and a
-/// repost are subjects; every other kind (an earlier release and v0.4.2 lists,
-/// exemptions, profiles, follows and gates, community feeds and list
-/// subscriptions among them) is refused as a
+/// repost are subjects; every other kind (lists, exemptions, profiles,
+/// follows and gates, community feeds and list subscriptions among them)
+/// is refused as a
 /// subject, read as no label subject, and refused by Umbrae's reading of a
 /// version. A label on a repost passes the record check and the Umbrae
 /// refusals, read as Umbrae's repost subject.
@@ -517,7 +517,7 @@ fn only_posts_and_reposts_are_hidden_subjects() {
         umbrae_lexicons::POSTGATE,
         umbrae_lexicons::FEED,
         umbrae_lexicons::LIST_SUBSCRIPTION,
-        // The kinds Umbrae added: known, and still no label subject.
+        // The newer kinds: known, and still no label subject.
         umbrae_lexicons::FEED_GENERATOR,
         umbrae_lexicons::STARTERPACK,
         umbrae_lexicons::LIST_OPT_OUT,
@@ -645,7 +645,7 @@ fn hidden_versions_are_read_by_umbrae_rules() {
     assert_eq!(classify(&like_uri, &like), None);
 }
 
-/// An Umbrae post's self-labels (Umbrae) are read as on a public
+/// An Umbrae post's self-labels are read as on a public
 /// post: a post carrying them is still a post, its text on the Post card;
 /// malformed ones refuse the version, as Umbrae's rules do.
 #[test]
@@ -666,7 +666,7 @@ fn a_hidden_post_with_self_labels_is_read() {
     assert_eq!(classify(&uri, &too_many), None);
 }
 
-/// `can_view_label` reads every existing kind as an earlier release: a label on
+/// `can_view_label` on each kind of subject: a label on
 /// an account or a public record shows to anyone the labeler is shown to;
 /// one on an Umbrae post only to those who may see the post (never without
 /// its Umbrae's state); one on anything else, an Umbrae repost included, to
@@ -807,7 +807,7 @@ fn repost_labels_follow_the_repost_and_its_post() {
     assert!(sees(Some(MEMBER), Some(&state), &open));
     assert!(!sees(Some(STRANGER), Some(&state), &open));
     assert!(!sees(None, Some(&state), &open));
-    // Blocked from the post's author, or from the reposter: hidden.
+    // Blocked from the post's author, or from the reposter: not shown.
     assert!(!sees(
         Some(MEMBER),
         Some(&state),
@@ -910,8 +910,8 @@ fn community_records_are_read_by_umbrae_rules() {
     );
     assert!(matches!(read(&post, &sent), HiddenRead::Post(p) if p.text == "to the feed"));
     assert!(Subject::hidden(&post).is_ok());
-    // The feed and a list subscription: hidden, never public, never a
-    // subject, never moderable.
+    // The feed and a list subscription: Umbrae records, never public,
+    // never a subject, never moderable.
     let feed_value = json!({"$type": "tools.umbrae.feed", "name": "Art",
                             "authors": [AUTHOR], "createdAt": at});
     let list = community_record(&art(), AUTHOR, umbrae_lexicons::LIST, "3klistaaaaaa2");
@@ -1022,10 +1022,10 @@ fn community_repost_labels_take_both_umbrae() {
     assert!(!sees(MEMBER, &reposters, &reposters));
 }
 
-/// Umbrae profiles are not subjects. Under Umbrae an account has one
-/// Umbrae profile, in its profile Umbrae; the per-audience copies of 0.7
-/// (in its followers, group and everyone Umbrae) are legacy. Each is a URI
-/// of its own: hidden (never read or routed as public), refused as a
+/// Umbrae profiles are not subjects. An account has one Umbrae profile, in
+/// its profile Umbrae; the older per-audience copies (in its followers,
+/// group and everyone Umbrae) are legacy. Each is a URI of its own: an
+/// Umbrae record (never read or routed as public), refused as a
 /// subject, and taking no label (Umbrae's `label_subject` refuses a
 /// profile), so no copy's label can reach another, and no two are ever
 /// taken for one.

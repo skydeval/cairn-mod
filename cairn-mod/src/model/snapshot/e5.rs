@@ -1,6 +1,5 @@
 //! The E5 failure clocks, the fallback-open predicate, the probe and the
-//! request budget (the E5 fallback, the budget during an outage, the
-//! request budget).
+//! request budget.
 //!
 //! - **Instance clock** ([`InstanceClock`]): the time of the first failed E5
 //!   version query (or probe) since the last parsed E5 answer, held in

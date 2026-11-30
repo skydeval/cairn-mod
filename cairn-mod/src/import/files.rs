@@ -16,7 +16,7 @@
 //!   recorded `(st_dev, st_ino)`; anything else at the path is left and
 //!   named. A committed run removes only the marker
 //!   ([`Created::finish`]).
-//! - **A crashed run's marker** ([`act_on_crashed`]), at step 1: each listed
+//! - **A crashed run's marker** ([`act_on_crashed`]), in a run's first step: each listed
 //!   file that is still that run's own (its recorded identity, or, for an
 //!   entry with none, an empty regular file) is removed, every other listed
 //!   path that exists is left and named, then the marker is removed. A dry
@@ -75,7 +75,7 @@ struct Held {
     _file: File,
 }
 
-/// Everything step 3 created: the marker and the files, in order.
+/// Everything the file step created: the marker and the files, in order.
 #[derive(Debug, Default)]
 pub struct Created {
     marker: Option<Held>,
@@ -146,7 +146,7 @@ fn io_refusal(path: &Path, what: &str, e: &std::io::Error) -> Refusal {
     }
 }
 
-/// Step 3: the marker in `config_dir`, then each of `plans` in order, as
+/// The file step: the marker in `config_dir`, then each of `plans` in order, as
 /// the module docs say.
 ///
 /// # Errors
@@ -260,7 +260,7 @@ impl Created {
     }
 }
 
-/// What step 1 did with a crashed run's marker.
+/// What a run's first step did with a crashed run's marker.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Recovered {
     /// The listed files that were the crashed run's own: removed (in a dry
@@ -270,7 +270,7 @@ pub struct Recovered {
     pub left: Vec<PathBuf>,
 }
 
-/// Step 1: act on a crashed run's marker in `config_dir`, if there is one
+/// A run's first step: act on a crashed run's marker in `config_dir`, if there is one
 /// (module docs). A dry run removes nothing.
 ///
 /// # Errors
@@ -406,7 +406,7 @@ mod tests {
         let _ = std::fs::remove_dir_all(&d);
     }
 
-    /// Step 1 on a crashed run's marker: its own files go, an empty file
+    /// A run's first step on a crashed run's marker: its own files go, an empty file
     /// with no identity goes, a file the operator put at a listed path
     /// stays; a dry run removes nothing.
     #[test]

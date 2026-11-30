@@ -7,17 +7,17 @@
 //!
 //! 1. the author's DID document is **fetched** (once per DID per run), and
 //!    its `#atproto_pds` names the PDS;
-//! 2. the first two steps of reading the author's PDS (`getRepoStatus`, then
-//!    `getLatestCommit`) run at that PDS; any answer but an active repo ends
+//! 2. the account check of a read at the author's PDS (`getRepoStatus`, then
+//!    `getLatestCommit`) runs at that PDS; any answer but an active repo ends
 //!    the read and proves nothing, and `sync.getRecord` is not sent;
-//! 3. `com.atproto.sync.getRecord` is read in place of step 3;
+//! 3. `com.atproto.sync.getRecord` is read in place of `repo.getRecord`;
 //! 4. its CAR runs the commit and MST checks ([`verify`]) with the CAR's
 //!    first root as the commit, any valid signed rev, and the commit's `did`
 //!    the URI's ([`FrameKind::Proof`]), against the fetched document's
 //!    `#atproto` key, and the leaf must be the version's CID;
 //! 5. under the URI's lock, with the version still `not_checked` and still
 //!    current, and the own-takedown rule not holding for the read (judged
-//!    with step 1's send time), a match writes the proof row
+//!    with the account check's send time), a match writes the proof row
 //!    (`proof_source = 'pds_sync_get_record'`, `proof_host` the PDS URL; not
 //!    kept over 64 KiB, `relay_proof_too_large`) and raises the version's
 //!    `commit_proof` to `verified`.
@@ -30,7 +30,7 @@
 //! is never read and stays unverified for good.
 //!
 //! The own-takedown rule is the [`OwnTakedownCheck`] the follow-up reads
-//! use; the shared predicate replaces the interim check later.
+//! use.
 //!
 //! Each version's result is logged (`relay_proof_backfill`) and returned.
 

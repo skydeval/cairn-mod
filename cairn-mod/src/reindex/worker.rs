@@ -634,8 +634,8 @@ where
             .takedown_labels_active(&mut c, &profile_uri(&row.subject_did), &row.subject_did)
             .await?
             .1;
-        // The waits gain "while a prism-removing takedown of
-        // the instance stands on the subject", so another labeler's takedown
+        // The steps also wait while a prism-removing takedown of the
+        // instance stands on the subject, so another labeler's takedown
         // is never read as "prism did not re-index".
         let removing = super::prism_removing_stands(&mut c, row.subject(), None).await?;
         let has_fallback = Self::has_fallback(row, &w);

@@ -458,7 +458,7 @@ async fn refusals_come_before_any_network_call(pool: PgPool) {
     .unwrap_err();
     assert!(matches!(err, PublishError::Pds(_)), "{err}");
     assert_eq!(published(&pool).await, None);
-    // The private password file is read only when the kryphocron record is
+    // `--private-password-file` is read only when the kryphocron record is
     // written: a public-only run gets past it (to the PDS), a run for both
     // refuses it (exit 78) before any call.
     let missing = Path::new("/nonexistent/private.password");
@@ -639,7 +639,7 @@ async fn the_public_record_needs_no_scope(pool: PgPool) {
 #[crate::testing::cairn_test]
 async fn a_private_session_for_another_did_writes_nothing_at_all(pool: PgPool) {
     let stub = StubServer::start().await;
-    // The private password signs in as the service account.
+    // The kryphocron twin's password signs in as the service account.
     empty_pds(&stub, &[SERVICE_DID, SERVICE_DID], 3);
     let l = loaded_at(&stub);
     let pw = file("pw", "p", 0o600);

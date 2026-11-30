@@ -4,7 +4,8 @@
 //! escalate and comment on an appeal report leaving the appeal pending, an
 //! account-path takedown answering the record's appeal and closing the
 //! ticket, a permanent takedown, the default scopes, the notices, a failed
-//! step named, and the note-to-the-reporter warning after a reveal.
+//! step named, and the note-to-the-reporter warning on a kryphocron post's
+//! report.
 
 use serde_json::{Value, json};
 use sqlx::PgPool;

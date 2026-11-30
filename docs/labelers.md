@@ -406,7 +406,7 @@ consumer.
   kryphocron posts are waiting.
 
 The primary labeler always has a twin. Another labeler gets one during
-setup; adding one to a labeler that is already active isn't available yet.
+setup; a twin can't be added to a labeler that is already active.
 
 How the team reads kryphocron posts is in
 [Moderating](moderating.md#kryphocron-and-umbrae-posts), and how prism
@@ -417,7 +417,7 @@ enforces the twin's labels is in [Integrations](integrations.md#prism).
 Umbrae is a way to keep ATProto content inside a membership. A post lives
 in **an Umbrae**: a group with an owner and a set of members who can read
 it. A **community** is an Umbrae whose membership is kept by a managing
-app (prism, today) instead of by one account. Labels on Umbrae content are
+app (such as prism) instead of by one account. Labels on Umbrae content are
 Umbrae records too: they are delivered to prism directly and shown only to
 people who may see the content.
 
@@ -429,9 +429,9 @@ Umbrae needs three things:
    Docker image have none. See
    [Running cairn](running.md#umbrae-support-in-the-build).
 2. **`[umbrae] enabled = true`** in the configuration.
-3. **`[prism] hidden_posts = "read"`**, once prism serves Umbrae posts to
-   cairn. Until then cairn makes no request about an Umbrae post and
-   refuses every report or action that names one
+3. **`[prism] hidden_posts = "read"`**, for a prism that serves Umbrae
+   posts to cairn. Without it cairn makes no request about an Umbrae post
+   and refuses every report or action that names one
    (`400 HiddenPostsUnavailable`).
 
 With the first or second missing, nothing Umbrae can be created, and the
@@ -615,7 +615,8 @@ labeler, and press **Sign in**. It needs `labeler.setup`. cairn keeps the
 session only when the account that signed in is the one named and the PDS
 granted the permissions cairn asked for. A PDS without Umbrae support is
 refused with "this PDS doesn't support Umbrae label writes". An account on
-Aurora Locus can't sign in for this reason; everything else still works.
+an Aurora Locus without Umbrae support can't sign in for this reason;
+everything else still works.
 
 The session is kept in the key directory, never in the database. The
 screen shows who is signed in, since when, the last write and how many

@@ -1,4 +1,4 @@
-//! Umbrae twins: the same-DID labeler Umbrae of a moderation labeler. The
+//! Umbrae twins: the same-DID Umbrae layer of a moderation labeler. The
 //! safety rules: a twin labels Umbrae posts and reposts only, never an
 //! account or a public record; its labels are Umbrae records with `src` the
 //! public DID and never reach `label` (so never subscribeLabels); its policy
@@ -178,7 +178,7 @@ fn a_twin_labels_hidden_posts_and_reposts_only() {
 
 /// Turning the twin on writes its labeler row with the public DID as its
 /// Umbrae id, and its records from the parent's: the parent's values, a
-/// hidden-only report scope, and the parent's profile.
+/// report scope of Umbrae posts and reposts only, and the parent's profile.
 #[crate::testing::cairn_test]
 async fn turning_the_twin_on_writes_its_records_from_the_parent(pool: PgPool) {
     let (parent, id) = with_twin(&pool, Vec::new()).await;
@@ -432,7 +432,7 @@ async fn a_labeler_hands_a_hidden_post_to_its_umbrae_layer(pool: PgPool) {
     let mut ev = Event::new(EventType::Label, Subject::hidden(&uri).unwrap(), MODERATOR);
     ev.create_label_vals = vec!["misogyny".to_owned()];
 
-    // As the labeler itself: the refusal a moderator met.
+    // As the labeler itself the event is refused.
     ev.labeler_id = parent;
     let e = h.emit(&ev, &opts).await.unwrap_err();
     assert_eq!(e.body().error, "SubjectOutOfScope");
