@@ -151,10 +151,22 @@ pub fn profile(p: &Profile<'_>, created_at: &str) -> Value {
 /// definitions, as the public service record carries them, and the report
 /// lists. A moderation labeler takes reports on accounts and records, on
 /// the public collections apps report and on hidden posts and reposts; a labels-only
-/// labeler's three lists are present and empty. No `labelKey`: Umbrae
-/// labels carry no signature.
-pub fn policies(kind: Kind, reasons: &ReasonList, labels: &LabelValues, created_at: &str) -> Value {
+/// labeler's three lists are present and empty. An Umbrae twin
+/// (`hidden_only`) takes reports on hidden posts and reposts only. No
+/// `labelKey`: Umbrae labels carry no signature.
+pub fn policies(
+    kind: Kind,
+    hidden_only: bool,
+    reasons: &ReasonList,
+    labels: &LabelValues,
+    created_at: &str,
+) -> Value {
     let (reason_types, subject_types, collections): (Vec<&str>, Vec<&str>, Vec<&str>) = match kind {
+        Kind::Moderation if hidden_only => (
+            reasons.tokens(),
+            vec!["record"],
+            vec![umbrae_lexicons::POST, umbrae_lexicons::REPOST],
+        ),
         Kind::Moderation => (
             reasons.tokens(),
             vec!["account", "record"],

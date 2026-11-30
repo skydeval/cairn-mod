@@ -63,10 +63,14 @@ pub enum StoreError {
     /// holds no version of the repost, or its versions disagree.
     #[error("no version of the repost is held")]
     RepostNotHeld,
-    /// A community labeler's policy fails its check
+    /// A community labeler's or an Umbrae twin's policy fails its check
     /// ([`super::community::gate`]).
     #[error(transparent)]
     Policy(#[from] super::community::PolicyRefused),
+    /// A label of an Umbrae twin on anything but a hidden post or repost
+    /// (refused before it).
+    #[error("an Umbrae twin labels hidden posts and reposts only")]
+    TwinSubject,
 }
 
 impl From<TxError> for StoreError {
@@ -86,6 +90,7 @@ impl From<StoreError> for LabelError {
             StoreError::UnknownAudience => Self::Refused(umbrae_gate::unknown_audience()),
             StoreError::TakedownValue => Self::Refused(umbrae_gate::cannot_take_down()),
             StoreError::RepostNotHeld => Self::Refused(super::refuse::repost_not_held()),
+            StoreError::TwinSubject => Self::Refused(super::refuse::twin_hidden_only()),
             StoreError::Policy(e) => {
                 tracing::debug!(event = "umbrae_policy_refused", error = %e);
                 Self::Refused(super::refuse::policy_refused())
@@ -219,10 +224,14 @@ async fn label(
     l: &records::Label<'_>,
     event_id: Option<i64>,
 ) -> Result<i64, StoreError> {
-    let community = super::community::of(&mut *conn, labeler_id)
-        .await?
-        .map(|(c, _)| c);
-    if (l.val == TAKEDOWN || l.val == SUSPEND) && !takes_down(community.as_ref(), l) {
+    // An Umbrae twin labels hidden posts and reposts only: never an account
+    // or a public record, whoever asks.
+    if super::twin::of(&mut *conn, labeler_id).await?.is_some() && !super::twin::hidden_only(l.uri)
+    {
+        return Err(StoreError::TwinSubject);
+    }
+    let homes = super::community::homes(&mut *conn, labeler_id).await?;
+    if (l.val == TAKEDOWN || l.val == SUSPEND) && !takes_down(&homes, l) {
         return Err(StoreError::TakedownValue);
     }
     if !l.neg
@@ -245,9 +254,9 @@ async fn label(
         l.cts,
     )
     .await?;
-    // A community labeler's label on one of its community's posts also
-    // goes into the post's Umbrae, through the outbox.
-    if let Some(c) = &community {
+    // A community labeler's (or a twin's) label on a post of a community it
+    // writes in also goes into the post's Umbrae, through the outbox.
+    for c in &homes {
         super::in_space::note(
             conn, labeler_id, c, l.uri, l.val, l.neg, l.audience, l.cts, l.exp, &rkey,
         )
@@ -256,14 +265,17 @@ async fn label(
     Ok(seq)
 }
 
-/// Whether the `!takedown` or `!suspend` label `l` may be written: only a
-/// community labeler's unrestricted `!takedown` on a post or repost in its
-/// community's Umbrae, which Umbrae counts as the community's takedown. No
-/// other Umbrae label takes anything down.
-fn takes_down(community: Option<&super::community::Community>, l: &records::Label<'_>) -> bool {
+/// Whether the `!takedown` or `!suspend` label `l` may be written: only an
+/// unrestricted `!takedown` on a post or repost in the Umbrae of a
+/// community whose app names this labeler (a community labeler's own, or
+/// one listed for a twin), which Umbrae counts as the community's
+/// takedown. No other Umbrae label takes anything down.
+fn takes_down(homes: &[super::community::Community], l: &records::Label<'_>) -> bool {
     l.val == TAKEDOWN
         && l.audience.is_none()
-        && community.is_some_and(|c| super::in_space::home(l.uri, c).is_some())
+        && homes
+            .iter()
+            .any(|c| super::in_space::home(l.uri, c).is_some())
 }
 
 /// Check that `audience`, when given, is a live audience of the labeler.
@@ -444,21 +456,25 @@ pub async fn rebuild_lists(
     now: DateTime<Utc>,
 ) -> Result<(), StoreError> {
     let conn = tx.after_chain_tip()?;
-    let definitions = crate::model::labeler::store::definitions(&mut *conn, labeler_id).await?;
+    // An Umbrae twin's lists are its parent's.
+    let twin = super::twin::of(&mut *conn, labeler_id).await?;
+    let source = twin.as_ref().map_or(labeler_id, |t| t.parent);
+    let definitions = crate::model::labeler::store::definitions(&mut *conn, source).await?;
     let reasons = match kind {
-        Kind::Moderation => crate::model::labeler::store::reasons(&mut *conn, labeler_id).await?,
+        Kind::Moderation => crate::model::labeler::store::reasons(&mut *conn, source).await?,
         Kind::LabelsOnly => ReasonList {
             groups: Vec::new(),
             reasons: Vec::new(),
         },
     };
+    let hidden_only = twin.is_some();
     put_singleton(
         conn,
         labeler_id,
         umbrae_id,
         Collection::Policies,
         now,
-        |c| records::policies(kind, &reasons, &definitions, c),
+        |c| records::policies(kind, hidden_only, &reasons, &definitions, c),
     )
     .await?;
     put_singleton(conn, labeler_id, umbrae_id, Collection::Reasons, now, |c| {
@@ -622,6 +638,105 @@ pub async fn save_profile(
         .collect();
     sqlx::query("DELETE FROM umbrae_image WHERE labeler_id = $1 AND NOT (cid = ANY ($2))")
         .bind(labeler_id)
+        .bind(&kept)
+        .execute(&mut *conn)
+        .await?;
+    Ok(())
+}
+
+/// The largest image an Umbrae profile record names (`umbrae_image`'s
+/// bound).
+const MAX_UMBRAE_IMAGE: usize = 1_000_000;
+
+/// Rebuild the Umbrae twin `twin`'s profile record from its parent's public
+/// profile, in a transaction holding the chain-tip lock: the parent's
+/// display name (its labeler name when its profile has none), description,
+/// avatar and banner. An image Umbrae's profile can't hold (not PNG or
+/// JPEG, or past its size) is left out, and a field past Umbrae's bounds
+/// too, so a parent's save is never refused for its twin. Images no longer
+/// named are dropped. A profile that changes nothing writes nothing.
+///
+/// # Errors
+///
+/// The chain-tip lock is not held; the twin's policy fails its check; a
+/// database error.
+pub async fn sync_twin_profile(
+    tx: &mut OrderedTx,
+    twin: &super::twin::Twin,
+    now: DateTime<Utc>,
+) -> Result<(), StoreError> {
+    type Row = (
+        Option<String>,
+        Option<String>,
+        Option<Vec<u8>>,
+        Option<String>,
+        Option<Vec<u8>>,
+        Option<String>,
+    );
+    let conn = tx.after_chain_tip()?;
+    let name: Option<String> = sqlx::query_scalar("SELECT display_name FROM labeler WHERE id = $1")
+        .bind(twin.parent)
+        .fetch_optional(&mut *conn)
+        .await?;
+    let row: Option<Row> = sqlx::query_as(
+        "SELECT p.display_name, p.description, p.avatar, p.avatar_mime, p.banner, p.banner_mime
+         FROM labeler_profile p JOIN labeler_identity i ON i.id = p.identity_id
+         WHERE i.labeler_id = $1 AND i.side = 'public'",
+    )
+    .bind(twin.parent)
+    .fetch_optional(&mut *conn)
+    .await?;
+    let (display, description, avatar, avatar_mime, banner, banner_mime) =
+        row.unwrap_or((None, None, None, None, None, None));
+    use crate::model::labeler::profile::{MAX_DESCRIPTION, MAX_DISPLAY_NAME, checked};
+    let display = display
+        .or(name)
+        .and_then(|d| checked("display name", &d, MAX_DISPLAY_NAME).ok().flatten());
+    let description =
+        description.and_then(|d| checked("description", &d, MAX_DESCRIPTION).ok().flatten());
+    let mut kept: Vec<String> = Vec::new();
+    let mut images: [Option<StoredImage>; 2] = [None, None];
+    for (slot, (bytes, mime)) in images
+        .iter_mut()
+        .zip([(avatar, avatar_mime), (banner, banner_mime)])
+    {
+        let (Some(bytes), Some(mime)) = (bytes, mime) else {
+            continue;
+        };
+        if bytes.len() > MAX_UMBRAE_IMAGE || !matches!(mime.as_str(), "image/png" | "image/jpeg") {
+            continue;
+        }
+        let cid = crate::model::labeler::profile::blob_cid(&bytes);
+        sqlx::query(
+            "INSERT INTO umbrae_image (labeler_id, cid, mime, bytes)
+             VALUES ($1, $2, $3, $4) ON CONFLICT (labeler_id, cid) DO NOTHING",
+        )
+        .bind(twin.id)
+        .bind(&cid)
+        .bind(&mime)
+        .bind(&bytes)
+        .execute(&mut *conn)
+        .await?;
+        kept.push(cid.clone());
+        *slot = Some(StoredImage {
+            cid,
+            mime,
+            size: i64::try_from(bytes.len()).unwrap_or(i64::MAX),
+        });
+    }
+    let [avatar, banner] = images;
+    let fields = records::Profile {
+        display_name: display.as_deref(),
+        description: description.as_deref(),
+        avatar: image_ref(avatar.as_ref()),
+        banner: image_ref(banner.as_ref()),
+    };
+    put_singleton(conn, twin.id, &twin.did, Collection::Profile, now, |c| {
+        records::profile(&fields, c)
+    })
+    .await?;
+    sqlx::query("DELETE FROM umbrae_image WHERE labeler_id = $1 AND NOT (cid = ANY ($2))")
+        .bind(twin.id)
         .bind(&kept)
         .execute(&mut *conn)
         .await?;

@@ -40,6 +40,19 @@ async fn umbrae_id(conn: &mut PgConnection, labeler_id: i64) -> Result<String, S
         .ok_or_else(|| refused("No such Umbrae labeler."))
 }
 
+/// What an Umbrae twin's profile save is told: its profile follows its
+/// labeler's.
+pub const TWIN_PROFILE: &str = "The Umbrae layer's profile follows the labeler's own profile; \
+     edit the labeler's profile instead.";
+
+/// [`umbrae_id`], refusing an Umbrae twin, whose profile is its parent's.
+async fn own_profile(conn: &mut PgConnection, labeler_id: i64) -> Result<String, SetupError> {
+    if super::twin::of(&mut *conn, labeler_id).await?.is_some() {
+        return Err(refused(TWIN_PROFILE));
+    }
+    umbrae_id(conn, labeler_id).await
+}
+
 /// Save the Umbrae labeler `labeler_id`'s display name and description
 /// (empty clears).
 ///
@@ -56,7 +69,7 @@ pub async fn save_profile_text(
     let display_name = profile::checked("display name", display_name, MAX_DISPLAY_NAME)?;
     let description = profile::checked("description", description, MAX_DESCRIPTION)?;
     let (mut tx, at) = setup::begin(pool).await?;
-    let id = umbrae_id(tx.after_chain_tip()?, labeler_id).await?;
+    let id = own_profile(tx.after_chain_tip()?, labeler_id).await?;
     store::save_profile(
         &mut tx,
         labeler_id,
@@ -107,7 +120,7 @@ pub async fn save_profile_image(
         }
     };
     let (mut tx, at) = setup::begin(pool).await?;
-    let id = umbrae_id(tx.after_chain_tip()?, labeler_id).await?;
+    let id = own_profile(tx.after_chain_tip()?, labeler_id).await?;
     store::save_profile(
         &mut tx,
         labeler_id,

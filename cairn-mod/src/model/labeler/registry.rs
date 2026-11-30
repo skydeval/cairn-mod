@@ -340,9 +340,15 @@ async fn read(conn: &mut PgConnection, id: i64) -> Result<Option<Read>, sqlx::Er
             },
         )
         .collect::<Result<_, sqlx::Error>>()?;
-    let definitions = store::definitions(conn, id).await?;
+    // An Umbrae twin's definitions and reasons are its parent's.
+    let lists: i64 =
+        sqlx::query_scalar("SELECT coalesce(umbrae_twin_of, id) FROM labeler WHERE id = $1")
+            .bind(id)
+            .fetch_one(&mut *conn)
+            .await?;
+    let definitions = store::definitions(conn, lists).await?;
     let reasons = if kind == Kind::Moderation {
-        store::reasons(conn, id).await?
+        store::reasons(conn, lists).await?
     } else {
         ReasonList {
             groups: Vec::new(),
@@ -453,8 +459,18 @@ impl Registry {
     /// A database error; the entry is then left as it was.
     pub async fn reload(&self, id: i64) -> Result<(), sqlx::Error> {
         let mut conn = self.pool.acquire().await?;
-        let read = read(&mut conn, id).await?;
-        self.replace(id, read);
+        let entry = read(&mut conn, id).await?;
+        self.replace(id, entry);
+        // An Umbrae twin holds its parent's lists: it is read again with it.
+        let twins: Vec<i64> =
+            sqlx::query_scalar("SELECT id FROM labeler WHERE umbrae_twin_of = $1")
+                .bind(id)
+                .fetch_all(&mut *conn)
+                .await?;
+        for twin in twins {
+            let entry = read(&mut conn, twin).await?;
+            self.replace(twin, entry);
+        }
         self.touch();
         Ok(())
     }

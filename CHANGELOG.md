@@ -7,6 +7,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- Umbrae twins: a moderation labeler's presence on the Umbrae layer,
+  labelling hidden posts and reposts under the labeler's own public DID,
+  set up from the labeler's Overview (migration 0038).
+
+### Changed
+
+- Private twins are now called kryphocron twins; stored and wire names are
+  unchanged.
+- A public labeler's `/.well-known/did.json` carries
+  `Access-Control-Allow-Origin: *`; a kryphocron twin's does not.
+- Built against Umbrae 0.10.6.
+
 ## [0.1.0] - 2026-11-14
 
 First public release.

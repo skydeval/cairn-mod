@@ -149,6 +149,8 @@ async fn migrations_apply_on_an_empty_database_and_are_idempotent(pool: PgPool) 
         "verifier_settings",
         // In-space labels (0037).
         "umbrae_space_label",
+        // Umbrae twins' communities (0038).
+        "umbrae_twin_community",
     ];
     want.sort();
     assert_eq!(tables, want);

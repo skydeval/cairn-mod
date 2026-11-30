@@ -44,7 +44,16 @@ pub const OUTCOME: &str = "outcome";
 pub const MAX_RETURN: usize = 2048;
 
 /// The sentences [`outcome`] shows, by word.
-const OUTCOMES: [(&str, &str); 15] = [
+const OUTCOMES: [(&str, &str); 17] = [
+    (
+        "umbrae-layer-on",
+        "The Umbrae layer is on: this labeler's labels and reports on hidden posts go to it, \
+         under the labeler's own DID.",
+    ),
+    (
+        "umbrae-layer-off",
+        "The Umbrae layer is off: it takes no new label or report. The labels it wrote stay.",
+    ),
     (
         "writer-signed-in",
         "Signed in as the labeler account: cairn writes this labeler's labels into community \

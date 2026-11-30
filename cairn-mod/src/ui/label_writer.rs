@@ -580,18 +580,66 @@ async fn gate(st: &UiState, headers: &HeaderMap, body: &[u8], id: i64) -> Result
         }
         Err(e) => return Err(Error::from(e).into_response()),
     }
-    let community = match st.pool.acquire().await {
-        Ok(mut c) => crate::model::labeler::umbrae_gate::community_of(&mut c, id).await,
+    let layer = match st.pool.acquire().await {
+        Ok(mut c) => crate::model::labeler::umbrae_gate::layer_of(&mut c, id).await,
         Err(e) => Err(e),
     };
-    match community {
-        Ok(Some(_)) => Ok(s.did),
-        Ok(None) => Err(refused(
+    match layer {
+        Ok(l) if l.twin || !l.communities.is_empty() => Ok(s.did),
+        Ok(_) => Err(refused(
             StatusCode::BAD_REQUEST,
-            "Only a community labeler writes labels into community posts.",
+            "Only a community labeler or an Umbrae layer writes labels into community posts.",
         )),
         Err(e) => Err(Error::from(e).into_response()),
     }
+}
+
+/// What the Umbrae layer card says, and a sign-in is refused with, when
+/// the labeler's account is on Locus, which has no Umbrae support.
+pub const LOCUS_NO_UMBRAE: &str = "This labeler's account is on Locus, which has no Umbrae \
+     support, so it can't sign in to write labels into Umbrae communities. Its labels still \
+     reach prism directly.";
+
+/// For an Umbrae twin `id`: the account it must sign in as (its own public
+/// DID, the authority of its labeler Umbrae), or why it can't (its account
+/// is on Locus). `Ok(None)` for any other labeler.
+///
+/// # Errors
+///
+/// A database error.
+pub async fn twin_account(
+    pool: &PgPool,
+    id: i64,
+) -> Result<Option<Result<String, String>>, sqlx::Error> {
+    let mut conn = pool.acquire().await?;
+    let Some(t) = crate::private_labeler::twin::of(&mut conn, id).await? else {
+        return Ok(None);
+    };
+    drop(conn);
+    if on_locus(pool, t.parent).await? {
+        return Ok(Some(Err(LOCUS_NO_UMBRAE.to_owned())));
+    }
+    Ok(Some(Ok(t.did)))
+}
+
+/// Whether labeler `parent`'s public account is on the linked Locus.
+///
+/// # Errors
+///
+/// A database error.
+pub async fn on_locus(pool: &PgPool, parent: i64) -> Result<bool, sqlx::Error> {
+    let pds: Option<Option<String>> = sqlx::query_scalar(
+        "SELECT pds_url FROM labeler_identity WHERE labeler_id = $1 AND side = 'public'",
+    )
+    .bind(parent)
+    .fetch_optional(pool)
+    .await?;
+    let Some(pds) = pds.flatten() else {
+        return Ok(false);
+    };
+    let locus = crate::model::labeler::linked_locus::url(pool).await?;
+    let norm = |u: &str| u.trim_end_matches('/').to_ascii_lowercase();
+    Ok(locus.is_some_and(|(l, _)| norm(&l) == norm(&pds)))
 }
 
 /// One audit row on labeler `id`'s chain.
@@ -647,7 +695,15 @@ pub async fn sign_in(
         );
     }
     let f = Fields::parse(&body);
-    let r = match super::verifier::resolve(&st.flows, f.get("account")).await {
+    // An Umbrae twin signs in as its own account (its public DID), never
+    // another, and not at all from Locus.
+    let account = match twin_account(&st.pool, id).await {
+        Ok(Some(Ok(did))) => did,
+        Ok(Some(Err(why))) => return refused(StatusCode::CONFLICT, &why),
+        Ok(None) => f.get("account").to_owned(),
+        Err(e) => return Error::from(e).into_response(),
+    };
+    let r = match super::verifier::resolve(&st.flows, &account).await {
         Ok(r) => r,
         Err(why) => return refused(StatusCode::BAD_REQUEST, &why),
     };

@@ -17,7 +17,8 @@
 //! [`hidden`]. A community labeler, serving one Umbrae community, is in
 //! [`community`], and its labels' second home in the community's own
 //! Umbrae, written through the labeler account's kept session, in
-//! [`in_space`].
+//! [`in_space`]. A moderation labeler's Umbrae twin, an Umbrae labeler whose
+//! Umbrae id is its parent's public DID, is in [`twin`].
 //!
 //! The Umbrae crates are `umbrae`, `umbrae_core` and `umbrae_lexicons`. No
 //! cairn module is named `umbrae`, so a path never resolves two ways.
@@ -33,6 +34,7 @@ pub mod refuse;
 pub mod settings;
 pub mod store;
 pub mod subject;
+pub mod twin;
 
 #[cfg(test)]
 mod flow_tests;
@@ -40,3 +42,5 @@ mod flow_tests;
 mod in_space_tests;
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod twin_tests;

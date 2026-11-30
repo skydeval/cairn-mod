@@ -153,7 +153,7 @@ fn chat_panels_offer_only_what_the_server_takes() {
         twin: true,
         umbrae_id: None,
         loadable: true,
-        community: None,
+        layer: Default::default(),
     };
     let role = Grants::from(Role::Moderator);
     let html = |p: &ActionPanel| {

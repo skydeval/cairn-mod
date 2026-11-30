@@ -270,15 +270,19 @@ fn fail_why(f: &OAuthFail) -> String {
     }
 }
 
-/// The app's last answer for a labeler: the account asked about, when, and
-/// whether it is named (or why the app could not be asked).
+/// The app's last answer for a labeler in a community: the account asked
+/// about, when, and whether it is named (or why the app could not be
+/// asked).
 type Named = (String, Instant, Result<bool, String>);
 
+/// What [`Named`] is kept by: the labeler and the community `(app, key)`.
+type NamedKey = (i64, String, String);
+
 /// The in-space writer: one pass at a time over every community labeler's
-/// due rows.
+/// and Umbrae twin's due rows.
 pub struct Worker {
     pool: PgPool,
-    named: Mutex<HashMap<i64, Named>>,
+    named: Mutex<HashMap<NamedKey, Named>>,
 }
 
 impl std::fmt::Debug for Worker {
@@ -302,7 +306,7 @@ impl Worker {
         self.named
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .remove(&labeler_id);
+            .retain(|(id, _, _), _| *id != labeler_id);
     }
 
     /// Whether the community's app names `writer` as the community's
@@ -315,11 +319,12 @@ impl Worker {
         community: &Community,
         writer: &str,
     ) -> Result<bool, String> {
+        let key = (labeler_id, community.app.clone(), community.key.clone());
         if let Some((w, at, answer)) = self
             .named
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .get(&labeler_id)
+            .get(&key)
             && w == writer
             && at.elapsed() < NAMED_TTL
         {
@@ -342,10 +347,7 @@ impl Worker {
         self.named
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .insert(
-                labeler_id,
-                (writer.to_owned(), Instant::now(), answer.clone()),
-            );
+            .insert(key, (writer.to_owned(), Instant::now(), answer.clone()));
         answer
     }
 
@@ -360,7 +362,8 @@ impl Worker {
             "SELECT DISTINCT s.labeler_id FROM umbrae_space_label s
              JOIN labeler l ON l.id = s.labeler_id
              WHERE {PENDING_SQL} AND s.next_attempt_at <= clock_timestamp()
-               AND l.umbrae_community_app IS NOT NULL AND l.state <> 'deleted'"
+               AND (l.umbrae_community_app IS NOT NULL OR l.umbrae_twin_of IS NOT NULL)
+               AND l.state <> 'deleted'"
         ))
         .fetch_all(&self.pool)
         .await?;
@@ -463,9 +466,12 @@ impl Worker {
             return Ok(0);
         }
         let mut conn = self.pool.acquire().await?;
-        let Some((community, _)) = super::community::of(&mut conn, labeler_id).await? else {
+        // A community labeler's one community, or the communities listed
+        // for an Umbrae twin.
+        let homes = super::community::homes(&mut conn, labeler_id).await?;
+        if homes.is_empty() {
             return Ok(0);
-        };
+        }
         if let Err(e) = super::community::gate(&mut conn, labeler_id).await? {
             drop(conn);
             self.fail_all(labeler_id, &rows, &e.to_string()).await?;
@@ -476,24 +482,30 @@ impl Worker {
             self.fail_all(labeler_id, &rows, NO_SESSION).await?;
             return Ok(0);
         };
-        match self.names(session, labeler_id, &community, &writer).await {
-            Ok(true) => {}
-            Ok(false) => {
-                let why = format!(
-                    "the community's app does not name {writer} as the community's labeler, so \
-                     nothing is written into community posts"
-                );
-                self.fail_all(labeler_id, &rows, &why).await?;
-                return Ok(0);
-            }
-            Err(why) => {
-                let why = format!("the community's app could not be asked ({why})");
-                self.fail_all(labeler_id, &rows, &why).await?;
-                return Ok(0);
-            }
-        }
         let mut done = 0;
         for r in &rows {
+            // The community whose Umbrae holds the subject (a community
+            // labeler has one); its app must name the account.
+            let community = homes
+                .iter()
+                .find(|c| home(&r.subject, c).is_some())
+                .or_else(|| homes.first())
+                .cloned();
+            let Some(community) = community else {
+                continue;
+            };
+            let refused = match self.names(session, labeler_id, &community, &writer).await {
+                Ok(true) => None,
+                Ok(false) => Some(format!(
+                    "the community's app does not name {writer} as the community's labeler, so \
+                     nothing is written into community posts"
+                )),
+                Err(why) => Some(format!("the community's app could not be asked ({why})")),
+            };
+            if let Some(why) = refused {
+                self.failed(labeler_id, r, &why).await?;
+                continue;
+            }
             match self
                 .one(session, labeler_id, &community, &writer, r)
                 .await?

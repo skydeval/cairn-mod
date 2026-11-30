@@ -1111,7 +1111,8 @@ type GrantsRow = (
 
 /// `did`'s effective grants on labeler `labeler_id`: `None` without
 /// an effective assignment there, and on a disabled (retired) or deleted
-/// labeler, which nobody acts as.
+/// labeler, which nobody acts as. An Umbrae twin's team is its parent's: a
+/// role on the parent is a role on its twin.
 ///
 /// # Errors
 ///
@@ -1125,7 +1126,9 @@ pub async fn grants_on(
         "SELECT ir.permissions, ir.ozone_token, lr.permissions, lr.ozone_token
          FROM member m
          LEFT JOIN role ir ON ir.id = m.instance_role_id
-         LEFT JOIN member_role mr ON mr.member_did = m.did AND mr.labeler_id = $2
+         LEFT JOIN member_role mr ON mr.member_did = m.did
+              AND mr.labeler_id = coalesce(
+                  (SELECT t.umbrae_twin_of FROM labeler t WHERE t.id = $2), $2)
          LEFT JOIN role lr ON lr.id = mr.role_id
          WHERE m.did = $1 AND NOT m.disabled AND NOT coalesce(mr.disabled, false)
            AND NOT EXISTS (SELECT 1 FROM labeler l

@@ -125,9 +125,28 @@ pub async fn of(
     })
 }
 
+/// The communities where labeler `labeler_id`'s labels may also be written
+/// in-space, and where its `!takedown` counts as the community's: a
+/// community labeler's one community, or the communities listed for an
+/// Umbrae twin ([`super::twin::communities`]); none for any other.
+///
+/// # Errors
+///
+/// A database error.
+pub async fn homes(
+    conn: &mut PgConnection,
+    labeler_id: i64,
+) -> Result<Vec<Community>, sqlx::Error> {
+    if let Some((c, _)) = of(&mut *conn, labeler_id).await? {
+        return Ok(vec![c]);
+    }
+    super::twin::communities(conn, labeler_id).await
+}
+
 /// Before a write of one of labeler `labeler_id`'s records: a community
 /// labeler's policy must pass [`check`] for its Umbrae id as the row holds
-/// it. Any other Umbrae labeler has no policy to check.
+/// it, and an Umbrae twin's must pass [`super::twin::check`]. Any other
+/// Umbrae labeler has no policy to check.
 ///
 /// # Errors
 ///
@@ -136,12 +155,18 @@ pub async fn gate(
     conn: &mut PgConnection,
     labeler_id: i64,
 ) -> Result<Result<(), PolicyRefused>, sqlx::Error> {
-    let umbrae_id: Option<String> =
-        sqlx::query_scalar("SELECT umbrae_id FROM labeler WHERE id = $1")
+    let row: Option<(Option<String>, Option<Value>)> =
+        sqlx::query_as("SELECT umbrae_id, umbrae_twin_policy FROM labeler WHERE id = $1")
             .bind(labeler_id)
             .fetch_optional(&mut *conn)
-            .await?
-            .flatten();
+            .await?;
+    let (umbrae_id, twin_policy) = row.unwrap_or((None, None));
+    if let Some(policy) = twin_policy {
+        return Ok(match umbrae_id {
+            Some(did) => super::twin::check(&did, &policy),
+            None => Err(PolicyRefused::Space),
+        });
+    }
     Ok(match of(conn, labeler_id).await? {
         Some((community, policy)) => match umbrae_id {
             Some(id) => check(&id, &community, &policy),

@@ -23,7 +23,8 @@
       "type": "object",
       "required": ["id", "kind", "state"],
       "properties": {
-        "id": { "type": "string", "format": "did", "description": "The labeler's Umbrae id: DID-shaped, never resolved. Its labels' src." },
+        "id": { "type": "string", "format": "did", "description": "The labeler's Umbrae id: its labels' src. For a standalone Umbrae labeler, DID-shaped and never resolved; for a moderation labeler's Umbrae twin (public: true), the labeler's own public DID." },
+        "public": { "type": "boolean", "description": "Set (true) on a moderation labeler's Umbrae twin: the Umbrae layer of the public labeler whose DID is id, labelling hidden posts and reposts only, with its labeler Umbrae's authority that DID. Absent on a standalone Umbrae labeler. A twin carries no community, policy or writer." },
         "kind": { "type": "string", "knownValues": ["moderation", "labels_only"] },
         "state": { "type": "string", "knownValues": ["active", "retired"], "description": "A retired labeler's labels still show to members; it takes no reports." },
         "community": { "type": "ref", "ref": "#community", "description": "A community labeler only: the Umbrae community whose members alone may see its labels, as the community's app answers. A labeler without it is for every Horizon member." },

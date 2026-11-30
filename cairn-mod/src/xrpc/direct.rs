@@ -13,7 +13,11 @@
 //!   active) and deleted labelers are left out. A community labeler also
 //!   carries `community` (`{app, key}`) and `policy`, its labeler Umbrae's
 //!   managedspace policy naming the app, and `writer`, the account signed in
-//!   to write its labels into community posts, when there is one.
+//!   to write its labels into community posts, when there is one. A
+//!   moderation labeler's Umbrae twin is listed with `id` its parent's
+//!   public DID (its Umbrae id, the `src` of its labels) and `public: true`,
+//!   and nothing else; its records, images and Reveal holders are asked
+//!   for by that DID too (the holders are its parent's team).
 //! - **`POST tools.cairn.umbrae.pullRecords`** `{cursor?, limit?}` (`limit`
 //!   1–1000, default 500): the listed labelers' records with `seq` above
 //!   `cursor`, in `seq` order, tombstones as `deleted: true`. The answer's
@@ -164,11 +168,13 @@ async fn list(st: &AppState, headers: &HeaderMap) -> Result<Response, XrpcError>
         Option<String>,
         Option<Value>,
         Option<String>,
+        bool,
     );
     let rows: Vec<Row> = if umbrae_on(st) {
         sqlx::query_as(&format!(
             "SELECT l.umbrae_id, l.kind, l.state, l.umbrae_community_app,
-                    l.umbrae_community_key, l.umbrae_policy, l.umbrae_writer_did
+                    l.umbrae_community_key, l.umbrae_policy, l.umbrae_writer_did,
+                    l.umbrae_twin_of IS NOT NULL
              FROM labeler l WHERE {LISTED_SQL}
              ORDER BY l.umbrae_id"
         ))
@@ -181,8 +187,14 @@ async fn list(st: &AppState, headers: &HeaderMap) -> Result<Response, XrpcError>
     tracing::debug!(event = "umbrae_list_labelers", labelers = rows.len());
     let labelers: Vec<Value> = rows
         .into_iter()
-        .map(|(id, kind, state, app, key, policy, writer)| {
+        .map(|(id, kind, state, app, key, policy, writer, twin)| {
             let mut l = json!({"id": id, "kind": kind, "state": state});
+            // A moderation labeler's Umbrae twin: its id is the labeler's
+            // public DID, and it carries no community, policy or writer.
+            if twin {
+                l["public"] = json!(true);
+                return l;
+            }
             // A community labeler: the community it serves and its Umbrae's
             // policy, which the app checks names it; and the account that
             // writes its labels into community posts, when one is signed
@@ -394,8 +406,9 @@ async fn reveal(st: &AppState, headers: &HeaderMap, body: &Bytes) -> Result<Resp
     if !umbrae_on(st) {
         return Err(not_available());
     }
+    // An Umbrae twin's team is its parent's.
     let id: Option<i64> = sqlx::query_scalar(&format!(
-        "SELECT l.id FROM labeler l
+        "SELECT coalesce(l.umbrae_twin_of, l.id) FROM labeler l
          WHERE l.umbrae_id = $1 AND l.kind = 'moderation' AND {LISTED_SQL}"
     ))
     .bind(&input.labeler)

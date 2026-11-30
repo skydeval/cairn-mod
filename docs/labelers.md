@@ -63,6 +63,61 @@ token only). The shipped twin proxy blocks pass only the DID document and
 the two label routes; add those two paths to the twin's block if prism is
 to show the profile.
 
+**Historical names.** The kryphocron twin was called the private twin.
+Stored and wire names keep that spelling: the `[private_labeler]` config
+section, `labeler_identity.side = 'private'`, the `labeler_dids`
+`service_state` key's `private` field, existing migrations, the
+`?side=private` setup links, and prism's XRPC methods such as
+`tools.cairn.labeler.getPrivateProfile`.
+
+## Umbrae twins
+
+A moderation labeler can also be present on the Umbrae layer, so one
+labeler covers public posts, kryphocron private posts and Umbrae hidden
+posts. Its Umbrae twin needs a build with Umbrae support and `[umbrae]
+enabled = true`, and is set up on the labeler's Overview, in the **Umbrae
+layer** card (`labeler.setup`), never in the config file.
+
+- **Same DID.** As Umbrae's model has it, a labeler Umbrae (a
+  `tools.umbrae.labeler` Umbrae at `self`) has the labeler's own DID as its
+  authority. So the twin labels with `src` the labeler's **public DID**: no
+  new DID and no link field. In cairn it is an Umbrae labeler row of its
+  own, named "<labeler> (Umbrae layer)", whose Umbrae id is that DID.
+- **Hidden subjects only.** It labels hidden posts and reposts, and takes
+  reports on them, never accounts or public records. Public subjects stay
+  with the public identity and kryphocron private posts with the
+  kryphocron twin. A moderation labeler without an Umbrae twin refuses
+  hidden subjects (`400 SubjectOutOfScope`).
+- **Its policy** is a memberspace, not publicly readable or writable,
+  published, with `allowedApps` the serving apps' OAuth client IDs, which
+  the card asks for (prism's is `https://<prism host>/umbrae/client-metadata.json`).
+  Readers are read-only members. cairn checks it with Umbrae's
+  `check_labeler_policy` before every write of the twin's records.
+- **Its records** follow the labeler: its policies and reasons records are
+  built from the labeler's definitions and reasons, and its profile from
+  the labeler's public profile, whenever those change. Its audiences are
+  its own. Its team is the labeler's: a role on the labeler is a role on
+  its twin.
+- **Delivery.** Its labels reach prism on the direct path, as every Umbrae
+  labeler's do (`listLabelers` lists it with `id` the public DID and
+  `public: true`). Hidden-content labels never go on `subscribeLabels`.
+- **Labels in community posts.** For the Umbrae communities listed on the
+  card, whose app names the labeler's account, cairn also writes its open
+  labels on those communities' posts into each post's own Umbrae, as a
+  community labeler does, through a kept OAuth session as the labeler's own
+  account, after the app confirms it names the account. Its `!takedown`
+  there counts as the community's takedown; anywhere else it takes nothing
+  down. Nothing is ever written in-space into a group, followers or private
+  Umbrae, and no label with an audience. An account on Locus, which has no
+  Umbrae support, can't sign in; the card says so, and the direct path
+  still works.
+- **Reports.** `createDirectReport` naming the labeler's public DID with a
+  `hiddenPostRef` goes to its Umbrae twin while it is on; without one it is
+  filed on the post's author as before.
+- **Off.** Turning it off retires it: it takes no new label or report, and
+  the labels it wrote stay. To remove it, delete it as any disabled
+  labeler; a labeler with an Umbrae twin can't be deleted before it.
+
 ## The key directory
 
 ```toml

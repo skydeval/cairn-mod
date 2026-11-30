@@ -164,8 +164,9 @@ pub fn unloadable_sql(alias: &str) -> String {
 /// `labeler` row) is seen by the member whose DID is the parameter `did`
 /// (such as `$1`). A public labeler is seen by everyone. An Umbrae labeler
 /// is seen only by an enabled member with an instance role, or with an
-/// enabled assignment on it; a retired one stays seen, so its history does.
-/// In a build without Umbrae support nobody sees one.
+/// enabled assignment on it (on its parent, for an Umbrae twin); a retired
+/// one stays seen, so its history does. In a build without Umbrae support
+/// nobody sees one.
 pub fn sees_sql(alias: &str, did: &str) -> String {
     if SUPPORTED {
         format!(
@@ -175,7 +176,8 @@ pub fn sees_sql(alias: &str, did: &str) -> String {
                    AND (sees_m.instance_role_id IS NOT NULL
                         OR EXISTS (SELECT 1 FROM member_role sees_mr
                                    WHERE sees_mr.member_did = sees_m.did
-                                     AND sees_mr.labeler_id = {alias}.id
+                                     AND sees_mr.labeler_id
+                                         = coalesce({alias}.umbrae_twin_of, {alias}.id)
                                      AND sees_mr.role_id IS NOT NULL
                                      AND NOT sees_mr.disabled))))"
         )
@@ -370,28 +372,90 @@ pub fn admit_event(ev: &Event) -> Result<(), XrpcError> {
     }
 }
 
-/// [`admit_event`] for an Umbrae labeler that may serve a community:
-/// `community` is its `(app, key)` when it is a community labeler, whose
-/// permanent takedown (and reversal) of a post in its community's Umbrae is
-/// taken (`private_labeler::refuse::event_as`).
+/// What an Umbrae labeler is on the Umbrae layer, for its refusals: whether
+/// it is a moderation labeler's Umbrae twin, and the communities `(app,
+/// key)` whose app names it, where its `!takedown` counts as the
+/// community's (a community labeler's one community, or those listed for a
+/// twin).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Layer {
+    /// An Umbrae twin: it acts on hidden posts and reposts only.
+    pub twin: bool,
+    /// The communities whose app names it.
+    pub communities: Vec<(String, String)>,
+}
+
+/// Labeler `labeler_id`'s [`Layer`] (empty for a labeler that is neither a
+/// community labeler nor a twin).
+///
+/// # Errors
+///
+/// A database error.
+pub async fn layer_of(conn: &mut PgConnection, labeler_id: i64) -> Result<Layer, sqlx::Error> {
+    if let Some(c) = community_of(&mut *conn, labeler_id).await? {
+        return Ok(Layer {
+            twin: false,
+            communities: vec![c],
+        });
+    }
+    let twin: bool = sqlx::query_scalar(
+        "SELECT EXISTS (SELECT 1 FROM labeler WHERE id = $1 AND umbrae_twin_of IS NOT NULL)",
+    )
+    .bind(labeler_id)
+    .fetch_one(&mut *conn)
+    .await?;
+    if !twin {
+        return Ok(Layer::default());
+    }
+    let communities: Vec<(String, String)> = sqlx::query_as(
+        "SELECT app, key FROM umbrae_twin_community WHERE labeler_id = $1
+         ORDER BY created_at, app, key",
+    )
+    .bind(labeler_id)
+    .fetch_all(conn)
+    .await?;
+    Ok(Layer {
+        twin: true,
+        communities,
+    })
+}
+
+/// [`admit_event`] for an Umbrae labeler with its [`Layer`]: a permanent
+/// takedown (and reversal) of a post in one of its communities' Umbrae is
+/// taken, and a twin acts on hidden posts and reposts only
+/// (`private_labeler::refuse::event_as`).
 ///
 /// # Errors
 ///
 /// As [`admit_event`].
-pub fn admit_event_as(ev: &Event, community: Option<(&str, &str)>) -> Result<(), XrpcError> {
+pub fn admit_event_as(ev: &Event, layer: &Layer) -> Result<(), XrpcError> {
     #[cfg(feature = "umbrae")]
     {
-        let c = community.map(|(app, key)| crate::private_labeler::community::Community {
-            app: app.to_owned(),
-            key: key.to_owned(),
-        });
-        crate::private_labeler::refuse::event_as(ev, c.as_ref())
+        let cs: Vec<crate::private_labeler::community::Community> = layer
+            .communities
+            .iter()
+            .map(|(app, key)| crate::private_labeler::community::Community {
+                app: app.clone(),
+                key: key.clone(),
+            })
+            .collect();
+        crate::private_labeler::refuse::event_as(ev, &cs, layer.twin)
     }
     #[cfg(not(feature = "umbrae"))]
     {
-        let _ = (ev, community);
+        let _ = (ev, layer);
         Err(unsupported())
     }
+}
+
+/// Whether labeler `layer` may take `ev`'s subject down: a post or repost
+/// in the Umbrae of one of its communities (always `false` in a build
+/// without Umbrae support).
+pub fn layer_takedown(ev: &Event, layer: &Layer) -> bool {
+    layer
+        .communities
+        .iter()
+        .any(|(app, key)| community_takedown(ev, app, key))
 }
 
 /// Whether the community labeler of `(app, key)` may take `ev`'s subject
@@ -667,10 +731,12 @@ pub enum RebuildError {
     Tx(#[from] crate::db::txn::TxError),
 }
 
-/// After a definition or reason change of labeler `labeler_id`, in its
-/// transaction under the chain-tip lock: rebuild an Umbrae labeler's
-/// policies and reasons records. A public labeler, and every labeler in a
-/// build without Umbrae support, has none to rebuild.
+/// After a definition, reason or profile change of labeler `labeler_id`, in
+/// its transaction under the chain-tip lock: rebuild an Umbrae labeler's
+/// policies and reasons records; and for a moderation labeler with an
+/// Umbrae twin (or the twin itself), the twin's policies, reasons and
+/// profile records from the parent's. A public labeler without a twin, and
+/// every labeler in a build without Umbrae support, has none to rebuild.
 ///
 /// # Errors
 ///
@@ -685,6 +751,12 @@ pub async fn rebuild_lists(
         use super::registry::Kind;
         use crate::db::txn::TxError;
         use crate::private_labeler::store::{self, StoreError};
+        use crate::private_labeler::twin;
+        let map = |e: StoreError| match e {
+            StoreError::Db(e) => RebuildError::Tx(TxError::Db(e)),
+            StoreError::Order(e) => RebuildError::Tx(TxError::Order(e)),
+            other => RebuildError::Refused(other.to_string()),
+        };
         let conn = tx.after_chain_tip().map_err(TxError::from)?;
         let row: Option<(Option<String>, String)> =
             sqlx::query_as("SELECT umbrae_id, kind FROM labeler WHERE id = $1")
@@ -692,6 +764,21 @@ pub async fn rebuild_lists(
                 .fetch_optional(&mut *conn)
                 .await
                 .map_err(TxError::from)?;
+        // The twin of this labeler, or this labeler as a twin: its records
+        // follow the parent's.
+        let found = match twin::of(&mut *conn, labeler_id).await {
+            Ok(Some(t)) => Some(t),
+            Ok(None) => twin::of_parent(&mut *conn, labeler_id)
+                .await
+                .map_err(TxError::from)?,
+            Err(e) => return Err(TxError::from(e).into()),
+        };
+        if let Some(t) = found {
+            store::rebuild_lists(tx, t.id, &t.did, Kind::Moderation, now)
+                .await
+                .map_err(map)?;
+            return store::sync_twin_profile(tx, &t, now).await.map_err(map);
+        }
         let Some((Some(umbrae_id), kind)) = row else {
             return Ok(());
         };
@@ -702,11 +789,7 @@ pub async fn rebuild_lists(
         };
         store::rebuild_lists(tx, labeler_id, &umbrae_id, kind, now)
             .await
-            .map_err(|e| match e {
-                StoreError::Db(e) => RebuildError::Tx(TxError::Db(e)),
-                StoreError::Order(e) => RebuildError::Tx(TxError::Order(e)),
-                other => RebuildError::Refused(other.to_string()),
-            })
+            .map_err(map)
     }
     #[cfg(not(feature = "umbrae"))]
     {

@@ -592,9 +592,9 @@ where
     #[allow(clippy::wildcard_enum_match_arm)]
     pub async fn emit(&self, ev: &Event, opts: &EmitOptions<'_, I>) -> Result<Emitted, XrpcError> {
         let community_takedown = self
-            .umbrae_community(ev, opts)
+            .umbrae_layer(ev, opts)
             .await?
-            .is_some_and(|(app, key)| umbrae_gate::community_takedown(ev, &app, &key));
+            .is_some_and(|layer| umbrae_gate::layer_takedown(ev, &layer));
         check_hidden_for(
             ev,
             opts.hidden_evidence.as_ref(),
@@ -651,11 +651,13 @@ where
         // hidden post.
         let identity = match opts.labelers.umbrae_id(ev.labeler_id) {
             Some(_) => {
-                let community = self.umbrae_community(ev, opts).await?;
-                umbrae_gate::admit_event_as(
-                    ev,
-                    community.as_ref().map(|(a, k)| (a.as_str(), k.as_str())),
-                )?;
+                let layer = {
+                    let mut c = self.pool.acquire().await.map_err(db_error)?;
+                    umbrae_gate::layer_of(&mut c, ev.labeler_id)
+                        .await
+                        .map_err(db_error)?
+                };
+                umbrae_gate::admit_event_as(ev, &layer)?;
                 if let Some(a) = opts.audience.filter(|_| ev.kind == EventType::Label) {
                     let mut c = self.pool.acquire().await.map_err(db_error)?;
                     if !umbrae_gate::audience_live(&mut c, ev.labeler_id, a)
@@ -742,22 +744,23 @@ where
         Ok(Prelude { tracked, scoped_at })
     }
 
-    /// The community `(app, key)` of `ev`'s labeler when `ev` is a takedown
-    /// or its reversal on an Umbrae labeler that is a community labeler;
+    /// The Umbrae layer of `ev`'s labeler (the communities whose app names
+    /// it) when `ev` is a takedown or its reversal on an Umbrae labeler;
     /// `None` otherwise (no read).
-    async fn umbrae_community(
+    async fn umbrae_layer(
         &self,
         ev: &Event,
         opts: &EmitOptions<'_, I>,
-    ) -> Result<Option<(String, String)>, XrpcError> {
+    ) -> Result<Option<umbrae_gate::Layer>, XrpcError> {
         if opts.labelers.umbrae_id(ev.labeler_id).is_none()
             || !matches!(ev.kind, EventType::Takedown | EventType::ReverseTakedown)
         {
             return Ok(None);
         }
         let mut c = self.pool.acquire().await.map_err(db_error)?;
-        umbrae_gate::community_of(&mut c, ev.labeler_id)
+        umbrae_gate::layer_of(&mut c, ev.labeler_id)
             .await
+            .map(Some)
             .map_err(db_error)
     }
 

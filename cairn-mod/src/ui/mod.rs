@@ -145,6 +145,8 @@ pub mod subject;
 pub mod team;
 #[cfg(feature = "umbrae")]
 pub mod umbrae_audiences;
+#[cfg(feature = "umbrae")]
+pub mod umbrae_twin;
 pub mod verification;
 pub mod verifier;
 pub mod visibility;
@@ -541,6 +543,9 @@ fn routes(state: UiState) -> Router {
     // A community labeler's sign-in as its account, for in-space labels.
     #[cfg(feature = "umbrae")]
     let base = label_writer::routes(base);
+    // A moderation labeler's Umbrae layer card.
+    #[cfg(feature = "umbrae")]
+    let base = umbrae_twin::routes(base);
     base
         // The templates screen.
         .route(communication::TEMPLATES_PATH, get(communication::list))

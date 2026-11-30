@@ -426,8 +426,9 @@ pub struct ActionPanel {
     /// community labeler's, on its community's posts), and the label form's
     /// audience field.
     pub umbrae: bool,
-    /// A community labeler's community, `(app, key)`.
-    pub umbrae_community: Option<(String, String)>,
+    /// The Umbrae labeler's layer: whether it is a twin, and the
+    /// communities whose app names it.
+    pub umbrae_layer: crate::model::labeler::umbrae_gate::Layer,
     /// The Umbrae labeler's live audiences, the label form's audience
     /// choices.
     pub audiences: Vec<AudienceChoice>,
@@ -519,8 +520,9 @@ pub struct LabelerFacts {
     pub umbrae_id: Option<String>,
     /// This build may load it ([`crate::model::labeler::umbrae_gate::loadable`]).
     pub loadable: bool,
-    /// A community labeler's community, `(app, key)`.
-    pub community: Option<(String, String)>,
+    /// An Umbrae labeler's layer: a twin, and the communities whose app
+    /// names it.
+    pub layer: crate::model::labeler::umbrae_gate::Layer,
 }
 
 impl LabelerFacts {
@@ -543,10 +545,10 @@ impl LabelerFacts {
         .await?;
         let (name, kind, twin, umbrae_id) =
             row.unwrap_or_else(|| (String::new(), "moderation".into(), true, None));
-        let community = if umbrae_id.is_some() {
-            crate::model::labeler::umbrae_gate::community_of(&mut *conn, labeler_id).await?
+        let layer = if umbrae_id.is_some() {
+            crate::model::labeler::umbrae_gate::layer_of(&mut *conn, labeler_id).await?
         } else {
-            None
+            crate::model::labeler::umbrae_gate::Layer::default()
         };
         Ok(Self {
             name,
@@ -554,7 +556,7 @@ impl LabelerFacts {
             twin,
             loadable: crate::model::labeler::umbrae_gate::loadable(umbrae_id.as_deref()),
             umbrae_id,
-            community,
+            layer,
         })
     }
 }
@@ -621,14 +623,11 @@ impl ActionPanel {
             p.umbrae = true;
             // Only a community labeler takes anything down: a post in its
             // community's Umbrae, as its `!takedown` label there.
-            p.umbrae_community.clone_from(&l.community);
-            let community_post = l.community.as_ref().is_some_and(|(app, key)| {
-                crate::model::labeler::umbrae_gate::community_takedown(
-                    &Event::new(EventType::Takedown, subject.clone(), ""),
-                    app,
-                    key,
-                )
-            });
+            p.umbrae_layer.clone_from(&l.layer);
+            let community_post = crate::model::labeler::umbrae_gate::layer_takedown(
+                &Event::new(EventType::Takedown, subject.clone(), ""),
+                &l.layer,
+            );
             p.can_takedown = p.can_takedown && community_post;
             // An Umbrae labeler holds no age assurance.
             p.can_age_override = false;

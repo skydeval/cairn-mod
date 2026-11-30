@@ -49,7 +49,7 @@ fn the_singletons_pass_from_the_default_sets() {
     let defaults = ReasonList::default_list();
     let labels = LabelValues::default_set();
     for kind in [Kind::Moderation, Kind::LabelsOnly] {
-        let v = records::policies(kind, &defaults, &labels, created);
+        let v = records::policies(kind, false, &defaults, &labels, created);
         match check(ID, Collection::Policies, SELF_RKEY, &v)
             .unwrap()
             .record
@@ -126,7 +126,7 @@ fn the_singletons_pass_from_the_default_sets() {
         }
         other => panic!("{other:?}"),
     }
-    let v = records::policies(Kind::Moderation, &odd, &labels, created);
+    let v = records::policies(Kind::Moderation, false, &odd, &labels, created);
     check(ID, Collection::Policies, SELF_RKEY, &v).unwrap();
 }
 

@@ -80,18 +80,43 @@ pub fn community_takedown(ev: &Event, community: &super::community::Community) -
             .is_some_and(|u| super::in_space::home(&u, community).is_some())
 }
 
-/// Whether an Umbrae labeler may emit `ev`, `community` being the community
-/// it serves when it is a community labeler: as [`event`], except that a
-/// community labeler's [`community_takedown`] is taken.
+/// The refusal text of an Umbrae twin's event on anything but a hidden post
+/// or repost.
+pub const TWIN_HIDDEN_ONLY: &str = "the Umbrae layer moderates hidden posts and reposts only; \
+     act on accounts and public records as the public labeler";
+
+/// `400 SubjectOutOfScope` with [`TWIN_HIDDEN_ONLY`].
+pub fn twin_hidden_only() -> XrpcError {
+    XrpcError::bad_request("SubjectOutOfScope", TWIN_HIDDEN_ONLY)
+}
+
+/// Whether an Umbrae twin may act on `ev`'s subject: an open hidden post or
+/// repost that Umbrae takes a label on ([`super::twin::hidden_only`]).
+pub fn twin_subject(ev: &Event) -> bool {
+    ev.subject
+        .hidden_uri()
+        .is_some_and(|h| h.label_uri().is_some_and(super::twin::hidden_only))
+}
+
+/// Whether an Umbrae labeler may emit `ev`. `communities` are where its
+/// `!takedown` counts as the community's (a community labeler's own
+/// community, or the communities listed for a twin); `twin` is whether it
+/// is an Umbrae twin. As [`event`], except that a [`community_takedown`] in
+/// one of `communities` is taken, and a twin acts on hidden posts and
+/// reposts only ([`twin_hidden_only`]).
 ///
 /// # Errors
 ///
 /// The refusal of the module table.
 pub fn event_as(
     ev: &Event,
-    community: Option<&super::community::Community>,
+    communities: &[super::community::Community],
+    twin: bool,
 ) -> Result<(), XrpcError> {
-    if community.is_some_and(|c| community_takedown(ev, c)) {
+    if twin && !twin_subject(ev) {
+        return Err(twin_hidden_only());
+    }
+    if communities.iter().any(|c| community_takedown(ev, c)) {
         if kind_for_subject(&ev.subject) == LabelerKind::Kryphocron {
             return Err(XrpcError::bad_request("SubjectOutOfScope", OUT_OF_SCOPE));
         }

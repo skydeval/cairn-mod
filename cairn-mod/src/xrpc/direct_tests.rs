@@ -964,6 +964,106 @@ async fn the_holder_lists_follow_the_resolved_grants(pool: PgPool) {
     assert_eq!(cached.status, 304);
 }
 
+/// A moderation labeler's Umbrae twin is listed with `id` its public DID
+/// and exactly `public: true`: no `community`, `policy` or `writer` key at
+/// all (prism drops a public entry carrying either). Its records leave the
+/// pull under that DID, its labels' `src` the DID, and its Reveal holders
+/// are asked for by the DID.
+#[cfg(feature = "umbrae")]
+#[crate::testing::cairn_test]
+async fn an_umbrae_twin_is_listed_as_public_under_its_did(pool: PgPool) {
+    use crate::private_labeler::twin;
+    use crate::testing::labelers::{L2_DID, second_moderation_labeler};
+    let (e, base) = env(&pool, true).await;
+    let prism = e.issuer(PRISM);
+    let lex = lex();
+    let parent = second_moderation_labeler(&pool).await;
+    let settings = twin::Settings {
+        apps: vec!["https://prism.example/umbrae/client-metadata.json".into()],
+        communities: vec![crate::private_labeler::community::Community {
+            app: "did:web:prism.example#umbrae_app".into(),
+            key: "art".into(),
+        }],
+    };
+    let id = twin::enable(&pool, "operator", parent, &settings)
+        .await
+        .unwrap();
+    // Even with an account signed in for in-space writes.
+    sqlx::query("UPDATE labeler SET umbrae_writer_did = $2 WHERE id = $1")
+        .bind(id)
+        .bind(L2_DID)
+        .execute(&pool)
+        .await
+        .unwrap();
+    let r = ask(&base, &prism, LIST_LABELERS, &Value::Null).await;
+    lex.validate_output(LIST_LABELERS, &r.body).unwrap();
+    assert_eq!(
+        r.body,
+        json!({"labelers": [
+            {"id": L2_DID, "kind": "moderation", "state": "active", "public": true},
+        ]})
+    );
+    let entry = r.body["labelers"][0].as_object().unwrap();
+    for k in ["community", "policy", "writer"] {
+        assert!(!entry.contains_key(k), "{k}");
+    }
+    let post = umbrae_core::uri::SpaceRef::new(
+        "did:plc:authorzaaaaaaaaaaaaaaaaa",
+        umbrae_lexicons::SPACE_TYPE,
+        "3kgroupaaaaa2",
+    )
+    .unwrap()
+    .record(
+        "did:plc:authorzaaaaaaaaaaaaaaaaa",
+        umbrae_lexicons::POST,
+        "3kpostaaaaaa2",
+    )
+    .unwrap()
+    .to_string();
+    let mut tx = crate::db::txn::OrderedTx::begin(&pool).await.unwrap();
+    tx.lock_chain_tip().await.unwrap();
+    crate::private_labeler::store::write_label(
+        &mut tx,
+        id,
+        L2_DID,
+        &post,
+        "spam",
+        false,
+        chrono::Utc::now(),
+        None,
+    )
+    .await
+    .unwrap();
+    tx.commit().await.unwrap();
+    let r = ask(&base, &prism, PULL_RECORDS, &json!({})).await;
+    lex.validate_output(PULL_RECORDS, &r.body).unwrap();
+    let records = r.body["records"].as_array().unwrap();
+    assert!(!records.is_empty());
+    assert!(records.iter().all(|r| r["labeler"] == L2_DID));
+    let labels: Vec<&Value> = records
+        .iter()
+        .filter(|r| r["collection"] == "tools.umbrae.label")
+        .collect();
+    assert_eq!(labels.len(), 1);
+    assert_eq!(labels[0]["value"]["src"], L2_DID);
+    for c in [
+        "tools.umbrae.labelerProfile",
+        "tools.umbrae.labelerPolicies",
+        "tools.umbrae.labelerReasons",
+    ] {
+        assert!(records.iter().any(|r| r["collection"] == c), "{c}");
+    }
+    let r = ask(
+        &base,
+        &prism,
+        GET_REVEAL_HOLDERS,
+        &json!({"labeler": L2_DID}),
+    )
+    .await;
+    assert_eq!(r.status, 200, "{}", r.body);
+    assert_eq!(r.body["labeler"], L2_DID);
+}
+
 /// A community labeler is listed with its community and its labeler
 /// Umbrae's policy, so prism can check the policy names it; any other
 /// Umbrae labeler carries neither. Only prism's token reads either.

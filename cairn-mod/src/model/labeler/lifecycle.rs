@@ -292,7 +292,19 @@ async fn plan_on(conn: &mut PgConnection, id: i64) -> Result<Option<DeletePlan>,
         .bind(id)
         .fetch_one(&mut *conn)
         .await?;
-        if !published.is_empty() {
+        // Its Umbrae twin names it: that goes first.
+        let twin: bool = sqlx::query_scalar(
+            "SELECT EXISTS (SELECT 1 FROM labeler WHERE umbrae_twin_of = $1 AND state <> 'deleted')",
+        )
+        .bind(id)
+        .fetch_one(&mut *conn)
+        .await?;
+        if twin {
+            Some(
+                "Its Umbrae layer is still there: disable and delete the Umbrae layer first."
+                    .to_owned(),
+            )
+        } else if !published.is_empty() {
             Some(format!(
                 "Unpublish its records first: {} {} still published.",
                 published

@@ -413,20 +413,39 @@ pub(crate) fn parse_subject(v: &Value, reads: HiddenPosts) -> Result<DirectSubje
 
 /// The labeler a direct report names, when it takes one: an active Umbrae
 /// moderation labeler by its Umbrae id (while Umbrae labelers are on), or
-/// an active public moderation labeler by its public DID.
-fn reportable(st: &AppState, labeler: &str) -> Option<Entry> {
+/// an active public moderation labeler by its public DID. A moderation
+/// labeler's Umbrae twin has the labeler's public DID as its Umbrae id: a
+/// report on a hidden post (`hidden`) naming that DID goes to the twin when
+/// it is on, and any other report to the public labeler.
+fn reportable(st: &AppState, labeler: &str, hidden: bool) -> Option<Entry> {
     let on = umbrae_on(st);
-    st.registry.labelers().into_iter().find_map(|l| {
-        let named = match l.umbrae_id.as_deref() {
-            Some(u) => on && u == labeler,
-            None => !l.hidden && l.identity(Side::Public).is_some_and(|i| i.did == labeler),
-        };
-        if named && l.kind == Kind::Moderation && l.state == "active" {
-            st.registry.entry(l.id)
-        } else {
-            None
+    let named: Vec<std::sync::Arc<crate::model::labeler::registry::Labeler>> = st
+        .registry
+        .labelers()
+        .into_iter()
+        .filter(|l| {
+            let named = match l.umbrae_id.as_deref() {
+                Some(u) => on && u == labeler,
+                None => !l.hidden && l.identity(Side::Public).is_some_and(|i| i.did == labeler),
+            };
+            named && l.kind == Kind::Moderation && l.state == "active"
+        })
+        .collect();
+    let umbrae = named.iter().find(|l| umbrae_gate::is_umbrae(l));
+    let public = named.iter().find(|l| !umbrae_gate::is_umbrae(l));
+    let pick = match (umbrae, public) {
+        // The same DID twice: the public labeler and its twin.
+        (Some(t), Some(p)) => {
+            if hidden {
+                t
+            } else {
+                p
+            }
         }
-    })
+        (Some(l), None) | (None, Some(l)) => l,
+        (None, None) => return None,
+    };
+    st.registry.entry(pick.id)
 }
 
 async fn create<M, I, R, A, D>(
@@ -458,7 +477,8 @@ where
         check_no_nul("reason", r)?;
     }
     let subject = parse_subject(&input.subject, st.config.prism.hidden_posts)?;
-    let entry = reportable(st, &input.labeler).ok_or_else(not_available)?;
+    let hidden = matches!(subject, DirectSubject::Hidden(..));
+    let entry = reportable(st, &input.labeler, hidden).ok_or_else(not_available)?;
     let labeler = entry.labeler.get();
     // A community labeler takes reports from its community's members alone,
     // by prism's answer, asked before anything else about the report. An

@@ -260,7 +260,7 @@ async fn extras(
         .collect())
 }
 
-fn setup_ctx(st: &UiState) -> Option<&std::sync::Arc<Publisher>> {
+pub(crate) fn setup_ctx(st: &UiState) -> Option<&std::sync::Arc<Publisher>> {
     st.flows.publisher()
 }
 
@@ -908,6 +908,31 @@ struct LabelerTemplate<'a> {
     community: String,
     /// A community labeler's "Labels in community posts" card.
     writer: WriterView,
+    /// A moderation labeler's (or a twin's) "Umbrae layer" card.
+    umbrae_layer: Option<UmbraeLayerView>,
+}
+
+/// A moderation labeler's "Umbrae layer" card on its Overview: its Umbrae
+/// twin, on or off, its serving apps and communities, and its account's
+/// session for in-space writes.
+#[derive(Debug, Clone, Default)]
+pub struct UmbraeLayerView {
+    /// The moderation labeler (the card's form acts on it).
+    pub parent: i64,
+    /// The twin's labeler id, or 0 before one exists.
+    pub twin: i64,
+    /// It is on.
+    pub on: bool,
+    /// Its Umbrae id: the labeler's public DID.
+    pub did: String,
+    /// The serving apps' client IDs, one per line.
+    pub apps: String,
+    /// The communities, one per line as `app key`.
+    pub communities: String,
+    /// Why the account can't sign in for in-space writes, or empty.
+    pub locus: String,
+    /// The twin's session for in-space writes.
+    pub writer: WriterView,
 }
 
 /// A community labeler's "Labels in community posts" card on its Overview:
@@ -1285,6 +1310,18 @@ async fn labeler_page_with(
     };
     #[cfg(not(feature = "umbrae"))]
     let writer = WriterView::default();
+    // A moderation labeler's Umbrae layer, with Umbrae labelers on.
+    #[cfg(feature = "umbrae")]
+    let umbrae_layer = if tab.is_empty() && p.umbrae_host().is_some() {
+        match super::umbrae_twin::view(&st.pool, id).await {
+            Ok(v) => v,
+            Err(e) => return Error::from(e).into_response(),
+        }
+    } else {
+        None
+    };
+    #[cfg(not(feature = "umbrae"))]
+    let umbrae_layer: Option<UmbraeLayerView> = None;
     no_store(render(
         status_code,
         &LabelerTemplate {
@@ -1323,6 +1360,7 @@ async fn labeler_page_with(
             reporting: ReportingView::of(&l.reporting),
             community,
             writer,
+            umbrae_layer,
         },
     ))
 }
