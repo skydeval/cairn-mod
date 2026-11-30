@@ -454,7 +454,7 @@ async fn labels_restore_state_notes_purge_and_account_events(pool: PgPool) {
 
     let (status, _, body) = e.get("/ui/subject", &uri).await;
     assert_eq!(status, 200, "{body}");
-    assert!(body.contains("!hide (private labeler)"), "{body}");
+    assert!(body.contains("!hide (kryphocron labeler)"), "{body}");
     assert!(body.contains("spam (public labeler)"));
     assert!(
         !body.contains("gone-label"),

@@ -656,6 +656,14 @@ impl ActionPanel {
             p.can_mute = false;
             p.can_takedown = false;
         }
+        // A hidden post on a labeler that is not an Umbrae one: its Umbrae
+        // layer is off (with it on, the session is seated there first).
+        if subject.hidden_uri().is_some() && l.umbrae_id.is_none() {
+            crate::model::labeler::umbrae_gate::NO_UMBRAE_LAYER.clone_into(&mut p.no_twin);
+            p.can_label = false;
+            p.can_mute = false;
+            p.can_takedown = false;
+        }
         p
     }
 
@@ -933,7 +941,9 @@ async fn labeler_parts(
     p: &mut ActionPanel,
 ) -> Result<(), sqlx::Error> {
     if p.can_label {
-        let defs = crate::model::labeler::store::definitions(&mut *conn, s.labeler_id).await?;
+        // An Umbrae layer applies its labeler's definitions.
+        let lists = crate::model::labeler::umbrae_gate::lists_of(&mut *conn, s.labeler_id).await?;
+        let defs = crate::model::labeler::store::definitions(&mut *conn, lists).await?;
         let defs = defs
             .values
             .iter()
@@ -1387,7 +1397,28 @@ pub(crate) async fn emit_panel(
     };
     // The event is the selected labeler's, signed and
     // recorded as it (the emit path routes it to that labeler's identity
-    // and refuses a private post of a labeler with no twin).
+    // and refuses a private post of a labeler with no twin). A hidden post
+    // or repost is its Umbrae layer's: the event is written on that row,
+    // never on the labeler's own. With no layer on, the refusal says what
+    // to do.
+    let seated = match super::layer::acting(&st.pool, s, &ev.subject).await {
+        Ok(a) => a.id(s.labeler_id).map(|id| s.seated_on(id)),
+        Err(e) => return Error::from(e).into_response(),
+    };
+    let Some(seated) = seated else {
+        let e = crate::model::labeler::umbrae_gate::no_umbrae_layer();
+        tracing::info!(
+            event = "ui_event_refused",
+            action = ev.kind.action(),
+            by = %s.did,
+            labeler = s.labeler_id,
+            subject_kind = super::layer::subject_kind(&ev.subject),
+            status = e.status().as_u16(),
+            error = %e.body().error,
+        );
+        return refusal(&e);
+    };
+    let s = &seated;
     ev.labeler_id = s.labeler_id;
     let kind: Option<String> = match sqlx::query_scalar("SELECT kind FROM labeler WHERE id = $1")
         .bind(ev.labeler_id)
@@ -1419,7 +1450,10 @@ pub(crate) async fn emit_panel(
     ) {
         (Some(c), _) => c.back.clone(),
         (None, Some(to)) => to.to_owned(),
-        (None, None) => super::nav::subject_link(&ev.subject),
+        // A form on the Manual labeling page goes back to it.
+        (None, None) => super::nav::referer()
+            .filter(|r| super::manual::is_manual(r))
+            .unwrap_or_else(|| super::nav::subject_link(&ev.subject)),
     };
     let follow = match super::strikes::prepare(st, f, &mut ev).await {
         Ok(Ok(x)) => x,
@@ -1505,7 +1539,7 @@ pub(crate) async fn emit_panel(
             }
         }
         Err(e) => {
-            crate::labeler_log!(umbrae, INFO, event = "ui_event_refused", action, by = %s.did, status = e.status().as_u16(), error = %e.body().error);
+            crate::labeler_log!(umbrae, INFO, event = "ui_event_refused", action, by = %s.did, labeler = ev.labeler_id, subject_kind = super::layer::subject_kind(&ev.subject), status = e.status().as_u16(), error = %e.body().error);
             match diverted_anyway(&ev, &e) {
                 Some(m) => no_store(page(StatusCode::OK, "Diverted", m)),
                 None => refusal(&e),

@@ -71,7 +71,7 @@ pub struct ImageView {
 pub struct ProfileView {
     /// `labeler_identity.id`.
     pub identity_id: i64,
-    /// `public` or `private`.
+    /// `public` or `kryphocron`.
     pub side: &'static str,
     /// Its heading.
     pub heading: &'static str,
@@ -192,7 +192,7 @@ async fn tab_response(
                 let pr = profiles.get(&i.id).cloned().unwrap_or_default();
                 view(
                     i.id,
-                    i.side.as_str(),
+                    i.side.slug(),
                     match i.side {
                         Side::Public => "Public identity",
                         Side::Kryphocron => "Kryphocron twin",

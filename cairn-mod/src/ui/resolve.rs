@@ -489,7 +489,7 @@ pub async fn report_resolve(
     Path(id): Path<i64>,
     body: Bytes,
 ) -> Response {
-    let (s, f) = match super::report::posted(&st, &headers, &body).await {
+    let (s, f) = match super::report::posted_for(&st, &headers, &body, id).await {
         Ok(x) => x,
         Err(r) => return r,
     };
@@ -579,6 +579,10 @@ pub async fn subject_resolve(
     let f = Fields::parse(&body);
     let Some(subject) = parse_subject_in(f.get("subject"), Some(f.get("convo"))) else {
         return refused("Not a DID or a record at-URI.");
+    };
+    let s = match super::layer::for_subject(&st.pool, &s, &subject).await {
+        Ok(s) => s,
+        Err(e) => return Error::from(e).into_response(),
     };
     let picked = match picked(&st, &s, &subject, &f).await {
         Ok(p) => p,

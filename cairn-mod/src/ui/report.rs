@@ -678,6 +678,10 @@ pub async fn report(
         Ok(s) => s,
         Err(r) => return r,
     };
+    let s = match super::layer::for_report(&st.pool, &s, id).await {
+        Ok(s) => s,
+        Err(e) => return Error::from(e).into_response(),
+    };
     let (r, access) = match visible_report(&st.pool, &s, id).await {
         Ok(Some(x)) => x,
         Ok(None) => return not_found(id),
@@ -961,6 +965,21 @@ pub(crate) async fn posted(
     Ok((s, Fields::parse(body)))
 }
 
+/// [`posted`] for a request about report `id`: the session seated on the
+/// report's layer of its labeler ([`super::layer::for_report`]).
+pub(crate) async fn posted_for(
+    st: &UiState,
+    headers: &HeaderMap,
+    body: &Bytes,
+    id: i64,
+) -> Result<(Session, Fields), Response> {
+    let (s, f) = posted(st, headers, body).await?;
+    match super::layer::for_report(&st.pool, &s, id).await {
+        Ok(s) => Ok((s, f)),
+        Err(e) => Err(Error::from(e).into_response()),
+    }
+}
+
 /// `POST /ui/reports/{id}/claim` (CSRF): a permanent claim for the member,
 /// or, for an admin, for the member chosen (`did`).
 pub async fn claim(
@@ -969,7 +988,7 @@ pub async fn claim(
     Path(id): Path<i64>,
     body: Bytes,
 ) -> Response {
-    let (s, f) = match posted(&st, &headers, &body).await {
+    let (s, f) = match posted_for(&st, &headers, &body, id).await {
         Ok(x) => x,
         Err(r) => return r,
     };
@@ -1007,7 +1026,7 @@ pub async fn unclaim(
     Path(id): Path<i64>,
     body: Bytes,
 ) -> Response {
-    let (s, f) = match posted(&st, &headers, &body).await {
+    let (s, f) = match posted_for(&st, &headers, &body, id).await {
         Ok(x) => x,
         Err(r) => return r,
     };
@@ -1033,7 +1052,7 @@ pub async fn view(
     Path(id): Path<i64>,
     body: Bytes,
 ) -> Response {
-    let (s, _) = match posted(&st, &headers, &body).await {
+    let (s, _) = match posted_for(&st, &headers, &body, id).await {
         Ok(x) => x,
         Err(r) => return r,
     };
@@ -1072,6 +1091,10 @@ pub async fn viewers_partial(
         Ok(s) => s,
         Err(r) => return r,
     };
+    let s = match super::layer::for_report(&st.pool, &s, id).await {
+        Ok(s) => s,
+        Err(e) => return Error::from(e).into_response(),
+    };
     match viewers(&st.pool, s.labeler_id, id, &s.did).await {
         Ok(v) => no_store(render(
             StatusCode::OK,
@@ -1095,7 +1118,7 @@ pub async fn activity(
     Path(id): Path<i64>,
     body: Bytes,
 ) -> Response {
-    let (s, f) = match posted(&st, &headers, &body).await {
+    let (s, f) = match posted_for(&st, &headers, &body, id).await {
         Ok(x) => x,
         Err(r) => return r,
     };
@@ -1163,7 +1186,7 @@ pub async fn reassign(
     Path(id): Path<i64>,
     body: Bytes,
 ) -> Response {
-    let (s, f) = match posted(&st, &headers, &body).await {
+    let (s, f) = match posted_for(&st, &headers, &body, id).await {
         Ok(x) => x,
         Err(r) => return r,
     };

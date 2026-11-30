@@ -6,6 +6,7 @@
 <ul class="nav-primary" aria-label="Main">
 <li><a class="item" href="/ui"{% if current == "home" %} aria-current="page"{% endif %}><span>Home</span></a></li>
 {% if crate::ui::work::offered() %}<li><a class="item" href="/ui/work"{% if current == "work" %} aria-current="page"{% endif %}><span>Work</span></a></li>{% endif %}
+{% if role != "triage" %}<li><a class="item" href="/ui/manual"{% if current == "manual" %} aria-current="page"{% endif %}><span>Manual labeling</span></a></li>{% endif %}
 </ul>
 <p class="sec" id="sec-moderation">Lists</p>
 <ul aria-labelledby="sec-moderation">

@@ -7,7 +7,7 @@ takedowns; and **Horizon**, the client that sends reports and shows labels.
 Each has its own operator, so much of this page is what to ask them for.
 
 **Umbrae** labelers and hidden posts (see
-[Labelers](labelers.md#private-umbrae-labelers)) use a fourth surface,
+[Labelers](labelers.md#umbrae-labelers)) use a fourth surface,
 `/direct/xrpc/` on the primary's public host, which only prism and
 Horizon call. Nothing under it is reachable through a PDS proxy.
 

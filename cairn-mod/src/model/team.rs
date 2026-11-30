@@ -412,7 +412,7 @@ pub async fn identity_refusal(
             if kind == "labels_only" {
                 "a labels-only labeler's DID cannot be a member"
             } else if side == "private" {
-                "a private labeler's DID cannot be a member"
+                "a Kryphocron twin's DID cannot be a member"
             } else {
                 ""
             }

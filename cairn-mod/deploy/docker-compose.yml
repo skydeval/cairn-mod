@@ -2,7 +2,7 @@
 #
 # Before the first start: copy cairn.toml next to this file and the key files
 # below (each `chmod 600`, `chown 1000:1000`), set CAIRN_DOMAIN (the public
-# labeler's host), CAIRN_PRIVATE_DOMAIN (the private labeler's host) and
+# labeler's host), CAIRN_PRIVATE_DOMAIN (the kryphocron twin's host) and
 # POSTGRES_PASSWORD in .env, then:
 #
 #   docker compose run --rm cairn migrate --owner <your DID>

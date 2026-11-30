@@ -65,7 +65,7 @@ pub struct ModeLine {
 /// One subscribeLabels connection recorded during a hold.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ConnLine {
-    /// Its labeler: `public` or `private`.
+    /// Its labeler identity: `public` or `kryphocron`.
     pub labeler: String,
     /// When it connected.
     pub at: String,
@@ -158,7 +158,14 @@ impl StatusView {
             doc_mismatch: src.doc_check.as_ref().map_or_else(Vec::new, |d| {
                 d.mismatches()
                     .into_iter()
-                    .map(|(k, why)| (k.as_str().to_owned(), why))
+                    // The stored word for the Kryphocron twin is `private`.
+                    .map(|(k, why)| {
+                        let word = match k.as_str() {
+                            "private" => "kryphocron",
+                            other => other,
+                        };
+                        (word.to_owned(), why)
+                    })
                     .chain(d.other_mismatches())
                     .collect()
             }),
@@ -206,7 +213,14 @@ impl StatusView {
                         .map(|a| {
                             a.iter()
                                 .map(|c| ConnLine {
-                                    labeler: c["labeler"].as_str().unwrap_or("public").to_owned(),
+                                    // The stored word for the Kryphocron twin
+                                    // is `private`.
+                                    labeler: match c["labeler"].as_str() {
+                                        Some("private") => "kryphocron",
+                                        Some(other) => other,
+                                        None => "public",
+                                    }
+                                    .to_owned(),
                                     at: c["at"].as_str().unwrap_or_default().to_owned(),
                                     cursor: c["cursor"].as_str().unwrap_or("none").to_owned(),
                                     future_cursor: c["futureCursor"].as_bool().unwrap_or(false),

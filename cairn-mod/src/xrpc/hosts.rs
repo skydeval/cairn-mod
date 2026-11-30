@@ -270,6 +270,7 @@ mod tests {
             identities,
             reporting: Default::default(),
             umbrae_id: None,
+            umbrae_twin_of: None,
         })
     }
 

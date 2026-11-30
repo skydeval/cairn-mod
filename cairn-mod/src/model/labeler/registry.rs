@@ -51,6 +51,25 @@ impl Side {
         }
     }
 
+    /// The spelling in links, form fields and screens: `public` or
+    /// `kryphocron` (the stored spelling of the latter stays `private`).
+    pub fn slug(self) -> &'static str {
+        match self {
+            Self::Public => "public",
+            Self::Kryphocron => "kryphocron",
+        }
+    }
+
+    /// The side a link's or form's `side` names: `kryphocron`, or the older
+    /// `private` that earlier links carry, is the Kryphocron twin; anything
+    /// else (and nothing) is the public identity.
+    pub fn of_param(s: &str) -> Self {
+        match s {
+            "kryphocron" | "private" => Self::Kryphocron,
+            _ => Self::Public,
+        }
+    }
+
     /// The side from its stored spelling; `None` for any other value, which
     /// a reader treats as a decode error rather than a public identity.
     pub fn parse(s: &str) -> Option<Self> {
@@ -174,6 +193,11 @@ pub struct Labeler {
     /// never resolves. `None` for every public labeler. An Umbrae labeler
     /// has no identities.
     pub umbrae_id: Option<String>,
+    /// For a moderation labeler's Umbrae layer (its Umbrae twin,
+    /// `labeler.umbrae_twin_of`): the labeler it is a layer of. The screens
+    /// show such a row as that labeler's Umbrae tab, never as a labeler of
+    /// its own.
+    pub umbrae_twin_of: Option<i64>,
 }
 
 impl Labeler {
@@ -368,6 +392,7 @@ async fn read(conn: &mut PgConnection, id: i64) -> Result<Option<Read>, sqlx::Er
             identities,
             reporting,
             umbrae_id,
+            umbrae_twin_of: (lists != id).then_some(lists),
         },
         definitions,
         reasons,

@@ -18,8 +18,36 @@ fn solo_key() -> SigningKey {
 /// The panels' UI over the real emit route, with labeler 2 (a twin) and
 /// labeler 3 (no twin) loaded in the routing labelers: `(env, l2, l3)`.
 async fn env_labelers(pool: &PgPool) -> (Env, i64, i64) {
+    env_labelers_with(pool, false).await
+}
+
+/// [`env_labelers`]; with `layer`, labeler 2's Umbrae layer is on and loaded
+/// in the routing labelers, and hidden posts are read.
+async fn env_labelers_with(pool: &PgPool, layer: bool) -> (Env, i64, i64) {
     let xrpc = crate::xrpc::tests::env(pool).await;
     let l2 = second_moderation_labeler(pool).await;
+    #[cfg(feature = "umbrae")]
+    let umbrae_layer = if layer {
+        let id = crate::private_labeler::twin::enable(
+            pool,
+            "operator",
+            l2,
+            &crate::private_labeler::twin::Settings {
+                apps: vec!["https://prism.example/umbrae/client-metadata.json".to_owned()],
+                communities: Vec::new(),
+            },
+        )
+        .await
+        .unwrap();
+        Some(id)
+    } else {
+        None
+    };
+    #[cfg(not(feature = "umbrae"))]
+    let umbrae_layer: Option<i64> = {
+        let _ = layer;
+        None
+    };
     let l3 = insert_labeler(
         pool,
         "solo",
@@ -51,6 +79,10 @@ async fn env_labelers(pool: &PgPool) -> (Env, i64, i64) {
         (SOLO_DID, Arc::new(solo_key())),
         None,
     );
+    let labelers = match umbrae_layer {
+        Some(id) => labelers.with_umbrae(id, L2_DID),
+        None => labelers,
+    };
     let app = crate::xrpc::AppState {
         labelers,
         ..xrpc.state.clone()
@@ -58,6 +90,10 @@ async fn env_labelers(pool: &PgPool) -> (Env, i64, i64) {
     let mut h = intake(pool, scoped(Mode::Community));
     let mut c = (*h.config).clone();
     c.enforcement.pds = vec![target(PDS)];
+    if umbrae_layer.is_some() {
+        c.prism.hidden_posts = crate::config::HiddenPosts::Read;
+        *h.index.hidden.lock().unwrap() = true;
+    }
     h.config = Arc::new(c);
     let h = Arc::new(h);
     let route = Arc::new(EmitRoute {
@@ -360,6 +396,136 @@ async fn hidden_controls_are_refused_server_side(pool: PgPool) {
             "{t}"
         );
     }
+}
+
+/// One labeler, three layers. With labeler 2 selected (never its Umbrae
+/// layer), a label with a value only labeler 2 defines on a hidden post in a
+/// followers Umbrae is taken: the panel offers the value, the event and the
+/// label are stored on the Umbrae layer's row, and nothing of it is on
+/// labeler 2's own row or in `label` (so nothing reaches its public API or
+/// label stream). The Manual labeling page pulls the post up by its address,
+/// with the same panel, and an account by its DID or a post by its link on
+/// labeler 2 itself; what is not an address is refused with why. With the
+/// layer off the same label is refused, saying to turn the layer on, and
+/// nothing is written.
+#[cfg(feature = "umbrae")]
+#[crate::testing::cairn_test]
+async fn a_hidden_post_is_handled_on_the_umbrae_layer(pool: PgPool) {
+    use crate::model::labeler::umbrae_gate::NO_UMBRAE_LAYER;
+    use crate::ui::manual::MANUAL_PATH;
+    let (e, l2, _) = env_labelers_with(&pool, true).await;
+    let layer: i64 = sqlx::query_scalar("SELECT id FROM labeler WHERE umbrae_twin_of = $1")
+        .bind(l2)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    crate::model::labeler::setup::save_definition(
+        &pool,
+        "operator",
+        l2,
+        &crate::model::label_values::LabelDefinition {
+            identifier: "misogyny".into(),
+            severity: crate::model::label_values::Severity::Alert,
+            blurs: crate::model::label_values::Blurs::Content,
+            default_setting: crate::model::label_values::DefaultSetting::Warn,
+            adult_only: false,
+            locales: crate::model::labeler::setup::parse_locales("en | Misogyny | x").unwrap(),
+        },
+    )
+    .await
+    .unwrap();
+    e._xrpc.state.registry.reload(l2).await.unwrap();
+    let (cookie, csrf) = sign_in(&pool, MODERATOR, Role::Moderator).await;
+    select(&pool, MODERATOR, l2).await;
+    let post = umbrae::space::followers_space(AUTHOR)
+        .unwrap()
+        .record(AUTHOR, umbrae_lexicons::POST, "3kpostaaaaaa2")
+        .unwrap()
+        .to_string();
+    let label = [
+        ("csrf", csrf.as_str()),
+        ("subject", post.as_str()),
+        ("action", "modEventLabel"),
+        ("create", "misogyny"),
+    ];
+
+    // The panel on the hidden post, labeler 2 selected: its own value.
+    let page = e.screen(&cookie, &post).await;
+    assert!(
+        form(&page, "action-label").contains("name=\"create\" value=\"misogyny\""),
+        "{page}"
+    );
+    assert!(!page.contains(NO_UMBRAE_LAYER), "{page}");
+    let (status, _, body) = e.post(&cookie, &label).await;
+    assert_eq!(status, 303, "{body}");
+    let on: Vec<i64> = sqlx::query_scalar("SELECT labeler_id FROM moderation_event")
+        .fetch_all(&pool)
+        .await
+        .unwrap();
+    assert!(!on.is_empty() && on.iter().all(|l| *l == layer), "{on:?}");
+    let stored: Vec<(i64, serde_json::Value)> = sqlx::query_as(
+        "SELECT labeler_id, value FROM umbrae_record WHERE collection = 'tools.umbrae.label'",
+    )
+    .fetch_all(&pool)
+    .await
+    .unwrap();
+    assert_eq!(stored.len(), 1);
+    assert_eq!(stored[0].0, layer);
+    assert_eq!(stored[0].1["val"], "misogyny");
+    assert_eq!(stored[0].1["src"], L2_DID);
+    assert_eq!(count(&pool, "SELECT count(*) FROM label").await, 0);
+    assert_eq!(
+        count(
+            &pool,
+            &format!("SELECT count(*) FROM moderation_subject_status WHERE labeler_id = {l2}")
+        )
+        .await,
+        0,
+        "no case on labeler 2's own row"
+    );
+
+    // Manual labeling: the hidden post by its address, on the Umbrae layer.
+    let (status, page) = e.get(&cookie, MANUAL_PATH, &[("q", post.as_str())]).await;
+    assert_eq!(status, 200, "{page}");
+    assert!(page.contains("<h1>Manual labeling</h1>"), "{page}");
+    assert!(
+        form(&page, "action-label").contains("name=\"negate\" value=\"misogyny\""),
+        "{page}"
+    );
+    // An account by its DID and a post by its link: labeler 2 itself.
+    let link = format!("https://bsky.app/profile/{AUTHOR}/post/3kabcdefghij2");
+    for q in [AUTHOR, link.as_str()] {
+        let (status, page) = e.get(&cookie, MANUAL_PATH, &[("q", q)]).await;
+        assert_eq!(status, 200, "{q}: {page}");
+        assert!(page.contains("Acting as eu"), "{q}: {page}");
+        assert!(!form(&page, "action-label").is_empty(), "{q}: {page}");
+    }
+    // Not an address: why, and the input again.
+    let (status, page) = e.get(&cookie, MANUAL_PATH, &[("q", "just words")]).await;
+    assert_eq!(status, 400, "{page}");
+    assert!(
+        page.contains(crate::ui::manual::Unreadable::Other.words()) && page.contains("name=\"q\""),
+        "{page}"
+    );
+    let (status, page) = e.get(&cookie, MANUAL_PATH, &[]).await;
+    assert_eq!(status, 200, "{page}");
+    assert!(page.contains("name=\"q\""), "{page}");
+
+    // The layer off: the refusal says what to do, and nothing is written.
+    let events = count(&pool, "SELECT count(*) FROM moderation_event").await;
+    crate::private_labeler::twin::disable(&pool, "operator", l2)
+        .await
+        .unwrap();
+    let (status, _, body) = e.post(&cookie, &label).await;
+    assert_eq!(status, 400, "{body}");
+    assert!(body.contains(NO_UMBRAE_LAYER), "{body}");
+    assert_eq!(
+        count(&pool, "SELECT count(*) FROM moderation_event").await,
+        events
+    );
+    let page = e.screen(&cookie, &post).await;
+    assert!(page.contains(NO_UMBRAE_LAYER), "{page}");
+    assert!(form(&page, "action-label").is_empty(), "{page}");
 }
 
 /// POST `form` to `path`: `(status, body)`.

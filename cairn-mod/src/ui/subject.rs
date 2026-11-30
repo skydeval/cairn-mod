@@ -152,7 +152,7 @@ pub(crate) fn record_uri(subject: &Subject) -> Option<String> {
 pub struct LabelLine {
     /// The value.
     pub val: String,
-    /// `public` or `private`: its labeler.
+    /// `public` or `kryphocron`: its labeler's identity.
     pub labeler: &'static str,
     /// The version it names, or empty.
     pub cid: String,
@@ -685,7 +685,7 @@ async fn labels(
                 Some(s) => s == "private",
                 None => src == private_labeler,
             };
-            let side_word = if private { "private" } else { "public" };
+            let side_word = if private { "kryphocron" } else { "public" };
             let source = format!(
                 "{} · {side_word} · {src}",
                 name.unwrap_or_else(|| "unknown labeler".into())
@@ -1423,6 +1423,9 @@ pub struct SubjectTemplate<'a> {
     /// An account's Age assurance card ([`super::age_assurance::card_for`]),
     /// rendered, or empty.
     pub age_assurance: &'a str,
+    /// The Manual labeling page's input, rendered, when the screen is shown
+    /// on that page; empty on the subject screen.
+    pub manual: &'a str,
 }
 
 /// The screen's query.
@@ -1527,7 +1530,36 @@ pub async fn subject(
             to.append_pair("subject", &a.did);
             return no_store(super::see_other(&format!("/ui/subject?{}", to.finish())));
         }
+        // A post link, or a record's address by its author's handle, read
+        // as the Manual labeling page reads it: that record's screen.
+        if let Ok(
+            t @ (super::manual::Typed::Record { .. } | super::manual::Typed::HiddenLink { .. }),
+        ) = super::manual::read(&q.subject)
+            && let Ok(Ok(found)) = super::manual::resolve(&st, t).await
+        {
+            return no_store(super::see_other(&super::nav::subject_link(&found)));
+        }
         return bad_subject();
+    };
+    screen_of(st, ext, s, subject, String::new()).await
+}
+
+/// The subject screen of `subject` for session `s`: its preview, panels and
+/// action forms. `manual` is the Manual labeling page's input, rendered,
+/// when the screen is shown on that page ([`super::manual`]); empty on the
+/// subject screen itself.
+pub(crate) async fn screen_of(
+    st: UiState,
+    ext: super::verification::Ext,
+    s: super::session::Session,
+    subject: Subject,
+    manual: String,
+) -> Response {
+    // A hidden post or repost is the labeler's Umbrae layer's; every other
+    // subject is the labeler's own ([`super::layer`]).
+    let s = match super::layer::for_subject(&st.pool, &s, &subject).await {
+        Ok(s) => s,
+        Err(e) => return Error::from(e).into_response(),
     };
     let view = match view_for(&st, &s, &subject).await {
         Ok(v) => v,
@@ -1671,6 +1703,7 @@ pub async fn subject(
             preview: &preview,
             verification: &verification,
             age_assurance: &age_assurance,
+            manual: &manual,
         },
     ))
 }
@@ -1688,6 +1721,12 @@ pub async fn refresh(
     };
     let Some(subject) = parse_shown(&q.subject, q.convo.as_deref()) else {
         return bad_subject();
+    };
+    // A hidden post or repost is the labeler's Umbrae layer's; every other
+    // subject is the labeler's own ([`super::layer`]).
+    let s = match super::layer::for_subject(&st.pool, &s, &subject).await {
+        Ok(s) => s,
+        Err(e) => return Error::from(e).into_response(),
     };
     // A chat subject has no PDS record or profile to read.
     let readable = subject.enforceable().is_some();

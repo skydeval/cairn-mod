@@ -344,6 +344,182 @@ async fn in_space_only_in_listed_communities(pool: PgPool) {
     assert_eq!(n, 2);
 }
 
+fn followers_post() -> String {
+    umbrae::space::followers_space(AUTHOR)
+        .unwrap()
+        .record(AUTHOR, umbrae_lexicons::POST, "3kpostaaaaaa2")
+        .unwrap()
+        .to_string()
+}
+
+/// A label with a value only the labeler defines (`misogyny`, added after
+/// its Umbrae layer was turned on) on a hidden post in a followers Umbrae.
+/// As the labeler itself the event is refused: a hidden subject routes to no
+/// public identity (`this subject is not labeled here`). Its Umbrae layer
+/// takes the same event, and the labeler hands a hidden subject to it
+/// ([`crate::model::labeler::umbrae_gate::acting_for`]). The event and the
+/// label are stored on the layer's row only: nothing is in `label`, and the
+/// labeler's own event log (its public API's) holds nothing. With the layer
+/// off, nothing carries a hidden subject out; any other subject of the
+/// layer's is its labeler's.
+#[crate::testing::cairn_test]
+async fn a_labeler_hands_a_hidden_post_to_its_umbrae_layer(pool: PgPool) {
+    use std::sync::Arc;
+
+    use crate::auth::key::SigningKey;
+    use crate::config::Mode;
+    use crate::intake::emit::EmitOptions;
+    use crate::intake::tests::{Index, intake, scoped};
+    use crate::model::label_values::{Blurs, DefaultSetting, LabelDefinition, Severity};
+    use crate::model::labeler::umbrae_gate::{self, Acting};
+    use crate::model::labels::Labelers;
+    use crate::xrpc::moderation::{Params, query_event_rows};
+
+    const MODERATOR: &str = "did:plc:moderatorzaaaaaaaaaaaaaa";
+    let (parent, id) = with_twin(&pool, Vec::new()).await;
+    crate::model::labeler::setup::save_definition(
+        &pool,
+        "operator",
+        parent,
+        &LabelDefinition {
+            identifier: "misogyny".into(),
+            severity: Severity::Alert,
+            blurs: Blurs::Content,
+            default_setting: DefaultSetting::Warn,
+            adult_only: false,
+            locales: crate::model::labeler::setup::parse_locales("en | Misogyny | x").unwrap(),
+        },
+    )
+    .await
+    .unwrap();
+    // The layer's policies record follows the labeler's new value.
+    let policies = record(&pool, id, Collection::Policies).await.unwrap();
+    assert_eq!(
+        policies["policies"]["labelValues"],
+        json!(["spam-ish", "misogyny"])
+    );
+
+    let mut h = intake(&pool, scoped(Mode::Community));
+    let mut config = (*h.config).clone();
+    config.prism.hidden_posts = crate::config::HiddenPosts::Read;
+    h.config = Arc::new(config);
+    *h.index.hidden.lock().unwrap() = true;
+    let background = Index::default();
+    let labelers = crate::testing::labelers::with_second(
+        Labelers::new(
+            "did:web:mod.example",
+            Arc::new(SigningKey::from_bytes([7; 32])),
+            "did:web:labels-private.mod.example",
+            Arc::new(SigningKey::from_bytes([9; 32])),
+        ),
+        parent,
+    )
+    .with_umbrae(id, L2_DID);
+    let opts = EmitOptions {
+        outside: Default::default(),
+        hidden_evidence: None,
+        labelers: &labelers,
+        deadline: tokio::time::Instant::now() + std::time::Duration::from_secs(10),
+        interactive_first: 8,
+        background: &background,
+        cascade: false,
+        caller: None,
+        scheduled: None,
+        mailer: None,
+        audience: None,
+    };
+    let uri = followers_post();
+    let mut ev = Event::new(EventType::Label, Subject::hidden(&uri).unwrap(), MODERATOR);
+    ev.create_label_vals = vec!["misogyny".to_owned()];
+
+    // As the labeler itself: the refusal a moderator met.
+    ev.labeler_id = parent;
+    let e = h.emit(&ev, &opts).await.unwrap_err();
+    assert_eq!(e.body().error, "SubjectOutOfScope");
+    assert_eq!(
+        e.body().message.as_deref(),
+        Some(crate::model::labels::identity::OUT_OF_SCOPE)
+    );
+    let events: i64 = sqlx::query_scalar("SELECT count(*) FROM moderation_event")
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert_eq!(events, 0);
+
+    // The labeler hands it to its Umbrae layer, which takes it.
+    let mut conn = pool.acquire().await.unwrap();
+    let acting = umbrae_gate::acting_for(&mut conn, parent, true)
+        .await
+        .unwrap();
+    assert_eq!(acting, Acting::Other(id));
+    assert_eq!(
+        umbrae_gate::acting_for(&mut conn, parent, false)
+            .await
+            .unwrap(),
+        Acting::Same
+    );
+    assert_eq!(
+        umbrae_gate::acting_for(&mut conn, id, true).await.unwrap(),
+        Acting::Same
+    );
+    assert_eq!(
+        umbrae_gate::acting_for(&mut conn, id, false).await.unwrap(),
+        Acting::Other(parent)
+    );
+    assert_eq!(umbrae_gate::lists_of(&mut conn, id).await.unwrap(), parent);
+    drop(conn);
+    ev.labeler_id = acting.id(parent).unwrap();
+    h.emit(&ev, &opts).await.unwrap();
+
+    // Stored on the layer's row only.
+    let on: Vec<(i64, String)> =
+        sqlx::query_as("SELECT labeler_id, action FROM moderation_event ORDER BY id")
+            .fetch_all(&pool)
+            .await
+            .unwrap();
+    assert!(on.iter().all(|(l, _)| *l == id), "{on:?}");
+    assert_eq!(
+        on.iter().filter(|(_, a)| a == "modEventLabel").count(),
+        1,
+        "{on:?}"
+    );
+    let v: Value = sqlx::query_scalar(
+        "SELECT value FROM umbrae_record WHERE labeler_id = $1 AND collection = $2",
+    )
+    .bind(id)
+    .bind(Collection::Label.nsid())
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(v["src"], L2_DID);
+    assert_eq!(v["uri"], uri.as_str());
+    assert_eq!(v["val"], "misogyny");
+    let public: i64 = sqlx::query_scalar("SELECT count(*) FROM label")
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert_eq!(public, 0, "nothing for the public label stream");
+    let (rows, _) = query_event_rows(&pool, parent, &Params::from_pairs(Vec::new()))
+        .await
+        .unwrap();
+    assert!(rows.is_empty(), "nothing in the labeler's own event log");
+    let (rows, _) = query_event_rows(&pool, id, &Params::from_pairs(Vec::new()))
+        .await
+        .unwrap();
+    assert_eq!(rows.len(), on.len());
+
+    // With the layer off, nothing carries a hidden subject out.
+    twin::disable(&pool, "operator", parent).await.unwrap();
+    let mut conn = pool.acquire().await.unwrap();
+    assert_eq!(
+        umbrae_gate::acting_for(&mut conn, parent, true)
+            .await
+            .unwrap(),
+        Acting::NoLayer
+    );
+    assert_eq!(Acting::NoLayer.id(parent), None);
+}
+
 /// The rename changed no stored or wire spelling.
 #[test]
 fn the_kryphocron_twin_keeps_its_stored_names() {

@@ -54,11 +54,18 @@ pub struct LabelerOption {
     pub name: String,
     /// `moderation` or `labels_only`.
     pub kind: String,
-    /// The selected one.
+    /// The selected one (on any of its layers).
     pub current: bool,
+    /// Its Umbrae layer's row, while that layer is on: the switcher offers
+    /// its queue (the reports on hidden posts) under the labeler, never as
+    /// a labeler of its own.
+    pub umbrae: Option<i64>,
+    /// The session is on that layer's queue.
+    pub on_umbrae: bool,
 }
 
-/// Every labeler member `did` sees, by id (not a deleted one).
+/// Every labeler member `did` sees, by id (not a deleted one, and not a
+/// labeler's Umbrae layer, which is part of its labeler).
 async fn labelers(
     pool: &PgPool,
     did: &str,
@@ -66,33 +73,7 @@ async fn labelers(
 ) -> Result<Vec<LabelerOption>, sqlx::Error> {
     let rows: Vec<(i64, String, String)> = sqlx::query_as(&format!(
         "SELECT l.id, l.display_name, l.kind FROM labeler l
-         WHERE l.state <> 'deleted' AND l.hidden_at IS NULL AND {}
-         ORDER BY l.id",
-        umbrae_gate::sees_sql("l", "$1")
-    ))
-    .bind(did)
-    .fetch_all(pool)
-    .await?;
-    Ok(rows
-        .into_iter()
-        .map(|(id, name, kind)| LabelerOption {
-            current: id == current,
-            id,
-            name,
-            kind,
-        })
-        .collect())
-}
-
-/// The labelers where `did` has an effective assignment.
-async fn my_labelers(
-    pool: &PgPool,
-    did: &str,
-    current: i64,
-) -> Result<Vec<LabelerOption>, sqlx::Error> {
-    let rows: Vec<(i64, String, String)> = sqlx::query_as(&format!(
-        "SELECT l.id, l.display_name, l.kind FROM labeler l
-         WHERE EXISTS (SELECT 1 FROM member_effective e WHERE e.did = $1 AND e.labeler_id = l.id)
+         WHERE l.state <> 'deleted' AND l.hidden_at IS NULL AND l.umbrae_twin_of IS NULL
            AND {}
          ORDER BY l.id",
         umbrae_gate::sees_sql("l", "$1")
@@ -107,6 +88,42 @@ async fn my_labelers(
             id,
             name,
             kind,
+            umbrae: None,
+            on_umbrae: false,
+        })
+        .collect())
+}
+
+/// The labelers where `did` has an effective assignment, each with its
+/// Umbrae layer when that is on (a layer is never listed by itself).
+async fn my_labelers(
+    pool: &PgPool,
+    did: &str,
+    current: i64,
+) -> Result<Vec<LabelerOption>, sqlx::Error> {
+    let rows: Vec<(i64, String, String, Option<i64>)> = sqlx::query_as(&format!(
+        "SELECT l.id, l.display_name, l.kind,
+                (SELECT t.id FROM labeler t
+                 WHERE t.umbrae_twin_of = l.id AND t.state = 'active' AND {})
+         FROM labeler l
+         WHERE EXISTS (SELECT 1 FROM member_effective e WHERE e.did = $1 AND e.labeler_id = l.id)
+           AND l.umbrae_twin_of IS NULL AND {}
+         ORDER BY l.id",
+        umbrae_gate::sees_sql("t", "$1"),
+        umbrae_gate::sees_sql("l", "$1")
+    ))
+    .bind(did)
+    .fetch_all(pool)
+    .await?;
+    Ok(rows
+        .into_iter()
+        .map(|(id, name, kind, umbrae)| LabelerOption {
+            current: id == current || umbrae == Some(current),
+            on_umbrae: umbrae == Some(current),
+            id,
+            name,
+            kind,
+            umbrae,
         })
         .collect())
 }
@@ -160,7 +177,7 @@ pub async fn switcher(
         Err(e) => return Error::from(e).into_response(),
     };
     if let Some(id) = q.labeler {
-        offered.retain(|l| l.id == id);
+        offered.retain(|l| l.id == id || l.umbrae == Some(id));
     }
     let status = match StatusView::gather(&st.pool, &st.status).await {
         Ok(v) => v,
@@ -231,7 +248,8 @@ pub async fn switch(State(st): State<UiState>, headers: HeaderMap, body: Bytes) 
         Ok(l) => l,
         Err(e) => return Error::from(e).into_response(),
     };
-    if !mine.iter().any(|l| l.id == id) {
+    // A labeler, or the Umbrae queue of one.
+    if !mine.iter().any(|l| l.id == id || l.umbrae == Some(id)) {
         return no_store(page(
             StatusCode::FORBIDDEN,
             "refused",
@@ -388,6 +406,14 @@ pub async fn team(
         Err(r) => return r,
     };
     let labeler = q.labeler.unwrap_or(s.labeler_id);
+    // An Umbrae layer's team is its labeler's.
+    let labeler = match st.pool.acquire().await {
+        Ok(mut conn) => match umbrae_gate::lists_of(&mut conn, labeler).await {
+            Ok(id) => id,
+            Err(e) => return Error::from(e).into_response(),
+        },
+        Err(e) => return Error::from(e).into_response(),
+    };
     let r = async {
         // A labeler the member does not see is shown as an unknown id is.
         let shown = super::visibility::as_seen(&st.pool, &s.did, labeler).await?;
@@ -539,7 +565,7 @@ pub async fn add(State(st): State<UiState>, headers: HeaderMap, body: Bytes) -> 
         return no_store(page(
             StatusCode::BAD_REQUEST,
             "refused",
-            "The private labeler's DID cannot be a member.",
+            "A Kryphocron twin's DID cannot be a member.",
         ));
     }
     let mut per_labeler: Vec<(i64, String)> = f

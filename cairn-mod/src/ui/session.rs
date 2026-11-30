@@ -105,6 +105,17 @@ impl Session {
         a.len() == b.len() && a.iter().zip(b).fold(0u8, |acc, (x, y)| acc | (x ^ y)) == 0
     }
 
+    /// This session acting on labeler `labeler_id` for one request (another
+    /// layer of its labeler, [`super::layer`]); the stored selection is not
+    /// changed.
+    #[must_use]
+    pub fn seated_on(&self, labeler_id: i64) -> Self {
+        Self {
+            labeler_id,
+            ..self.clone()
+        }
+    }
+
     /// The session token's hash (the row key).
     pub fn key(&self) -> Vec<u8> {
         hash(&self.token)

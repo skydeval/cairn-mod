@@ -19,7 +19,7 @@
 //!   each saved as a draft and resumable at its first step not done
 //!   (`/ui/labelers/{id}/setup`). Step 8 adds the twin in one step: a
 //!   cairn-hosted `did:web` of `<host>` with `-private` before its first
-//!   dot, its key, no account; steps 2–6 take `?side=private` to set it up
+//!   dot, its key, no account; steps 2–6 take `?side=kryphocron` to set it up
 //!   by hand instead. Each POST checks the step's permission first and
 //!   writes nothing without it.
 //!
@@ -130,9 +130,9 @@ fn not_found() -> Response {
     no_store(page(StatusCode::NOT_FOUND, "labelers", "No such labeler."))
 }
 
-/// A private (Umbrae) labeler's wizard has steps 1, 7 and 10 only.
+/// An Umbrae labeler's wizard has steps 1, 7 and 10 only.
 const UMBRAE_NO_STEP: &str =
-    "A private (Umbrae) labeler has no identity, account, key, proxy, twin or publish step.";
+    "An Umbrae labeler has no identity, account, key, proxy, twin or publish step.";
 
 fn forbidden(perm: Perm) -> Response {
     no_store(page(
@@ -194,8 +194,10 @@ pub struct LabelerRow {
     pub did: String,
     /// Its public handle, or empty.
     pub handle: String,
-    /// Whether it has a twin.
+    /// Whether it has a Kryphocron twin.
     pub twin: bool,
+    /// Whether its Umbrae layer is on.
+    pub umbrae: bool,
     /// The document state per identity, as `side: state`.
     pub docs: Vec<String>,
     /// The record status.
@@ -288,12 +290,17 @@ pub async fn list(State(st): State<UiState>, headers: HeaderMap) -> Response {
         Err(e) => return Error::from(e).into_response(),
     };
     // A deleted labeler is left out (a deleted draft is not in the
-    // registry at all), and so is one the member does not see.
-    let rows = p
-        .registry()
-        .labelers()
+    // registry at all), and so is one the member does not see. A labeler's
+    // Umbrae layer is not a row: it is that labeler's Umbrae tab.
+    let all = p.registry().labelers();
+    let layers: std::collections::HashMap<i64, i64> = all
         .iter()
-        .filter(|l| !l.hidden && seen.contains(&l.id))
+        .filter(|l| l.state == "active")
+        .filter_map(|l| l.umbrae_twin_of.map(|parent| (parent, l.id)))
+        .collect();
+    let rows = all
+        .iter()
+        .filter(|l| !l.hidden && seen.contains(&l.id) && l.umbrae_twin_of.is_none())
         .map(|l| {
             let public = l.identity(Side::Public);
             let ex = |i: &Identity| extra.get(&i.id).cloned().unwrap_or_default();
@@ -315,13 +322,14 @@ pub async fn list(State(st): State<UiState>, headers: HeaderMap) -> Response {
                 did: public.map(|i| i.did.clone()).unwrap_or_default(),
                 handle: public.and_then(|i| ex(i).handle).unwrap_or_default(),
                 twin: l.identity(Side::Kryphocron).is_some(),
+                umbrae: layers.contains_key(&l.id),
                 docs: l
                     .identities
                     .iter()
                     .map(|i| {
                         format!(
                             "{}: {}",
-                            i.side.as_str(),
+                            i.side.slug(),
                             ex(i).doc_state.unwrap_or_else(|| "not checked".into())
                         )
                     })
@@ -337,9 +345,9 @@ pub async fn list(State(st): State<UiState>, headers: HeaderMap) -> Response {
                     .identities
                     .iter()
                     .filter(|i| !ex(i).can_sign)
-                    .map(|i| format!("{} unable to sign", i.side.as_str()))
+                    .map(|i| format!("{} unable to sign", i.side.slug()))
                     .collect(),
-                current: l.id == s.labeler_id,
+                current: l.id == s.labeler_id || layers.get(&l.id) == Some(&s.labeler_id),
             }
         })
         .collect();
@@ -418,16 +426,37 @@ pub(crate) fn state_words(state: &str) -> String {
     }
 }
 
+/// The Kryphocron tab's path segment (`twin` before it was renamed; that
+/// segment still opens the tab).
+pub const KRYPHOCRON_TAB: &str = "kryphocron";
+/// The Umbrae tab's path segment.
+pub const UMBRAE_TAB: &str = "umbrae";
+
+/// Labeler `id`'s Umbrae tab.
+pub fn umbrae_tab_path(id: i64) -> String {
+    format!("/ui/labelers/{id}/{UMBRAE_TAB}")
+}
+
 pub(crate) fn sub_tabs(l: &Labeler, current: &str) -> Vec<SubTab> {
+    // A moderation labeler's Umbrae layer is not a labeler of its own on the
+    // screens: its pages show its labeler's tabs, on the Umbrae tab.
+    let (id, current, layer) = match l.umbrae_twin_of {
+        Some(parent) => (parent, UMBRAE_TAB, true),
+        None => (l.id, current, false),
+    };
     // An Umbrae labeler has no identity: no twin, keys or publish, and its
     // audiences instead.
-    let umbrae = crate::model::labeler::umbrae_gate::is_umbrae(l);
+    let umbrae = crate::model::labeler::umbrae_gate::is_umbrae(l) && !layer;
     let mut tabs = vec![("", "Overview"), ("definitions", "Definitions")];
     if l.kind == Kind::Moderation {
         tabs.push(("reasons", "Reasons"));
         tabs.push(("reporting", "Who can report"));
         if !umbrae {
-            tabs.push(("twin", "Kryphocron twin"));
+            // The labeler's other two layers, beside its public one.
+            tabs.push((KRYPHOCRON_TAB, "Kryphocron"));
+            if crate::model::labeler::umbrae_gate::SUPPORTED {
+                tabs.push((UMBRAE_TAB, "Umbrae"));
+            }
         }
     } else {
         tabs.push(("requests", "Requests and rules"));
@@ -454,9 +483,9 @@ pub(crate) fn sub_tabs(l: &Labeler, current: &str) -> Vec<SubTab> {
     tabs.into_iter()
         .map(|(seg, label)| SubTab {
             href: if seg.is_empty() {
-                format!("/ui/labelers/{}", l.id)
+                format!("/ui/labelers/{id}")
             } else {
-                format!("/ui/labelers/{}/{seg}", l.id)
+                format!("/ui/labelers/{id}/{seg}")
             },
             label,
             current: seg == current,
@@ -518,7 +547,7 @@ fn check_lines(c: &DocCheck, record: bool) -> Vec<CheckLine> {
 /// One identity's Overview section.
 #[derive(Debug, Clone, Default)]
 pub struct IdentityView {
-    /// `public` or `private`.
+    /// `public` or `kryphocron`.
     pub side: &'static str,
     /// The DID.
     pub did: String,
@@ -590,7 +619,7 @@ async fn identity_view(
         (b.caddy, b.nginx)
     };
     Ok(IdentityView {
-        side: i.side.as_str(),
+        side: i.side.slug(),
         did: i.did.clone(),
         handle: extra.handle.clone().unwrap_or_default(),
         origin: i.origin.clone(),
@@ -847,7 +876,7 @@ pub struct KeyView {
 /// One identity's keys.
 #[derive(Debug, Clone)]
 pub struct KeysView {
-    /// `public` or `private`.
+    /// `public` or `kryphocron`.
     pub side: &'static str,
     /// The DID.
     pub did: String,
@@ -908,13 +937,13 @@ struct LabelerTemplate<'a> {
     community: String,
     /// A community labeler's "Labels in community posts" card.
     writer: WriterView,
-    /// A moderation labeler's (or a twin's) "Umbrae layer" card.
+    /// A moderation labeler's Umbrae tab: its Umbrae layer.
     umbrae_layer: Option<UmbraeLayerView>,
 }
 
-/// A moderation labeler's "Umbrae layer" card on its Overview: its Umbrae
-/// twin, on or off, its serving apps and communities, and its account's
-/// session for in-space writes.
+/// A moderation labeler's Umbrae tab: its Umbrae layer (its Umbrae twin),
+/// on or off, its serving apps, communities and audiences, and its
+/// account's session for in-space writes.
 #[derive(Debug, Clone, Default)]
 pub struct UmbraeLayerView {
     /// The moderation labeler (the card's form acts on it).
@@ -933,6 +962,8 @@ pub struct UmbraeLayerView {
     pub locus: String,
     /// The twin's session for in-space writes.
     pub writer: WriterView,
+    /// Its audiences' names, each with how many members it has, in words.
+    pub audiences: Vec<(String, String)>,
 }
 
 /// A community labeler's "Labels in community posts" card on its Overview:
@@ -990,11 +1021,12 @@ fn reporting_of(f: &Fields) -> Result<Reporting, String> {
     })
 }
 
-const LABELER_TABS: [&str; 8] = [
+const LABELER_TABS: [&str; 9] = [
     "definitions",
     "reasons",
     "reporting",
-    "twin",
+    KRYPHOCRON_TAB,
+    UMBRAE_TAB,
     "requests",
     "keys",
     "team",
@@ -1066,15 +1098,19 @@ async fn labeler_page_with(
         return not_found();
     };
     let l = entry.labeler.get();
+    // An Umbrae layer's row is its labeler's Umbrae tab.
+    if let Some(parent) = l.umbrae_twin_of {
+        return no_store(see_other(&umbrae_tab_path(parent)));
+    }
     let r = async {
         let status = StatusView::gather(&st.pool, &st.status).await?;
         let extra = extras(&st.pool).await?;
         let can_setup = may(&st.pool, &s.did, Perm::Setup, id).await?;
         let can_definitions = may(&st.pool, &s.did, Perm::Definitions, id).await?;
         let mut identities = Vec::new();
-        if tab.is_empty() || tab == "twin" {
+        if tab.is_empty() || tab == KRYPHOCRON_TAB {
             for i in &l.identities {
-                if tab == "twin" && i.side != Side::Kryphocron {
+                if tab == KRYPHOCRON_TAB && i.side != Side::Kryphocron {
                     continue;
                 }
                 let ex = extra.get(&i.id).cloned().unwrap_or_default();
@@ -1170,7 +1206,7 @@ async fn labeler_page_with(
             for i in &l.identities {
                 let rows = keys::key_rows(&mut conn, i.id).await?;
                 keys_view.push(KeysView {
-                    side: i.side.as_str(),
+                    side: i.side.slug(),
                     did: i.did.clone(),
                     active: rows.iter().any(|r| r.state == "active"),
                     keys: rows
@@ -1310,9 +1346,10 @@ async fn labeler_page_with(
     };
     #[cfg(not(feature = "umbrae"))]
     let writer = WriterView::default();
-    // A moderation labeler's Umbrae layer, with Umbrae labelers on.
+    // A moderation labeler's Umbrae layer (its Umbrae tab), with Umbrae
+    // labelers on.
     #[cfg(feature = "umbrae")]
-    let umbrae_layer = if tab.is_empty() && p.umbrae_host().is_some() {
+    let umbrae_layer = if tab == UMBRAE_TAB && p.umbrae_host().is_some() {
         match super::umbrae_twin::view(&st.pool, id).await {
             Ok(v) => v,
             Err(e) => return Error::from(e).into_response(),
@@ -1380,6 +1417,8 @@ pub async fn overview(
 }
 
 fn tab_of(seg: &str) -> Option<&'static str> {
+    // The Kryphocron tab's earlier address.
+    let seg = if seg == "twin" { KRYPHOCRON_TAB } else { seg };
     LABELER_TABS
         .iter()
         .copied()
@@ -1586,11 +1625,7 @@ pub async fn tab_post(
             Err(_) => Err(SetupError::Refused("No such key.".into())),
         },
         ("keys", "generate") => {
-            let side = if f.get("side") == "private" {
-                Side::Kryphocron
-            } else {
-                Side::Public
-            };
+            let side = Side::of_param(f.get("side"));
             setup::generate_key(&st.pool, &p.key_dir(), &s.did, id, side)
                 .await
                 .map(|_| String::new())
@@ -1790,7 +1825,7 @@ pub async fn progress(pool: &PgPool, l: &Labeler) -> Result<Progress, sqlx::Erro
     let lists = setup::lists_started(pool, l.id).await?;
     let public = side_steps(l, Side::Public, &marked);
     let m = |n: u8| marked.contains(&(n, "public".to_owned()));
-    // A private (Umbrae) labeler has no identity, twin or publish step.
+    // An Umbrae labeler has no identity, twin or publish step.
     let umbrae = umbrae_gate::is_umbrae(l);
     let mut done = [false; 10];
     done[0] = true;
@@ -1806,11 +1841,12 @@ pub async fn progress(pool: &PgPool, l: &Labeler) -> Result<Progress, sqlx::Erro
     Ok(Progress(done))
 }
 
-/// `?side=private`: steps 2–6 for the twin.
+/// `?side=kryphocron`: steps 2–6 for the twin (`?side=private`, which
+/// earlier links carry, means the same).
 #[derive(Debug, Default, Deserialize)]
 #[serde(default)]
 pub struct SideQuery {
-    /// `private` for the twin.
+    /// `kryphocron` for the twin.
     pub side: String,
     /// Step 3: the PDS to check for the trusted path.
     pub pds: String,
@@ -1818,11 +1854,7 @@ pub struct SideQuery {
 
 impl SideQuery {
     fn side(&self) -> Side {
-        if self.side == "private" {
-            Side::Kryphocron
-        } else {
-            Side::Public
-        }
+        Side::of_param(&self.side)
     }
 }
 
@@ -1922,14 +1954,14 @@ struct SetupTemplate<'a> {
     facts: StepFacts,
     /// Step 7's optional "Who can report".
     reporting: ReportingView,
-    /// Step 1 offers a private (Umbrae) labeler.
+    /// Step 1 offers an Umbrae labeler.
     umbrae_offered: bool,
 }
 
 fn action_of(id: i64, step: u8, side: Side) -> String {
     match (step, side) {
         (1, _) => NEW_PATH.to_owned(),
-        (_, Side::Kryphocron) => format!("/ui/labelers/{id}/setup/{step}?side=private"),
+        (_, Side::Kryphocron) => format!("/ui/labelers/{id}/setup/{step}?side=kryphocron"),
         (_, Side::Public) => format!("/ui/labelers/{id}/setup/{step}"),
     }
 }
@@ -2019,7 +2051,7 @@ fn step_views(id: i64, p: Progress, current: u8) -> Vec<StepView> {
 }
 
 /// `POST /ui/labelers/new` (CSRF): step 1, the draft (form: `kind`
-/// `moderation` or `labels_only`, `name`, `slug`; for a private labeler
+/// `moderation` or `labels_only`, `name`, `slug`; for an Umbrae labeler
 /// `umbrae`, and `umbrae_for` `community` with `community_app` and
 /// `community_key` for a community labeler).
 pub async fn new_post(State(st): State<UiState>, headers: HeaderMap, body: Bytes) -> Response {
@@ -2053,7 +2085,7 @@ pub async fn new_post(State(st): State<UiState>, headers: HeaderMap, body: Bytes
             ));
         }
     };
-    // A private (Umbrae) labeler only with `[umbrae] enabled`; it skips every
+    // An Umbrae labeler only with `[umbrae] enabled`; it skips every
     // identity, account, key, publish and proxy step.
     let umbrae = f.on("umbrae");
     // A community labeler: its labels are for one Umbrae community's
@@ -2075,7 +2107,7 @@ pub async fn new_post(State(st): State<UiState>, headers: HeaderMap, body: Bytes
             .await
         }
         (true, None) => Err(SetupError::Refused(
-            "Private (Umbrae) labelers are not enabled on this instance.".into(),
+            "Umbrae labelers are not enabled on this instance.".into(),
         )),
     };
     match created {
@@ -2268,7 +2300,7 @@ async fn step_response(
                     title: STEP_TITLES[usize::from(n - 1)],
                     done: twin[usize::from(n - 2)],
                     current: false,
-                    href: format!("/ui/labelers/{id}/setup/{n}?side=private"),
+                    href: format!("/ui/labelers/{id}/setup/{n}?side=kryphocron"),
                 })
                 .collect();
         }
@@ -2294,7 +2326,7 @@ async fn step_response(
             moderation: l.kind == Kind::Moderation,
             steps: step_views(id, pr, step),
             step,
-            side: side.as_str(),
+            side: side.slug(),
             action: action_of(id, step, side),
             notice: notice.to_owned(),
             missing,
@@ -2577,10 +2609,12 @@ pub async fn step_post(
             crate::labeler_log!(umbrae, INFO, event = "ui_labeler_step", did = %s.did, labeler = id, step, side = side.as_str());
             let next = match (side, step) {
                 (_, 10) => format!("/ui/labelers/{id}"),
-                // A private labeler goes from its lists to activation.
+                // An Umbrae labeler goes from its lists to activation.
                 (_, 7) if umbrae => format!("/ui/labelers/{id}/setup/10"),
                 (Side::Kryphocron, 6) => format!("/ui/labelers/{id}/setup/8"),
-                (Side::Kryphocron, n) => format!("/ui/labelers/{id}/setup/{}?side=private", n + 1),
+                (Side::Kryphocron, n) => {
+                    format!("/ui/labelers/{id}/setup/{}?side=kryphocron", n + 1)
+                }
                 // A labels-only labeler has no twin step.
                 (Side::Public, 7) if l.kind == Kind::LabelsOnly => {
                     format!("/ui/labelers/{id}/setup/9")
@@ -2644,7 +2678,7 @@ async fn account_post(
         Ok(()) => {
             tracing::info!(event = "ui_labeler_step", did = %s.did, labeler = id, step = 3, side = side.as_str(), op);
             no_store(see_other(&match side {
-                Side::Kryphocron => format!("/ui/labelers/{id}/setup/4?side=private"),
+                Side::Kryphocron => format!("/ui/labelers/{id}/setup/4?side=kryphocron"),
                 Side::Public => format!("/ui/labelers/{id}/setup/4"),
             }))
         }

@@ -60,7 +60,7 @@ tells them apart by the request's `Host`.
 - A moderation labeler may have a **kryphocron twin**: a second identity that
   signs labels on kryphocron private posts and serves them only to prism.
   The primary always has one.
-- A **private (Umbrae) labeler**, in a build with Umbrae support, has no
+- An **Umbrae labeler**, in a build with Umbrae support, has no
   identity, host or key at all. Its labels are Umbrae records that prism
   pulls from cairn and shows to Horizon members only, and inside cairn only
   members with a role on it see it.

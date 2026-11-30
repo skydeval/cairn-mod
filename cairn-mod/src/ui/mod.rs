@@ -113,9 +113,11 @@ pub mod inbox;
 pub mod label_writer;
 pub mod labelers;
 pub mod labels;
+pub mod layer;
 pub mod layout;
 pub mod lifecycle;
 pub mod live;
+pub mod manual;
 pub mod nav;
 pub mod oauth;
 pub mod outbox;
@@ -704,6 +706,7 @@ fn routes(state: UiState) -> Router {
         .route("/ui/roles/delete", axum::routing::post(roles_tab::delete))
         .route("/ui/roles/wire", axum::routing::post(roles_tab::wire))
         .route("/ui/subject", get(subject::subject))
+        .route(manual::MANUAL_PATH, get(manual::manual))
         .route("/ui/subject/refresh", get(subject::refresh))
         .route(chat::CONTEXT_PATH, get(chat::context))
         .route(inbox::INBOX_PATH, get(inbox::inbox))

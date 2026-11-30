@@ -1,11 +1,12 @@
 {% extends "screen.html" %}
 {% block title %}subject{% endblock %}
-{% block nav %}{% let current = "subject" %}{% include "nav.html" %}{% endblock %}
+{% block nav %}{% if manual.is_empty() %}{% let current = "subject" %}{% include "nav.html" %}{% else %}{% let current = "manual" %}{% include "nav.html" %}{% endif %}{% endblock %}
 {% block banners %}{% include "status.html" %}{% endblock %}
 {% block eyebrow %}{% if view.is_record %}<a href="{{ crate::ui::nav::subject_href(view.did) }}">{{ view.did }}</a> · Record{% else %}{% let from = crate::ui::nav::came_from("/ui/queue", "Queue") %}<a href="{{ from.href }}">{{ from.label }}</a> · {{ view.did }}{% endif %}{% endblock %}
 {% block content %}
 {% if view.is_record %}{% let from = crate::ui::nav::came_from(crate::ui::nav::subject_href(view.did), "The account") %}<p class="back"><a href="{{ from.href }}">← {{ from.label }}</a></p>{% else %}{% let from = crate::ui::nav::came_from("/ui/queue", "Queue") %}<p class="back"><a href="{{ from.href }}">← {{ from.label }}</a></p>{% endif %}
-<h1>Subject</h1>
+<h1>{% if manual.is_empty() %}Subject{% else %}Manual labeling{% endif %}</h1>
+{{ manual|safe }}
 {% if !inbox_link.is_empty() %}<nav class="tabs" aria-label="Account views"><a href="{{ subject_link }}" aria-current="page">Subject</a><a href="{{ inbox_link }}">Inbox preview</a><a href="{{ standing_link }}">Standing</a></nav>{% endif %}
 {{ preview|safe }}
 {% include "subject_panel.html" %}

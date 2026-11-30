@@ -750,6 +750,14 @@ async fn events_screen(
             *v = did;
         }
     }
+    // A hidden post's history is on the labeler's Umbrae layer.
+    let s = match super::subject::parse_shown(&f.subject, None) {
+        Some(subject) => match super::layer::for_subject(&st.pool, &s, &subject).await {
+            Ok(s) => s,
+            Err(e) => return Error::from(e).into_response(),
+        },
+        None => s,
+    };
     let mut p = vec![("limit".to_owned(), PAGE.to_string())];
     for (k, v) in [
         ("subject", &f.subject),

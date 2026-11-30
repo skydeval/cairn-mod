@@ -1269,7 +1269,7 @@ async fn member(loaded: &crate::config::Loaded, command: &MemberCommand) -> Exit
     let did = &account.did;
     let label = account.label();
     if did == loaded.config.private_labeler.did.as_str() {
-        return fail(BAD_ARGUMENT, "the private labeler's DID cannot be a member");
+        return fail(BAD_ARGUMENT, "the Kryphocron twin's DID cannot be a member");
     }
     let pool = match super::connect(loaded).await {
         Ok(p) => p,

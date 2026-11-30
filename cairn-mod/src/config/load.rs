@@ -356,13 +356,13 @@ fn check_labelers(
     if public.public_url.host() == private.public_url.host() {
         return Err(ConfigError::invalid(
             "private_labeler.public_url",
-            "the same host as [service] public_url; the private labeler needs its own host",
+            "the same host as [service] public_url; the kryphocron twin needs its own host",
         ));
     }
     if public.signing_key_path.is_some() && public.signing_key_path == private.signing_key_path {
         return Err(ConfigError::invalid(
             "private_labeler.signing_key_path",
-            "the same file as [service] signing_key_path; the private labeler needs its own key",
+            "the same file as [service] signing_key_path; the kryphocron twin needs its own key",
         ));
     }
     Ok(())

@@ -1,7 +1,9 @@
-//! The "Umbrae layer" card on a moderation labeler's Overview: its Umbrae
-//! twin ([`crate::private_labeler::twin`]) turned on or off, its serving
-//! apps and communities, and the sign-in for in-space writes (the twin's
-//! kept session, [`super::label_writer`], keyed by the twin's own id).
+//! A moderation labeler's Umbrae tab: its Umbrae layer (its Umbrae twin,
+//! [`crate::private_labeler::twin`]) turned on or off, its serving apps,
+//! communities and audiences, and the sign-in for in-space writes (the
+//! twin's kept session, [`super::label_writer`], keyed by the twin's own
+//! id). The twin is a labeler row of its own, but no screen lists it as a
+//! labeler: it is this tab.
 //!
 //! Every change needs `labeler.setup` on the labeler and the CSRF token,
 //! and is audited on the twin's chain (`umbrae_twin_on`, `umbrae_twin_off`,
@@ -33,9 +35,9 @@ fn refused(status: StatusCode, message: &str) -> Response {
     no_store(page(status, "labelers", message))
 }
 
-/// The card of labeler `id`'s Overview: for a public moderation labeler,
-/// its twin's state (or the offer to turn one on); for a twin, its own.
-/// `None` for any other labeler.
+/// Labeler `id`'s Umbrae tab: for a public moderation labeler, its twin's
+/// state (or the offer to turn one on); for a twin, its own. `None` for any
+/// other labeler.
 ///
 /// # Errors
 ///
@@ -76,6 +78,18 @@ pub async fn view(pool: &PgPool, id: i64) -> Result<Option<UmbraeLayerView>, sql
             .collect::<Vec<_>>()
             .join("\n");
         v.writer = super::label_writer::view(pool, t.id).await?;
+        let mut conn = pool.acquire().await?;
+        v.audiences = crate::private_labeler::store::audiences(&mut conn, t.id)
+            .await?
+            .into_iter()
+            .map(|a| {
+                let n = a.members.len();
+                (
+                    a.name.unwrap_or_else(|| format!("Audience {}", a.rkey)),
+                    format!("{n} member{}", if n == 1 { "" } else { "s" }),
+                )
+            })
+            .collect();
     } else {
         drop(conn);
     }
@@ -143,7 +157,7 @@ pub async fn post(
         Ok(word) => {
             tracing::debug!(event = "ui_umbrae_layer", labeler_id = id, op = f.get("op"));
             no_store(see_other(&nav::with_outcome(
-                &format!("/ui/labelers/{id}#umbrae-layer"),
+                &super::labelers::umbrae_tab_path(id),
                 word,
             )))
         }

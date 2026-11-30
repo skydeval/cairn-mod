@@ -308,7 +308,7 @@ impl Publisher {
     }
 
     /// This store with Umbrae labelers on (`[umbrae] enabled` in a build
-    /// with Umbrae support): the wizard offers a private (Umbrae) labeler,
+    /// with Umbrae support): the wizard offers an Umbrae labeler,
     /// whose id names `host` (`[service] public_url`'s, port included).
     #[must_use]
     pub fn with_umbrae(mut self, host: impl Into<String>) -> Self {
@@ -627,7 +627,7 @@ impl From<&model::FieldDiff> for DiffView {
 /// The screen's identity section.
 #[derive(Debug, Clone)]
 pub struct IdentityView {
-    /// `public` or `private`.
+    /// `public` or `kryphocron`.
     pub side: &'static str,
     /// Its heading.
     pub heading: &'static str,
@@ -850,7 +850,7 @@ fn identity_view(p: &IdentityPlan, handle: Option<String>, route: &'static str) 
     IdentityView {
         account,
         account_line,
-        side: p.identity.side.as_str(),
+        side: p.identity.side.slug(),
         heading: match p.identity.side {
             crate::model::labeler::registry::Side::Public => "Public identity",
             crate::model::labeler::registry::Side::Kryphocron => "Kryphocron twin",

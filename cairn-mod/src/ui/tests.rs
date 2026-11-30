@@ -187,7 +187,7 @@ fn each_banner_renders_from_its_state() {
                 future_cursor: false,
             },
             ConnLine {
-                labeler: "private".into(),
+                labeler: "kryphocron".into(),
                 at: "t2".into(),
                 cursor: "42".into(),
                 future_cursor: true,
@@ -197,17 +197,17 @@ fn each_banner_renders_from_its_state() {
     });
     assert!(held.contains("Labels are held after a restore, on both labelers"));
     assert!(held.contains("public labeler, t1: cursor none"));
-    assert!(held.contains("private labeler, t2: cursor 42 (answered FutureCursor)"));
+    assert!(held.contains("kryphocron labeler, t2: cursor 42 (answered FutureCursor)"));
     // The labeler DID-document banner, one per labeler that mismatched.
     let doc = header_of(&StatusView {
         doc_mismatch: vec![(
-            "private".into(),
+            "kryphocron".into(),
             "#atproto_label is not the loaded label key".into(),
         )],
         ..scoped.clone()
     });
     assert!(doc.contains("doc-mismatch"), "{doc}");
-    assert!(doc.contains("the private labeler's DID document does not match"));
+    assert!(doc.contains("the kryphocron labeler's DID document does not match"));
     assert!(doc.contains("#atproto_label is not the loaded label key"));
     assert!(!header_of(&scoped).contains("doc-mismatch"));
     let held_none = header_of(&StatusView {
@@ -246,7 +246,7 @@ async fn the_header_reads_the_holds_and_connections_from_service_state(pool: PgP
     let v = status::StatusView::gather(&pool, &src).await.unwrap();
     assert!(v.labels_held && v.timed_held);
     assert_eq!(v.connections.len(), 1);
-    assert_eq!(v.connections[0].labeler, "private");
+    assert_eq!(v.connections[0].labeler, "kryphocron");
     assert_eq!(v.connections[0].cursor, "7");
     assert!(v.connections[0].future_cursor);
     assert_eq!(

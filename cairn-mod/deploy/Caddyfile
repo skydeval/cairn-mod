@@ -23,7 +23,7 @@
 #   refresh form and /ui/workspace/run/* the workspace's chunks.
 # - Two labelers: {$CAIRN_DOMAIN} is the public labeler
 #   and cairn's service identity ([service] public_url); {$CAIRN_PRIVATE_DOMAIN}
-#   is the private labeler ([private_labeler] public_url), a different host.
+#   is the kryphocron twin ([private_labeler] public_url), a different host.
 #   Both reach the one cairn serve, which tells them apart by Host; Caddy
 #   passes Host through as is (never set header_up Host). The private host
 #   proxies only its DID document and the two com.atproto.label.* routes

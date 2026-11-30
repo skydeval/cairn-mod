@@ -1,0 +1,10 @@
+{% extends "screen.html" %}
+{% block title %}manual labeling{% endblock %}
+{% block nav %}{% let current = "manual" %}{% include "nav.html" %}{% endblock %}
+{% block banners %}{% include "status.html" %}{% endblock %}
+{% block eyebrow %}Manual labeling{% endblock %}
+{% block content %}
+<h1>Manual labeling</h1>
+<p class="muted">Type a handle, a DID, a post link (bsky.app or Horizon) or a post's <code>at://</code> or <code>at:space/</code> address. It opens here with its preview, its current labels and the label and moderation panels, on the right layer by itself: Public, Kryphocron or Umbrae.</p>
+{{ bar|safe }}
+{% endblock %}

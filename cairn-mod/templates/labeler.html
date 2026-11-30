@@ -20,8 +20,8 @@
 <nav class="tabs" aria-label="Labeler">{% for t in tabs %}<a href="{{ t.href }}"{% if t.current %} aria-current="page"{% endif %}>{{ t.label }}</a>{% endfor %}</nav>
 <div id="labeler-panel" hx-target="this">
 {% if !notice.is_empty() %}<p class="banner labeler-notice" data-notice>{{ notice }}</p>{% endif %}
-{% if tab.is_empty() || tab == "twin" %}
-{% if tab == "twin" %}{% if !has_kryphocron_twin %}<p class="muted no-twin">This labeler has no kryphocron twin: it does not moderate private posts.{% if draft && can_setup %} <a href="/ui/labelers/{{ id }}/setup/2?side=private">Add a twin</a>.{% else %} A twin is added during setup; adding one to an active labeler is not available yet.{% endif %}</p>{% endif %}{% endif %}
+{% if tab.is_empty() || tab == "kryphocron" %}
+{% if tab == "kryphocron" %}{% if !has_kryphocron_twin %}<p class="muted no-twin">This labeler has no kryphocron twin: it does not moderate private posts.{% if draft && can_setup %} <a href="/ui/labelers/{{ id }}/setup/2?side=kryphocron">Add a twin</a>.{% else %} A twin is added during setup; adding one to an active labeler is not available yet.{% endif %}</p>{% endif %}{% endif %}
 {% if tab.is_empty() && !community.is_empty() %}<p class="labeler-community">A community labeler, for {{ community }}. Its labels show only to the community's members, as the community's app says; cairn keeps no member list for it. The app's checks decide who reads it, and cairn checks its Umbrae policy before every write.</p>
 <section class="card label-writer" id="label-writer"><h2>Labels in community posts</h2>
 <p class="muted">Every label reaches the community's app directly. With the labeler account signed in, cairn also writes its open labels on the community's posts into each post's own Umbrae, where other apps that serve the community read them, and a takedown there counts as the community's. Removing a label deletes that record.</p>
@@ -32,21 +32,6 @@
 {% if !writer.expired.is_empty() %}<p class="banner unable">{{ writer.expired }}</p>{% endif %}
 {% if writer.waiting > 0 %}<p class="banner unable">{{ writer.waiting }} label{% if writer.waiting != 1 %}s{% endif %} waiting to be written or removed in community posts{% if !writer.problem.is_empty() %}: {{ writer.problem }}{% endif %}. The direct labels are not affected.</p>
 {% if can_setup %}<form method="post" action="/ui/labelers/{{ id }}/label-writer/retry" class="inline">{% call csrf_input() %}<button class="secondary">Retry now</button></form>{% endif %}{% endif %}
-</section>{% endif %}
-{% if let Some(u) = umbrae_layer %}<section class="card umbrae-layer" id="umbrae-layer"><h2>Umbrae layer</h2>
-<p class="muted">On the Umbrae layer this labeler labels hidden posts and reposts, and takes reports on them, under its own DID{% if !u.did.is_empty() %} (<code data-did-raw>{{ u.did }}</code>){% endif %}. Its labels reach prism directly and show only to people who may see the post. Public posts and accounts stay with its public identity, kryphocron private posts with its kryphocron twin.{% if u.twin != 0 && u.twin != id %} <a href="/ui/labelers/{{ u.twin }}">Its cases and audiences</a>.{% endif %}{% if u.parent != id %} <a href="/ui/labelers/{{ u.parent }}">The labeler</a>.{% endif %}</p>
-<dl class="facts"><dt>State</dt><dd>{% if u.on %}on{% else if u.twin != 0 %}off: it takes no new label or report; the labels it wrote stay{% else %}off{% endif %}</dd></dl>
-{% if can_setup %}<form method="post" action="/ui/labelers/{{ u.parent }}/umbrae-layer" class="stack">{% call csrf_input() %}
-<label>Serving apps (their OAuth client IDs, one per line; prism's first) <textarea name="apps" required>{{ u.apps }}</textarea></label>
-<label>Umbrae communities whose app names this labeler (optional; one per line, the app's service ref and the community's key) <textarea name="communities">{{ u.communities }}</textarea></label>
-{% if u.on %}<button name="op" value="save">Save</button> <button name="op" value="off" class="secondary" formnovalidate>Turn the Umbrae layer off</button>{% else %}<button name="op" value="on">Turn the Umbrae layer on</button>{% if u.twin != 0 %} <button name="op" value="save" class="secondary">Save</button>{% endif %}{% endif %}</form>{% endif %}
-{% if u.twin != 0 %}<h3>Labels in community posts</h3>
-{% if !u.locus.is_empty() %}<p class="banner unable">{{ u.locus }}</p>{% else %}<p class="muted">With the labeler account signed in, cairn also writes its open labels on posts of the communities above into each post's own Umbrae, after the community's app confirms it names the account. Everywhere else its labels stay in its labeler Umbrae.</p>
-{% if u.writer.did.is_empty() %}{% if can_setup %}<form method="post" action="/ui/labelers/{{ u.twin }}/label-writer/sign-in" class="stack">{% call csrf_input() %}<button>Sign in as <code data-did-raw>{{ u.did }}</code> to write labels into community posts</button></form>{% endif %}
-{% else %}<dl class="facts"><dt>Signed in as</dt><dd><code data-did-raw>{{ u.writer.did }}</code></dd><dt>Written in community posts</dt><dd>{{ u.writer.written }}</dd></dl>
-{% if can_setup %}<form method="post" action="/ui/labelers/{{ u.twin }}/label-writer/sign-out" class="inline">{% call csrf_input() %}<button class="secondary">Sign out</button></form>{% endif %}{% endif %}
-{% if !u.writer.expired.is_empty() %}<p class="banner unable">{{ u.writer.expired }}</p>{% endif %}
-{% if u.writer.waiting > 0 %}<p class="banner unable">{{ u.writer.waiting }} label{% if u.writer.waiting != 1 %}s{% endif %} waiting to be written or removed in community posts{% if !u.writer.problem.is_empty() %}: {{ u.writer.problem }}{% endif %}. The direct labels are not affected.</p>{% endif %}{% endif %}{% endif %}
 </section>{% endif %}
 {% if tab.is_empty() %}{% if let Some(r) = reportable %}{% include "reportable.html" %}{% endif %}<p><a href="/ui/labelers/{{ id }}?check=1">Check each origin's reachability</a></p>{% endif %}
 {% for i in identities %}
@@ -62,6 +47,27 @@
 {% if !i.served.is_empty() %}<h3>The document cairn serves</h3><pre class="served">{{ i.served }}</pre>{% endif %}
 </section>
 {% endfor %}
+{% endif %}
+{% if tab == "umbrae" %}
+{% if let Some(u) = umbrae_layer %}<section class="card umbrae-layer" id="umbrae-layer"><h2>Umbrae layer</h2>
+<p class="muted">On the Umbrae layer this labeler labels hidden posts and reposts, and takes reports on them, under its own DID{% if !u.did.is_empty() %} (<code data-did-raw>{{ u.did }}</code>){% endif %}. Its labels reach prism directly and show only to people who may see the post. Public posts and accounts stay with its public identity, kryphocron private posts with its kryphocron twin. Moderators pick no layer: a hidden post opened with this labeler selected is handled here.</p>
+<dl class="facts"><dt>State</dt><dd>{% if u.on %}on{% else if u.twin != 0 %}off: it takes no new label or report; the labels it wrote stay{% else %}off{% endif %}</dd></dl>
+{% if can_setup %}<form method="post" action="/ui/labelers/{{ u.parent }}/umbrae-layer" class="stack">{% call csrf_input() %}
+<label>Serving apps (their OAuth client IDs, one per line; prism's first) <textarea name="apps" required>{{ u.apps }}</textarea></label>
+<label>Umbrae communities whose app names this labeler (optional; one per line, the app's service ref and the community's key) <textarea name="communities">{{ u.communities }}</textarea></label>
+{% if u.on %}<button name="op" value="save">Save</button> <button name="op" value="off" class="secondary" formnovalidate>Turn the Umbrae layer off</button>{% else %}<button name="op" value="on">Turn the Umbrae layer on</button>{% if u.twin != 0 %} <button name="op" value="save" class="secondary">Save</button>{% endif %}{% endif %}</form>{% endif %}
+{% if u.twin != 0 %}<h3>Audiences</h3>
+{% if u.audiences.is_empty() %}<p class="muted">None: every label shows to everyone who may see the post.</p>{% else %}<ul class="layer-audiences">{% for (name, n) in u.audiences %}<li>{{ name }} <span class="muted">({{ n }})</span></li>{% endfor %}</ul>{% endif %}
+<p><a href="/ui/labelers/{{ u.twin }}/audiences">Edit the audiences</a></p>
+<h3>Labels in community posts</h3>
+{% if !u.locus.is_empty() %}<p class="banner unable">{{ u.locus }}</p>{% else %}<p class="muted">With the labeler account signed in, cairn also writes its open labels on posts of the communities above into each post's own Umbrae, after the community's app confirms it names the account. Everywhere else its labels stay in its labeler Umbrae.</p>
+{% if u.writer.did.is_empty() %}{% if can_setup %}<form method="post" action="/ui/labelers/{{ u.twin }}/label-writer/sign-in" class="stack">{% call csrf_input() %}<button>Sign in as <code data-did-raw>{{ u.did }}</code> to write labels into community posts</button></form>{% endif %}
+{% else %}<dl class="facts"><dt>Signed in as</dt><dd><code data-did-raw>{{ u.writer.did }}</code></dd><dt>Written in community posts</dt><dd>{{ u.writer.written }}</dd></dl>
+{% if can_setup %}<form method="post" action="/ui/labelers/{{ u.twin }}/label-writer/sign-out" class="inline">{% call csrf_input() %}<button class="secondary">Sign out</button></form>{% endif %}{% endif %}
+{% if !u.writer.expired.is_empty() %}<p class="banner unable">{{ u.writer.expired }}</p>{% endif %}
+{% if u.writer.waiting > 0 %}<p class="banner unable">{{ u.writer.waiting }} label{% if u.writer.waiting != 1 %}s{% endif %} waiting to be written or removed in community posts{% if !u.writer.problem.is_empty() %}: {{ u.writer.problem }}{% endif %}. The direct labels are not affected.</p>{% endif %}{% endif %}{% endif %}
+</section>
+{% else %}<p class="muted not-available no-umbrae-layer">This labeler has no Umbrae layer here: Umbrae labelers are off on this instance (<code>[umbrae] enabled</code>), or it is not a moderation labeler with a public identity.</p>{% endif %}
 {% endif %}
 {% if tab == "definitions" %}
 <p class="muted">The label values this labeler applies. An identifier cannot change once saved. A removed value can no longer be applied; labels in force keep it. Changes apply at once; publish to update the service record.{% if !moderation %} Request modes and request posts for user requests are not available yet.{% endif %}</p>

@@ -48,7 +48,7 @@ pub fn page_path(id: i64) -> String {
 /// One identity's unpublish step.
 #[derive(Debug, Clone)]
 pub struct UnpublishView {
-    /// `public` or `private`.
+    /// `public` or `kryphocron`.
     pub side: &'static str,
     /// Its DID.
     pub did: String,
@@ -184,7 +184,7 @@ async fn render_page(
     let identities: Vec<UnpublishView> = plans
         .iter()
         .map(|plan| UnpublishView {
-            side: plan.identity.side.as_str(),
+            side: plan.identity.side.slug(),
             did: plan.identity.did.clone(),
             published: plan
                 .deletes()

@@ -1,0 +1,2 @@
+<form class="filters manual-lookup" role="search" method="get" action="/ui/manual"><label>Handle, DID, post link or address <input type="search" name="q" value="{{ q }}" size="60" placeholder="alice.example, a DID, a post link, at://… or at:space/…" autocomplete="off" spellcheck="false" required></label> <button>Pull it up</button></form>
+{% if !problem.is_empty() %}<p class="banner unable manual-problem" role="alert">{{ problem }}</p>{% endif %}

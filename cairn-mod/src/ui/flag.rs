@@ -212,6 +212,13 @@ pub async fn flag(State(st): State<UiState>, headers: HeaderMap, body: Bytes) ->
         return r;
     }
     let f = Fields::parse(&body);
+    let s = match super::subject::parse_subject(f.get("subject")) {
+        Some(subject) => match super::layer::for_subject(&st.pool, &s, &subject).await {
+            Ok(s) => s,
+            Err(e) => return Error::from(e).into_response(),
+        },
+        None => s,
+    };
     match file(&st, &s, &f).await {
         Ok(Ok(back)) => no_store(see_other(&back)),
         Ok(Err(r)) => r,

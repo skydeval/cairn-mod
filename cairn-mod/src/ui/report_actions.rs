@@ -64,7 +64,7 @@ use axum::http::{HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
 
 use super::actions::build;
-use super::report::{back_with, posted};
+use super::report::{back_with, posted_for};
 
 use super::service::UiService;
 use super::session::Session;
@@ -379,7 +379,7 @@ pub async fn action(
     Path(id): Path<i64>,
     body: Bytes,
 ) -> Response {
-    let (s, f) = match posted(&st, &headers, &body).await {
+    let (s, f) = match posted_for(&st, &headers, &body, id).await {
         Ok(x) => x,
         Err(r) => return r,
     };
@@ -574,7 +574,7 @@ pub async fn no_action(
     Path(id): Path<i64>,
     body: Bytes,
 ) -> Response {
-    let (s, f) = match posted(&st, &headers, &body).await {
+    let (s, f) = match posted_for(&st, &headers, &body, id).await {
         Ok(x) => x,
         Err(r) => return r,
     };

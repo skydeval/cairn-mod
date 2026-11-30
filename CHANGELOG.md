@@ -11,12 +11,22 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - Umbrae twins: a moderation labeler's presence on the Umbrae layer,
   labelling hidden posts and reposts under the labeler's own public DID,
-  set up from the labeler's Overview (migration 0038).
+  set up from the labeler's Umbrae tab (migration 0038).
+- One labeler, three layers: a moderation labeler's page has a Kryphocron
+  and an Umbrae tab, and its Umbrae twin is no longer listed as a labeler
+  of its own. With the labeler selected, anything done to a hidden post is
+  carried out by its Umbrae twin and stored there.
+- Manual labeling (`/ui/manual`): pull a subject up by a handle, DID, post
+  link or address, to label or moderate it.
 
 ### Changed
 
 - Private twins are now called kryphocron twins; stored and wire names are
-  unchanged.
+  unchanged. Links say `?side=kryphocron` and `/ui/labelers/<id>/kryphocron`;
+  the earlier `?side=private` and `/twin` still work.
+- Umbrae labelers are called Umbrae labelers, not private (Umbrae) ones.
+- Labeling a hidden post with a moderation labeler selected no longer
+  answers "this subject is not labeled here".
 - A public labeler's `/.well-known/did.json` carries
   `Access-Control-Allow-Origin: *`; a kryphocron twin's does not.
 - Built against Umbrae 0.10.6.

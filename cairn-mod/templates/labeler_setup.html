@@ -8,7 +8,7 @@
 {% if id > 0 && !name.is_empty() %}<p class="back"><a href="/ui/labelers/{{ id }}">← {{ name }}</a></p>{% else %}<p class="back"><a href="/ui/configure/labelers">← All labelers</a></p>{% endif %}
 <h1>{% if name.is_empty() %}New labeler{% else %}Set up {{ name }}{% endif %}</h1>
 <ol class="steps">{% for s in steps %}<li class="{% if s.done %}done{% endif %}{% if s.current %} current{% endif %}">{% if s.href.is_empty() %}{{ s.title }}{% else %}<a href="{{ s.href }}"{% if s.current %} aria-current="step"{% endif %}>{{ s.title }}</a>{% endif %}{% if s.done %} ✓{% endif %}</li>{% endfor %}</ol>
-{% if side == "private" %}<p class="banner twin-steps">These steps set up the kryphocron twin.</p>{% endif %}
+{% if side == "kryphocron" %}<p class="banner twin-steps">These steps set up the kryphocron twin.</p>{% endif %}
 <div id="setup-panel" hx-target="this">
 {% if !notice.is_empty() %}<p class="banner setup-notice" data-notice>{{ notice }}</p>{% endif %}
 {% if !missing.is_empty() %}<p class="banner missing-permissions">Your role does not hold {% for m in missing %}<code>{{ m }}</code>{% if !loop.last %}, {% endif %}{% endfor %}{% if step == 1 %}, which setting up a labeler needs; ask a member who holds them{% else %}, which this step needs{% endif %}. Nothing is saved without them.</p>{% endif %}
@@ -21,8 +21,8 @@
 {% if !contract_needed.is_empty() %}<p class="muted contract-needed">{{ contract_needed }}</p>{% endif %}
 <label><input type="radio" name="kind" value="labels_only"> Labels-only labeler: publishes labels only, no reports</label></fieldset>
 {% if umbrae_offered %}<fieldset><legend>Visibility (fixed once created)</legend>
-<label><input type="checkbox" name="umbrae" value="1"> Private (Umbrae): no account, DID document or host; its labels and its existence reach Horizon members only, and inside cairn only members with a role on it see it</label>
-<fieldset class="umbrae-for"><legend>Whose labeler (private only)</legend>
+<label><input type="checkbox" name="umbrae" value="1"> Umbrae: no account, DID document or host; its labels and its existence reach Horizon members only, and inside cairn only members with a role on it see it</label>
+<fieldset class="umbrae-for"><legend>Whose labeler (Umbrae only)</legend>
 <label><input type="radio" name="umbrae_for" value="horizon" checked> Horizon's: its labels show to every Horizon member</label>
 <label><input type="radio" name="umbrae_for" value="community"> A community's: its labels show only to one Umbrae community's members, as the community's app says. cairn keeps no member list for it.</label>
 <label>Managing app (its service ref, <code>did#serviceId</code>) <input name="community_app" placeholder="did:web:prism.example#umbrae_app"></label>
@@ -41,7 +41,7 @@
 <label>Origin host <input name="host" value="{{ facts.host }}" required></label>
 <button>Save and continue</button></form>
 {% else if step == 3 %}<h2>Account</h2>
-{% if side == "private" %}<p class="twin-no-account">A twin needs no account: without one it publishes no service record, and nothing reads one. <a href="/ui/labelers/{{ id }}/setup/4?side=private">Skip this step</a>.</p>{% endif %}
+{% if side == "kryphocron" %}<p class="twin-no-account">A twin needs no account: without one it publishes no service record, and nothing reads one. <a href="/ui/labelers/{{ id }}/setup/4?side=kryphocron">Skip this step</a>.</p>{% endif %}
 <p>The labeler needs an atproto account with a repo at a PDS, for its service record.{% if facts.doc_mode == "cairn_web" %} cairn's document names the PDS and the repo's <code>#atproto</code> key.{% endif %}</p>
 {% if facts.doc_mode == "cairn_web" %}
 {% if !facts.handle.is_empty() && !facts.pds_url.is_empty() %}<section class="finish-account"><h3>Finish the account</h3>
@@ -51,8 +51,8 @@
 <button>Sign in and finish</button></form></section>{% endif %}
 <section class="create-account"><h3>Create the account for me</h3>
 <p>cairn creates the account for <code data-did-raw>{{ facts.did }}</code>: it serves a temporary key in the document, asks the PDS to create the account, puts the PDS's repo key in the document in its place, and activates the account. The password goes to the PDS only; cairn keeps none of it. Sign in with it later on the Publish screen.</p>
-<p>{% if side == "private" %}A twin's host serves no handle proof: the handle needs a DNS TXT record <code>_atproto.&lt;handle&gt;</code> with <code>did={{ facts.did }}</code>.{% else %}For the handle <code>{{ facts.handle_default }}</code> cairn serves the proof at <code>/.well-known/atproto-did</code> (the host's proxy must pass it); any other handle needs a DNS TXT record <code>_atproto.&lt;handle&gt;</code> with <code>did={{ facts.did }}</code>.{% endif %}</p>
-<form method="get" action="{{ action }}" class="inline check-pds">{% if side == "private" %}<input type="hidden" name="side" value="private">{% endif %}
+<p>{% if side == "kryphocron" %}A twin's host serves no handle proof: the handle needs a DNS TXT record <code>_atproto.&lt;handle&gt;</code> with <code>did={{ facts.did }}</code>.{% else %}For the handle <code>{{ facts.handle_default }}</code> cairn serves the proof at <code>/.well-known/atproto-did</code> (the host's proxy must pass it); any other handle needs a DNS TXT record <code>_atproto.&lt;handle&gt;</code> with <code>did={{ facts.did }}</code>.{% endif %}</p>
+<form method="get" action="{{ action }}" class="inline check-pds">{% if side == "kryphocron" %}<input type="hidden" name="side" value="kryphocron">{% endif %}
 <label>PDS URL <input name="pds" value="{{ facts.create_pds }}" placeholder="https://locus.example.com" required></label>
 <button class="secondary">Check this PDS</button></form>
 {% if facts.checked %}{% if facts.trusted %}<p class="pds-trusted">This PDS has registered this cairn: no invite code is needed.{% if !facts.cap.is_empty() %} {{ facts.cap }}{% endif %}{% if !facts.handle_domains.is_empty() %} Its handle domains: {% for d in facts.handle_domains %}<code>{{ d }}</code>{% if !loop.last %}, {% endif %}{% endfor %} (or the handle above, proved by this host).{% endif %}</p>{% else %}<p class="pds-standard">This PDS takes a standard sign-up; give an invite code if it asks for one.{% if !facts.pds_why.is_empty() %} Why: {{ facts.pds_why }}.{% endif %}</p>{% endif %}{% endif %}
@@ -97,9 +97,9 @@
 <button>Save and continue</button></form>
 {% else if step == 8 %}<h2>Kryphocron twin</h2>
 {% if let Some(r) = facts.reportable %}<p class="banner reportable-warning">As set up now, apps could not send reports about posts to this labeler. Reportable in apps: {{ r.what }}.{% if !r.why.is_empty() %} {{ r.why }}{% endif %}</p>{% endif %}
-{% if moderation %}<p>A twin labels private posts (<code>tools.kryphocron.*</code>) on a private label stream only prism reads. Without one, this labeler does not moderate private posts. A twin needs no account and no handle: cairn makes its <code>did:web</code>, generates its key and serves its document.</p>
+{% if moderation %}<p>A twin labels private posts (<code>tools.kryphocron.*</code>) on a label stream only prism reads. Without one, this labeler does not moderate private posts. A twin needs no account and no handle: cairn makes its <code>did:web</code>, generates its key and serves its document.</p>
 {% if facts.has_kryphocron_twin %}<section class="twin-added">
-<p>KryphocronTwin <code data-did-raw>{{ facts.did }}</code> on <code>{{ facts.host }}</code>{% if !facts.active_key.is_empty() %}, key <code>{{ facts.active_key }}</code>{% endif %}.</p>
+<p>Kryphocron twin <code data-did-raw>{{ facts.did }}</code> on <code>{{ facts.host }}</code>{% if !facts.active_key.is_empty() %}, key <code>{{ facts.active_key }}</code>{% endif %}.</p>
 <p class="twin-manual"><strong>Left for you:</strong> a DNS record for <code>{{ facts.host }}</code> pointing at this server (as for the labeler's own host), and this block in its reverse proxy. A wildcard certificate that covers the host serves its TLS; otherwise the proxy needs a certificate for it.</p>
 <p>Caddy</p><pre class="proxy">{{ facts.caddy }}</pre><p>nginx</p><pre class="proxy">{{ facts.nginx }}</pre>
 <p class="reach">{{ facts.reach }}</p>
@@ -112,10 +112,10 @@
 <details><summary>The twin's steps by hand</summary><ol class="twin-steps">{% for t in facts.twin_steps %}<li class="{% if t.done %}done{% endif %}"><a href="{{ t.href }}">{{ t.title }}</a>{% if t.done %} ✓{% endif %}</li>{% endfor %}</ol></details>
 </section>
 {% else %}<form method="post" action="{{ action }}" class="stack add-twin" hx-post="{{ action }}">{% call csrf_input() %}<input type="hidden" name="op" value="add">
-<label>KryphocronTwin host <input name="host" value="{{ facts.kryphocron_twin_host_default }}" required></label>
+<label>Kryphocron twin host <input name="host" value="{{ facts.kryphocron_twin_host_default }}" required></label>
 <button>Add a kryphocron twin (recommended for kryphocron private posts)</button></form>
 <form method="post" action="{{ action }}" hx-post="{{ action }}">{% call csrf_input() %}<input type="hidden" name="op" value="skip"><button class="secondary">No twin</button></form>
-<p class="muted">Or <a href="/ui/labelers/{{ id }}/setup/2?side=private">set the twin up by hand</a> (a did:plc, a document hosted elsewhere, or an account of its own).</p>{% endif %}
+<p class="muted">Or <a href="/ui/labelers/{{ id }}/setup/2?side=kryphocron">set the twin up by hand</a> (a did:plc, a document hosted elsewhere, or an account of its own).</p>{% endif %}
 {% endif %}
 {% else if step == 9 %}<h2>Publish</h2>
 {% if let Some(r) = facts.reportable %}<p class="banner reportable-warning">Before you publish: apps could not send reports about posts to this labeler. Reportable in apps: {{ r.what }}.{% if !r.why.is_empty() %} {{ r.why }}{% endif %} {{ crate::ui::reportable::SUBSCRIBERS_ONLY }}</p>{% endif %}

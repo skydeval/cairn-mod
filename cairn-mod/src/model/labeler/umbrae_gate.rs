@@ -420,6 +420,105 @@ pub async fn layer_of(conn: &mut PgConnection, labeler_id: i64) -> Result<Layer,
     })
 }
 
+/// What a moderator is told when a hidden post or repost is opened on a
+/// moderation labeler whose Umbrae layer is not on.
+pub const NO_UMBRAE_LAYER: &str = "Turn on this labeler's Umbrae layer to moderate hidden posts";
+
+/// `400 SubjectOutOfScope` with [`NO_UMBRAE_LAYER`].
+pub fn no_umbrae_layer() -> XrpcError {
+    XrpcError::bad_request("SubjectOutOfScope", NO_UMBRAE_LAYER)
+}
+
+/// Which labeler row carries out a labeler's work on a subject
+/// ([`acting_for`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Acting {
+    /// The labeler itself.
+    Same,
+    /// Its other layer: a moderation labeler's Umbrae layer for a hidden
+    /// subject, or an Umbrae layer's labeler for any other subject.
+    Other(i64),
+    /// A hidden subject on a moderation labeler whose Umbrae layer is off or
+    /// was never turned on: nothing carries it out ([`NO_UMBRAE_LAYER`]).
+    NoLayer,
+}
+
+impl Acting {
+    /// The labeler id that acts, given the one asked about; `None` for
+    /// [`Acting::NoLayer`].
+    pub fn id(self, asked: i64) -> Option<i64> {
+        match self {
+            Self::Same => Some(asked),
+            Self::Other(id) => Some(id),
+            Self::NoLayer => None,
+        }
+    }
+}
+
+/// The labeler row that carries out labeler `labeler_id`'s work on a subject
+/// that is hidden (a record inside an Umbrae) or not. One labeler has three
+/// layers and its member never picks between them:
+///
+/// - a moderation labeler hands a hidden subject to its Umbrae layer while
+///   that is on, so the event, case and labels are stored on that row and
+///   never on the labeler's own (whose public API and label stream never
+///   carry a hidden subject);
+/// - an Umbrae layer hands every other subject back to its labeler, which
+///   routes it to its public or Kryphocron identity;
+/// - every other labeler acts as itself.
+///
+/// In a build without Umbrae support no layer exists: always
+/// [`Acting::Same`].
+///
+/// # Errors
+///
+/// A database error.
+pub async fn acting_for(
+    conn: &mut PgConnection,
+    labeler_id: i64,
+    hidden: bool,
+) -> Result<Acting, sqlx::Error> {
+    if !SUPPORTED {
+        return Ok(Acting::Same);
+    }
+    type Row = (String, bool, Option<i64>, Option<i64>, Option<bool>);
+    let row: Option<Row> = sqlx::query_as(
+        "SELECT l.kind, l.umbrae_id IS NOT NULL, l.umbrae_twin_of,
+                (SELECT t.id FROM labeler t
+                 WHERE t.umbrae_twin_of = l.id AND t.state = 'active'),
+                (SELECT p.state = 'active' FROM labeler p WHERE p.id = l.umbrae_twin_of)
+         FROM labeler l WHERE l.id = $1",
+    )
+    .bind(labeler_id)
+    .fetch_optional(conn)
+    .await?;
+    let Some((kind, umbrae, twin_of, layer, parent_active)) = row else {
+        return Ok(Acting::Same);
+    };
+    Ok(match (hidden, umbrae, twin_of) {
+        (true, false, _) if kind == "moderation" => layer.map_or(Acting::NoLayer, Acting::Other),
+        (false, true, Some(parent)) if parent_active == Some(true) => Acting::Other(parent),
+        _ => Acting::Same,
+    })
+}
+
+/// The labeler whose definitions and reasons labeler `labeler_id` uses: its
+/// own, or for an Umbrae layer its labeler's.
+///
+/// # Errors
+///
+/// A database error.
+pub async fn lists_of(conn: &mut PgConnection, labeler_id: i64) -> Result<i64, sqlx::Error> {
+    Ok(sqlx::query_scalar::<_, Option<i64>>(
+        "SELECT coalesce(umbrae_twin_of, id) FROM labeler WHERE id = $1",
+    )
+    .bind(labeler_id)
+    .fetch_optional(conn)
+    .await?
+    .flatten()
+    .unwrap_or(labeler_id))
+}
+
 /// [`admit_event`] for an Umbrae labeler with its [`Layer`]: a permanent
 /// takedown (and reversal) of a post in one of its communities' Umbrae is
 /// taken, and a twin acts on hidden posts and reposts only

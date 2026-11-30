@@ -179,6 +179,9 @@ async fn the_wizard_takes_a_moderation_labeler_with_a_twin_to_active(pool: PgPoo
         .unwrap()
         .parse()
         .unwrap();
+    // The twin's steps are asked for by their earlier address
+    // (`?side=private`), which still works; cairn's own links and redirects
+    // say `?side=kryphocron`.
     let step = |n: u8, private: bool| {
         if private {
             format!("/ui/labelers/{id}/setup/{n}?side=private")
@@ -186,6 +189,7 @@ async fn the_wizard_takes_a_moderation_labeler_with_a_twin_to_active(pool: PgPoo
             format!("/ui/labelers/{id}/setup/{n}")
         }
     };
+    let linked = |n: u8, private: bool| step(n, private).replace("side=private", "side=kryphocron");
     assert_eq!(to, step(2, false));
     for private in [false, true] {
         let host = if private {
@@ -211,9 +215,12 @@ async fn the_wizard_takes_a_moderation_labeler_with_a_twin_to_active(pool: PgPoo
             let next = if private && n == 6 {
                 step(8, false)
             } else {
-                step(n + 1, private)
+                linked(n + 1, private)
             };
             assert_eq!(to, next);
+            // The new address opens the same step.
+            let (code, page) = e.get(a, &linked(n, private)).await;
+            assert_eq!(code, 200, "{page}");
         }
         if !private {
             let (code, to) = e.post(a, &step(7, false), &[("source", "default")]).await;
@@ -272,10 +279,32 @@ async fn the_wizard_takes_a_moderation_labeler_with_a_twin_to_active(pool: PgPoo
         overview.contains("did:web:eu.example") && overview.contains("did:web:eu-twin.example")
     );
     assert!(overview.contains("matching.key") && overview.contains("Not yet confirmed at prism"));
-    for tab in ["definitions", "reasons", "twin", "keys", "team"] {
+    // One labeler, three layers: its Kryphocron tab (also at its earlier
+    // address, `twin`) and its Umbrae tab.
+    for tab in [
+        "definitions",
+        "reasons",
+        "twin",
+        "kryphocron",
+        "umbrae",
+        "keys",
+        "team",
+    ] {
         let (code, page) = e.get(a, &format!("/ui/labelers/{id}/{tab}")).await;
         assert_eq!(code, 200, "{tab}: {page}");
+        assert!(
+            page.contains(&format!("href=\"/ui/labelers/{id}/kryphocron\"")),
+            "{tab}: {page}"
+        );
+        assert!(!page.contains("side=private"), "{tab}: {page}");
     }
+    let (_, old) = e.get(a, &format!("/ui/labelers/{id}/twin")).await;
+    let (_, new) = e.get(a, &format!("/ui/labelers/{id}/kryphocron")).await;
+    assert!(
+        old.contains("did:web:eu-twin.example") && new.contains("did:web:eu-twin.example"),
+        "{old}"
+    );
+    assert!(old.contains("id=\"identity-kryphocron\""), "{old}");
     // Activation fixed the identity.
     let (code, _) = e
         .post(

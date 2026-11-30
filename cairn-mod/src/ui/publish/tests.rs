@@ -1687,7 +1687,7 @@ async fn an_identity_without_an_account_is_no_account_not_a_failure(pool: PgPool
     );
     let html = e.screen_of(l).await;
     let public = section(&html, "public");
-    let twin = section(&html, "private");
+    let twin = section(&html, "kryphocron");
     assert!(public.contains(NO_ACCOUNT), "{public}");
     assert!(twin.contains(KRYPHOCRON_TWIN_NO_ACCOUNT), "{twin}");
     for s in [public, twin] {

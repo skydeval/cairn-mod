@@ -13,10 +13,23 @@ team roster.
 - **Further labelers** are added in the UI (Configure → Labelers → New
   labeler) and live in the database. Nothing about them goes in the
   configuration file.
-- **Private (Umbrae) labelers** are further labelers with no network
-  presence at all: no DID document, host, key or account. They exist only
-  between cairn, prism and Horizon. They need a build with Umbrae support.
-  See [Private (Umbrae) labelers](#private-umbrae-labelers).
+- **Umbrae labelers** are further labelers with no network presence at
+  all: no DID document, host, key or account. They exist only between
+  cairn, prism and Horizon. They need a build with Umbrae support. See
+  [Umbrae labelers](#umbrae-labelers).
+
+A moderation labeler works on up to three layers, and its page
+(Configure → Labelers → its name) has a tab for each beside its Overview:
+
+| Layer | What it moderates | Tab |
+|---|---|---|
+| Public | accounts and public records | Overview |
+| Kryphocron | kryphocron private posts, through its [kryphocron twin](#kryphocron-twins) | **Kryphocron** |
+| Umbrae | Umbrae hidden posts and reposts, through its [Umbrae twin](#umbrae-twins) | **Umbrae** |
+
+Moderators pick a labeler, never a layer. A label, an action, a case, a
+history or a report on a subject is carried out on the layer that subject
+belongs to. See [One labeler, three layers](#one-labeler-three-layers).
 
 ## Types
 
@@ -75,22 +88,28 @@ section, `labeler_identity.side = 'private'`, the `labeler_dids`
 A moderation labeler can also be present on the Umbrae layer, so one
 labeler covers public posts, kryphocron private posts and Umbrae hidden
 posts. Its Umbrae twin needs a build with Umbrae support and `[umbrae]
-enabled = true`, and is set up on the labeler's Overview, in the **Umbrae
-layer** card (`labeler.setup`), never in the config file.
+enabled = true`, and is set up on the labeler's **Umbrae** tab
+(`labeler.setup`), never in the config file. The tab holds everything of
+the layer: on and off, its serving apps, its communities, its audiences,
+the sign-in for labels in community posts, and its state.
 
 - **Same DID.** As Umbrae's model has it, a labeler Umbrae (a
   `tools.umbrae.labeler` Umbrae at `self`) has the labeler's own DID as its
   authority. So the twin labels with `src` the labeler's **public DID**: no
-  new DID and no link field. In cairn it is an Umbrae labeler row of its
-  own, named "<labeler> (Umbrae layer)", whose Umbrae id is that DID.
+  new DID and no link field. In cairn's database it is a labeler row of
+  its own whose Umbrae id is that DID, but no screen lists it as a labeler:
+  it is the labeler's Umbrae tab, and it is in neither the labelers list
+  nor the switcher.
 - **Hidden subjects only.** It labels hidden posts and reposts, and takes
   reports on them, never accounts or public records. Public subjects stay
   with the public identity and kryphocron private posts with the
-  kryphocron twin. A moderation labeler without an Umbrae twin refuses
-  hidden subjects (`400 SubjectOutOfScope`).
+  kryphocron twin. A moderation labeler without an Umbrae twin, or with it
+  off, refuses hidden subjects (`400 SubjectOutOfScope`); in the UI the
+  refusal reads "Turn on this labeler's Umbrae layer to moderate hidden
+  posts".
 - **Its policy** is a memberspace, not publicly readable or writable,
   published, with `allowedApps` the serving apps' OAuth client IDs, which
-  the card asks for (prism's is `https://<prism host>/umbrae/client-metadata.json`).
+  the tab asks for (prism's is `https://<prism host>/umbrae/client-metadata.json`).
   Readers are read-only members. cairn checks it with Umbrae's
   `check_labeler_policy` before every write of the twin's records.
 - **Its records** follow the labeler: its policies and reasons records are
@@ -102,14 +121,14 @@ layer** card (`labeler.setup`), never in the config file.
   labeler's do (`listLabelers` lists it with `id` the public DID and
   `public: true`). Hidden-content labels never go on `subscribeLabels`.
 - **Labels in community posts.** For the Umbrae communities listed on the
-  card, whose app names the labeler's account, cairn also writes its open
+  tab, whose app names the labeler's account, cairn also writes its open
   labels on those communities' posts into each post's own Umbrae, as a
   community labeler does, through a kept OAuth session as the labeler's own
   account, after the app confirms it names the account. Its `!takedown`
   there counts as the community's takedown; anywhere else it takes nothing
   down. Nothing is ever written in-space into a group, followers or private
   Umbrae, and no label with an audience. An account on Locus, which has no
-  Umbrae support, can't sign in; the card says so, and the direct path
+  Umbrae support, can't sign in; the tab says so, and the direct path
   still works.
 - **Reports.** `createDirectReport` naming the labeler's public DID with a
   `hiddenPostRef` goes to its Umbrae twin while it is on; without one it is
@@ -117,6 +136,49 @@ layer** card (`labeler.setup`), never in the config file.
 - **Off.** Turning it off retires it: it takes no new label or report, and
   the labels it wrote stay. To remove it, delete it as any disabled
   labeler; a labeler with an Umbrae twin can't be deleted before it.
+
+### One labeler, three layers
+
+With a moderation labeler selected, a moderator opens any subject and acts
+on it; cairn carries the work out on the right layer.
+
+- **A hidden post or repost** (its subject screen, a label or any other
+  action, its case, its history, a report on it) is handled by the
+  labeler's Umbrae twin. The event, the case and the labels are stored on
+  the twin's row and never on the labeler's own, so nothing about a hidden
+  post appears on the labeler's public Ozone API or on `subscribeLabels`.
+  The label choices are the labeler's own definitions.
+- **Every other subject** is handled by the labeler itself: its public
+  identity, or its kryphocron twin for a kryphocron private post.
+- **With the Umbrae layer off**, a hidden post shows no controls and says
+  "Turn on this labeler's Umbrae layer to moderate hidden posts"; an action
+  posted anyway is refused the same way and writes nothing.
+
+The lists (Reports, Queue, Work) show one layer's cases at a time, since a
+hidden post's reports are kept on the twin's row. **Switch labeler** offers
+"Show its Umbrae layer's lists" under a labeler whose Umbrae layer is on,
+and the way back beside it. Opening a report from either list works
+whichever is shown.
+
+### Manual labeling
+
+**Manual labeling** in the menu (`/ui/manual`), for members who can label
+or act, pulls a subject up by its address: type it, and it opens on that
+page with its preview, its current labels and the label and moderation
+panels, on the right layer by itself. It takes:
+
+- a handle or a DID (the account);
+- a post link from bsky.app or Horizon: `…/profile/<handle or
+  DID>/post/<key>`, Horizon's `…/ppost/<key>` (a kryphocron private post)
+  and `…/hpost/<key>` (a hidden post), or a profile link;
+- an `at://` address, by DID or by handle;
+- an `at:space/` address (a hidden post or repost).
+
+A hidden post's link names no Umbrae, so cairn finds the post among those
+it already holds a version or a report of; when it holds none, or several
+with that key, it asks for the `at:space/` address. Anything else is
+refused with what is wrong. The search box at the top of the menu still
+goes to the subject's own screen.
 
 ## The key directory
 
@@ -365,7 +427,7 @@ A labeler's **Disable or delete** tab (needs `instance.labelers`):
 The primary can be unpublished, but not disabled or deleted. The CLI form
 of delete is `cairn admin labeler delete`.
 
-## Private (Umbrae) labelers
+## Umbrae labelers
 
 An Umbrae labeler is a labeler whose labels, records and very existence
 reach Horizon's members and nobody else. It has no DID document, host,
@@ -407,7 +469,7 @@ serves or routes to one.
 
 ### Creating one
 
-Configure → Labelers → **New labeler**, then tick **Private (Umbrae)** in
+Configure → Labelers → **New labeler**, then tick **Umbrae** in
 the first step. It is offered only while Umbrae labelers are on, and only
 to holders of `instance.labelers`. The choice is fixed once the labeler is
 created.
@@ -592,7 +654,9 @@ role, or an enabled assignment on that labeler, while the member is
 enabled. For everyone else:
 
 - it is missing from the labeler lists and the switcher, and each of its
-  pages answers as for a labeler id that doesn't exist;
+  pages answers as for a labeler id that doesn't exist (a moderation
+  labeler's Umbrae twin is in neither for anyone: it is that labeler's
+  Umbrae tab);
 - the subject screen shows a subject's Umbrae labels only to members who
   see the labeler, so a public post with one looks the same as with none;
 - member views leave out assignments on labelers the viewer doesn't see.
@@ -654,7 +718,7 @@ Umbrae labeler for one community: its labels show only to that
 community's members. Run one cairn instance per community.
 
 **Setting one up.** Configure → Labelers → **New labeler**, tick
-**Private (Umbrae)**, then under **Whose labeler** choose **A
+**Umbrae**, then under **Whose labeler** choose **A
 community's** and give:
 
 - **Managing app**: the app's service ref, such as

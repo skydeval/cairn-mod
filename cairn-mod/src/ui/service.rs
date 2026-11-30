@@ -236,6 +236,26 @@ where
     ) -> BoxFuture<'_, Result<i64, XrpcError>> {
         Box::pin(async move {
             let deadline = RequestBudget::start().deadline();
+            // One labeler, three layers: every event the screens write on a
+            // hidden post or repost is its labeler's Umbrae layer's, stored
+            // on that row; with the layer off it is refused, saying so.
+            {
+                use crate::model::labeler::umbrae_gate;
+                let mut conn = self.intake.pool.acquire().await.map_err(|e| {
+                    tracing::error!(event = "ui_emit_layer_failed", error = %e);
+                    XrpcError::internal()
+                })?;
+                let hidden = ev.subject.hidden_uri().is_some();
+                let acting = umbrae_gate::acting_for(&mut conn, ev.labeler_id, hidden)
+                    .await
+                    .map_err(|e| {
+                        tracing::error!(event = "ui_emit_layer_failed", error = %e);
+                        XrpcError::internal()
+                    })?;
+                ev.labeler_id = acting
+                    .id(ev.labeler_id)
+                    .ok_or_else(umbrae_gate::no_umbrae_layer)?;
+            }
             emit_event::admit_parsed(self, Some(role), &mut ev, &raw_cids)?;
             let emitted =
                 emit_event::run_emit_to(self.clone(), ev, role, deadline, audience).await?;
