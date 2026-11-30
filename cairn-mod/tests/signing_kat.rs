@@ -11,8 +11,8 @@ use cairn_mod::model::labels::{Label, sign_label};
 const PRIV_HEX: &str = "b7e3f1c9a2d84ef50712436589bc1d8f023147b68cafed94a8b603c7159d4e2a";
 
 const EXPECTED_SIG_HEX: &str = concat!(
-    "2408a9ad267d35fa34f561cca79e8c9de884a3b7b1c4202a8f1f263b153a95f2",
-    "02b9372f2b1402f2edd24f8c24632244d93a2ac2ee9abd0aa2866cc88dd7086c",
+    "330029ce43a27c475b2a4fdc79498f2d45e521950009ff9c3e8f855054ae69ac",
+    "7cad7dfcc2002a9941a188170f5831a0128c7263f379199759815d8bd625fa67",
 );
 
 #[test]

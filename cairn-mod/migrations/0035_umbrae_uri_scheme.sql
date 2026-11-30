@@ -4,7 +4,7 @@
 --   record: at:space/{ownerDid}/{groupType}/{key}/{authorDid}/{collection}/{rkey}
 --
 -- The old form, `at://{ownerDid}/space/...`, names the same thing. cairn
--- keys a hidden post by its URI, so every stored old-form URI cairn may
+-- keys an Umbrae post by its URI, so every stored old-form URI cairn may
 -- rewrite is rewritten here, and the old and new spellings of one post are
 -- one subject (one status, one set of reports, strikes and labels).
 --
@@ -25,7 +25,7 @@
 --   private_view, label_action, config_change: the audit chain's hash
 --     covers them. An event lookup matches both spellings, and an event row
 --     is read in the new form.
---   label: its signature covers `uri`. cairn signs no label on a hidden
+--   label: its signature covers `uri`. cairn signs no label on an Umbrae
 --     post (routing refuses one), so it holds none.
 --   umbrae_record: a label record's content is its CID, and Umbrae's rules
 --     no longer read an old-form subject. The old rows stay as they are and
@@ -33,11 +33,11 @@
 --     the new form, once, at the next start of a build with Umbrae support
 --     (`service_state.umbrae_label_reissue`, null until done).
 --
--- Holding no hidden URI, so untouched: the enforcement tables
+-- Holding no Umbrae URI, so untouched: the enforcement tables
 -- (enforcement_outbox, label_negation_pending, prism_reindex_check,
 -- prism_reindex_note, outbox_note), which only an account or a public
 -- record reaches; hosting_event, relay_proof and relay_pending_verification
--- (the relay's public records); verification; inbox_notification (a hidden
+-- (the relay's public records); verification; inbox_notification (an Umbrae
 -- post's notification names its author's account).
 --
 -- Every old-form URI cairn stored was written by Umbrae's parser, so is

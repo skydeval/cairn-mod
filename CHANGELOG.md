@@ -130,7 +130,6 @@ membership; it is optional, off by default, and needs a build with the
 
 ## [0.1.0] - 2026-11-14
 
-First public release.
 
 ### Added
 

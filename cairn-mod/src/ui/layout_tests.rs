@@ -167,7 +167,7 @@ async fn a_members_layout_is_saved_reset_and_refused(pool: PgPool) {
     assert_eq!(cards(&html), DEFAULT);
 }
 
-const IMAGE: &str = "bafkreihwihm6kpd6zuwhhlro75p5qks5qtrcu55jp3gddbfjsieiv7wuka";
+const IMAGE: &str = "bafkreidm3nz7peth3rjf7rjdon6fq7m7kxuoc2hmryiiofneyo2hjpofmi";
 
 #[crate::testing::cairn_test]
 async fn the_report_screen_shows_the_post_and_closed_drawers(pool: PgPool) {

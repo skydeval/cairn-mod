@@ -1,5 +1,5 @@
---  ( "A pending negation and another labeler's
--- takedown"): labeler L's `own` pending negation on a row that labeler M's
+-- A pending negation and another labeler's takedown: labeler L's `own`
+-- pending negation on a row that labeler M's
 -- prism-removing takedown applied again is released only once the PDS has
 -- confirmed M's push, at or past the generation it set
 -- (`generation_at_reversal`), instead of a lift. `confirm_applied` marks

@@ -152,7 +152,7 @@ async fn the_plc_stub_applies_operations_fails_its_log_and_takes_hand_edits() {
         404
     );
 
-    // A document scripted the old way (no `data`) is read back as data.
+    // A document scripted without `data` is read back as data.
     ctl.update(|s| {
         s["docs"]["did:plc:oldzaaaaaaaaaaaaaaaaaaaa"] = plc::doc(
             "did:plc:oldzaaaaaaaaaaaaaaaaaaaa",

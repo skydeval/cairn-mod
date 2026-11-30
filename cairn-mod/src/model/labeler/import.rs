@@ -697,7 +697,7 @@ pub async fn backfilled(pool: &PgPool) -> Result<bool, sqlx::Error> {
 }
 
 /// The backfill (step 4), after the import: idempotent batches, then the
-/// marker. Run before the listener binds, after the old binary has stopped,
+/// marker. Run before the listener binds, after the outgoing binary has stopped,
 /// so nothing it writes can miss it.
 ///
 /// # Errors

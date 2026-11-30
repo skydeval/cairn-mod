@@ -237,7 +237,7 @@ can be reached through a PDS proxy. Your reverse proxy must pass
 `/direct/` through; the shipped templates do.
 
 [Labelers](labelers.md#the-umbrae-layer) explains the layer itself. Some
-names here say "hidden" for historical reasons; see
+names here say "hidden"; see
 [Names you will see](labelers.md#names-you-will-see).
 
 Without Umbrae support in the build, or with `[umbrae] enabled = false`,
@@ -509,7 +509,7 @@ To connect one:
 4. **Turn checking on** in the link service (for Horizon's,
    `LINK_SAFELINK_ENABLED=true`).
 5. **Start with empty rule tables** in the link service (for Horizon's,
-   `safelink_rule` and `safelink_cursor`). A position left over from
+   `safelink_rule` and `safelink_cursor`). A position kept from
    following another service would skip cairn's events up to that point.
 
 **Rule feeds.** An outside feed keeps its own set of rules in step by

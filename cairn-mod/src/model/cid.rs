@@ -199,7 +199,7 @@ pub fn canonical_blob_cids<'a>(
 mod tests {
     use super::*;
 
-    const BLOB_B32: &str = "bafkreigxnoofflq3v4g3x54pk36v5pjtt2nb3imkxtknj7ieisguo527le";
+    const BLOB_B32: &str = "bafkreiggdriqhq73sja4t7ks3aczshuh5hx4jm56lh6rbb3dbrmwlrxpjq";
 
     fn base58btc(cid: &BlobCid) -> String {
         multibase::encode(multibase::Base::Base58Btc, cid.cid().to_bytes())
@@ -238,7 +238,7 @@ mod tests {
 
     #[test]
     fn wrong_codec_and_garbage_are_refused() {
-        let record = "bafyreicfhjw57i7cubyg53qqqvgfa3seip23omadrwb7v4zkbwwmtano3u";
+        let record = "bafyreigyyom43xdqbfiynts3lbxstm6tfujv5hjwtwlsu55scocys7iwae";
         assert_eq!(BlobCid::parse(record), Err(CidRefused::Codec));
         assert!(RecordCid::parse(record).is_ok());
         assert_eq!(RecordCid::parse(BLOB_B32), Err(CidRefused::Codec));
@@ -278,7 +278,7 @@ mod tests {
 
     #[test]
     fn refusals_never_echo_the_cid() {
-        let e = BlobCid::parse("bafyreicfhjw57i7cubyg53qqqvgfa3seip23omadrwb7v4zkbwwmtano3u")
+        let e = BlobCid::parse("bafyreigyyom43xdqbfiynts3lbxstm6tfujv5hjwtwlsu55scocys7iwae")
             .unwrap_err();
         assert!(!e.to_string().contains("bafy"));
         assert!(!format!("{e:?}").contains("bafy"));

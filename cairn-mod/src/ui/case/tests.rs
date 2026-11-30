@@ -550,7 +550,7 @@ async fn a_hidden_posts_case_content_is_the_teams_only(pool: PgPool) {
     use crate::model::record::{check_version, encode_block, value_from_json};
     let author = "did:plc:casehiddenauthorzaaaaaaa";
     let triage = "did:plc:casehiddentriagezaaaaaaa";
-    let image = "bafkreihwihm6kpd6zuwhhlro75p5qks5qtrcu55jp3gddbfjsieiv7wuka";
+    let image = "bafkreidm3nz7peth3rjf7rjdon6fq7m7kxuoc2hmryiiofneyo2hjpofmi";
     let uri = |rkey: &str| {
         format!(
             "at:space/did:plc:ownerzaaaaaaaaaaaaaaaaaa/tools.umbrae.space/3kgroupaaaaa2/{author}/tools.umbrae.post/{rkey}"

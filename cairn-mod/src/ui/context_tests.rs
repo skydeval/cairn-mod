@@ -170,7 +170,7 @@ async fn context_posts_show_decoded_and_capture_one_hop_from_an_anchor(pool: PgP
     assert_eq!(e.capture(&t, &q6, &ctx("parent", &p1)).await.status, 403);
     assert_eq!(e.capture(&t, &q6, &ctx("root", &p1)).await.status, 403);
     assert_eq!(e.capture(&t, &q6, &ctx("quote", &p1)).await.status, 403);
-    // Context captures created no basis: Q2 alone is still refused.
+    // Context captures created no basis: `q2` alone is still refused.
     assert_eq!(e.capture(&t, &q2, &[]).await.status, 403);
     assert_eq!(
         count(&pool, "SELECT count(*) FROM moderation_event").await,

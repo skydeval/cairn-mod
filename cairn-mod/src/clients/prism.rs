@@ -639,7 +639,7 @@ mod tests {
             "/did:plc:prismzaaaaaaaaaaaaaaaaaa",
             [Reply::status(500)],
         );
-        // The first setup script was replaced before any resolution.
+        // The second setup script takes the first's place before any resolution.
         assert!(matches!(
             prism.endpoint().await.unwrap_err(),
             PrismReadError::Unresolvable

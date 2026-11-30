@@ -426,8 +426,8 @@ pub(crate) fn state_words(state: &str) -> String {
     }
 }
 
-/// The Kryphocron tab's path segment (`twin` before it was renamed; that
-/// segment still opens the tab).
+/// The Kryphocron tab's path segment (`twin` opens the tab
+/// too).
 pub const KRYPHOCRON_TAB: &str = "kryphocron";
 /// The Umbrae tab's path segment.
 pub const UMBRAE_TAB: &str = "umbrae";

@@ -54,7 +54,7 @@
 //! `Access-Control-Allow-Origin: *`, and a preflight (`OPTIONS`) is answered
 //! for `POST` with the `Authorization` and `Content-Type` headers. The calls
 //! carry a bearer service token and no cookie, so the origin grants nothing.
-//! `[service] horizon_origins` is still read but no longer limits these
+//! `[service] horizon_origins` is read but does not limit these
 //! routes. Every answer is `Cache-Control: no-store`.
 //!
 //! Lines about these methods are at `DEBUG` with the numeric labeler id

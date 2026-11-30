@@ -138,7 +138,7 @@ ALTER TABLE report
 -- The record key a trust-link write chose.
 ALTER TABLE labeler_write_pending ADD COLUMN rkey text;
 
--- An imported definition whose identifier fails today's rule: kept and
+-- An imported definition whose identifier fails the identifier rule: kept and
 -- published as it is.
 ALTER TABLE label_definition ADD COLUMN legacy_identifier boolean NOT NULL DEFAULT false;
 

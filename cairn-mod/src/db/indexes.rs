@@ -21,7 +21,7 @@
 //! until the contract step (`cairn migrate --contract`, [`super::contract`])
 //! drops it: [`CONTRACT_DROPS`] lists each one, whether it is a table
 //! constraint, a primary key, a unique index or a plain one, and whether the
-//! migrations or only an earlier index step built it. The old binary's
+//! migrations or only an earlier index step built it. The outgoing binary's
 //! writes satisfy both, since every row it writes gets `labeler_id` 1.
 //!
 //! A listed key that a new one replaces leaves this list for a

@@ -138,8 +138,8 @@ async fn a_draft_deletes_for_good(pool: PgPool) {
 }
 
 /// Disable closes every way to act as it, re-enable restores it, and a used
-/// labeler is deleted only once disabled and unpublished; a labeler an
-/// earlier version hid is deleted the same way.
+/// labeler is deleted only once disabled and unpublished; a labeler
+/// marked hidden is deleted the same way.
 #[crate::testing::cairn_test]
 async fn disable_enable_and_delete_a_used_labeler(pool: PgPool) {
     let registry = import_primary(&pool, &config_with("postgres://u@h/d", "/k", "").config).await;
@@ -229,7 +229,7 @@ async fn disable_enable_and_delete_a_used_labeler(pool: PgPool) {
     )
     .await
     .unwrap();
-    // As an earlier version left it: hidden.
+    // Marked hidden.
     sqlx::query("UPDATE labeler SET hidden_at = clock_timestamp() WHERE id = $1")
         .bind(id)
         .execute(&pool)

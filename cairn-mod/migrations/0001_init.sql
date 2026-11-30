@@ -1,4 +1,4 @@
--- cairn  schema.
+-- cairn's first schema.
 --
 -- Conventions:
 -- * Timestamps are timestamptz. No column defaults to the current time:
@@ -129,9 +129,8 @@ CREATE TABLE subject_snapshot (
 
 CREATE INDEX subject_snapshot_did_idx ON subject_snapshot (did);
 
--- The DID document and handle kept with a subject's snapshots (,
--- "Target" step 3). One row per DID, replaced by each later resolution
--- stored with a snapshot.
+-- The DID document and handle kept with a subject's snapshots. One row per
+-- DID, replaced by each later resolution stored with a snapshot.
 CREATE TABLE stored_did_document (
     did         text PRIMARY KEY,
     document    jsonb NOT NULL,

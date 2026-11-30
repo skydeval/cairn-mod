@@ -365,10 +365,10 @@ async fn a_cid_mismatch_is_dropped_and_logged(pool: PgPool) {
     let log = String::from_utf8(cap.0.lock().unwrap().clone()).unwrap();
     assert!(log.contains("snapshot_cid_unverified"), "{log}");
     assert!(!log.contains("\"n\""), "no value in the log");
-    // A real record's given CID passes and is 'given'.
+    // A fixture record's given CID passes and is 'given'.
     let fixture: serde_json::Value = serde_json::from_str(
         &std::fs::read_to_string(
-            Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/records/bsky-post.json"),
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/records/post.json"),
         )
         .unwrap(),
     )

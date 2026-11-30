@@ -260,13 +260,13 @@ mod tests {
     }
 
     const FIXTURES: [&str; 3] = [
-        include_str!("../../tests/fixtures/records/bsky-profile.json"),
-        include_str!("../../tests/fixtures/records/bsky-post.json"),
-        include_str!("../../tests/fixtures/records/bsky-post-images.json"),
+        include_str!("../../tests/fixtures/records/profile.json"),
+        include_str!("../../tests/fixtures/records/post.json"),
+        include_str!("../../tests/fixtures/records/post-images.json"),
     ];
 
     #[test]
-    fn recompute_matches_real_record_cids() {
+    fn recompute_matches_fixture_record_cids() {
         for text in FIXTURES {
             let (cid, value) = fixture(text);
             let checked = check_version(&value, Some(&cid)).unwrap();
@@ -321,7 +321,7 @@ mod tests {
             "$type": "tools.kryphocron.feed.postPrivate",
             "encodedContent": {"$bytes": "AAECAwQ"},
             "encodedContentCodec": "laquna/0.2",
-            "quote": {"$link": "bafyreicfhjw57i7cubyg53qqqvgfa3seip23omadrwb7v4zkbwwmtano3u"},
+            "quote": {"$link": "bafyreigyyom43xdqbfiynts3lbxstm6tfujv5hjwtwlsu55scocys7iwae"},
         });
         let v = value_from_json(&json).unwrap();
         let m = v.as_map().unwrap();
@@ -331,7 +331,7 @@ mod tests {
     }
 
     #[test]
-    fn walk_finds_every_blob_ref_in_real_records() {
+    fn walk_finds_every_blob_ref_in_fixture_records() {
         let (_, profile) = fixture(FIXTURES[0]);
         let cids: Vec<String> = blob_cids(&value_from_json(&profile).unwrap())
             .iter()
@@ -340,8 +340,8 @@ mod tests {
         assert_eq!(
             cids,
             [
-                "bafkreichzyovokfzmymz36p5jibbjrhsur6n7hjnzxrpbt5jaydp2szvna",
-                "bafkreihwihm6kpd6zuwhhlro75p5qks5qtrcu55jp3gddbfjsieiv7wuka",
+                "bafkreidm3nz7peth3rjf7rjdon6fq7m7kxuoc2hmryiiofneyo2hjpofmi",
+                "bafkreido2awc6jcm5uf25mu5i3msjqdegwnasof4wrvr2q66ven6jdhobe",
             ]
         );
         let (_, images) = fixture(FIXTURES[2]);
@@ -351,15 +351,15 @@ mod tests {
             .collect();
         assert_eq!(
             cids,
-            ["bafkreigxnoofflq3v4g3x54pk36v5pjtt2nb3imkxtknj7ieisguo527le"]
+            ["bafkreiggdriqhq73sja4t7ks3aczshuh5hx4jm56lh6rbb3dbrmwlrxpjq"]
         );
         let (_, text_only) = fixture(FIXTURES[1]);
         assert!(blob_cids(&value_from_json(&text_only).unwrap()).is_empty());
     }
 
-    const BLOB_A: &str = "bafkreigxnoofflq3v4g3x54pk36v5pjtt2nb3imkxtknj7ieisguo527le";
-    const BLOB_B: &str = "bafkreihwihm6kpd6zuwhhlro75p5qks5qtrcu55jp3gddbfjsieiv7wuka";
-    const BLOB_C: &str = "bafkreichzyovokfzmymz36p5jibbjrhsur6n7hjnzxrpbt5jaydp2szvna";
+    const BLOB_A: &str = "bafkreiggdriqhq73sja4t7ks3aczshuh5hx4jm56lh6rbb3dbrmwlrxpjq";
+    const BLOB_B: &str = "bafkreidm3nz7peth3rjf7rjdon6fq7m7kxuoc2hmryiiofneyo2hjpofmi";
+    const BLOB_C: &str = "bafkreido2awc6jcm5uf25mu5i3msjqdegwnasof4wrvr2q66ven6jdhobe";
 
     fn typed(cid: &str) -> serde_json::Value {
         serde_json::json!({"$type": "blob", "ref": {"$link": cid}, "mimeType": "image/jpeg", "size": 10})
@@ -411,7 +411,7 @@ mod tests {
         let json = serde_json::json!({
             "a": {"cid": "QmYwAPJzv5CZsnA625s3Xf2nemtYgPpHdWEz79ojWnPbdG", "mimeType": "image/png"},
             // A DAG-CBOR CID in a blob ref is not a blob the PDS holds.
-            "b": typed("bafyreicfhjw57i7cubyg53qqqvgfa3seip23omadrwb7v4zkbwwmtano3u"),
+            "b": typed("bafyreigyyom43xdqbfiynts3lbxstm6tfujv5hjwtwlsu55scocys7iwae"),
             "c": typed(BLOB_A),
             "d": {"cid": z, "mimeType": "image/png"},
         });

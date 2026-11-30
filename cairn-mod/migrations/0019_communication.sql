@@ -1,8 +1,8 @@
--- : communication.
+-- Communication.
 --
--- Same conventions as 0001 and 0015: identity id columns (in place of
--- `bigserial`); no column defaults to the current time (every stored time is
--- one read of the database clock taken after the transaction's locks, C9).
+-- Same conventions as 0001 and 0015: identity id columns; no column defaults
+-- to the current time (every stored time is one read of the database clock
+-- taken after the transaction's locks).
 
 -- ---------------------------------------------------------------------------
 -- Message templates: configuration, not audit-chained.
@@ -25,7 +25,7 @@ CREATE TABLE communication_template (
 -- ---------------------------------------------------------------------------
 -- Email event columns: written for modEventEmail only, each part of
 -- the row's chain content only when non-null, so earlier rows verify
--- unchanged. Columns, not `meta`, as asks.
+-- unchanged. Columns, not `meta` (the Events screen's filter indexes one).
 -- ---------------------------------------------------------------------------
 
 ALTER TABLE moderation_event
@@ -37,8 +37,8 @@ ALTER TABLE moderation_event
 CREATE INDEX moderation_event_email_undelivered_idx ON moderation_event (created_at)
     WHERE email_is_delivered = false;
 
--- Every type present at this migration:  eleven,  three,
---  two (0018 runs first; this list must keep them), and
+-- Every type present at this migration: 0001's eleven, 0015's three,
+-- 0018's two (0018 runs first; this list must keep them), and
 -- modEventEmail.
 ALTER TABLE moderation_event DROP CONSTRAINT moderation_event_action_check;
 ALTER TABLE moderation_event ADD CONSTRAINT moderation_event_action_check CHECK (action IN (

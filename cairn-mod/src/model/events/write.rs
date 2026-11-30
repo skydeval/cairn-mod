@@ -245,7 +245,7 @@ fn new_event(
     }
     // The strike fields on the types that carry them, the
     // other types' ignored; `policies` as Ozone's joined string on a
-    // takedown only (no longer in `meta`).
+    // takedown only (not in `meta`).
     let strikes = ev.kind.carries_strikes();
     let stored = ev.subject.storage();
     // A message's or conversation's convo id, when not '', in `meta` too, as

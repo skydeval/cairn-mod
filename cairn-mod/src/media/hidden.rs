@@ -143,7 +143,7 @@ impl HiddenBlobs for PrismHiddenBlobs {
 mod tests {
     use super::*;
 
-    const B: &str = "bafkreihwihm6kpd6zuwhhlro75p5qks5qtrcu55jp3gddbfjsieiv7wuka";
+    const B: &str = "bafkreidm3nz7peth3rjf7rjdon6fq7m7kxuoc2hmryiiofneyo2hjpofmi";
 
     #[test]
     fn the_hidden_path_names_the_did_and_canonical_cid() {

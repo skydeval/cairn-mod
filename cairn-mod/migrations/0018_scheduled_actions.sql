@@ -1,10 +1,8 @@
--- : scheduled takedowns and batch actions (,,
---,,).
+-- Scheduled takedowns and batch actions.
 --
--- Same conventions as 0001: identity id columns (in place of
--- `bigserial`); no column defaults to the current time (every stored time is
--- one read of the database clock taken after the transaction's locks, A6);
--- kinds are text with CHECK constraints.
+-- Same conventions as 0001: identity id columns; no column defaults to the
+-- current time (every stored time is one read of the database clock taken
+-- after the transaction's locks); kinds are text with CHECK constraints.
 
 -- ---------------------------------------------------------------------------
 -- Scheduled actions, Ozone's `scheduled_action`.
@@ -61,7 +59,7 @@ CREATE INDEX moderation_event_mod_tool_batch_id_idx ON moderation_event (mod_too
     WHERE mod_tool_batch_id IS NOT NULL;
 
 -- The full list present at this point (the constraint is re-created whole by
--- each slice that extends it).
+-- each migration that extends it).
 ALTER TABLE moderation_event DROP CONSTRAINT moderation_event_action_check;
 ALTER TABLE moderation_event ADD CONSTRAINT moderation_event_action_check CHECK (action IN (
     'modEventReport', 'modEventAcknowledge', 'modEventEscalate',

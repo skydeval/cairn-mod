@@ -1,6 +1,5 @@
--- The deleted-account purge's schedule ( "The deleted-account
--- purge", L55). The design names when a check or a purge attempt runs, not
--- where that is kept, so both live on the DID's `tracked_account` row:
+-- The deleted-account purge's schedule: when a check or a purge attempt
+-- runs next. Both live on the DID's `tracked_account` row:
 --
 -- * `purge_check_due`: a confirmation check is owed (an `#account` frame with
 --   status `deleted`, an `#account` frame with `active = true` while

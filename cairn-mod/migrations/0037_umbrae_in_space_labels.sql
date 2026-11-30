@@ -1,5 +1,5 @@
 -- In-space labels of a community labeler: its unrestricted labels on the
--- community's hidden posts and reposts, also written as
+-- community's Umbrae posts and reposts, also written as
 -- `com.atproto.label.record`s into the post's own community Umbrae, in the
 -- labeler account's repo, through a kept OAuth session. Every label still
 -- goes to the community's app over the direct methods too.
@@ -19,7 +19,7 @@ ALTER TABLE labeler ADD COLUMN umbrae_writer_did text;
 -- deletes its record; nothing negates it.
 CREATE TABLE umbrae_space_label (
     labeler_id bigint NOT NULL REFERENCES labeler (id),
-    -- The hidden post's or repost's URI (`at:space/` form).
+    -- The Umbrae post's or repost's URI (`at:space/` form).
     subject text NOT NULL,
     val text NOT NULL,
     wanted boolean NOT NULL,

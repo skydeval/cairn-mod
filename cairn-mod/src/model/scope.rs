@@ -12,7 +12,7 @@
 //!   sets `cairn_mode_clamped{ceiling, observed}`. Each tick also
 //!   re-computes every labeler's records and compares them with their last
 //!   read-back, logging `service_record_drift` once per
-//!   change into drift. The records no longer depend on the mode, so a
+//!   change into drift. The records do not depend on the mode, so a
 //!   mode change is not drift.
 //! - [`enforce`]: a **public subject** (any account, any
 //!   public record) is admitted on every path in every mode, member or not,

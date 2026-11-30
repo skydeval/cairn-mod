@@ -22,7 +22,7 @@
 {% if !edit %}<p class="muted">Read only: a member with labeler.setup on the primary labeler (an owner or an admin) sets the client.</p>{% else %}
 <form method="post" action="/ui/configure/client" class="stack">
 <input type="hidden" name="csrf" value="{{ csrf }}">
-<label>Address <input name="url" value="{{ form_url }}" placeholder="atzenith.social" required></label>
+<label>Address <input name="url" value="{{ form_url }}" placeholder="zenith.example.com" required></label>
 <p class="muted">The site's address only, with no path. It is always opened over https.</p>
 <label>Name <input name="name" maxlength="40" value="{{ form_name }}" placeholder="Zenith"></label>
 <p class="muted">What the links call it: "Open in Zenith". Empty: the address's host.</p>

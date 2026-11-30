@@ -64,7 +64,7 @@ CREATE TABLE umbrae_flag (
     created_at      timestamptz NOT NULL
 );
 
--- A hidden post carried as evidence on its author's account report at a
+-- An Umbrae post carried as evidence on its author's account report at a
 -- public labeler, keyed by the `modEventReport` event and written in the
 -- filing transaction. Readers join `report.event_id`. Never read by a
 -- `tools.ozone.*` method.
@@ -82,7 +82,7 @@ UPDATE member_role SET created_at = granted_at;
 ALTER TABLE member_role ALTER COLUMN created_at SET DEFAULT clock_timestamp(),
                         ALTER COLUMN created_at SET NOT NULL;
 
--- `horizon.hidden_posts`: read hidden posts in Horizon. The built-in
+-- `horizon.hidden_posts`: read Umbrae posts in Horizon. The built-in
 -- moderation roles hold it by default. As 0030 does, it is added only where
 -- the built-in still holds every permission it was left with after 0030, so
 -- an operator's edits stand. Operator-made roles and `verifier` are left

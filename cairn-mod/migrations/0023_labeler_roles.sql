@@ -1,11 +1,10 @@
--- , the role model.
+-- Many labelers, the role model.
 --
--- Additive, like 0021: the old binary may still serve and reads none of it.
+-- Additive, like 0021: the outgoing binary may still serve and reads none of it.
 --
--- * Two rows of split where a gate of today is finer than the row,
---   so each built-in role still passes exactly what its role passes today
---  :
---   - `reports.admin`:  admin-only gates (strict-access queues:
+-- * Two permissions of 0021 split where a gate is finer than the permission,
+--   so each built-in role still passes exactly what its fixed role passed:
+--   - `reports.admin`: the report layer's admin-only gates (strict-access queues:
 --     seeing them unassigned, setting the flag, adding their members; and
 --     acting for another member: queue membership and report claims), beside
 --     `reports.manage`, its moderator gate;

@@ -182,7 +182,7 @@ pub struct Labeler {
     pub state: String,
     /// Whether it is the primary.
     pub is_primary: bool,
-    /// A retired labeler an earlier version hid (`labeler.hidden_at`): left
+    /// A retired labeler marked hidden (`labeler.hidden_at`): left
     /// out of every list, its host still served.
     pub hidden: bool,
     /// Its identities, the public one first.

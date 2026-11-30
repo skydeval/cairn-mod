@@ -594,7 +594,7 @@ pub async fn labeler_start(
         }
     }
     // The members' roles: in the import's transaction above, or here
-    // for a labeler 1 an earlier binary imported without them.
+    // for a labeler 1 imported without them.
     let members_now = match import::import_members(pool).await {
         Ok(Some(m)) => {
             tracing::info!(

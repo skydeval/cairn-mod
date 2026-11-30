@@ -13,7 +13,7 @@
 //!   is deleted as it is; any other labeler is disabled and unpublished
 //!   first. The confirmation says so in plain words, and which of its
 //!   accounts are deleted at their PDS (the Locus trust link) and which
-//!   stay. A labeler an earlier version hid is deleted the same way.
+//!   stay. A labeler marked hidden is deleted the same way.
 //!
 //! Every button asks first: `?confirm=disable|enable|delete` shows what the
 //! step does in plain words with a "Yes" button that posts it. Disable,

@@ -39,7 +39,7 @@ fn loaded(extra: &str) -> crate::config::Loaded {
     crate::testing::config_with("postgres://u@h/d", "/k", extra)
 }
 
-/// The migrations before the labeler tables: the old binary's schema.
+/// The migrations before the labeler tables: the outgoing binary's schema.
 fn pre_multi_labeler() -> Migrator {
     Migrator {
         migrations: Cow::Owned(
@@ -122,7 +122,7 @@ async fn reindex_check(pool: &PgPool, uri: Option<&str>) -> i64 {
 }
 
 /// The expand migration applied while
-/// the old binary serves, its writes after it belonging to labeler 1; then
+/// the outgoing binary serves, its writes after it belonging to labeler 1; then
 /// the restart's import and backfill; and nothing published changes:
 /// every label row (id, `seq`, signature) and every event hash is as it
 /// was, each identity's sequence continues with no gap, the audit chain
@@ -131,7 +131,7 @@ async fn reindex_check(pool: &PgPool, uri: Option<&str>) -> i64 {
 #[crate::testing::cairn_test(migrations = false)]
 async fn the_upgrade_changes_nothing_published(pool: PgPool) {
     pre_multi_labeler().run(&pool).await.unwrap();
-    // The old binary's state.
+    // The outgoing binary's state.
     let post = TestSubject::public_post(AUTHOR, "1");
     let lifted = TestSubject::public_post(AUTHOR, "3");
     let account_row = OutboxFixture::account(AUTHOR).legacy().insert(&pool).await;
@@ -173,11 +173,11 @@ async fn the_upgrade_changes_nothing_published(pool: PgPool) {
     .await
     .unwrap();
 
-    // The expand step of the new binary's `cairn migrate`, the old binary
+    // The expand step of the new binary's `cairn migrate`, the outgoing binary
     // still serving.
     MIGRATOR.run(&pool).await.unwrap();
     indexes::build(&pool).await.unwrap();
-    // The old binary keeps writing, in the old shapes.
+    // The outgoing binary keeps writing, in the old shapes.
     let after_expand = OutboxFixture::account("did:plc:otherzaaaaaaaaaaaaaaaaaa")
         .legacy()
         .insert(&pool)
@@ -512,7 +512,7 @@ locales = [{ lang = "en", name = "Spam", description = "Spam" }]
 }
 
 /// Once imported, `publish-service-record` reads the database and
-/// no longer reads the files, which log `labeler_config_superseded`; before
+/// does not read the files, which log `labeler_config_superseded`; before
 /// the import, the files are read.
 #[crate::testing::cairn_test]
 async fn after_the_import_the_files_are_superseded(pool: PgPool) {

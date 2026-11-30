@@ -8,7 +8,7 @@ fixture, and that every reference signature verifies in cairn.
 
 ## Reference versions
 
-Resolved when the fixtures were generated (2026-04-22); `package.json` pins
+Resolved when the fixtures were generated (2026-11-30); `package.json` pins
 the two direct ones exactly:
 
 - `@atproto/crypto@0.4.5` (`Secp256k1Keypair.sign`);

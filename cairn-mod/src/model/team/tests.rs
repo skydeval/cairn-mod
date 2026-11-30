@@ -702,7 +702,7 @@ async fn identity_dids_are_refused_as_members(pool: PgPool) {
 #[crate::testing::cairn_test]
 async fn the_import_of_todays_roles(pool: PgPool) {
     use crate::model::labeler::import::{MembersImported, import_members};
-    // Rows as the old binary writes them.
+    // Rows as the outgoing binary writes them.
     for (did, role, disabled) in [
         (ADMIN, "admin", false),
         (ADMIN2, "admin", true),

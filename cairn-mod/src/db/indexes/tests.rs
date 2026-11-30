@@ -247,7 +247,7 @@ async fn the_contract_list_names_every_old_uniqueness(pool: PgPool) {
     }
 }
 
-/// A row written the old binary's way (no `labeler_id`)
+/// A row written the outgoing binary's way (no `labeler_id`)
 /// belongs to labeler 1 and satisfies both the old and the new uniqueness.
 #[crate::testing::cairn_test]
 async fn an_old_binary_write_gets_labeler_1_under_both_keys(pool: PgPool) {
@@ -270,7 +270,7 @@ async fn an_old_binary_write_gets_labeler_1_under_both_keys(pool: PgPool) {
         e.as_database_error().and_then(|d| d.code()).as_deref(),
         Some("23505")
     );
-    // The old binary's own upsert target still exists.
+    // The outgoing binary's own upsert target still exists.
     sqlx::query(
         "INSERT INTO moderation_subject_status (did, review_state, created_at, updated_at)
          VALUES ('did:plc:azaaaaaaaaaaaaaaaaaaaaaa', 'closed', clock_timestamp(), clock_timestamp())

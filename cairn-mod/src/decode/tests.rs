@@ -9,8 +9,8 @@ use crate::model::record::{encode_block, value_from_json};
 const DID: &str = "did:plc:authorzaaaaaaaaaaaaaaaaa";
 const PP: &str = "tools.kryphocron.feed.postPrivate";
 const MARKER: &str = "zq-secret-marker-text";
-const BLOB_A: &str = "bafkreihwihm6kpd6zuwhhlro75p5qks5qtrcu55jp3gddbfjsieiv7wuka";
-const BLOB_B: &str = "bafkreichzyovokfzmymz36p5jibbjrhsur6n7hjnzxrpbt5jaydp2szvna";
+const BLOB_A: &str = "bafkreidm3nz7peth3rjf7rjdon6fq7m7kxuoc2hmryiiofneyo2hjpofmi";
+const BLOB_B: &str = "bafkreido2awc6jcm5uf25mu5i3msjqdegwnasof4wrvr2q66ven6jdhobe";
 
 fn uri(rkey: &str) -> String {
     format!("at://{DID}/{PP}/{rkey}")

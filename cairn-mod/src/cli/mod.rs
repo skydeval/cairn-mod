@@ -287,7 +287,7 @@ async fn database_empty(pool: &sqlx::PgPool) -> Result<bool, sqlx::Error> {
 }
 
 /// On an upgrade, before labeler 1 is imported, `--owner` names only a DID
-/// already on the roster, so the old binary never reads a
+/// already on the roster, so the outgoing binary never reads a
 /// roster row without a `member.role`.
 async fn owner_allowed_on_upgrade(pool: &sqlx::PgPool, did: &str) -> Result<bool, sqlx::Error> {
     let identities: bool = sqlx::query_scalar("SELECT to_regclass('labeler_identity') IS NOT NULL")

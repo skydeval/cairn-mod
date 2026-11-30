@@ -19,8 +19,8 @@ use crate::model::snapshot::{NewVersion, Provenance, SourceKind, store_version};
 use crate::testing::{Reply, StubServer};
 
 const DID: &str = "did:plc:examplerecordsaaaaaaaaaa";
-const POST_FIXTURE: &str = include_str!("../../../tests/fixtures/records/bsky-post.json");
-const PROFILE_FIXTURE: &str = include_str!("../../../tests/fixtures/records/bsky-profile.json");
+const POST_FIXTURE: &str = include_str!("../../../tests/fixtures/records/post.json");
+const PROFILE_FIXTURE: &str = include_str!("../../../tests/fixtures/records/profile.json");
 const GET_RECORD: &str = "/xrpc/com.atproto.repo.getRecord";
 const REPO_STATUS: &str = "/xrpc/com.atproto.sync.getRepoStatus";
 const LATEST_COMMIT: &str = "/xrpc/com.atproto.sync.getLatestCommit";
@@ -104,8 +104,8 @@ async fn chain(with_primary: bool) -> Chain {
 const PROFILE_PATH: &str = "/xrpc/app.bsky.actor.getProfile";
 
 fn profile_view() -> serde_json::Value {
-    json!({"did": DID, "handle": "bsky.app",
-           "avatar": "https://cdn.example/img/avatar/plain/did:plc:examplerecordsaaaaaaaaaa/bafkreihwihm6kpd6zuwhhlro75p5qks5qtrcu55jp3gddbfjsieiv7wuka@jpeg"})
+    json!({"did": DID, "handle": "records.example",
+           "avatar": "https://cdn.example/img/avatar/plain/did:plc:examplerecordsaaaaaaaaaa/bafkreidm3nz7peth3rjf7rjdon6fq7m7kxuoc2hmryiiofneyo2hjpofmi@jpeg"})
 }
 
 async fn store_profile(pool: &PgPool) -> String {
@@ -160,7 +160,7 @@ async fn a_profile_falls_through_every_step_to_the_account_snapshot(pool: PgPool
     };
     assert_eq!(source, HydrationSource::AccountSnapshot);
     assert_eq!(got.as_deref(), Some(cid.as_str()));
-    assert_eq!(value.0["displayName"], "Bluesky");
+    assert_eq!(value.0["displayName"], "Example");
     // Every step was tried, in order.
     assert_eq!(c.primary.requests_to(PROFILE_PATH).len(), 1);
     assert_eq!(c.fallback.requests_to(PROFILE_PATH).len(), 1);
@@ -316,7 +316,7 @@ async fn an_inactive_account_at_the_pds_falls_through_without_get_record(pool: P
         let record = RecordRef {
             did: DID,
             collection: "app.bsky.feed.post",
-            rkey: "3l6oveex3ii2l",
+            rkey: "3kexamplepost",
         };
         assert_eq!(
             c.hydrator.record(&record).await,
@@ -363,7 +363,7 @@ async fn a_record_chain_ends_at_the_pds_and_never_shows_the_evidence(pool: PgPoo
     let record = RecordRef {
         did: DID,
         collection: "app.bsky.feed.post",
-        rkey: "3l6oveex3ii2l",
+        rkey: "3kexamplepost",
     };
     assert_eq!(c.hydrator.record(&record).await, Hydrated::Unavailable);
     assert_eq!(
@@ -375,7 +375,7 @@ async fn a_record_chain_ends_at_the_pds_and_never_shows_the_evidence(pool: PgPoo
 
     // The fallback's post view is used, with its media marked.
     let view = json!({"posts": [{"uri": uri, "cid": post["cid"], "record": post["value"],
-        "embed": {"images": [{"thumb": "https://cdn.example/img/feed_thumbnail/plain/did:plc:examplerecordsaaaaaaaaaa/bafkreichzyovokfzmymz36p5jibbjrhsur6n7hjnzxrpbt5jaydp2szvna@jpeg",
+        "embed": {"images": [{"thumb": "https://cdn.example/img/feed_thumbnail/plain/did:plc:examplerecordsaaaaaaaaaa/bafkreido2awc6jcm5uf25mu5i3msjqdegwnasof4wrvr2q66ven6jdhobe@jpeg",
                               "fullsize": "https://cdn.example/img/feed_fullsize/plain/x/notacid@jpeg",
                               "alt": "https://not.media.example/"}]}}]});
     c.fallback.script("GET", posts, [Reply::json(200, &view)]);
@@ -396,7 +396,7 @@ async fn a_record_chain_ends_at_the_pds_and_never_shows_the_evidence(pool: PgPoo
             },
             MediaUrl {
                 pointer: "/embed/images/0/thumb".into(),
-                cid: Some("bafkreichzyovokfzmymz36p5jibbjrhsur6n7hjnzxrpbt5jaydp2szvna".into())
+                cid: Some("bafkreido2awc6jcm5uf25mu5i3msjqdegwnasof4wrvr2q66ven6jdhobe".into())
             },
         ]
     );
@@ -405,12 +405,12 @@ async fn a_record_chain_ends_at_the_pds_and_never_shows_the_evidence(pool: PgPoo
 #[test]
 fn media_urls_name_their_cid_in_any_url_shape() {
     for url in [
-        "https://cdn.example/img/avatar/plain/did:plc:azaaaaaaaaaaaaaaaaaaaaaa/bafkreihwihm6kpd6zuwhhlro75p5qks5qtrcu55jp3gddbfjsieiv7wuka@jpeg",
-        "https://pds.example/xrpc/com.atproto.sync.getBlob?did=did:plc:azaaaaaaaaaaaaaaaaaaaaaa&cid=bafkreihwihm6kpd6zuwhhlro75p5qks5qtrcu55jp3gddbfjsieiv7wuka",
+        "https://cdn.example/img/avatar/plain/did:plc:azaaaaaaaaaaaaaaaaaaaaaa/bafkreidm3nz7peth3rjf7rjdon6fq7m7kxuoc2hmryiiofneyo2hjpofmi@jpeg",
+        "https://pds.example/xrpc/com.atproto.sync.getBlob?did=did:plc:azaaaaaaaaaaaaaaaaaaaaaa&cid=bafkreidm3nz7peth3rjf7rjdon6fq7m7kxuoc2hmryiiofneyo2hjpofmi",
     ] {
         assert_eq!(
             cid_in_url(url).as_deref(),
-            Some("bafkreihwihm6kpd6zuwhhlro75p5qks5qtrcu55jp3gddbfjsieiv7wuka"),
+            Some("bafkreidm3nz7peth3rjf7rjdon6fq7m7kxuoc2hmryiiofneyo2hjpofmi"),
             "{url}"
         );
     }

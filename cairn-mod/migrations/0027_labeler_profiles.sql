@@ -1,5 +1,4 @@
--- Labeler profiles and the Locus trust link's record writes ( design
--- A4).
+-- Labeler profiles and the Locus trust link's record writes.
 --
 -- * `labeler_profile`: each identity's profile as cairn holds it (display
 --   name, description, avatar and banner, PNG or JPEG of at most 1,000,000

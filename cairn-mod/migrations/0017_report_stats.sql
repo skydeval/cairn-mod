@@ -1,8 +1,8 @@
--- : report stats.
+-- Report stats.
 --
--- Same conventions as 0001: an identity id column ( convention, in
--- place of `bigserial`); no column defaults to the current time
--- (`computed_at` is the computation's own `clock_timestamp()` read, M4).
+-- Same conventions as 0001: an identity id column; no column defaults to the
+-- current time (`computed_at` is the computation's own `clock_timestamp()`
+-- read).
 -- Rows are derived counts and sums: no record content, never purged, not
 -- chained.
 --

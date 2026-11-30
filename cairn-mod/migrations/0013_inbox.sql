@@ -1,12 +1,11 @@
--- : the inbox.
+-- The inbox.
 --
--- Same conventions as 0001: identity id columns ( convention, in
--- place of `bigserial`); no column defaults to the current time (every
--- stored time is one read of the database clock taken after the
--- transaction's locks, S13); kinds are text with CHECK constraints.
+-- Same conventions as 0001: identity id columns; no column defaults to the
+-- current time (every stored time is one read of the database clock taken
+-- after the transaction's locks); kinds are text with CHECK constraints.
 --
--- `author_notification` is dropped by the migration that replaces its writer
--- (S3-08), not here.
+-- `author_notification` is dropped by the migration that replaces its writer,
+-- not here.
 
 -- ---------------------------------------------------------------------------
 -- Notifications
@@ -61,8 +60,8 @@ ALTER TABLE moderation_event
     ADD COLUMN appeal_submitted_by text,
     ADD COLUMN target_services     text;
 
--- The author inbox's public events (Ozone's PUBLIC_EVENT_ACTIONS; slices 4
--- and 6 widen the action CHECK for the three cairn does not write yet).
+-- The author inbox's public events (Ozone's PUBLIC_EVENT_ACTIONS; later
+-- migrations widen the action CHECK for the other three).
 CREATE INDEX moderation_event_public_idx
     ON moderation_event (subject_did, created_at DESC, id DESC)
     WHERE action IN ('modEventTakedown', 'modEventLabel', 'modEventEmail',
@@ -71,7 +70,7 @@ CREATE INDEX moderation_event_public_idx
 
 -- ---------------------------------------------------------------------------
 -- Report indexes. Both appeal tokens count as appeals.
--- 2b's `(reporter_did, created_at)` stays.
+-- 0004's `(reporter_did, created_at)` stays.
 -- ---------------------------------------------------------------------------
 
 CREATE INDEX report_reporter_updated_idx

@@ -1414,8 +1414,7 @@ pub(super) async fn apply_sync_from(
 
 /// The record block is taken through
 /// the hash-checked index. A corrupt copy under the op's CID placed before
-/// the good one no longer wins (the unhashed lookup took the first section and dropped
-/// the version); a CAR carrying only a corrupt copy is still dropped and
+/// the good one does not win; a CAR carrying only a corrupt copy is still dropped and
 /// logged.
 #[crate::testing::cairn_test]
 async fn a_corrupt_copy_before_the_good_block_does_not_win(pool: PgPool) {

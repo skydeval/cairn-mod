@@ -1,12 +1,12 @@
 -- Disabling and deleting labelers.
 --
--- A labeler is **disabled** by retiring it:
+-- A labeler is **disabled** by retiring it (`state = 'retired'`):
 -- reversible, its host keeps serving its DID document and labels, its
 -- intake is closed.
 --
 -- * `deleted`: a draft deleted from the UI. Its row stays, so the
 --   `config_change` rows naming it keep verifying; its identities, keys and
---   sidecars are gone and its
+--   sidecars are gone (its DIDs and hosts leave the host map) and its
 --   slug is freed.
 -- * `labeler.hidden_at`: a retired labeler "deleted" from the UI. It is left
 --   out of every list and the switcher; it stays retired, its DIDs stay
@@ -17,7 +17,7 @@
 -- * `member_effective` leaves out retired and deleted labelers: the team
 --   cannot act as them.
 --
--- Additive for the old binary: it writes none of the new values.
+-- Additive for the outgoing binary: it writes none of the new values.
 
 SET LOCAL lock_timeout = '5s';
 

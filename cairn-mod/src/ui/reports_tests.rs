@@ -730,7 +730,7 @@ async fn every_layers_reports_are_in_one_list_with_menu_links_per_layer(pool: Pg
         .unwrap();
     assert_eq!(stored, l2);
 
-    // A session stored on the layer's row (an earlier version put it there)
+    // A session stored on the layer's row
     // reads as the labeler's: every layer, not the Umbrae one alone.
     sqlx::query("UPDATE ui_session SET labeler_id = $1 WHERE did = $2")
         .bind(twin)

@@ -43,7 +43,7 @@ pub(super) const MODERATOR: &str = "did:plc:revealmoderatorzaaaaaaaa";
 pub(super) const MARK_TEXT: &str = "zq-reveal-marker-text";
 pub(super) const MARK_FACET: &str = "zq-reveal-marker-facet";
 pub(super) const MARK_EMBED: &str = "zq-reveal-marker-embed";
-pub(super) const BLOB: &str = "bafkreihwihm6kpd6zuwhhlro75p5qks5qtrcu55jp3gddbfjsieiv7wuka";
+pub(super) const BLOB: &str = "bafkreidm3nz7peth3rjf7rjdon6fq7m7kxuoc2hmryiiofneyo2hjpofmi";
 
 pub(super) fn uri(rkey: &str) -> String {
     format!("at://{AUTHOR}/{PP}/{rkey}")

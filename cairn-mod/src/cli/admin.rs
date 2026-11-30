@@ -1313,7 +1313,7 @@ async fn member(loaded: &crate::config::Loaded, command: &MemberCommand) -> Exit
                 let r = team::role_by_name(tx.after_chain_tip()?, role)
                     .await?
                     .ok_or_else(|| crate::error::XrpcError::invalid_request("no role of that name"))?;
-                // Before the import fills the primary, the old binary may
+                // Before the import fills the primary, the outgoing binary may
                 // still serve and must never read a roster row without a
                 // `member.role`: only `owner --instance` on a DID
                 // already on the roster.

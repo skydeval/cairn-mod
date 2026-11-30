@@ -640,7 +640,7 @@ async fn a_key_dir_that_cannot_be_read_closes_unknown_hosts(pool: PgPool) {
 }
 
 /// Once the primary's active key is a `key_dir` file, its TOML path is
-/// not read: a missing TOML key no longer matters.
+/// not read: a missing TOML key does not matter.
 #[crate::testing::cairn_test]
 async fn after_a_rotation_the_toml_key_is_not_read(pool: PgPool) {
     primary(&pool).await;

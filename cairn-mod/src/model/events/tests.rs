@@ -71,7 +71,7 @@ fn the_fourteen_types_parse_and_anything_else_is_unsupported() {
         "modEventPriorityScore",
         "modEventMuteReporter",
         "modEventUnmuteReporter",
-        // No longer UnsupportedEvent.
+        // Supported: not UnsupportedEvent.
         "modEventEmail",
         "modEventDivert",
     ] {

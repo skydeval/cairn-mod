@@ -1,5 +1,4 @@
--- The subject screen's "the author's DID no longer resolves" note (design
---).
+-- The subject screen's "the author's DID no longer resolves" note.
 --
 -- * `pds_unresolved_at`: when an applied read of the URI last tried the
 --   author's PDS and could not, because the author's DID did not resolve to

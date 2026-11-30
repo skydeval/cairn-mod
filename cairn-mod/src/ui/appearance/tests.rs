@@ -157,7 +157,7 @@ async fn the_choice_round_trips_through_the_cookie_onto_every_page(pool: PgPool)
         );
         // The menu: no account menu on the name; the foot of the side nav
         // holds Switch labeler, Preferences and Sign out, in that order; no
-        // Appearance item any more.
+        // Appearance item.
         assert_eq!(
             html.matches("<a class=\"item\" href=\"/ui/preferences\"><span>Preferences</span></a>")
                 .count(),

@@ -11,7 +11,7 @@
 //!   CONCURRENTLY` outside a transaction, and a primary key is swapped, in
 //!   one transaction, for one on the new index (named as the index, so the
 //!   index step and `cairn serve`'s start check still find it);
-//! - `enforcement_outbox.parent_uris`, no longer read or written, is
+//! - `enforcement_outbox.parent_uris`, neither read nor written, is
 //!   dropped;
 //! - every foreign key of [`NOT_VALID_FOREIGN_KEYS`] and every CHECK of
 //!   [`NOT_VALID_CHECKS`] is validated.

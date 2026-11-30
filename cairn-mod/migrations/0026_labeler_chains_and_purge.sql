@@ -1,5 +1,4 @@
--- One audit chain per labeler, and deleting a labeler for good (
--- A2, A3).
+-- One audit chain per labeler, and deleting a labeler for good.
 --
 -- * `audit_chain_per_labeler` (`service_state`): the one-time re-link of
 --   the rows written as one global chain into one chain per labeler

@@ -1,12 +1,10 @@
--- : link safety rules,
--- ported from Ozone's safelink tables.
+-- Link safety rules, ported from Ozone's safelink tables.
 --
 -- Same conventions as 0001: no column defaults to the current time (every
 -- stored time is the write's one read of the database clock, truncated to
 -- milliseconds); kind columns are text with CHECK constraints. No safelink
 -- path relies on these CHECKs: every value is validated before a statement
--- runs. created_by has no foreign key: a former member's DID stays
---.
+-- runs. created_by has no foreign key: a former member's DID stays.
 
 -- One row per active rule; a (url, pattern) has at most one rule across all
 -- sources, and its source owns it. url is stored exactly as sent.

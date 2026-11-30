@@ -1,5 +1,4 @@
--- The takedown note for a failing mark cleared by the relay log alone (design
---; relay-verification).
+-- The takedown note for a failing mark cleared by the relay log alone.
 --
 -- * `takedown_reread_relay_cleared`: the `hosting_event` row (its id) whose
 --   relay capture or relay deletion last cleared `takedown_reread_failing`.

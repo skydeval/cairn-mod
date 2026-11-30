@@ -1,11 +1,10 @@
--- : policy and standing.
+-- Policy and standing.
 --
--- Same conventions as 0001: identity id columns ( convention, in
--- place of `serial` / `bigserial`); no column defaults to the current
--- time (every stored time is one read of the database clock taken after the
--- transaction's locks, P4); kinds are text with CHECK constraints. None of
--- these tables references a 2b or  table, so only the migration order
--- depends on theirs.
+-- Same conventions as 0001: identity id columns; no column defaults to the
+-- current time (every stored time is one read of the database clock taken
+-- after the transaction's locks); kinds are text with CHECK constraints.
+-- None of these tables references a table of 0004 or 0013, so only the
+-- migration order depends on theirs.
 
 -- ---------------------------------------------------------------------------
 -- Settings: Ozone's key/value options, instance or personal.
@@ -93,7 +92,7 @@ ALTER TABLE moderation_event
     ADD COLUMN severity_level    text,
     ADD COLUMN strike_count      int,
     ADD COLUMN strike_expires_at timestamptz,
-    -- Ozone's comma-joined policies string `J`.
+    -- Ozone's comma-joined policies string.
     ADD COLUMN policies          text,
     ADD COLUMN priority_score    int,
     -- true or null.

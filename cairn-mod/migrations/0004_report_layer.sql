@@ -1,5 +1,4 @@
--- : the report-ticket layer (,,,
---, R10, R12).
+-- The report-ticket layer.
 --
 -- Same conventions as 0001: no column defaults to the current time (every
 -- stored time is one read of the database clock taken after the
@@ -29,7 +28,7 @@ CREATE TABLE report_queue (
     reporter_tags        text[] NOT NULL DEFAULT '{}',
     account_tags         text[] NOT NULL DEFAULT '{}',
     description          text,
-    -- Empty until  policy list exists.
+    -- Empty until a policy list exists.
     recommended_policies text[] NOT NULL,
     recommended_labels   text[] NOT NULL,
     created_by           text NOT NULL,
@@ -64,7 +63,7 @@ CREATE TABLE report (
     status                  text NOT NULL CHECK (status IN (
                                 'open', 'queued', 'assigned', 'escalated', 'closed')),
     report_type             text NOT NULL,
-    -- Null until  priority settings exist.
+    -- Null until priority settings exist.
     priority_level          text,
     priority_score          int,
     priority_target_minutes int,
@@ -86,7 +85,7 @@ CREATE INDEX report_subject_idx ON report (did, record_path);
 -- queryReports' `collections` prefix filter.
 CREATE INDEX report_record_path_prefix_idx ON report (record_path text_pattern_ops);
 CREATE INDEX report_assigned_to_idx ON report (assigned_to) WHERE assigned_to IS NOT NULL;
--- The reporter's reports ().
+-- The reporter's reports.
 CREATE INDEX report_reporter_idx ON report (reporter_did, created_at);
 
 -- ---------------------------------------------------------------------------
@@ -139,7 +138,7 @@ CREATE INDEX moderator_assignment_report_idx
 CREATE INDEX moderator_assignment_queue_idx
     ON moderator_assignment (queue_id, did, end_at)
     WHERE report_id IS NULL;
--- getAssignments by dids ( noteN4).
+-- getAssignments by dids.
 CREATE INDEX moderator_assignment_did_idx
     ON moderator_assignment (did, end_at, id)
     WHERE report_id IS NOT NULL;

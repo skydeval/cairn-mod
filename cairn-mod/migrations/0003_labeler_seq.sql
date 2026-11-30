@@ -3,7 +3,7 @@
 -- subscribeLabels sequence number and the queryLabels cursor; the row id is
 -- an internal key no label endpoint shows.
 --
--- Nothing is deployed, so no row predates this: the migration refuses to run
+-- No released database holds a label: the migration refuses to run
 -- on a label table that holds rows (development and test databases are
 -- recreated), and every row ever written has its subject's labeler as src.
 

@@ -24,7 +24,7 @@ const TRIAGE: &str = "did:plc:hiddentriagezaaaaaaaaaaa";
 const OUTSIDER: &str = "did:plc:hiddenoutsiderzaaaaaaaaa";
 const AT: &str = "2026-11-15T10:00:00.000Z";
 const WORDS: &str = "the hidden words";
-const IMAGE: &str = "bafkreihwihm6kpd6zuwhhlro75p5qks5qtrcu55jp3gddbfjsieiv7wuka";
+const IMAGE: &str = "bafkreidm3nz7peth3rjf7rjdon6fq7m7kxuoc2hmryiiofneyo2hjpofmi";
 
 fn hidden(author: &str, collection: &str, rkey: &str) -> String {
     format!("at:space/{OWNER}/tools.umbrae.space/3kgroupaaaaa2/{author}/{collection}/{rkey}")

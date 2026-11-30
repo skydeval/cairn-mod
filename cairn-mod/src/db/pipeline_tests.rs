@@ -237,7 +237,7 @@ fn view(i: i64) -> NewPrivateView {
         subject_uri: format!(
             "at://did:plc:azaaaaaaaaaaaaaaaaaaaaaa/tools.kryphocron.feed.postPrivate/{i}"
         ),
-        cid: "bafyreicfhjw57i7cubyg53qqqvgfa3seip23omadrwb7v4zkbwwmtano3u".into(),
+        cid: "bafyreigyyom43xdqbfiynts3lbxstm6tfujv5hjwtwlsu55scocys7iwae".into(),
         basis: "record".into(),
         rationale: format!("reason {i}"),
         ..NewPrivateView::default()

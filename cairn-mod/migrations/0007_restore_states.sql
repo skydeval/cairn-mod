@@ -1,16 +1,16 @@
--- prism's restore signal (E6, getRestoreStates) replaces most of
--- re-index stamps (): the schema.
+-- prism's restore signal (E6, getRestoreStates) replaces most of the
+-- re-index stamps: the schema.
 --
 -- Removed: the outbox stamps the restore-state check replaces
 -- (`negation_released_unconfirmed_*`, `suspended_during_prism_restore_*`,
 -- `reversal_confirmed_after_release_*`), and the re-index note's causes they
 -- wrote, its `uris` and `concerns_account`.
 --
--- Added: the re-index check's prism answer, its end and its outcome (
--- `prism_reindex_check`), one row per subject of any kind; the note's new
--- causes and `prism_last_answer`.
+-- Added: the re-index check's prism answer, its end and its outcome
+-- (`prism_reindex_check`), one row per subject of any kind; the note's new
+-- causes and `prism_last_answer` (`prism_reindex_note`).
 --
--- Every time column is the database clock ( S13), except the
+-- Every time column is the database clock, except the
 -- `prism_*` times prism answered, which are prism's own clock as served.
 
 -- ---------------------------------------------------------------------------
@@ -31,8 +31,8 @@ ALTER TABLE enforcement_outbox
 -- prism_reindex_check
 -- ---------------------------------------------------------------------------
 
--- Nothing writes check rows yet; any left from a development database
--- are dropped with their old shape.
+-- No release wrote a check row; any left from a development database are
+-- dropped with their old shape.
 DELETE FROM prism_reindex_check;
 
 ALTER TABLE prism_reindex_check
@@ -81,7 +81,7 @@ CREATE UNIQUE INDEX prism_reindex_check_subject_idx
 -- prism_reindex_note
 -- ---------------------------------------------------------------------------
 
--- Notes of the removed causes go with them (nothing writes notes yet).
+-- Notes of the removed causes go with them.
 DELETE FROM prism_reindex_note WHERE cause <> 'prism_not_reindexed';
 
 ALTER TABLE prism_reindex_note

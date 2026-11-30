@@ -30,7 +30,7 @@ use crate::testing::fixtures::{EventFixture, LabelFixture, TestSubject, VersionF
 const AUTHOR: &str = "did:plc:subjectauthorzaaaaaaaaaa";
 const MEMBER: &str = "did:plc:triageviewerzaaaaaaaaaaa";
 const CID_A: &str = "bafyreie5737gdxlw5i64vzichcalba3z2v5n6icifvx5xytvske7mr3hpm";
-const CID_B: &str = "bafyreicnt42y6vo6pfpvyro234ac4o6ijug6adwwrh7awflgrqlt4zibxq";
+const CID_B: &str = "bafyreic2r5sxsrvookhn3tduwrsrzc7ymhq2e3mulvm45lurw5k7iwtkey";
 const SECRET_TEXT: &str = "SECRET-WORDS-IN-TEXT";
 const SECRET_BYTES_B64: &str = "U0VDUkVULUJZVEVT"; // "SECRET-BYTES"
 

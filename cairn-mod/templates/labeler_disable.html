@@ -55,7 +55,7 @@
 {% if can %}<p><a class="button danger" href="/ui/labelers/{{ id }}/disable?confirm=disable">Disable {{ name }}</a></p>{% endif %}{% endif %}
 {% if !can %}<p class="muted">Disabling and re-enabling need the instance.labelers permission.</p>{% endif %}
 </section>
-{% else %}<p class="muted">This labeler was hidden by an earlier version of cairn. It is still retired, and cairn still serves its DID document and labels until you delete it for good below.</p>{% endif %}
+{% else %}<p class="muted">This labeler is marked hidden. It is still retired, and cairn still serves its DID document and labels until you delete it for good below.</p>{% endif %}
 
 <section class="card" id="delete"><h2>Delete</h2>
 {% if delete_refusal.is_empty() %}<p>Deleting removes {{ name }} and everything cairn holds about it, permanently: its labels, its history and its audit log.</p>{% if can %}<p><a class="button danger" href="/ui/labelers/{{ id }}/disable?confirm=delete">Delete {{ name }}</a></p>{% endif %}

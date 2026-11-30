@@ -1,5 +1,4 @@
--- A deleted private post cairn never captured stays deleted (
--- "Live state after a fallback",; #326).
+-- A deleted kryphocron post cairn never captured stays deleted.
 --
 -- * `e5_served_since_deletion`: E5 has served the URI (a version, or a
 --   `live` field) since the stored deletion was last read from the author's

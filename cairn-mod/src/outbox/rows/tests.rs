@@ -434,7 +434,7 @@ fn a_callers_list_is_accepted_only_where_the_design_allows_and_never_echoed() {
         caller_blob_cids(
             EventType::Label,
             true,
-            &["bafyreicfhjw57i7cubyg53qqqvgfa3seip23omadrwb7v4zkbwwmtano3u".to_owned()],
+            &["bafyreigyyom43xdqbfiynts3lbxstm6tfujv5hjwtwlsu55scocys7iwae".to_owned()],
         ),
         caller_blob_cids(EventType::Mute, true, &["not a cid".to_owned()]),
     ];

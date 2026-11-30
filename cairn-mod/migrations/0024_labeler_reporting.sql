@@ -1,6 +1,6 @@
 -- Who may report to a moderation labeler (the "community only" setting).
 --
--- Additive: the old binary reads none of it, and every labeler keeps taking
+-- Additive: the outgoing binary reads none of it, and every labeler keeps taking
 -- reports from any app and any PDS until someone ticks the box.
 --
 -- * `report_community_only`: createReport is accepted only when the

@@ -1,7 +1,7 @@
 -- Reveal in Horizon.
 --
 -- * `horizon.reveal`: a labeler-scope permission, use Reveal in Horizon
---   (through prism) on that labeler's private posts. `owner` holds every
+--   (through prism) on that labeler's kryphocron posts. `owner` holds every
 --   permission, so it gains it; no other built-in role does.
 --   Nothing in cairn checks it: cairn's own reveal stays open to the whole
 --   moderation team.

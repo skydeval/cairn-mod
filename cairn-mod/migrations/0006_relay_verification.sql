@@ -1,13 +1,12 @@
--- Relay commit verification: the schema (relay-verification.md,;
---). Additive: every  row is kept and
--- marked as written before verification existed.
+-- Relay commit verification: the schema. Additive: every earlier row is kept
+-- and marked as written before verification existed.
 --
 -- Every new time column is the database clock: written from
 -- clock_timestamp() in the writing transaction.
 --
--- Until the verification paths that write these columns are built, rows
--- the  writers insert leave them null (not yet classed); only the
--- rows that exist when this runs are marked `not_checked` here.
+-- A writer that does not class a row leaves these columns null (not yet
+-- classed); only the rows that exist when this runs are marked `not_checked`
+-- here.
 
 -- ---------------------------------------------------------------------------
 -- hosting_event
@@ -39,7 +38,7 @@ ALTER TABLE hosting_event
     ADD CONSTRAINT hosting_event_signed_verified
         CHECK ((signed_rev IS NULL AND signed_state IS NULL) OR verification = 'verified');
 
---  rows: written before verification existed.
+-- Earlier rows: written before verification existed.
 UPDATE hosting_event SET verification = 'not_checked' WHERE kind IN ('record', 'sync');
 UPDATE hosting_event SET evidence_at = received_at;
 
@@ -62,7 +61,7 @@ ALTER TABLE subject_snapshot
         CHECK (commit_proof IS NOT NULL OR (commit_proof_rev IS NULL AND commit_proof_cid IS NULL
                                             AND commit_proof_at IS NULL));
 
---  relay versions: unverified, not checked.
+-- Earlier relay versions: unverified, not checked.
 UPDATE subject_snapshot
     SET commit_proof = 'unverified', commit_proof_reason = 'not_checked'
     WHERE source = 'relay';
@@ -79,7 +78,7 @@ ALTER TABLE relay_chain ADD COLUMN last_data text;
 ALTER TABLE subject_record_state ADD COLUMN relay_signed_rev text;
 
 -- ---------------------------------------------------------------------------
--- relay_proof
+-- relay_proof (new)
 -- ---------------------------------------------------------------------------
 
 -- One row per verified presence (uri, cid), first verified frame (or
@@ -109,10 +108,10 @@ CREATE UNIQUE INDEX relay_proof_absence_idx ON relay_proof (uri, rev) WHERE cid 
 CREATE INDEX relay_proof_did_idx ON relay_proof (did);
 
 -- ---------------------------------------------------------------------------
--- relay_pending_verification
+-- relay_pending_verification (new)
 -- ---------------------------------------------------------------------------
 
--- A parked proof bundle: deleted when settled and by the L55 purge.
+-- A parked proof bundle: deleted when settled and by the deleted-account purge.
 CREATE TABLE relay_pending_verification (
     id               bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
     relay            text NOT NULL,
@@ -125,7 +124,7 @@ CREATE TABLE relay_pending_verification (
     seq              bigint NOT NULL,
     commit_cid       text NOT NULL,
     hosting_event_id bigint NOT NULL REFERENCES hosting_event (id) ON DELETE CASCADE,
-    -- A CARv1 of blocks.
+    -- A CARv1 of the bundle's blocks.
     bundle           bytea NOT NULL,
     -- For the per-relay byte bound.
     bundle_bytes     integer NOT NULL CHECK (bundle_bytes >= 0),

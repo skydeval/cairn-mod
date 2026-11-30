@@ -3,7 +3,7 @@
 -- public DID, as Umbrae's model has it: a labeler Umbrae's authority is the
 -- labeler's own DID. Its labels, profile, policies, reasons and audiences
 -- are Umbrae records like any Umbrae labeler's, with `src` that DID. It
--- takes labels on hidden posts and reposts only.
+-- takes labels on Umbrae posts and reposts only.
 --
 -- Additive for the binary before this file: it reads none of the new
 -- columns, and sees a twin row as an Umbrae labeler.
@@ -31,7 +31,7 @@ ALTER TABLE labeler ADD CONSTRAINT labeler_umbrae_check
 
 -- The Umbrae communities whose app names a twin's account as the
 -- community's labeler: where its unrestricted labels on the community's
--- hidden posts are also written in-space, and where its `!takedown` counts
+-- Umbrae posts are also written in-space, and where its `!takedown` counts
 -- as the community's. Every write still asks the app first.
 CREATE TABLE umbrae_twin_community (
     labeler_id bigint NOT NULL REFERENCES labeler (id),

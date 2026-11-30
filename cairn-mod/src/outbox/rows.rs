@@ -62,7 +62,7 @@
 //! it leaves empty. While another labeler holds a row its ref and
 //! `record_cid` are those of the push the PDS holds. An applied row with no
 //! holder recorded (written before the backfill) counts as the primary's.
-//! `parent_uris` is no longer read or written (the contract step drops it).
+//! `parent_uris` is neither read nor written (the contract step drops it).
 //!
 //! **Label-only takedowns** ([`TargetMatch::Unmatched`]) write no row,
 //! whatever rows exist from earlier; they log `pds_target_unmatched` and

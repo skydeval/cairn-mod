@@ -1,22 +1,21 @@
--- , the expand step.
+-- Many labelers, the expand step.
 --
--- Run by `cairn migrate` of the new binary while the old binary may still
--- serve, so everything here is additive and keeps the old binary working:
+-- Run by `cairn migrate` of the new binary while the outgoing binary may still
+-- serve, so everything here is additive and keeps the outgoing binary working:
 --
--- * every new table, the four built-in roles and their wire defaults
---  , and `labeler` row 1, the primary, with its
---   identity fields not yet filled (the new binary's first start imports
---   them, step 2);
+-- * every new table, the four built-in roles and their wire defaults, and
+--   `labeler` row 1, the primary, with its identity fields not yet filled
+--   (the new binary's first start imports them);
 -- * every per-labeler column with its default (`labeler_id` 1, `holders` and
 --   `parents` empty), which Postgres adds without rewriting a table, so a row
---   the old binary writes after this point belongs to the primary;
+--   the outgoing binary writes after this point belongs to the primary;
 -- * each foreign key to an existing table as its own `ADD CONSTRAINT … NOT
 --   VALID` statement, validated by the contract step (`cairn migrate
 --   --contract`), so no large table is scanned under a write-blocking lock;
 -- * `member.role` loses `NOT NULL` (the new binary stops writing it; the old
 --   binary always does).
 --
--- No backfill runs here: rows the old binary writes after this point would
+-- No backfill runs here: rows the outgoing binary writes after this point would
 -- miss it. The new unique indexes are not built here either: `cairn
 -- migrate`'s index step builds them `CONCURRENTLY` after this file
 -- (`crate::db::indexes`), since a recorded sqlx file is never re-run and
@@ -26,7 +25,7 @@
 -- time is written by cairn (the fixed rows here take the migration's own
 -- `clock_timestamp()`, as 0004 and 0015 do for `service_state`).
 
--- A long transaction of the old binary makes this file fail (and be re-run)
+-- A long transaction of the outgoing binary makes this file fail (and be re-run)
 -- rather than queue every request behind its ACCESS EXCLUSIVE locks.
 SET LOCAL lock_timeout = '5s';
 
@@ -53,7 +52,7 @@ CREATE TABLE labeler (
 
 CREATE UNIQUE INDEX labeler_primary_idx ON labeler (is_primary) WHERE is_primary;
 
--- Labeler 1: today's pair. Its identities, keys, definitions and reasons are
+-- Labeler 1: the configured pair. Its identities, keys, definitions and reasons are
 -- imported by the new binary's first start.
 INSERT INTO labeler (id, slug, display_name, kind, state, is_primary, created_at, created_by,
                      activated_at)
@@ -67,8 +66,7 @@ SELECT setval(pg_get_serial_sequence('labeler', 'id'), 1);
 -- origin's authority (host and port), unique across every identity.
 CREATE TABLE labeler_identity (
     id                   bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
-    -- Its key files are `<uuid>-<n>.key`, its sidecar `<uuid>.identity`
-    --.
+    -- Its key files are `<uuid>-<n>.key`, its sidecar `<uuid>.identity`.
     uuid                 uuid NOT NULL UNIQUE,
     labeler_id           bigint NOT NULL REFERENCES labeler (id),
     side                 text NOT NULL CHECK (side IN ('public', 'private')),
@@ -156,7 +154,7 @@ CREATE TABLE label_request_post (
 -- A reason of a moderation labeler. A reason carries its group: `group_id`,
 -- `group_locales` and the group's place among the groups (`group_position`,
 -- null for a reason naming no group of the list), so the reason set record
--- keeps today's group order.
+-- keeps the configured group order.
 CREATE TABLE report_reason (
     id             bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
     labeler_id     bigint NOT NULL REFERENCES labeler (id),
@@ -199,9 +197,8 @@ CREATE TABLE role (
     CHECK ('cases.view' = ANY (permissions))
 );
 
--- The built-in roles. Each holds what its role passes today, per
--- column;  call-site list may split a
--- row further, in its own migration.
+-- The built-in roles. Each holds what its fixed role passed before this
+-- migration; 0023 splits two permissions further.
 INSERT INTO role (name, rank, permissions, ozone_token, built_in, created_at, updated_at,
                   updated_by)
 VALUES
@@ -394,7 +391,7 @@ CREATE TABLE label_rule_match (
 -- Signatures
 -- ---------------------------------------------------------------------------
 
--- The key that made a row's `sig`; null for every row written before ,
+-- The key that made a row's `sig`; null for every row written before this migration,
 -- meaning its identity's imported TOML key. Its index is built by the index
 -- step (`label` is the largest table).
 ALTER TABLE label ADD COLUMN signed_by_key bigint;
@@ -413,35 +410,35 @@ CREATE INDEX label_sig_history_label_idx ON label_sig_history (label_id);
 -- Per-labeler columns: each existing row belongs to labeler 1.
 -- ---------------------------------------------------------------------------
 
--- .
+-- Tables of 0001.
 ALTER TABLE moderation_event ADD COLUMN labeler_id bigint NOT NULL DEFAULT 1;
 ALTER TABLE moderation_subject_status ADD COLUMN labeler_id bigint NOT NULL DEFAULT 1;
 ALTER TABLE label_negation_pending ADD COLUMN labeler_id bigint NOT NULL DEFAULT 1;
 ALTER TABLE report_snapshot ADD COLUMN labeler_id bigint NOT NULL DEFAULT 1;
--- .
+-- The report layer (0004).
 ALTER TABLE report_queue ADD COLUMN labeler_id bigint NOT NULL DEFAULT 1;
 ALTER TABLE report ADD COLUMN labeler_id bigint NOT NULL DEFAULT 1;
 ALTER TABLE report_activity ADD COLUMN labeler_id bigint NOT NULL DEFAULT 1;
 ALTER TABLE moderator_assignment ADD COLUMN labeler_id bigint NOT NULL DEFAULT 1;
--- .
+-- The inbox (0013).
 ALTER TABLE inbox_notification ADD COLUMN labeler_id bigint NOT NULL DEFAULT 1;
--- .
+-- Policy and standing (0015).
 ALTER TABLE setting ADD COLUMN labeler_id bigint NOT NULL DEFAULT 1;
 ALTER TABLE set_detail ADD COLUMN labeler_id bigint NOT NULL DEFAULT 1;
 ALTER TABLE set_value ADD COLUMN labeler_id bigint NOT NULL DEFAULT 1;
 ALTER TABLE account_strike ADD COLUMN labeler_id bigint NOT NULL DEFAULT 1;
 ALTER TABLE expiring_tag ADD COLUMN labeler_id bigint NOT NULL DEFAULT 1;
--- .
+-- Scheduled actions (0018).
 ALTER TABLE scheduled_action ADD COLUMN labeler_id bigint NOT NULL DEFAULT 1;
--- .
+-- Communication (0019).
 ALTER TABLE communication_template ADD COLUMN labeler_id bigint NOT NULL DEFAULT 1;
--- .
+-- Report stats (0017).
 ALTER TABLE report_stat ADD COLUMN labeler_id bigint NOT NULL DEFAULT 1;
--- .
+-- Link safety (0005).
 ALTER TABLE safelink_rule ADD COLUMN labeler_id bigint NOT NULL DEFAULT 1;
 ALTER TABLE safelink_event ADD COLUMN labeler_id bigint NOT NULL DEFAULT 1;
 
--- Shared tables gain what needs. Empty arrays, never null.
+-- Shared tables gain per-labeler lists. Empty arrays, never null.
 ALTER TABLE enforcement_outbox ADD COLUMN holders bigint[] NOT NULL DEFAULT '{}';
 -- Entries `<labeler_id> <uri>`.
 ALTER TABLE enforcement_outbox ADD COLUMN parents text[] NOT NULL DEFAULT '{}';
@@ -452,7 +449,7 @@ ALTER TABLE label_negation_pending DROP CONSTRAINT label_negation_pending_kind_c
 ALTER TABLE label_negation_pending ADD CONSTRAINT label_negation_pending_kind_check
     CHECK (kind IN ('own', 'author_account', 'other_holder'));
 
--- The roster: an optional instance role; the role column is no longer
+-- The roster: an optional instance role; the role column is not
 -- written by the new binary (its CHECK passes a null).
 ALTER TABLE member ADD COLUMN instance_role_id bigint;
 ALTER TABLE member ALTER COLUMN role DROP NOT NULL;

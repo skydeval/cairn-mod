@@ -562,7 +562,7 @@ mod tests {
 
     const POST: &str = "at://did:plc:azaaaaaaaaaaaaaaaaaaaaaa/app.bsky.feed.post/3kp";
     const PACK: &str = "at://did:plc:azaaaaaaaaaaaaaaaaaaaaaa/app.bsky.graph.starterpack/3ks";
-    const CID: &str = "bafyreicnt42y6vo6pfpvyro234ac4o6ijug6adwwrh7awflgrqlt4zibxq";
+    const CID: &str = "bafyreic2r5sxsrvookhn3tduwrsrzc7ymhq2e3mulvm45lurw5k7iwtkey";
 
     fn answer(status: u16, body: &Value) -> Answer {
         Answer {

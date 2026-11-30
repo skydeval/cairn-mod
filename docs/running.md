@@ -78,8 +78,8 @@ Each key is 32 random bytes written as 64 hex characters. The two label
 keys are secp256k1 keys and the OAuth key is a P-256 key; random bytes are
 a valid key for both. The container runs as user 1000, and cairn refuses a
 key file that isn't mode `0600` and owned by its own user.
-`private-label.key` is the kryphocron twin's key; the file name is
-historical (see [Names you will see](labelers.md#names-you-will-see)).
+`private-label.key` is the kryphocron twin's key; for the file name
+see [Names you will see](labelers.md#names-you-will-see).
 
 **2. Write `config/cairn.toml`** from the example:
 

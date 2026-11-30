@@ -93,7 +93,7 @@ docker compose up -d
 Edit `config/cairn.toml` and `.env` before step 4. Then sign in at
 `https://cairn.example.com/ui` (your labeler's host) with the account you
 named as owner. `[private_labeler]` in the configuration is the kryphocron
-twin; the name is historical.
+twin.
 
 [Running cairn](docs/running.md#install-with-docker-compose) explains each
 step and what to do next.

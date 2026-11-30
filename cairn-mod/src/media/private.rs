@@ -173,7 +173,7 @@ mod tests {
     use super::*;
     use serde_json::json;
 
-    const B: &str = "bafkreihwihm6kpd6zuwhhlro75p5qks5qtrcu55jp3gddbfjsieiv7wuka";
+    const B: &str = "bafkreidm3nz7peth3rjf7rjdon6fq7m7kxuoc2hmryiiofneyo2hjpofmi";
 
     #[test]
     fn decoded_refs_are_found_in_both_spellings_and_canonicalized() {

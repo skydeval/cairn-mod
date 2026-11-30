@@ -503,7 +503,7 @@ async fn a_private_takedown_panel_shows_clear_media_only(pool: PgPool) {
     let q = TestSubject::public_post(AUTHOR, "3kpanelq");
     version(
         &q,
-        "bafyreicnt42y6vo6pfpvyro234ac4o6ijug6adwwrh7awflgrqlt4zibxq",
+        "bafyreic2r5sxsrvookhn3tduwrsrzc7ymhq2e3mulvm45lurw5k7iwtkey",
         &json!({"$type": "app.bsky.feed.post", "text": "", "embed": images(&clear),
                 "createdAt": "2026-01-01T00:00:00Z"}),
         &pool,
@@ -512,7 +512,7 @@ async fn a_private_takedown_panel_shows_clear_media_only(pool: PgPool) {
     let t = TestSubject::public_post(AUTHOR, "3kpanelt");
     version(
         &t,
-        "bafyreicnt42y6vo6pfpvyro234ac4o6ijug6adwwrh7awflgrqlt4zibxq",
+        "bafyreic2r5sxsrvookhn3tduwrsrzc7ymhq2e3mulvm45lurw5k7iwtkey",
         &json!({"$type": "app.bsky.feed.post", "text": "", "embed": images(&gated),
                 "createdAt": "2026-01-01T00:00:00Z"}),
         &pool,
@@ -658,7 +658,7 @@ async fn the_own_takedown_line_lists_covering_records_and_the_window(pool: PgPoo
     let public = TestSubject::public_post(AUTHOR, "3kownpub");
     version(
         &public,
-        "bafyreicnt42y6vo6pfpvyro234ac4o6ijug6adwwrh7awflgrqlt4zibxq",
+        "bafyreic2r5sxsrvookhn3tduwrsrzc7ymhq2e3mulvm45lurw5k7iwtkey",
         &json!({"$type": "app.bsky.feed.post", "text": "", "embed": images(&cid),
                 "createdAt": "2026-01-01T00:00:00Z"}),
         &pool,

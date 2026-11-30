@@ -21,7 +21,7 @@ use crate::model::snapshot::chain::IndexAnswer;
 use crate::model::subject::Subject;
 
 const OWNER: &str = "did:plc:ownerzaaaaaaaaaaaaaaaaaa";
-const BLOB: &str = "bafkreihwihm6kpd6zuwhhlro75p5qks5qtrcu55jp3gddbfjsieiv7wuka";
+const BLOB: &str = "bafkreidm3nz7peth3rjf7rjdon6fq7m7kxuoc2hmryiiofneyo2hjpofmi";
 
 fn hidden_uri() -> String {
     format!(

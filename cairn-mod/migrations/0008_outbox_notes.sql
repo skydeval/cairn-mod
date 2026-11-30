@@ -1,9 +1,9 @@
--- The Outbox screen's two listings that are not outbox rows (,
---): label-only takedowns whose author's PDS matched no configured
+-- The Outbox screen's two listings that are not outbox rows:
+-- label-only takedowns whose author's PDS matched no configured
 -- target (`pds_target_unmatched`, shown as a count with the latest few), and
 -- blobs that joined a takedown from a version stored while it was in force
 -- (`takedown_blob_joined`). Written with the event (unmatched) or the
--- version (joined); `created_at` is the database clock ( S13).
+-- version (joined); `created_at` is the database clock.
 
 CREATE TABLE outbox_note (
     id          bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
