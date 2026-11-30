@@ -72,15 +72,15 @@ pub const HELD_BY_ACCOUNT: &str =
 /// The subject and Outbox screens' text while prism's own step keeps
 /// failing (`restoring` / `failed` for over an hour).
 pub const PRISM_RESTORE_FAILING: &str = "prism's restore of this subject keeps failing on \
-     prism's side; its operator sees it on prism's Health card";
+     prism's side; prism's operator can see why";
 /// An unverified note's text.
 pub const UNVERIFIED: &str = "cairn could not check whether prism re-indexed this subject; \
-     open it in a prism-backed client or ask prism's operator for its `takedowns` row";
+     open it in a prism-backed client or ask prism's operator whether prism still holds a takedown of it";
 /// The remedy every note names.
 pub const REMEDY: &str = "once no takedown of cairn's stands at that PDS (the Outbox shows the \
-     reversal confirmed), take it down without a duration (`!takedown`; a `!suspend` does not \
+     reversal confirmed), take it down without a duration (!takedown; a !suspend does not \
      make prism re-fetch) and reverse it again; if prism's latest answer, shown beside the \
-     note, has since become `restoring`, wait for it first";
+     note, has since become “restoring”, wait for it first";
 
 /// How a check ended (`prism_reindex_check.outcome`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

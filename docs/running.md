@@ -128,14 +128,16 @@ cp .env.example .env
 ```sh
 CAIRN_DOMAIN=cairn.example.com
 CAIRN_PRIVATE_DOMAIN=cairn-kry.example.com
-POSTGRES_PASSWORD=<letters and digits; openssl rand -hex 24 makes one>
+POSTGRES_PASSWORD=
 CAIRN_OWNER=you.example.com
 ```
 
 - `CAIRN_DOMAIN` is the public labeler's host and `CAIRN_PRIVATE_DOMAIN`
   is the twin's: the hosts of the two `public_url`s in `cairn.toml`.
   Point both names at this machine in DNS; Caddy gets their certificates.
-- `POSTGRES_PASSWORD` is set when the database is first created.
+- `POSTGRES_PASSWORD` is set when the database is first created. Use
+  letters and digits only (it goes into a URL); `openssl rand -hex 24`
+  makes one.
   Changing it in `.env` later doesn't change the database's password.
 - `CAIRN_OWNER` is your handle or DID. The first start, on an empty
   database, names this account the owner, because nothing in the UI or
@@ -157,7 +159,7 @@ with exit code 78 names the configuration key or file it refused.
 Without `CAIRN_OWNER`, name the owner yourself before the first start:
 `docker compose run --rm cairn migrate --owner you.example.com`.
 
-**5. Sign in** at `https://cairn.example.com/ui/` with that account.
+**5. Sign in** at `https://cairn.example.com/ui` with that account.
 
 From here:
 
@@ -215,8 +217,8 @@ The same rules apply however you start it.
   `0.0.0.0:8080`). Bind it to localhost or a private network: the proxy is
   the only way in.
 - The database URL comes from the environment variable named by
-  `[database] url_env` (default `CAIRN_DATABASE_URL`). It is the only
-  environment variable cairn takes a setting from.
+  `[database] url_env` (default `CAIRN_DATABASE_URL`). Besides it, cairn
+  reads only `RUST_LOG`, the log filter (default `info`).
 - Every command reads the file given with `--config` (default
   `/etc/cairn/cairn.toml`).
 - A database that can't be reached at startup is retried every 5 seconds.
@@ -267,13 +269,14 @@ own proxy, load balancer or CDN.
   default. In nginx, set `proxy_set_header Host $host`. The templates
   carry commented example blocks for added labelers, and each labeler's
   setup screen shows the exact blocks for its hosts.
-- **A kryphocron twin's host proxies only three paths:**
-  `/.well-known/did.json`, `/xrpc/com.atproto.label.queryLabels` and
-  `/xrpc/com.atproto.label.subscribeLabels` (a WebSocket). It answers 404
-  to everything else. Don't log its requests: prism's `Authorization`
-  header goes to it. If prism should show a twin's profile, also pass
+- **A kryphocron twin's host proxies only five paths:**
+  `/.well-known/did.json`, `/xrpc/com.atproto.label.queryLabels`,
+  `/xrpc/com.atproto.label.subscribeLabels` (a WebSocket), and the two
+  routes prism reads the twin's profile from,
   `/xrpc/tools.cairn.labeler.getPrivateProfile` and
-  `/xrpc/tools.cairn.labeler.getPrivateProfileBlob`.
+  `/xrpc/tools.cairn.labeler.getPrivateProfileBlob`. It answers 404 to
+  everything else. Don't log its requests: prism's `Authorization` header
+  goes to it. The shipped templates pass exactly these five.
 - **Nothing under `/ui/` is written to disk.** In nginx that's
   `proxy_max_temp_file_size 0`. Caddy streams and has no disk buffer.
   Never enable a proxy cache.
@@ -341,7 +344,8 @@ moderator viewing media at once.
 
 ## Configuration
 
-One TOML file, plus one environment variable for the database URL. Secrets
+One TOML file, plus one environment variable for the database URL (and
+`RUST_LOG` for the log filter). Secrets
 are always files, never values in the configuration or the environment.
 
 How cairn treats a bad value depends on the key:
@@ -842,7 +846,7 @@ with these. Every DID argument also takes a handle.
 | `cairn admin cdn retry <id>` / `cdn retry --failed` | Requeues a failed CDN invalidation, or all of them. |
 | `cairn admin reindex-note resolve <id> --reason "<text>"` | Resolves a re-index note by hand. See [Integrations](integrations.md#re-index-checks). |
 | `cairn admin audit verify` | Recomputes every labeler's audit chain and lists any broken link. Exits 0 when every chain is intact, 1 otherwise. |
-| `cairn admin relay-proof-backfill` | Marks stored relay versions verified where the author's PDS still holds them. Only needed for versions stored by a release without commit verification. |
+| `cairn admin relay-proof-backfill` | Marks stored relay versions verified where the author's PDS still holds them. Only needed for stored versions that carry no verification result. |
 | `cairn admin locus-key` | Prints the key for the Aurora Locus trust link. See [Integrations](integrations.md#the-trust-link). |
 
 Each member change is recorded in the audit chain.

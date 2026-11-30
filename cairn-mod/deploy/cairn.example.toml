@@ -34,7 +34,7 @@ key_dir = "/var/lib/cairn/labeler-keys"
 [prism]
 # Yours: the DID of the prism cairn runs beside.
 did = "did:web:prism.example.com"
-# "read" once prism serves Umbrae posts.
+# "read" when your prism serves Umbrae posts.
 # hidden_posts = "read"
 
 [ui]

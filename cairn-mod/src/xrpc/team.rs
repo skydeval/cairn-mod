@@ -377,7 +377,7 @@ async fn member_view(st: &AppState, did: &str) -> Response {
 fn not_private_labeler(st: &AppState, did: &str) -> Result<(), XrpcError> {
     if did == st.config.private_labeler.did.as_str() {
         Err(XrpcError::invalid_request(
-            "the Kryphocron twin's DID cannot be a member",
+            "the kryphocron twin's DID cannot be a member",
         ))
     } else {
         Ok(())

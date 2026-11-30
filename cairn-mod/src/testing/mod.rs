@@ -102,7 +102,9 @@ pub fn key_dir() -> std::path::PathBuf {
     path
 }
 
-/// Write a valid signing key file with mode 0600 and return its path.
+/// Write a valid signing key file with mode 0600 and return its path. The
+/// key is a throwaway test key (the signature corpus's, published in
+/// `tests/fixtures/signature-corpus/KEY.json`): it guards nothing.
 pub fn key_file() -> std::path::PathBuf {
     use std::os::unix::fs::PermissionsExt;
     let path = temp_path("label.key");
@@ -116,7 +118,7 @@ pub fn key_file() -> std::path::PathBuf {
 }
 
 /// The test kryphocron twin's key, as 64 hex characters (a different key
-/// from [`key_file`]'s).
+/// from [`key_file`]'s): a throwaway test key that guards nothing.
 pub const PRIVATE_KEY_HEX: &str =
     "5c1a9e3d7f20486b91ce0a2d4f6b8e1037a5c9d2e4f60718293a4b5c6d7e8f90";
 

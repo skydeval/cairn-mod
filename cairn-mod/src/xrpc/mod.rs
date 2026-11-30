@@ -603,7 +603,7 @@ impl Surfaces {
 pub fn labeler_retired() -> XrpcError {
     XrpcError::bad_request(
         "LabelerRetired",
-        "This labeler is disabled: it takes no reports and no moderation actions. Its labels stay          published and verifiable.",
+        "This labeler is disabled: it takes no reports and no moderation actions. Its labels stay published and verifiable.",
     )
 }
 

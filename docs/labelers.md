@@ -23,7 +23,7 @@ Contents:
 - [Community labelers](#community-labelers)
 - [Umbrae posts as subjects](#umbrae-posts-as-subjects)
 - [What Umbrae does and doesn't keep from whom](#what-umbrae-does-and-doesnt-keep-from-whom)
-- [Not available yet](#not-available-yet)
+- [Limits](#limits)
 
 ## What a labeler is
 
@@ -108,7 +108,7 @@ kryphocron, and "hidden" where the docs say Umbrae:
 | Name | Where | Means |
 |---|---|---|
 | `[private_labeler]` | configuration file | the primary labeler's kryphocron twin |
-| `private-label.key`, `CAIRN_PRIVATE_DOMAIN` | the compose files | the kryphocron twin's key and host |
+| `private-label.key`, `CAIRN_PRIVATE_DOMAIN` | the compose setup | the kryphocron twin's key and host |
 | `--labeler private`, `--private-password-file` | `cairn publish-service-record` | the kryphocron twin |
 | `--private-host` | `cairn import ozone` | the kryphocron twin's host |
 | `-private` in a hostname | the default host offered for a new twin | a kryphocron twin's host |
@@ -396,9 +396,8 @@ consumer.
   its labels against the key in its DID document.
 - **Its profile** (display name, description, avatar and banner) is served
   to prism only, from the twin's own host. The shipped proxy blocks for a
-  twin pass only the DID document and the two label routes; add the two
-  profile paths if prism should show it (see
-  [Running cairn](running.md#the-reverse-proxy)).
+  twin pass five paths: the DID document, the two label routes and the two
+  profile routes (see [Running cairn](running.md#the-reverse-proxy)).
 - **Without a twin**, a labeler doesn't moderate kryphocron posts.
 - **The author must be a community member**, as prism reports it. While
   prism's membership answer can't be had, a new kryphocron post can't be
@@ -731,10 +730,10 @@ A disabled Umbrae labeler stays listed to prism: its labels still show to
 members, but it takes no more reports. Deleting it removes everything
 cairn holds about it, and prism drops it the next time it pulls.
 
-## Not available yet
+## Limits
 
-- Key rotation, and re-signing labels with a new key. Each identity keeps
-  the key it was set up with.
-- Requests from users to a labels-only labeler, and rules that apply
-  labels automatically.
-- Adding a kryphocron twin to a labeler that is already active.
+- Keys can't be rotated, and labels can't be re-signed with a new key.
+  Each identity keeps the key it was set up with.
+- A labels-only labeler takes no requests from users and has no rules
+  that apply labels automatically.
+- A kryphocron twin can't be added to a labeler that is already active.

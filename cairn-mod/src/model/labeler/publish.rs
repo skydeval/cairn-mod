@@ -148,7 +148,7 @@ pub fn profile_status(local: &Value, read: Option<&ReadBack>) -> RecordStatus {
 /// records are not read back (there is nowhere to read them), so it is
 /// neither drift nor a failed read: the Publish screen says it has no
 /// account. A twin is so by design (its profile and
-/// definitions are served to prism privately).
+/// definitions are served to prism alone).
 pub fn no_account(i: &Identity) -> bool {
     i.doc_mode == DocMode::CairnWeb && i.pds_url.is_none()
 }
@@ -908,7 +908,7 @@ impl IdentityPlan {
             Account::Present => None,
             Account::None if twin => Some(
                 "nothing to publish: a kryphocron twin has no account by design; its profile and label \
-                 definitions are served to prism privately"
+                 definitions are served to prism alone"
                     .into(),
             ),
             Account::None => Some(

@@ -799,7 +799,10 @@ async fn a_reversal_that_drops_a_tier(pool: PgPool) {
                 assert_eq!(acct[0].1.comment.as_deref(), Some(REDUCTION));
                 assert_eq!(acct[1].1.comment.as_deref(), Some(REAPPLY));
                 assert_eq!(acct[1].1.duration, Some(14));
-                assert!(acct[1].1.start.is_some(), "the marker carries S");
+                assert!(
+                    acct[1].1.start.is_some(),
+                    "the marker carries the suspension start"
+                );
             }
             "served" => {
                 assert!(said.contains("already served"), "{said}");

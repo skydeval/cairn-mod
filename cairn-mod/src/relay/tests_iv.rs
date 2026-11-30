@@ -63,7 +63,7 @@ impl Author {
             Curve::K256 => "k",
             Curve::P256 => "p",
         };
-        let did = crate::testing::plc(&format!("rvseven{tag}author"));
+        let did = crate::testing::plc(&format!("chained{tag}author"));
         let repo = Repo::new(&did, AuthorKey::for_did(curve, &did));
         let id = Identity::start().await;
         id.make_current(&repo).await.unwrap();

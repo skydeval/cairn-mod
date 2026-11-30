@@ -33,7 +33,7 @@ pub const SKEWS: [i64; 2] = [300, -300];
 /// Panics unless the child exits 0 and printed [`OK_MARK`].
 pub fn run_skewed(test_path: &str, offset_secs: i64, db_url: &str) {
     let lib = std::env::var("CAIRN_FAKETIME_LIB")
-        .expect("CAIRN_FAKETIME_LIB names libfaketime (the QA script sets it)");
+        .expect("CAIRN_FAKETIME_LIB names libfaketime (see docs/architecture.md)");
     assert!(
         std::path::Path::new(&lib).exists(),
         "libfaketime missing at {lib}"

@@ -281,7 +281,7 @@ pub struct TicketLine {
 /// prism's restore state, as the re-index check last read it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RestoreLine {
-    /// "prism: restoring since …, last answer `takedown`, next attempt …",
+    /// "prism: restoring since …, last answer “takedown”, next attempt …",
     /// or that prism could not be asked.
     pub answer: String,
     /// The check's outcome, with its words; empty while open.
@@ -1226,7 +1226,7 @@ async fn restore_parts(
                     a.push_str(&format!(" since {}", when(t)));
                 }
                 if let Some(l) = &last {
-                    a.push_str(&format!(", last answer `{l}`"));
+                    a.push_str(&format!(", last answer “{l}”"));
                 }
                 if let Some(t) = waiting {
                     a.push_str(&format!(", waiting since {}", when(t)));

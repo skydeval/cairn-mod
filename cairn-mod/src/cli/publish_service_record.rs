@@ -36,8 +36,8 @@
 //!
 //! It never changes a DID document.
 //!
-//! **Which identities (`--labeler`).** `public`, `private` and `both`
-//! (default) still mean the primary pair; with both, the kryphocron record is
+//! **Which identities (`--labeler`).** `public`, `private` (the kryphocron
+//! twin) and `both` (default) mean the primary pair; with both, the kryphocron record is
 //! written first. `--labeler <did>` names any identity in the database;
 //! it signs in with `--password-file`.
 //!
@@ -117,7 +117,7 @@ impl Which {
             "private" => Ok(Self::Private),
             "both" => Ok(Self::Both),
             d if d.starts_with("did:") && d.len() > 4 => Ok(Self::Did(d.to_owned())),
-            _ => Err("expected public, private, both or a DID".into()),
+            _ => Err("expected public, private (the kryphocron twin), both or a DID".into()),
         }
     }
 
@@ -148,7 +148,9 @@ pub enum PublishError {
     Config(String),
     /// Neither a live nor a persisted scope (`publish_mode`'s answer;
     /// `publish` logs it and goes on without a mode).
-    #[error("prism's scope is unknown (E1 unreachable and no persisted scope); nothing to publish")]
+    #[error(
+        "prism's scope is unknown (prism's scope read is unreachable and no scope is stored); nothing to publish"
+    )]
     NoScope,
     /// The database failed (exit 70).
     #[error("database error")]
@@ -335,7 +337,7 @@ pub async fn publish_mode<M: MembershipSource>(
                 "E1 is unreachable; publishing for the last observed scope"
             );
             eprintln!(
-                "cairn publish-service-record: E1 unreachable; using the last observed scope {persisted}"
+                "cairn publish-service-record: prism's scope read is unreachable; using the last observed scope {persisted}"
             );
             persisted
         }
@@ -960,7 +962,7 @@ pub async fn publish<M: MembershipSource>(
         if t.no_account {
             eprintln!(
                 "{}: a kryphocron twin with no account publishes nothing (by design: its profile and \
-                 label definitions are served to prism privately); skipped",
+                 label definitions are served to prism alone); skipped",
                 t.did
             );
         }

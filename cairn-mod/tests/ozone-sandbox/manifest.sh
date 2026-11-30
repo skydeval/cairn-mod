@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Write the Ozone sandbox's manifest of the commit under test, on a git
-# checkout, before the tree is synced to the build host.
+# checkout, before the tree is copied to the host that runs the sandbox.
 #
 # Refuses unless `git status --porcelain --untracked-files=all` shows
 # nothing but this script's two output files. Then writes, at the paths
@@ -15,7 +15,7 @@
 #                                           the repository root
 #
 # and prints the manifest's own SHA-256, which pins the commit too: give it
-# to `run.sh prepare <digest>` on the build host.
+# to `run.sh prepare <digest>` on that host.
 set -euo pipefail
 
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"

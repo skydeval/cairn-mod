@@ -566,7 +566,7 @@ pub async fn add(State(st): State<UiState>, headers: HeaderMap, body: Bytes) -> 
         return no_store(page(
             StatusCode::BAD_REQUEST,
             "refused",
-            "A Kryphocron twin's DID cannot be a member.",
+            "A kryphocron twin's DID cannot be a member.",
         ));
     }
     let mut per_labeler: Vec<(i64, String)> = f

@@ -85,8 +85,9 @@ pub enum Command {
         #[arg(long, default_value = publish_service_record::DEFAULT_PRIVATE_PASSWORD_FILE)]
         private_password_file: std::path::PathBuf,
         /// Which labelers' records to write: public, private or both (the
-        /// primary pair; with both, the kryphocron one first), or any
-        /// identity's DID (signed in with --password-file).
+        /// primary pair; `private` is the stored name of the kryphocron twin,
+        /// here and in --private-password-file; with both, the kryphocron
+        /// one first), or any identity's DID (signed in with --password-file).
         #[arg(long, default_value = "both", value_parser = publish_service_record::Which::parse)]
         labeler: publish_service_record::Which,
     },

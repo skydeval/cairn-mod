@@ -83,7 +83,7 @@ pub const NO_SUPPORT: &str = "This PDS doesn't support Umbrae label writes: it d
 const NOT_SIGNED_IN: &str = "nobody is signed in as the labeler account";
 const EXPIRED: &str = "the labeler account's sign-in has expired; sign in again on the labeler's \
      Overview";
-const NO_SPACE_SCOPE: &str = "the session does not hold the space: grant for label records, so \
+const NO_SPACE_SCOPE: &str = "the session was not granted the scope for writing label records, so \
      nothing is written into community posts";
 
 /// The kept session's file of labeler `id`.
@@ -596,7 +596,7 @@ async fn gate(st: &UiState, headers: &HeaderMap, body: &[u8], id: i64) -> Result
 
 /// What the Umbrae layer card says, and a sign-in is refused with, when
 /// the labeler's account is on a PDS without Umbrae support, such as a Locus.
-pub const LOCUS_NO_UMBRAE: &str = "This labeler's account is on Locus, which has no Umbrae \
+pub const LOCUS_NO_UMBRAE: &str = "This labeler's account is on a PDS without Umbrae \
      support, so it can't sign in to write labels into Umbrae communities. Its labels still \
      reach prism directly.";
 

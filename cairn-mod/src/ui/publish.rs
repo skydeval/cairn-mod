@@ -126,7 +126,7 @@ pub const CHANGED_AT_PDS: &str = "The record changed at the PDS since you review
 
 /// Why a disabled labeler is not published.
 pub const DISABLED_NO_PUBLISH: &str =
-    "This labeler is disabled. Re-enable it first (its Disable      or delete tab), then publish.";
+    "This labeler is disabled. Re-enable it first (its Disable or delete tab), then publish.";
 
 /// Whether `did` holds `labeler.publish` effective on labeler `labeler_id`.
 ///
@@ -711,7 +711,7 @@ pub const NO_ACCOUNT: &str = "No account: this identity has no PDS account, so n
      published and apps can't show it. To publish, it needs an account.";
 /// What a twin with no account is said to be.
 pub const KRYPHOCRON_TWIN_NO_ACCOUNT: &str = "Kryphocron twin: not published to any account by design; its \
-     profile and label definitions are served to prism privately.";
+     profile and label definitions are served to prism alone.";
 
 /// One history line.
 #[derive(Debug, Clone)]

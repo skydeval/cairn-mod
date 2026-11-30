@@ -195,7 +195,7 @@ fn each_banner_renders_from_its_state() {
         ],
         ..scoped.clone()
     });
-    assert!(held.contains("Labels are held after a restore, on both labelers"));
+    assert!(held.contains("Labels are held after a restore, on every labeler"));
     assert!(held.contains("public labeler, t1: cursor none"));
     assert!(held.contains("kryphocron labeler, t2: cursor 42 (answered FutureCursor)"));
     // The labeler DID-document banner, one per labeler that mismatched.

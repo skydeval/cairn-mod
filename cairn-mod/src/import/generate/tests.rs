@@ -2,6 +2,8 @@ use std::path::PathBuf;
 
 use super::*;
 
+// A throwaway test key (the signature corpus's, published in
+// tests/fixtures/signature-corpus/KEY.json): it guards nothing.
 pub(crate) const KEY_HEX: &str = "b7e3f1c9a2d84ef50712436589bc1d8f023147b68cafed94a8b603c7159d4e2a";
 const TARGET: &str = "postgres://cairn@db/cairn";
 

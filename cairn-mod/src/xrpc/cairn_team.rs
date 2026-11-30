@@ -433,7 +433,7 @@ pub async fn set_assignment(
             }
             if i.member == st.config.private_labeler.did.as_str() {
                 return Err(XrpcError::invalid_request(
-                    "the Kryphocron twin's DID cannot be a member",
+                    "the kryphocron twin's DID cannot be a member",
                 ));
             }
             let labeler = match &i.labeler {

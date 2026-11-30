@@ -461,11 +461,11 @@ async fn labels_restore_state_notes_purge_and_account_events(pool: PgPool) {
         "a negated label is not current"
     );
     assert!(body.contains(
-        "prism: restoring since 2026-05-06T07:08:09Z, last answer `failed`, next attempt 2026-05-06T08:00:00Z"
+        "prism: restoring since 2026-05-06T07:08:09Z, last answer “failed”, next attempt 2026-05-06T08:00:00Z"
     ));
     assert!(body.contains(reindex_failing()));
     assert!(body.contains("prism gave up re-fetching this subject"));
-    assert!(body.contains("prism's last answer `takedown`"));
+    assert!(body.contains("prism's last answer “takedown”"));
     assert!(body.contains(
         "The account's data was purged on 2026-07-08T09:10:11Z after the account was deleted."
     ));

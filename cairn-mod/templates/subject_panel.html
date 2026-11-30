@@ -21,11 +21,11 @@
 <h3>prism's restore state</h3>
 <p class="prism-answer">{{ r.answer }}</p>
 {% if !r.outcome.is_empty() %}<p class="outcome">Outcome: {{ r.outcome }}</p>{% endif %}
-{% if r.failing %}<p class="failing">prism's restore of this subject keeps failing on prism's side; its operator sees it on prism's Health card</p>{% endif %}
+{% if r.failing %}<p class="failing">prism's restore of this subject keeps failing on prism's side; prism's operator can see why</p>{% endif %}
 </section>{% when None %}{% endmatch %}
 {% if !view.notes.is_empty() %}<section class="card reindex-notes">
 <h3>Re-index notes</h3><ul>
-{% for n in view.notes %}<li class="note">#{{ n.id }} ({% if n.verified %}verified{% else %}unverified{% endif %}, {{ n.at }}{% if !n.prism_last_answer.is_empty() %}, prism's last answer `{{ n.prism_last_answer }}`{% endif %}): {{ n.text }}</li>
+{% for n in view.notes %}<li class="note">#{{ n.id }} ({% if n.verified %}verified{% else %}unverified{% endif %}, {{ n.at }}{% if !n.prism_last_answer.is_empty() %}, prism's last answer “{{ n.prism_last_answer }}”{% endif %}): {{ n.text }}</li>
 {% endfor %}</ul></section>{% endif %}
 {% if view.is_record %}<section class="card history">
 <h3>What cairn captured</h3>

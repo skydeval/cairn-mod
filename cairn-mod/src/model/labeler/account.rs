@@ -397,7 +397,9 @@ async fn create_call(
         }
         Route::Trusted => {
             let Some(signer) = ctx.signer else {
-                return Err(refused("This cairn cannot sign for the trusted path."));
+                return Err(refused(
+                    "This cairn has no key loaded for the Locus trust link.",
+                ));
             };
             body["didProof"] = Value::String(proof.to_owned());
             // `bodyHash` covers this JSON, the proof included.

@@ -47,7 +47,7 @@ has used Ozone will recognise it.
   app that follows the labeler and, on your community's own PDS, no longer
   served at all.
 
-You sign in at `/ui/` with your own ATProto account. cairn uses the
+You sign in at `/ui` with your own ATProto account. cairn uses the
 sign-in only to learn who you are, then checks that you have a role. With
 no role you can't sign in.
 
@@ -310,8 +310,8 @@ from reading in cairn:
 
 - `horizon.reveal`: use Reveal in Horizon on this labeler's kryphocron
   posts. Only `owner` holds it by default.
-- `horizon.hidden_posts`: read Umbrae posts in Horizon. The built-in
-  roles hold it by default.
+- `horizon.hidden_posts`: read Umbrae posts in Horizon. Every built-in
+  role except `verifier` holds it by default.
 
 **"Open in" links.** A kryphocron post gets an "Open in" link only when
 the client set under Configure → Client is marked as showing these posts.
@@ -499,7 +499,7 @@ and instance-wide.
 |---|---|---|
 | `owner` | 0 | everything, always; can't be edited or deleted |
 | `admin` | 1 | everything except creating labelers, editing roles, and Reveal in Horizon |
-| `moderator` | 2 | view and triage cases, manage queues, labels and system labels, takedowns, mutes, divert, scheduled actions, email, sets, link-safety rules, statistics, age-assurance override and purge, chat context, sensitive details, Umbrae posts in Horizon |
+| `moderator` | 2 | view and triage cases, manage queues, labels and system labels, takedowns, re-index notes, mutes, divert, scheduled actions, email, sets, link-safety rules, statistics, age-assurance override and purge, chat context, sensitive details, Umbrae posts in Horizon |
 | `triage` | 3 | view and triage cases, send email through the API, statistics, Umbrae posts in Horizon |
 | `verifier` | 4 | view cases, and grant and revoke verifications |
 

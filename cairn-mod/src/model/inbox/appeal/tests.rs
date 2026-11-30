@@ -123,7 +123,7 @@ fn the_month_end_clamp() {
 fn exhaustion() {
     let t = Utc.with_ymd_and_hms(2026, 1, 1, 0, 0, 0).unwrap();
     let none = Eligibility::default();
-    assert!(!none.exhausted(None), "no history, no action: Q6");
+    assert!(!none.exhausted(None), "no history, no action");
     assert!(!none.exhausted(Some(t)));
     let active = Eligibility {
         has_active: true,

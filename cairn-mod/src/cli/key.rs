@@ -272,7 +272,7 @@ async fn list(
             "{} (labeler {}, {}, uuid {}, host {})",
             identity.did,
             identity.labeler_id,
-            identity.side.as_str(),
+            identity.side.slug(),
             identity.uuid,
             identity.host
         );

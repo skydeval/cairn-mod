@@ -76,7 +76,7 @@ pub enum AdminCommand {
         #[arg(long)]
         again: bool,
     },
-    /// Release the label hold for both labelers once prism shows its replay
+    /// Release the label hold for every labeler once prism shows its replay
     /// (restore runbook step 5). The timed reverser stays held.
     ReleaseLabels,
     /// Release the timed reverser (and the scheduled takedowns) at the
@@ -880,7 +880,7 @@ pub async fn restore_run(loaded: &crate::config::Loaded, command: RestoreCommand
             println!(
                 "{}",
                 if was {
-                    "release-labels: label writes released for both labelers; the timed \
+                    "release-labels: label writes released for every labeler; the timed \
                      reverser stays held until restore-done"
                 } else {
                     "release-labels: no label hold was set"
@@ -1208,7 +1208,11 @@ pub async fn labels_report(
     let rows = current_labels(&mut conn, src, &uri).await?;
     let mut out = String::new();
     let _ = writeln!(out, "subject {uri}");
-    let _ = writeln!(out, "labeler {} {src}", kind.as_str());
+    let _ = writeln!(
+        out,
+        "labeler {} {src}",
+        super::serve::side_word(kind.as_str())
+    );
     if rows.is_empty() {
         out.push_str("no labels\n");
     }
@@ -1269,7 +1273,7 @@ async fn member(loaded: &crate::config::Loaded, command: &MemberCommand) -> Exit
     let did = &account.did;
     let label = account.label();
     if did == loaded.config.private_labeler.did.as_str() {
-        return fail(BAD_ARGUMENT, "the Kryphocron twin's DID cannot be a member");
+        return fail(BAD_ARGUMENT, "the kryphocron twin's DID cannot be a member");
     }
     let pool = match super::connect(loaded).await {
         Ok(p) => p,
@@ -1316,7 +1320,7 @@ async fn member(loaded: &crate::config::Loaded, command: &MemberCommand) -> Exit
                 if !(imported || *instance && r.is_owner() && on_roster) {
                     return Err(crate::error::XrpcError::bad_request(
                         "NotImported",
-                        "cairn serve has not imported labeler 1 yet; until then only `member add <did> owner --instance` for a DID already on the roster",
+                        "cairn serve has not imported labeler 1 yet; until then only cairn admin member add <did> owner --instance works, for a DID already on the roster",
                     )
                     .into());
                 }
@@ -1942,7 +1946,7 @@ mod tests {
         );
         assert_eq!(
             lines[1],
-            "labeler private did:web:labels-private.mod.example"
+            "labeler kryphocron did:web:labels-private.mod.example"
         );
         assert!(
             lines[2].starts_with("!takedown\tbafypriv\tactive\tcts "),

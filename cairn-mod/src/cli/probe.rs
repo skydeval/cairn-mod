@@ -879,7 +879,7 @@ fn pds_read_table(v: &serde_json::Value) -> String {
         ));
     }
     out.push_str(&format!(
-        "| cairn account check (steps 1–2) | {} | {} |\n",
+        "| cairn account check (`getRepoStatus`, then `getLatestCommit`) | {} | {} |\n",
         v["under"].as_str().unwrap_or(""),
         answer_cell(&v["account_check"])
     ));
@@ -1607,7 +1607,7 @@ mod tests {
             "| `listRecords` | account takedown | 200 1 records, uri listed: true |",
             "| `sync.getRecord` | account takedown | 200 CAR, 77 bytes |",
             "| `getBlob` | account takedown | 400 BlobNotFound |",
-            "| cairn account check (steps 1–2) | account takedown | takendown |",
+            "| cairn account check (`getRepoStatus`, then `getLatestCommit`) | account takedown | takendown |",
         ] {
             assert!(table.contains(line), "{line}\n{table}");
         }

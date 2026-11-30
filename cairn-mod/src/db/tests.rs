@@ -1052,7 +1052,10 @@ async fn the_report_layer_migration_applies_over_earlier_rows(pool: PgPool) {
             .fetch_one(&pool)
             .await
             .unwrap();
-    assert_eq!(mod_tool, None, "an event written before 2b has no modTool");
+    assert_eq!(
+        mod_tool, None,
+        "an event written before migration 4 has no modTool"
+    );
     assert_eq!(hash_after, hash_before);
 
     let (value, stamped): (serde_json::Value, bool) = sqlx::query_as(

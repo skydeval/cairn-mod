@@ -79,8 +79,8 @@ pub struct OzoneArgs {
     /// DID keeps its host).
     #[arg(long)]
     pub public_url: Option<String>,
-    /// The generated kryphocron twin's host. Default: the public host with
-    /// `-private` before its first dot.
+    /// The generated kryphocron twin's host (`private` is the twin's stored
+    /// name). Default: the public host with `-private` before its first dot.
     #[arg(long)]
     pub private_host: Option<String>,
     /// For a did:web document cairn serves that names no PDS: the PDS of

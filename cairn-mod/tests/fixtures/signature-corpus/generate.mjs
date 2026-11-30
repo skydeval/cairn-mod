@@ -1,11 +1,11 @@
-// Generate the Cairn <-> @atproto parity corpus.
+// Generate the cairn <-> @atproto parity corpus.
 //
 // For each fixture the script writes four files:
 //   NN-<descr>.json     — the label record as a plain object (no `sig`).
 //   NN-<descr>.cbor     — canonical DAG-CBOR bytes of the label, `sig` absent,
 //                          `ver` present. This is the exact byte sequence
 //                          SHA-256'd before signing.
-//   NN-<descr>.sha256   — hex of sha256(cbor). Audit aid; not load-bearing.
+//   NN-<descr>.sha256   — hex of sha256(cbor), checked by the parity test.
 //   NN-<descr>.sig      — raw 64-byte compact (r || s) ECDSA signature.
 //
 // Parity claim: proto-blue's `lex_cbor::encode` + `K256Keypair::sign`
@@ -25,8 +25,8 @@ import { fileURLToPath } from 'node:url';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 
-// Pinned test private key — NEVER use in production. Chosen arbitrary 32-byte
-// hex, clearly < curve order n. Both the generator and the Rust KAT/parity
+// Pinned test private key: a throwaway key that guards nothing. NEVER use it
+// anywhere else. Chosen arbitrary 32-byte hex, clearly < curve order n. Both the generator and the Rust KAT/parity
 // tests use this exact key; changing it regenerates the entire corpus.
 const PRIV_HEX = 'b7e3f1c9a2d84ef50712436589bc1d8f023147b68cafed94a8b603c7159d4e2a';
 

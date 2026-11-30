@@ -1037,8 +1037,8 @@ async fn a_trusted_pdss_account_notice_is_checked_against_what_cairn_asked(pool:
         "did:plc:ownerzaaaaaaaaaaaaaaaaaa",
         PRIMARY,
         Side::Public,
-        "did:web:cairn2.example",
-        "cairn2.example",
+        "did:web:mod2.example",
+        "mod2.example",
         "https://locus.example",
         LOCUS,
     )
@@ -1063,7 +1063,7 @@ async fn a_trusted_pdss_account_notice_is_checked_against_what_cairn_asked(pool:
         .fetch_one(&pool)
         .await
         .unwrap();
-    let n = notice("did:web:cairn2.example", "cairn2.example");
+    let n = notice("did:web:mod2.example", "mod2.example");
     assert_eq!(e.post(NSID, &n, None).await.0, 401);
     assert_eq!(e.post(NSID, &n, Some(&stranger)).await.0, 401);
     let after: i64 = sqlx::query_scalar("SELECT count(*) FROM config_change")

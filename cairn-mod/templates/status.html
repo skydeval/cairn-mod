@@ -5,7 +5,7 @@
   <p class="quiet-line">{{ status.quiet_line() }}</p>
 {% endif %}
 {% when None %}
-  <p class="banner unscoped bad">Unscoped: prism's scope has not been read since the first start (E1 unreachable). No new kryphocron post is admitted until it is; accounts and public records are taken as always.</p>
+  <p class="banner unscoped bad">Unscoped: prism's scope has not been read since the first start, because prism's scope read is unreachable. No new kryphocron post is admitted until it is; accounts and public records are taken as always.</p>
 {% endmatch %}
 {% if status.clamped %}
   <p class="banner clamped">The configured mode is wider than prism's scope: cairn runs at prism's scope.</p>
@@ -17,7 +17,7 @@
   <p class="banner drift">Drift ({{ d.state }}): {{ d.labeler }}'s published {{ d.record }} at {{ d.did }} is not what cairn would write. An admin on {{ d.labeler }} publishes it from its Publish screen, or run cairn publish-service-record.</p>
 {% endfor %}
 {% if status.labels_held %}
-  <p class="banner hold">Labels are held after a restore, on both labelers: no label is written until cairn admin release-labels.</p>
+  <p class="banner hold">Labels are held after a restore, on every labeler: no label is written until cairn admin release-labels.</p>
   <div class="connections">
     <p>subscribeLabels connections since the restore, per labeler:</p>
     {% if status.connections.is_empty() %}<p>none</p>{% else %}

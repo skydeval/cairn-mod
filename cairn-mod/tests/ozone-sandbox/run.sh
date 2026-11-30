@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# The Ozone sandbox's run driver. It runs on the build host, outside every
+# The Ozone sandbox's run driver. It runs on the sandbox's host, outside every
 # container, and is the only party holding the Docker socket and touching
 # the host firewall. It runs no Ozone code and no test code.
 #

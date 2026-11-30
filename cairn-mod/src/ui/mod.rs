@@ -1051,7 +1051,7 @@ mod proxy_template_tests {
     fn nginx_serves_both_labeler_hosts_and_restricts_the_private_one() {
         let n = read("nginx/cairn.conf");
         let at = n
-            .find("server_name labels-private.cairn.example;")
+            .find("server_name cairn-kry.example.com;")
             .expect("the private server");
         let start = n[..at].rfind("server {").unwrap();
         let private = block(&n[start..], "server {");

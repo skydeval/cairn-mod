@@ -17,6 +17,6 @@
 #
 # A digest is changed only by a commit that regenerates what it produced
 # (the fixtures and columns.csv), so an image bump shows as a diff. Lines
-# are added by the step that first pins each image, run on the build host
-# under the sandbox's containment; until a target has its line, the driver
+# are added by the step that first pins each image, run on the host that
+# runs the sandbox, under its containment; until a target has its line, the driver
 # refuses to start it.

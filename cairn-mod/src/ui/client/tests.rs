@@ -127,7 +127,10 @@ async fn the_saved_client_is_gated_and_beats_the_file(pool: PgPool) {
         .post(
             PATH,
             &a,
-            &[("csrf", a.csrf.as_str()), ("url", "http://zenith.example.com")],
+            &[
+                ("csrf", a.csrf.as_str()),
+                ("url", "http://zenith.example.com"),
+            ],
         )
         .await;
     assert_eq!(s, 400, "{body}");

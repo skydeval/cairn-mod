@@ -22,7 +22,8 @@ const ADMIN_PASSWORD: &str = "sandbox-admin-password";
 /// The stub Ozone's service DID: a `did:web` the stubs container serves
 /// over https under the run's CA.
 const SERVER_DID: &str = "did:web:labeler.sandbox.test";
-/// A fixed test signing key (secp256k1, hex).
+/// A fixed test signing key (secp256k1, hex): a throwaway key made up for
+/// the sandbox, which guards nothing.
 const SIGNING_KEY_HEX: &str = "4a7f0c3e9d21b85f6e14a2d7c09b3f58e61d2a4c7b90f3e8d5a1c26b7e4f9d03";
 
 fn admin_auth() -> String {
@@ -200,7 +201,7 @@ async fn the_stub_ozone_starts_is_seeded_and_read_through_its_api() {
 /// each Ozone role cairn has, against cairn's own answer for the same role;
 /// `listMembers` keeps the verifier's own token.
 #[tokio::test]
-#[ignore = "runs once tests/fixtures/ozone/IMAGES pins the Ozone image digests"]
+#[ignore = "needs the Ozone image digests pinned in tests/fixtures/ozone/IMAGES"]
 async fn get_config_viewer_role_matches_ozone() {
     use crate::auth::roles::Role;
     use crate::auth::service::tests::{Issuer, doc};

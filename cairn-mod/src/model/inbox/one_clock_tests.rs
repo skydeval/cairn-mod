@@ -36,8 +36,8 @@ use crate::testing::fixtures::ReportFixture;
 use crate::testing::{TestSubject, skew};
 use crate::xrpc::report::activities::{ActivityRequest, create_activity_as};
 
-const AUTHOR: &str = "did:plc:sl3authorzaaaaaaaaaaaaaa";
-const MOD: &str = "did:plc:sl3modzaaaaaaaaaaaaaaaaa";
+const AUTHOR: &str = "did:plc:clockauthorzaaaaaaaaaaaa";
+const MOD: &str = "did:plc:clockmodzaaaaaaaaaaaaaaa";
 const PATH: &str = "app.bsky.feed.post/1";
 
 fn post() -> Subject {

@@ -316,6 +316,16 @@ fn key_setting(labeler: &'static str) -> &'static str {
     }
 }
 
+/// The word the CLI prints for a stored side name: the twin's side is
+/// stored as `private` and printed as `kryphocron`.
+pub(crate) fn side_word(stored: &str) -> &str {
+    if stored == "private" {
+        "kryphocron"
+    } else {
+        stored
+    }
+}
+
 /// Load a TOML key file (`labeler`: `service` or `private_labeler`), or
 /// why not; no path set is [`KeyFileError::NotConfigured`].
 pub(crate) fn try_key_file(
@@ -624,7 +634,9 @@ pub async fn labeler_start(
         );
         eprintln!(
             "cairn serve: the {} labeler's DID and origin are {} in the database but {} in the configuration; they cannot change once cairn has run",
-            m.side, m.recorded, m.configured
+            side_word(m.side),
+            m.recorded,
+            m.configured
         );
         return Err(ExitCode::from(exit::CONFIG));
     }
@@ -827,7 +839,7 @@ where
                 configured_private = %private_did,
             );
             eprintln!(
-                "cairn serve: the labeler DIDs differ from those recorded at the first start (public {public}, private {private}); a labeler's DID cannot change once cairn has run"
+                "cairn serve: the labeler DIDs differ from those recorded at the first start (public {public}, kryphocron twin {private}); a labeler's DID cannot change once cairn has run"
             );
             return ExitCode::from(exit::CONFIG);
         }
@@ -1008,7 +1020,9 @@ where
                 );
                 eprintln!(
                     "cairn serve: the {} labeler {} cannot load its active key: {}",
-                    r.side, r.did, r.why
+                    side_word(&r.side),
+                    r.did,
+                    r.why
                 );
                 return ExitCode::from(exit::CONFIG);
             }

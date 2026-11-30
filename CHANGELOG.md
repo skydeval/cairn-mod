@@ -113,6 +113,11 @@ membership; it is optional, off by default, and needs a build with the
   any origin. A kryphocron twin's cannot.
 - `[service] horizon_url` is now only a fallback for the client setting.
 - Appearance moved into Preferences.
+- **The compose layout.** The compose file, its Caddyfile and an example
+  configuration are in `cairn-mod/deploy/`. `cairn.toml` and the key
+  files it names sit in one `config/` folder, mounted read-only; the key
+  directory is the `cairn-keys` volume; and `CAIRN_OWNER` in `.env` names
+  the owner on the first start.
 - The image runs `cairn migrate` before every `cairn serve`.
 - Accounts are shown by their handle throughout the UI.
 - The documentation is reorganised into six guides.
@@ -134,7 +139,7 @@ First public release.
   scheduled actions.
 - cairn's own API (`tools.cairn.*`): roles and permissions, labeler
   discovery, report reason sets, and the endpoints Horizon and prism use.
-- Several labelers per instance, each moderation or non-moderation, with
+- Several labelers per instance, each moderation or labels-only, with
   its own DID, signing key, label definitions and published service record.
   Publishing signs in as the labeler, writes the records, and keeps no
   secret.

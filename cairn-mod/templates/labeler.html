@@ -21,7 +21,7 @@
 <div id="labeler-panel" hx-target="this">
 {% if !notice.is_empty() %}<p class="banner labeler-notice" data-notice>{{ notice }}</p>{% endif %}
 {% if tab.is_empty() || tab == "kryphocron" %}
-{% if tab == "kryphocron" %}{% if !has_kryphocron_twin %}<p class="muted no-twin">This labeler has no kryphocron twin: it does not moderate kryphocron posts.{% if draft && can_setup %} <a href="/ui/labelers/{{ id }}/setup/2?side=kryphocron">Add a twin</a>.{% else %} A twin is added during setup; adding one to an active labeler is not available yet.{% endif %}</p>{% endif %}{% endif %}
+{% if tab == "kryphocron" %}{% if !has_kryphocron_twin %}<p class="muted no-twin">This labeler has no kryphocron twin: it does not moderate kryphocron posts.{% if draft && can_setup %} <a href="/ui/labelers/{{ id }}/setup/2?side=kryphocron">Add a twin</a>.{% else %} A twin is added during setup; an active labeler can't be given one.{% endif %}</p>{% endif %}{% endif %}
 {% if tab.is_empty() && !community.is_empty() %}<p class="labeler-community">A community labeler, for {{ community }}. Its labels show only to the community's members, as the community's app says; cairn keeps no member list for it. The app's checks decide who reads it, and cairn checks its Umbrae policy before every write.</p>
 <section class="card label-writer" id="label-writer"><h2>Labels in community posts</h2>
 <p class="muted">Every label reaches the community's app directly. With the labeler account signed in, cairn also writes its open labels on the community's posts into each post's own Umbrae, where other apps that serve the community read them, and a takedown there counts as the community's. Removing a label deletes that record.</p>
@@ -70,7 +70,7 @@
 {% else %}<p class="muted not-available no-umbrae-layer">This labeler has no Umbrae layer here: Umbrae labelers are off on this instance (<code>[umbrae] enabled</code>), or it is not a moderation labeler with a public identity.</p>{% endif %}
 {% endif %}
 {% if tab == "definitions" %}
-<p class="muted">The label values this labeler applies. An identifier cannot change once saved. A removed value can no longer be applied; labels in force keep it. Changes apply at once; publish to update the service record.{% if !moderation %} Request modes and request posts for user requests are not available yet.{% endif %}</p>
+<p class="muted">The label values this labeler applies. An identifier cannot change once saved. A removed value can no longer be applied; labels in force keep it. Changes apply at once; publish to update the service record.{% if !moderation %} A labels-only labeler takes no requests from users.{% endif %}</p>
 <div id="definitions-list" hx-target="this" data-oob>
 {% call list_filter("definitions") %}
 {% let sortable = can_definitions && q.is_empty() %}
@@ -123,9 +123,9 @@
 {% if tab == "reporting" && moderation %}{% if let Some(r) = reportable %}{% include "reportable.html" %}{% endif %}<section class="card" id="reporting-card" hx-target="this"><form method="post" action="/ui/labelers/{{ id }}/reporting" class="stack" hx-post="/ui/labelers/{{ id }}/reporting">{% call csrf_input() %}<input type="hidden" name="op" value="save">
 {% include "reporting_fields.html" %}
 {% if can_definitions %}<button>Save</button>{% else %}<p class="muted">Changing this needs the labeler.definitions permission.</p>{% endif %}</form></section>{% endif %}
-{% if tab == "requests" %}<p class="muted not-available">User requests and rules are not available yet.</p>{% endif %}
+{% if tab == "requests" %}<p class="muted not-available">This labeler takes no requests from users and has no rules that apply labels automatically.</p>{% endif %}
 {% if tab == "keys" %}
-<p class="muted">Each identity's signing keys. Rotation is not available yet.</p>
+<p class="muted">Each identity's signing keys. Each identity keeps the key it was set up with; keys can't be rotated.</p>
 {% for k in keys %}<section class="card keys" id="keys-{{ k.side }}" hx-target="this"><h2>{{ k.side }} identity <code data-did-raw>{{ k.did }}</code></h2>
 {% if k.keys.is_empty() %}<p class="empty">No keys.</p>{% else %}<div class="scroll"><table class="keys"><thead><tr><th class="num">n</th><th>File</th><th>Public key</th><th>State</th>{% if can_setup %}<th></th>{% endif %}</tr></thead><tbody>
 {% for r in k.keys %}<tr><td class="num">{{ r.n }}</td><td class="name"><code>{{ r.file }}</code></td><td class="name"><code>{{ r.public_key }}</code></td><td class="state">{{ r.state }}</td>{% if can_setup %}<td class="actions">{% if r.state == "generating" %}<form method="post" action="/ui/labelers/{{ id }}/keys" class="inline" hx-confirm="Delete this orphan key?" hx-post="/ui/labelers/{{ id }}/keys">{% call csrf_input() %}<input type="hidden" name="op" value="delete_orphan"><input type="hidden" name="key" value="{{ r.id }}"><button class="danger">Delete orphan</button></form>{% endif %}</td>{% endif %}</tr>

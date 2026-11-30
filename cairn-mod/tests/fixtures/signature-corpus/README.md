@@ -26,7 +26,9 @@ Each fixture `NN-<name>` has four files:
 - `.sig`: the raw 64-byte `(r, s)` signature.
 
 `KEY.json` holds the pinned **test** private key and its `did:key`. It is a
-test key: never use it anywhere else.
+throwaway test key that guards nothing: never use it anywhere else. The same
+key is the test label key in `src/testing/mod.rs`, `src/auth/key.rs`,
+`src/import/generate/tests.rs` and `tests/signing_kat.rs`.
 
 | #  | cid | exp | neg | val                        |
 |----|-----|-----|-----|----------------------------|

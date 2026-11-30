@@ -41,7 +41,6 @@
 {% for o in g.opts %}<label class="choice"><input type="radio" name="{{ g.name }}" value="{{ o.value }}"{% if o.checked %} checked{% endif %}> {{ o.label }}{% if !o.about.is_empty() %} <span class="muted">{{ o.about }}</span>{% endif %}</label>
 {% endfor %}</fieldset>
 {% endfor %}
-<p class="muted">More choices appear here as cairn's new case layouts arrive.</p>
 <div class="row"><button type="submit">Save the layout</button></div>
 </form>
 </section>

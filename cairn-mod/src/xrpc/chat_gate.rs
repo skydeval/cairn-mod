@@ -69,7 +69,7 @@ impl ChatGate {
                 axum::http::StatusCode::SERVICE_UNAVAILABLE,
                 "ContractPending",
                 Some(
-                    "chat subjects are unavailable until the operator runs `cairn migrate --contract`",
+                    "chat subjects are unavailable until the operator runs cairn migrate --contract",
                 ),
             ));
         }

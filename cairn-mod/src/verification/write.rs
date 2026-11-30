@@ -565,7 +565,7 @@ impl Verifier {
         if !stock {
             let refused = if !record::badge_id_ok(badge) {
                 Some(format!(
-                    "a badge id is 1 to {} bytes, with no whitespace, |, , or =",
+                    "a badge id is 1 to {} bytes, with no whitespace, comma, | or =",
                     record::BADGE_ID_MAX
                 ))
             } else if self.badges().find(badge).await.is_none() {

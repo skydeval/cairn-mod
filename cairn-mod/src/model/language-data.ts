@@ -1,3 +1,9 @@
+// This file is copied unchanged below this header from Ozone
+// (https://github.com/bluesky-social/ozone), which is dual-licensed MIT or
+// Apache-2.0, copyright Bluesky Social PBC and contributors. cairn reads it
+// as text (src/model/autotag.rs) and keeps its rows as they are upstream,
+// odd ones included, so language codes map exactly as Ozone maps them.
+//
 // Also used in the client app https://github.com/bluesky-social/social-app/blob/main/src/locale/languages.ts
 interface Language {
   code3: string

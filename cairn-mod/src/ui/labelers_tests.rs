@@ -632,7 +632,7 @@ async fn the_list_and_a_labelers_pages_link_both_ways(pool: PgPool) {
 // ---------------------------------------------------------------------------
 
 const PASSWORD: &str = "correct-horse-battery-staple-91";
-/// A handle needs a real TLD, so not `.example`.
+/// A handle cannot end in `.example`, so `.test`.
 const HOST: &str = "eu.labelers.test";
 const L2: &str = "did:web:eu.labelers.test";
 
