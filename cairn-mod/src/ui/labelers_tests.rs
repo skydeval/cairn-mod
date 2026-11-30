@@ -219,7 +219,7 @@ async fn the_wizard_takes_a_moderation_labeler_with_a_twin_to_active(pool: PgPoo
             let (code, to) = e.post(a, &step(7, false), &[("source", "default")]).await;
             assert_eq!((code, to), (303, step(8, false)));
             let (_, page) = e.get(a, &step(8, false)).await;
-            assert!(page.contains("Add a private twin"), "{page}");
+            assert!(page.contains("Add a kryphocron twin"), "{page}");
         }
     }
     // Resuming lands on the first step not done.
@@ -329,7 +329,7 @@ async fn step_8_adds_the_twin_in_one_step_without_an_account(pool: PgPool) {
     let (code, page) = e.get(a, &step(8)).await;
     assert_eq!(code, 200, "{page}");
     assert!(
-        page.contains("Add a private twin (recommended for kryphocron private posts)")
+        page.contains("Add a kryphocron twin (recommended for kryphocron private posts)")
             && page.contains("value=\"eu-private.example\""),
         "{page}"
     );
@@ -372,7 +372,7 @@ async fn step_8_adds_the_twin_in_one_step_without_an_account(pool: PgPool) {
     let (code, publish) = e.get(a, &format!("/ui/labelers/{id}/publish")).await;
     assert_eq!(code, 200, "{publish}");
     assert!(
-        publish.contains("Private twin: not published to any account by design"),
+        publish.contains("Kryphocron twin: not published to any account by design"),
         "{publish}"
     );
     for (n, form) in [(8u8, vec![("op", "done")]), (9, vec![]), (10, vec![])] {
@@ -392,10 +392,19 @@ async fn step_8_adds_the_twin_in_one_step_without_an_account(pool: PgPool) {
 
 #[test]
 fn the_twin_host_puts_private_before_the_first_dot() {
-    assert_eq!(twin_host("mod.example.com"), "mod-private.example.com");
-    assert_eq!(twin_host("eu.example:8443"), "eu-private.example:8443");
-    assert_eq!(twin_host("localhost:3000"), "localhost-private:3000");
-    assert_eq!(twin_host("solo"), "solo-private");
+    assert_eq!(
+        kryphocron_twin_host("mod.example.com"),
+        "mod-private.example.com"
+    );
+    assert_eq!(
+        kryphocron_twin_host("eu.example:8443"),
+        "eu-private.example:8443"
+    );
+    assert_eq!(
+        kryphocron_twin_host("localhost:3000"),
+        "localhost-private:3000"
+    );
+    assert_eq!(kryphocron_twin_host("solo"), "solo-private");
 }
 
 /// A member without the permissions is told at step 1, and every

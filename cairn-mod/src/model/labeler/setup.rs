@@ -434,10 +434,10 @@ pub async fn set_identity(
     let mut why = None;
     if state != "draft" {
         why = Some("An active or retired labeler's identities are fixed.".to_owned());
-    } else if input.side == Side::Private && kind != "moderation" {
-        why = Some("Only a moderation labeler has a private twin.".to_owned());
+    } else if input.side == Side::Kryphocron && kind != "moderation" {
+        why = Some("Only a moderation labeler has a kryphocron twin.".to_owned());
     }
-    if why.is_none() && (input.side == Side::Private || kind == "labels_only") {
+    if why.is_none() && (input.side == Side::Kryphocron || kind == "labels_only") {
         let member: bool =
             sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM member WHERE did = $1)")
                 .bind(&did)

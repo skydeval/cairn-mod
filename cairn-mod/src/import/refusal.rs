@@ -430,9 +430,9 @@ pub enum Refusal {
     /// A file the run would create exists, or cannot be made (exit 65).
     #[error("{0}")]
     PathExists(String),
-    /// The private twin cannot be cairn's (exit 65).
+    /// The kryphocron twin cannot be cairn's (exit 65).
     #[error("{0}")]
-    TwinInvalid(String),
+    KryphocronTwinInvalid(String),
     /// A source row no Ozone writer produces (exit 65): the row is named.
     #[error("the source holds a row the import cannot carry: {0}")]
     SourceInvalid(String),
@@ -521,7 +521,7 @@ impl Refusal {
             Self::DocumentMismatch(_) => "ImportDocumentMismatch",
             Self::LabelerMismatch(_) => "ImportLabelerMismatch",
             Self::PathExists(_) => "ImportPathExists",
-            Self::TwinInvalid(_) => "ImportTwinInvalid",
+            Self::KryphocronTwinInvalid(_) => "ImportTwinInvalid",
             Self::SourceInvalid(_) => "ImportSourceInvalid",
             Self::UnknownEventType(_) => "ImportUnknownEventType",
             Self::SettingInvalid(_) => "ImportSettingInvalid",
@@ -561,7 +561,7 @@ impl Refusal {
             | Self::DocumentMismatch(_)
             | Self::LabelerMismatch(_)
             | Self::PathExists(_)
-            | Self::TwinInvalid(_) => EXIT_REFUSED,
+            | Self::KryphocronTwinInvalid(_) => EXIT_REFUSED,
         }
     }
 
@@ -658,7 +658,7 @@ mod tests {
             Refusal::DocumentMismatch(String::new()),
             Refusal::LabelerMismatch(String::new()),
             Refusal::PathExists(String::new()),
-            Refusal::TwinInvalid(String::new()),
+            Refusal::KryphocronTwinInvalid(String::new()),
         ] {
             assert_eq!(r.exit_code(), 65, "{}", r.name());
         }

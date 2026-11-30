@@ -39,7 +39,7 @@ in front of a service Ozone called over plain http.
 **Identity and configuration.** With no file at `--config`, the import
 writes one from the env: the labeler keeps Ozone's DID and key (written to
 `label.key` in `--config-dir`, default the config's directory), gets a
-private twin at `--private-host` (default the public host with `-private`
+kryphocron twin at `--private-host` (default the public host with `-private`
 before its first dot) with a new key, and each feature Ozone had (its PDS
 target and headers, AppView push, chat, blob divert, verifier, CDN and video
 invalidation) is written with its secrets in files of mode 0600. A feature

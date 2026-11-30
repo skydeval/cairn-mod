@@ -72,7 +72,7 @@ Ozone's verifier role is not implemented.
 | `stats.refresh` | recompute statistics |
 | `team.assign` | assign and remove roles on this labeler, and set its disabled flags |
 | `labeler.definitions` | edit definitions, reasons and the profile |
-| `labeler.setup` | identity, private twin, reporting settings, accounts |
+| `labeler.setup` | identity, kryphocron twin, reporting settings, accounts |
 | `labeler.publish` | publish the labeler's records |
 | `horizon.reveal` | use Reveal in Horizon (through prism) on this labeler's private posts |
 | `horizon.hidden_posts` | read Umbrae hidden posts in Horizon (through prism); counts on moderation labelers only |

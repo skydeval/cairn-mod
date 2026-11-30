@@ -7,7 +7,7 @@ moderation team or an opt-in labels-only service, on one install with one
 team roster.
 
 - **The primary labeler** comes from the configuration file: its public
-  identity (`[service]`) and its private twin (`[private_labeler]`). Its
+  identity (`[service]`) and its kryphocron twin (`[private_labeler]`). Its
   public DID is also cairn's service identity, which signs every request
   cairn makes to other services. It can't be disabled or deleted.
 - **Further labelers** are added in the UI (Configure → Labelers → New
@@ -30,13 +30,13 @@ Each labeler's type is chosen when it is created and fixed after that.
 | Labels | through the action panel | on its Labels page |
 | Subjects | accounts, `app.bsky.*` records, private posts (with a twin) | accounts and `app.bsky.*` records |
 | Ozone API | an Ozone instance of its own, on its own host | no |
-| Private twin | optional | never |
+| Kryphocron twin | optional | never |
 | prism | follows it | doesn't |
 
 Every member of the team sees every labeler's labels on a subject's screen.
 Each moderation labeler's cases stay its own.
 
-## Private twins
+## Kryphocron twins
 
 A twin is a second identity of a moderation labeler that signs the labels
 on kryphocron private posts (`tools.kryphocron.*` records) and serves them
@@ -132,7 +132,7 @@ permission it needs.
 7. **Definitions** (and **reasons**, for a moderation labeler): the default
    set, a copy of another labeler's, or empty. Also **Who can report**
    (below).
-8. **Private twin** (moderation only, optional). One step: cairn creates a
+8. **Kryphocron twin** (moderation only, optional). One step: cairn creates a
    cairn-hosted `did:web` twin on the labeler's host with `-private`
    inserted before the first dot (you can change it), generates its key,
    and shows its proxy block and document check. You add the DNS record and

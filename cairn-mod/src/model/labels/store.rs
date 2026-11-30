@@ -382,7 +382,7 @@ async fn negate_on(
 /// calling this for a reversal.
 ///
 /// Every label is signed and sequenced by the event's labeler's identity for
-/// the subject (the routing function): its private twin for a
+/// the subject (the routing function): its kryphocron twin for a
 /// `tools.kryphocron.*` record, its public identity for any other record and
 /// every account. A blob is never a label subject: a label event naming
 /// blobs labels the record, so it routes with the record.

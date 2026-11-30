@@ -63,14 +63,14 @@ fn strings<'a>(record: &'a Value, field: &str) -> Vec<&'a str> {
 pub const PUBLIC_RECORDS: &str =
     "public posts and other public records (lists, feeds, starter packs and the rest)";
 /// Said for the private posts a twin takes.
-pub const PRIVATE_POSTS: &str = "private posts (through its private twin)";
+pub const PRIVATE_POSTS: &str = "private posts (through its kryphocron twin)";
 
 /// The summary of `record` (a moderation labeler's public service record,
 /// `None` while it cannot be computed), for a labeler with or without a
-/// private twin. It describes what the labeler accepts, the same in every
+/// kryphocron twin. It describes what the labeler accepts, the same in every
 /// mode: a left-out `subjectCollections` is every record
 /// collection, so every public record, and the private posts with a twin.
-pub fn of_record(record: Option<&Value>, has_twin: bool) -> Reportable {
+pub fn of_record(record: Option<&Value>, has_kryphocron_twin: bool) -> Reportable {
     let Some(record) = record else {
         return Reportable {
             what: "not known yet".into(),
@@ -93,7 +93,7 @@ pub fn of_record(record: Option<&Value>, has_twin: bool) -> Reportable {
                 None => {
                     what.push(PUBLIC_RECORDS);
                     posts = true;
-                    if has_twin {
+                    if has_kryphocron_twin {
                         what.push(PRIVATE_POSTS);
                     }
                 }
@@ -110,8 +110,8 @@ pub fn of_record(record: Option<&Value>, has_twin: bool) -> Reportable {
     let mut why = Vec::new();
     if reasons.is_empty() {
         why.push("this labeler has no report reasons (add them on its Reasons tab)".to_owned());
-    } else if !has_twin && types.contains(&"record") {
-        why.push("it takes no private posts: it has no private twin".to_owned());
+    } else if !has_kryphocron_twin && types.contains(&"record") {
+        why.push("it takes no private posts: it has no kryphocron twin".to_owned());
     }
     let why = if why.is_empty() {
         String::new()
@@ -165,7 +165,7 @@ pub fn of_labeler(entry: &Entry) -> Option<Reportable> {
         (&*definitions, &*reasons),
         "",
     );
-    let mut r = of_record(record.as_ref(), l.identity(Side::Private).is_some());
+    let mut r = of_record(record.as_ref(), l.identity(Side::Kryphocron).is_some());
     if l.reporting.community_only {
         r.why = if r.why.is_empty() {
             COMMUNITY_ONLY.to_owned()
@@ -209,7 +209,7 @@ mod tests {
         let r = of_record(Some(&no_twin), false);
         assert_eq!(r.what, "accounts, public posts, lists");
         assert!(!r.no_posts);
-        assert!(r.why.contains("no private twin"), "{}", r.why);
+        assert!(r.why.contains("no kryphocron twin"), "{}", r.why);
         // Reporting hidden, or no reasons: nothing.
         let empty = json!({"subjectTypes": [], "subjectCollections": [], "reasonTypes": []});
         let r = of_record(Some(&empty), true);

@@ -18,7 +18,7 @@
           "required": ["labeler", "holders", "updatedAt"],
           "properties": {
             "labeler": { "type": "string", "format": "did", "description": "The labeler's public DID." },
-            "twin": { "type": "string", "format": "did", "description": "Its private twin's DID, when it has one." },
+            "twin": { "type": "string", "format": "did", "description": "Its kryphocron twin's DID, when it has one." },
             "holders": { "type": "array", "items": { "type": "string", "format": "did" }, "description": "Every enabled member whose effective permissions on the labeler hold horizon.reveal, sorted, each once." },
             "updatedAt": { "type": "string", "format": "datetime", "description": "When the holder list last changed." }
           }

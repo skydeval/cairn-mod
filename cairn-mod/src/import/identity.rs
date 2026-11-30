@@ -15,7 +15,7 @@
 //!   `repo_key`) complete a served document that names none of them, are
 //!   ignored with an item when they equal its value, and refuse when they
 //!   differ, each compared as cairn stores it.
-//! - **The twin** ([`generated_twin`], [`existing_twin`]). Generated with no
+//! - **The twin** ([`generated_kryphocron_twin`], [`existing_kryphocron_twin`]). Generated with no
 //!   `--config`: `did:web:<host>` with the host `--private-host`, or the
 //!   public host with `-private` inserted before its first dot, and a new
 //!   key. From an existing config: its `[private_labeler]`, its key file
@@ -43,7 +43,7 @@ use crate::xrpc::discovery::{did_web_of, method_did_key, multibase_of, owned_val
 
 /// The twin's host by default: the public host with `-private` inserted
 /// before its first dot (`mod.example.com` → `mod-private.example.com`).
-pub fn default_twin_host(public_host: &str) -> String {
+pub fn default_kryphocron_twin_host(public_host: &str) -> String {
     match public_host.split_once('.') {
         Some((first, rest)) => format!("{first}-private.{rest}"),
         None => format!("{public_host}-private"),
@@ -52,16 +52,16 @@ pub fn default_twin_host(public_host: &str) -> String {
 
 /// The twin's key: loaded from its file, or generated to be written there.
 #[derive(Debug, Clone)]
-pub enum TwinKey {
+pub enum KryphocronTwinKey {
     /// The file at the path holds it.
     Loaded(Arc<SigningKey>),
     /// Generated now; the run writes it at the path.
     Generated(Arc<SigningKey>),
 }
 
-/// The private twin.
+/// The kryphocron twin.
 #[derive(Debug, Clone)]
-pub struct Twin {
+pub struct KryphocronTwin {
     /// Its DID.
     pub did: String,
     /// Its origin.
@@ -75,20 +75,20 @@ pub struct Twin {
     /// Its `signing_key_path` (absolute).
     pub key_path: PathBuf,
     /// Its key.
-    pub key: TwinKey,
+    pub key: KryphocronTwinKey,
 }
 
-impl Twin {
+impl KryphocronTwin {
     /// The key, loaded or generated.
     pub fn signing_key(&self) -> &Arc<SigningKey> {
         match &self.key {
-            TwinKey::Loaded(k) | TwinKey::Generated(k) => k,
+            KryphocronTwinKey::Loaded(k) | KryphocronTwinKey::Generated(k) => k,
         }
     }
 }
 
-fn twin_invalid(msg: impl Into<String>) -> Refusal {
-    Refusal::TwinInvalid(msg.into())
+fn kryphocron_twin_invalid(msg: impl Into<String>) -> Refusal {
+    Refusal::KryphocronTwinInvalid(msg.into())
 }
 
 /// The twin of a generated config, its key file in `config_dir`.
@@ -97,12 +97,15 @@ fn twin_invalid(msg: impl Into<String>) -> Refusal {
 ///
 /// `ImportBadArgument`: `--private-host` is not a host. `ImportTwinInvalid`:
 /// its host is the public host.
-pub fn generated_twin(
+pub fn generated_kryphocron_twin(
     public: &NormalizedUrl,
     private_host: Option<&str>,
     key_path: PathBuf,
-) -> Result<Twin, Refusal> {
-    let host = private_host.map_or_else(|| default_twin_host(public.host()), str::to_owned);
+) -> Result<KryphocronTwin, Refusal> {
+    let host = private_host.map_or_else(
+        || default_kryphocron_twin_host(public.host()),
+        str::to_owned,
+    );
     let port = public
         .authority()
         .strip_prefix(public.host())
@@ -117,19 +120,19 @@ pub fn generated_twin(
         .filter(NormalizedUrl::is_origin)
         .ok_or_else(|| Refusal::BadArgument("--private-host is not a host name".into()))?;
     if origin.host() == public.host() {
-        return Err(twin_invalid(format!(
-            "the private twin's host {} is the public host: it needs its own; name another with --private-host",
+        return Err(kryphocron_twin_invalid(format!(
+            "the kryphocron twin's host {} is the public host: it needs its own; name another with --private-host",
             origin.host()
         )));
     }
-    Ok(Twin {
+    Ok(KryphocronTwin {
         did: did_web_of(&origin),
         origin,
         doc_mode: DocMode::CairnWeb,
         pds_url: None,
         repo_key: None,
         key_path,
-        key: TwinKey::Generated(Arc::new(SigningKey::generate())),
+        key: KryphocronTwinKey::Generated(Arc::new(SigningKey::generate())),
     })
 }
 
@@ -221,12 +224,12 @@ pub fn existing_public(
 ///
 /// `ImportTwinInvalid`, `ImportLabelerMismatch`, `ImportConfigInvalid`,
 /// `ImportPathExists`.
-pub fn existing_twin(
+pub fn existing_kryphocron_twin(
     loaded: &Loaded,
     public_key: &SigningKey,
     private_host: Option<&str>,
     absent: &[PathBuf],
-) -> Result<Twin, Refusal> {
+) -> Result<KryphocronTwin, Refusal> {
     let p = &loaded.config.private_labeler;
     if let Some(h) = private_host
         && !p
@@ -234,7 +237,7 @@ pub fn existing_twin(
             .host()
             .eq_ignore_ascii_case(h.split(':').next().unwrap_or(h))
     {
-        return Err(twin_invalid(
+        return Err(kryphocron_twin_invalid(
             "--private-host names another host than the config's [private_labeler] public_url; the import takes the twin from the config",
         ));
     }
@@ -242,23 +245,23 @@ pub fn existing_twin(
     let doc_mode = doc_mode_of(p.did.as_str(), &p.public_url);
     let key = match load_key(&key_path, absent)? {
         Some(k) if k.same_key(public_key) => {
-            return Err(twin_invalid(format!(
+            return Err(kryphocron_twin_invalid(format!(
                 "the twin's key file {} holds the public key: cairn serve refuses one key for both labelers; put the twin's own key there",
                 key_path.display()
             )));
         }
-        Some(k) => TwinKey::Loaded(Arc::new(k)),
+        Some(k) => KryphocronTwinKey::Loaded(Arc::new(k)),
         None if doc_mode == DocMode::CairnWeb => {
-            TwinKey::Generated(Arc::new(SigningKey::generate()))
+            KryphocronTwinKey::Generated(Arc::new(SigningKey::generate()))
         }
         None => {
-            return Err(twin_invalid(format!(
+            return Err(kryphocron_twin_invalid(format!(
                 "the twin's signing_key_path {} has no file, and its DID document is not one cairn serves: a key generated there would sign labels that document does not publish. Put the key its document publishes at that path",
                 key_path.display()
             )));
         }
     };
-    Ok(Twin {
+    Ok(KryphocronTwin {
         did: p.did.as_str().to_owned(),
         origin: p.public_url.clone(),
         doc_mode,
@@ -271,16 +274,16 @@ pub fn existing_twin(
 
 /// A team DID (from the env or a source `member` row) that is the twin's:
 /// cairn never lets a twin be a member.
-pub fn twin_member_refusal<'a>(
-    twin_did: &str,
+pub fn kryphocron_twin_member_refusal<'a>(
+    kryphocron_twin_did: &str,
     members: impl IntoIterator<Item = (&'a str, &'a str)>,
 ) -> Option<Refusal> {
     members
         .into_iter()
-        .find(|(_, d)| d.trim() == twin_did)
+        .find(|(_, d)| d.trim() == kryphocron_twin_did)
         .map(|(source, d)| {
-            twin_invalid(format!(
-                "{source} names {}, the private twin's DID, and cairn never lets a twin be a member: name another twin host with --private-host, or another twin in the config",
+            kryphocron_twin_invalid(format!(
+                "{source} names {}, the kryphocron twin's DID, and cairn never lets a twin be a member: name another twin host with --private-host, or another twin in the config",
                 d.trim()
             ))
         })
@@ -288,10 +291,10 @@ pub fn twin_member_refusal<'a>(
 
 /// The twin's key is one of the source's older keys: `labeler_key`'s public
 /// keys are unique, so the data transaction would fail on it.
-pub fn twin_key_refusal(twin: &Twin, older: &[String]) -> Option<Refusal> {
+pub fn kryphocron_twin_key_refusal(twin: &KryphocronTwin, older: &[String]) -> Option<Refusal> {
     let k = twin.signing_key().did_key();
     older.contains(&k).then(|| {
-        twin_invalid(format!(
+        kryphocron_twin_invalid(format!(
             "the twin's key file {} holds one of the source's older label keys; give the twin its own key",
             twin.key_path.display()
         ))
@@ -608,7 +611,7 @@ fn definite_not_found(e: &ResolveError) -> bool {
 /// `ImportResolveFailed` (69): the resolution failed.
 pub async fn owner(
     owner: &Owner,
-    twin_did: &str,
+    kryphocron_twin_did: &str,
     handles: &HandleResolver,
     dids: &DidResolver,
 ) -> Result<Account, Refusal> {
@@ -624,9 +627,9 @@ pub async fn owner(
             Err(e) => return Err(Refusal::ResolveFailed(format!("--owner {h}: {e}"))),
         },
     };
-    if did == twin_did {
+    if did == kryphocron_twin_did {
         return Err(Refusal::OwnerInvalid(format!(
-            "--owner {did} is the private twin's DID, and a twin is never a member"
+            "--owner {did} is the kryphocron twin's DID, and a twin is never a member"
         )));
     }
     let doc = match dids.resolve(&did, Freshness::Fresh).await {

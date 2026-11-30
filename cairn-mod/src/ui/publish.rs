@@ -680,8 +680,8 @@ fn account_words(p: &IdentityPlan) -> (&'static str, String) {
     let pds = p.identity.pds_url.clone().unwrap_or_default();
     match &p.account {
         Account::Present => ("present", String::new()),
-        Account::None if p.identity.side == crate::model::labeler::registry::Side::Private => {
-            ("twin", TWIN_NO_ACCOUNT.to_owned())
+        Account::None if p.identity.side == crate::model::labeler::registry::Side::Kryphocron => {
+            ("twin", KRYPHOCRON_TWIN_NO_ACCOUNT.to_owned())
         }
         Account::None => ("none", NO_ACCOUNT.to_owned()),
         Account::Gone => (
@@ -712,7 +712,7 @@ fn account_words(p: &IdentityPlan) -> (&'static str, String) {
 pub const NO_ACCOUNT: &str = "No account: this identity has no PDS account, so nothing is \
      published and apps can't show it. To publish, it needs an account.";
 /// What a twin with no account is said to be.
-pub const TWIN_NO_ACCOUNT: &str = "Private twin: not published to any account by design; its \
+pub const KRYPHOCRON_TWIN_NO_ACCOUNT: &str = "Kryphocron twin: not published to any account by design; its \
      profile and label definitions are served to prism privately.";
 
 /// One history line.
@@ -853,7 +853,7 @@ fn identity_view(p: &IdentityPlan, handle: Option<String>, route: &'static str) 
         side: p.identity.side.as_str(),
         heading: match p.identity.side {
             crate::model::labeler::registry::Side::Public => "Public identity",
-            crate::model::labeler::registry::Side::Private => "Private twin",
+            crate::model::labeler::registry::Side::Kryphocron => "Kryphocron twin",
         },
         did: p.identity.did.clone(),
         handle: handle.unwrap_or_default(),

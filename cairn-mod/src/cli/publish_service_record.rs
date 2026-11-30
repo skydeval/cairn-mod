@@ -181,14 +181,14 @@ impl PublishError {
 }
 
 /// `subjectCollections` of a moderation labeler's public record, the same
-/// in every mode. With a private twin it is `None`: the
+/// in every mode. With a kryphocron twin it is `None`: the
 /// list is left out, which apps read as "every record collection", so
 /// every public record and the private posts (routed to the twin) are
 /// reportable to the public DID. Without a twin it lists the public
 /// collections apps report ([`PUBLIC_MODERABLE`]), so no app offers a
 /// private post it would refuse.
-pub fn subject_collections_for(has_twin: bool) -> Option<Vec<&'static str>> {
-    (!has_twin).then(|| PUBLIC_MODERABLE.to_vec())
+pub fn subject_collections_for(has_kryphocron_twin: bool) -> Option<Vec<&'static str>> {
+    (!has_kryphocron_twin).then(|| PUBLIC_MODERABLE.to_vec())
 }
 
 /// The primary's `app.bsky.labeler.service` record (it has a twin).
@@ -201,7 +201,7 @@ pub fn service_record(reasons: &ReasonList, labels: &LabelValues, created_at: &s
 /// `subjectCollections` as [`subject_collections_for`]. It does not depend
 /// on the mode.
 pub fn service_record_for(
-    has_twin: bool,
+    has_kryphocron_twin: bool,
     reasons: &ReasonList,
     labels: &LabelValues,
     created_at: &str,
@@ -216,7 +216,7 @@ pub fn service_record_for(
         "subjectTypes": ["account", "record"],
         "createdAt": created_at,
     });
-    if let Some(c) = subject_collections_for(has_twin) {
+    if let Some(c) = subject_collections_for(has_kryphocron_twin) {
         record["subjectCollections"] = json!(c);
     }
     record
@@ -444,7 +444,7 @@ pub async fn labeler_pds(
     let c = &loaded.config;
     let (section, pds_url) = match kind {
         LabelerKind::Public => ("[service]", c.service.pds_url.as_ref()),
-        LabelerKind::Private => ("[private_labeler]", c.private_labeler.pds_url.as_ref()),
+        LabelerKind::Kryphocron => ("[private_labeler]", c.private_labeler.pds_url.as_ref()),
     };
     if let Some(u) = pds_url {
         return Url::parse(u.as_str())
@@ -590,7 +590,7 @@ pub struct Target {
     /// record declares what it takes reports on).
     pub public_moderation: bool,
     /// Whether that labeler has a twin.
-    pub has_twin: bool,
+    pub has_kryphocron_twin: bool,
     /// Whether that labeler hides reporting from other apps (its public
     /// record's report lists are empty).
     pub hides_reporting: bool,
@@ -622,7 +622,8 @@ impl Target {
         let (reasons, labels) = (&self.lists.0, &self.lists.1);
         match kind {
             RecordKind::Service if self.public_moderation => {
-                let mut r = service_record_for(self.has_twin, reasons, labels, created_at);
+                let mut r =
+                    service_record_for(self.has_kryphocron_twin, reasons, labels, created_at);
                 if self.hides_reporting {
                     hide_report_lists(&mut r);
                 }
@@ -643,7 +644,7 @@ fn target_of(l: &Labeler, i: &Identity, lists: (ReasonList, LabelValues)) -> Tar
         labeler: Some((l.id, l.display_name.clone())),
         identity_id: Some(i.id),
         public_moderation: l.kind == Kind::Moderation && i.side == Side::Public,
-        has_twin: l.identity(Side::Private).is_some(),
+        has_kryphocron_twin: l.identity(Side::Kryphocron).is_some(),
         hides_reporting: l.reporting.hides_from_other_apps(),
         primary_public: l.is_primary && i.side == Side::Public,
         side: i.side,
@@ -677,10 +678,10 @@ pub async fn targets(
                     labeler: None,
                     identity_id: None,
                     public_moderation: false,
-                    has_twin: true,
+                    has_kryphocron_twin: true,
                     hides_reporting: false,
                     primary_public: false,
-                    side: Side::Private,
+                    side: Side::Kryphocron,
                     pds_url: c.private_labeler.pds_url.as_ref().map(|u| u.to_string()),
                     no_account: false,
                     lists: (reasons.clone(), labels.clone()),
@@ -692,7 +693,7 @@ pub async fn targets(
                     labeler: None,
                     identity_id: None,
                     public_moderation: true,
-                    has_twin: true,
+                    has_kryphocron_twin: true,
                     hides_reporting: false,
                     primary_public: true,
                     side: Side::Public,
@@ -736,9 +737,9 @@ pub async fn targets(
                 .labeler
                 .get();
             let lists = lists_of(primary.id)?;
-            for side in [Side::Private, Side::Public] {
+            for side in [Side::Kryphocron, Side::Public] {
                 let wanted = match side {
-                    Side::Private => which.private(),
+                    Side::Kryphocron => which.private(),
                     Side::Public => which.public(),
                 };
                 if wanted && let Some(i) = primary.identity(side) {
@@ -959,7 +960,7 @@ pub async fn publish<M: MembershipSource>(
     targets.retain(|t| {
         if t.no_account {
             eprintln!(
-                "{}: a private twin with no account publishes nothing (by design: its profile and \
+                "{}: a kryphocron twin with no account publishes nothing (by design: its profile and \
                  label definitions are served to prism privately); skipped",
                 t.did
             );
@@ -970,7 +971,7 @@ pub async fn publish<M: MembershipSource>(
     for t in &targets {
         let file = match (which, t.side) {
             (Which::Did(_), _) | (_, Side::Public) => passwords.public,
-            (_, Side::Private) => passwords.private,
+            (_, Side::Kryphocron) => passwords.private,
         };
         passwords_read.push(read_password(file)?);
     }
@@ -998,8 +999,8 @@ pub async fn publish<M: MembershipSource>(
         let pds = match (&t.pds_url, t.identity_id) {
             (Some(u), _) => Url::parse(u)
                 .map_err(|_| PublishError::Config(format!("{}'s pds_url is not usable", t.did)))?,
-            (None, None) if t.side == Side::Private => {
-                labeler_pds(loaded, http, LabelerKind::Private).await?
+            (None, None) if t.side == Side::Kryphocron => {
+                labeler_pds(loaded, http, LabelerKind::Kryphocron).await?
             }
             (None, None) => service_pds(loaded, http).await?,
             (None, Some(_)) => resolved_pds(&resolver, &t.did, "its").await?,

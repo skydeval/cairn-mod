@@ -2516,7 +2516,7 @@ mod tests {
         let primary = registry.primary().unwrap().labeler.get();
         for (side, key, want) in [
             (Side::Public, &labelers.public.key, &public_before),
-            (Side::Private, &labelers.private.key, &private_before),
+            (Side::Kryphocron, &labelers.private.key, &private_before),
         ] {
             let i = primary.identity(side).unwrap();
             assert_eq!(i.active_key.as_deref(), Some(key.did_key().as_str()));

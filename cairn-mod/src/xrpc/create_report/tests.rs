@@ -107,7 +107,7 @@ async fn a_labeler_without_a_twin_refuses_a_private_post_report(pool: PgPool) {
     assert_eq!(err.body().error, "SubjectOutOfScope");
     assert_eq!(
         err.body().message.as_deref(),
-        Some(crate::model::labels::identity::NO_TWIN)
+        Some(crate::model::labels::identity::NO_KRYPHOCRON_TWIN)
     );
     no_rows(&pool).await;
     // The primary, with its twin, takes the same report.

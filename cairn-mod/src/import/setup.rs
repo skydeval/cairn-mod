@@ -18,7 +18,9 @@ use std::sync::Arc;
 use super::env::EnvFile;
 use super::files::{self, Created, Planned, Recovered, SECRET_MODE};
 use super::generate::{self, EnvPlan};
-use super::identity::{self, Document, Given, GivenBy, PublicKeyFile, Twin, TwinKey};
+use super::identity::{
+    self, Document, Given, GivenBy, KryphocronTwin, KryphocronTwinKey, PublicKeyFile,
+};
 use super::item::Item;
 use super::refusal::Refusal;
 use super::run::Owner;
@@ -74,14 +76,14 @@ pub struct Prepared {
     plan: EnvPlan,
     existing: Option<Loaded>,
     public_key: Option<PublicKeyFile>,
-    twin: Twin,
+    twin: KryphocronTwin,
     target_url: String,
     items: Vec<Item>,
 }
 
 impl Prepared {
-    /// The private twin.
-    pub fn twin(&self) -> &Twin {
+    /// The kryphocron twin.
+    pub fn twin(&self) -> &KryphocronTwin {
         &self.twin
     }
 
@@ -192,7 +194,7 @@ pub fn prepare(
                 &plan.key,
                 &absent,
             )?;
-            let twin = identity::existing_twin(
+            let twin = identity::existing_kryphocron_twin(
                 loaded,
                 &plan.key,
                 inputs.private_host.as_deref(),
@@ -201,7 +203,7 @@ pub fn prepare(
             (Some(public), twin)
         }
         None => {
-            let twin = identity::generated_twin(
+            let twin = identity::generated_kryphocron_twin(
                 &plan.public_url,
                 inputs.private_host.as_deref(),
                 inputs.config_dir.join(generate::TWIN_KEY),
@@ -209,7 +211,7 @@ pub fn prepare(
             (None, twin)
         }
     };
-    if let Some(r) = identity::twin_member_refusal(
+    if let Some(r) = identity::kryphocron_twin_member_refusal(
         &twin.did,
         plan.team_dids.iter().map(|(v, d)| (*v, d.as_str())),
     ) {
@@ -232,7 +234,7 @@ pub fn prepare(
             if let PublicKeyFile::Write(path) = public {
                 p.push(path.clone());
             }
-            if matches!(twin.key, TwinKey::Generated(_)) {
+            if matches!(twin.key, KryphocronTwinKey::Generated(_)) {
                 p.push(twin.key_path.clone());
             }
             p
@@ -288,7 +290,7 @@ pub struct Plan {
     /// The public identity's document and its values.
     pub document: Document,
     /// The twin.
-    pub twin: Twin,
+    pub twin: KryphocronTwin,
     /// The owner.
     pub owner: Account,
     /// The configuration the first serve will load.
@@ -422,7 +424,7 @@ pub async fn complete(
                     plan.key.file_text().as_bytes(),
                 ));
             }
-            if let TwinKey::Generated(k) = &twin.key {
+            if let KryphocronTwinKey::Generated(k) = &twin.key {
                 files.push(Planned::new(
                     twin.key_path.clone(),
                     SECRET_MODE,
@@ -442,8 +444,8 @@ pub async fn complete(
                     snapshot_at: &snapshot,
                     pds_url: document.pds_url.as_ref().map(NormalizedUrl::as_str),
                     repo_key: document.repo_key.as_deref(),
-                    twin_did: &twin.did,
-                    twin_origin: twin.origin.as_str(),
+                    kryphocron_twin_did: &twin.did,
+                    kryphocron_twin_origin: twin.origin.as_str(),
                     prism_did: inputs.prism_did.as_str(),
                     config_dir: &inputs.config_dir,
                     key_dir: &inputs.key_dir,
@@ -497,16 +499,16 @@ impl Plan {
     /// The twin refusals the plan pass makes over the source: a source
     /// `member` row naming the twin, or the twin's key one of the source's
     /// older keys.
-    pub fn twin_refusal<'a>(
+    pub fn kryphocron_twin_refusal<'a>(
         &self,
         members: impl IntoIterator<Item = &'a str>,
         older_keys: &[String],
     ) -> Option<Refusal> {
-        identity::twin_member_refusal(
+        identity::kryphocron_twin_member_refusal(
             &self.twin.did,
             members.into_iter().map(|d| ("a source member row", d)),
         )
-        .or_else(|| identity::twin_key_refusal(&self.twin, older_keys))
+        .or_else(|| identity::kryphocron_twin_key_refusal(&self.twin, older_keys))
     }
 
     /// Step 3: the key directory when absent (mode `0700`), then every file

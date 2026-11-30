@@ -13,13 +13,13 @@ use super::*;
 use crate::auth::service::tests::Issuer;
 use crate::config::{Did, NormalizedUrl};
 use crate::model::labeler::registry::Kind;
-use crate::testing::labelers::{NewIdentity, insert_labeler, primary_key, twin_key};
+use crate::testing::labelers::{NewIdentity, insert_labeler, kryphocron_twin_key, primary_key};
 use crate::testing::{LabelFixture, Reply, config_with};
 
 const PRIMARY_DID: &str = "did:web:mod.example";
 const PRIMARY_TWIN: &str = super::tests::PRIVATE_DID;
 const L2: &str = "did:web:eu.mod.example";
-const L2_TWIN: &str = "did:web:eu-private.mod.example";
+const L2_KRYPHOCRON_TWIN: &str = "did:web:eu-private.mod.example";
 const L3: &str = "did:web:pronouns.example";
 const PRISM: &str = "did:plc:prismprismprismprismpris";
 
@@ -27,7 +27,7 @@ fn l2_key() -> SigningKey {
     SigningKey::from_bytes([0x52; 32])
 }
 
-fn l2_twin_key() -> SigningKey {
+fn l2_kryphocron_twin_key() -> SigningKey {
     SigningKey::from_bytes([0x53; 32])
 }
 
@@ -74,9 +74,9 @@ async fn add_l2(e: &Env) -> i64 {
             key: Some(&l2_key()),
         },
         Some(NewIdentity {
-            did: L2_TWIN,
+            did: L2_KRYPHOCRON_TWIN,
             origin: "https://eu-private.mod.example",
-            key: Some(&l2_twin_key()),
+            key: Some(&l2_kryphocron_twin_key()),
         }),
     )
     .await;
@@ -186,7 +186,7 @@ async fn the_primary_pairs_documents_are_byte_identical_and_from_the_database(po
     let private_before = toml_doc(
         config.private_labeler.did.as_str(),
         &config.private_labeler.public_url,
-        &twin_key(),
+        &kryphocron_twin_key(),
         config.private_labeler.pds_url.as_ref(),
         config.private_labeler.repo_key.as_deref(),
     );
@@ -256,7 +256,7 @@ async fn a_second_labeler_serves_its_own_documents_on_its_host(pool: PgPool) {
     assert_eq!(status, 200);
     let d: Value = serde_json::from_str(&body).unwrap();
     assert_eq!(d, doc_of(L2, "https://eu.mod.example", &l2_key()));
-    for other in [PRIMARY_DID, PRIMARY_TWIN, L2_TWIN] {
+    for other in [PRIMARY_DID, PRIMARY_TWIN, L2_KRYPHOCRON_TWIN] {
         assert!(
             !body.contains(&format!("{other}\"")),
             "names {other}: {body}"
@@ -279,6 +279,38 @@ async fn a_second_labeler_serves_its_own_documents_on_its_host(pool: PgPool) {
         serde_json::from_str::<Value>(&body).unwrap(),
         doc_of(PRIMARY_DID, "https://mod.example", &primary_key())
     );
+}
+
+/// A public identity's `did.json` carries `Access-Control-Allow-Origin: *`
+/// (the primary's, a second moderation labeler's, a labels-only one's), so
+/// a web client can resolve the `did:web`; a kryphocron twin's never does.
+#[crate::testing::cairn_test]
+async fn public_did_documents_are_open_to_web_clients_and_twins_are_not(pool: PgPool) {
+    let e = env(&pool).await;
+    add_l2(&e).await;
+    add_l3(&e).await;
+    let cors = |host: &'static str| {
+        let e = &e;
+        async move {
+            let r = reqwest::Client::new()
+                .get(e.url("/.well-known/did.json"))
+                .header("host", host)
+                .header("origin", "https://app.example")
+                .send()
+                .await
+                .unwrap();
+            assert_eq!(r.status(), 200, "{host}");
+            r.headers()
+                .get("access-control-allow-origin")
+                .map(|v| v.to_str().unwrap().to_owned())
+        }
+    };
+    for host in ["mod.example", "eu.mod.example", "pronouns.example"] {
+        assert_eq!(cors(host).await.as_deref(), Some("*"), "{host}");
+    }
+    for host in ["labels-private.mod.example", "eu-private.mod.example"] {
+        assert_eq!(cors(host).await, None, "{host}");
+    }
 }
 
 /// Inbound service JWTs are per labeler: on each
@@ -314,7 +346,7 @@ async fn a_token_for_one_labeler_is_refused_on_anothers_origin(pool: PgPool) {
         for aud in [
             refused.to_owned(),
             format!("{refused}#atproto_labeler"),
-            L2_TWIN.to_owned(),
+            L2_KRYPHOCRON_TWIN.to_owned(),
             PRIMARY_TWIN.to_owned(),
         ] {
             let (status, body) = call(
@@ -364,7 +396,7 @@ async fn a_second_labelers_twin_keeps_every_private_labeler_rule(pool: PgPool) {
     let prism = e.issuer(PRISM);
     let host = "eu-private.mod.example";
     LabelFixture::new(
-        L2_TWIN,
+        L2_KRYPHOCRON_TWIN,
         "at://did:plc:azaaaaaaaaaaaaaaaaaaaaaa/tools.kryphocron.feed.postPrivate/1",
         "!hide",
         chrono::Utc::now(),
@@ -384,7 +416,11 @@ async fn a_second_labelers_twin_keeps_every_private_labeler_rule(pool: PgPool) {
     assert_eq!(status, 200);
     assert_eq!(
         serde_json::from_str::<Value>(&body).unwrap(),
-        doc_of(L2_TWIN, "https://eu-private.mod.example", &l2_twin_key())
+        doc_of(
+            L2_KRYPHOCRON_TWIN,
+            "https://eu-private.mod.example",
+            &l2_kryphocron_twin_key()
+        )
     );
     assert!(
         !body.contains(&format!("{L2}\"")),
@@ -413,7 +449,7 @@ async fn a_second_labelers_twin_keeps_every_private_labeler_rule(pool: PgPool) {
         None,
         Some(token(&prism, PRIMARY_TWIN, lxm)),
         Some(token(&prism, L2, lxm)),
-        Some(token(&stranger, L2_TWIN, lxm)),
+        Some(token(&stranger, L2_KRYPHOCRON_TWIN, lxm)),
     ] {
         let (status, body) = call(&e, Method::GET, host, q, t.as_deref()).await;
         assert_eq!(status, 401, "{t:?}");
@@ -421,7 +457,14 @@ async fn a_second_labelers_twin_keeps_every_private_labeler_rule(pool: PgPool) {
         assert!(!body.contains("!hide"), "{body}");
     }
     // prism, addressed to this twin: its rows only.
-    let (status, body) = call(&e, Method::GET, host, q, Some(&token(&prism, L2_TWIN, lxm))).await;
+    let (status, body) = call(
+        &e,
+        Method::GET,
+        host,
+        q,
+        Some(&token(&prism, L2_KRYPHOCRON_TWIN, lxm)),
+    )
+    .await;
     assert_eq!(status, 200, "{body}");
     let v: Value = serde_json::from_str(&body).unwrap();
     let srcs: Vec<&str> = v["labels"]
@@ -430,14 +473,14 @@ async fn a_second_labelers_twin_keeps_every_private_labeler_rule(pool: PgPool) {
         .iter()
         .map(|l| l["src"].as_str().unwrap())
         .collect();
-    assert_eq!(srcs, [L2_TWIN]);
+    assert_eq!(srcs, [L2_KRYPHOCRON_TWIN]);
     // The primary's twin refuses a token for L2's twin.
     let (status, _) = call(
         &e,
         Method::GET,
         "labels-private.mod.example",
         q,
-        Some(&token(&prism, L2_TWIN, lxm)),
+        Some(&token(&prism, L2_KRYPHOCRON_TWIN, lxm)),
     )
     .await;
     assert_eq!(status, 401);
@@ -477,7 +520,7 @@ async fn compat_views_list_only_the_origins_labelers_labels(pool: PgPool) {
         (PRIMARY_DID, "primary-public"),
         (PRIMARY_TWIN, "primary-twin"),
         (L2, "l2-public"),
-        (L2_TWIN, "l2-twin"),
+        (L2_KRYPHOCRON_TWIN, "l2-twin"),
         ("did:web:someone-else.example", "foreign"),
     ] {
         LabelFixture::new(src, subject, val, now)
@@ -780,7 +823,7 @@ async fn a_disabled_labeler_refuses_intake_and_its_labels_stay_verifiable(pool: 
             .await
             .unwrap()
             .into_iter()
-            .filter(|d| d.did == L2 || d.did == L2_TWIN)
+            .filter(|d| d.did == L2 || d.did == L2_KRYPHOCRON_TWIN)
             .count()
     };
     assert!(drifting().await > 0, "missing records are drift");
@@ -905,7 +948,7 @@ async fn a_twins_profile_is_served_to_prism_on_its_host_only(pool: PgPool) {
     add_l3(&e).await;
     let entry = e.state.registry.entry(id).unwrap();
     let l = entry.labeler.get();
-    let twin = l.identity(Side::Private).unwrap().clone();
+    let twin = l.identity(Side::Kryphocron).unwrap().clone();
     let png = b"\x89PNG\r\n\x1a\ntwin avatar".to_vec();
     profile::save_text(
         &pool,
@@ -929,7 +972,7 @@ async fn a_twins_profile_is_served_to_prism_on_its_host_only(pool: PgPool) {
     e.state.registry.reload(id).await.unwrap();
     let entry = e.state.registry.entry(id).unwrap();
     let l = entry.labeler.get();
-    let twin = l.identity(Side::Private).unwrap().clone();
+    let twin = l.identity(Side::Kryphocron).unwrap().clone();
     assert!(!crate::model::labeler::publish::publishes_profile(
         &l, &twin
     ));
@@ -944,7 +987,7 @@ async fn a_twins_profile_is_served_to_prism_on_its_host_only(pool: PgPool) {
     for t in [
         None,
         Some(token(&prism, L2, nsid)),
-        Some(token(&stranger, L2_TWIN, nsid)),
+        Some(token(&stranger, L2_KRYPHOCRON_TWIN, nsid)),
     ] {
         let (status, body) = call(&e, Method::GET, host, &path, t.as_deref()).await;
         assert_eq!(status, 401, "{t:?}");
@@ -953,14 +996,14 @@ async fn a_twins_profile_is_served_to_prism_on_its_host_only(pool: PgPool) {
     let resp = reqwest::Client::new()
         .get(e.url(&path))
         .header("host", host)
-        .bearer_auth(token(&prism, L2_TWIN, nsid))
+        .bearer_auth(token(&prism, L2_KRYPHOCRON_TWIN, nsid))
         .send()
         .await
         .unwrap();
     assert_eq!(resp.status(), 200);
     let etag = resp.headers()["etag"].to_str().unwrap().to_owned();
     let v: Value = resp.json().await.unwrap();
-    assert_eq!(v["did"], L2_TWIN);
+    assert_eq!(v["did"], L2_KRYPHOCRON_TWIN);
     assert_eq!(v["displayName"], "Secret twin");
     assert_eq!(v["avatar"]["cid"], profile::blob_cid(&png));
     assert_eq!(v["avatar"]["mimeType"], "image/png");
@@ -971,7 +1014,7 @@ async fn a_twins_profile_is_served_to_prism_on_its_host_only(pool: PgPool) {
         .get(e.url(&path))
         .header("host", host)
         .header("if-none-match", &etag)
-        .bearer_auth(token(&prism, L2_TWIN, nsid))
+        .bearer_auth(token(&prism, L2_KRYPHOCRON_TWIN, nsid))
         .send()
         .await
         .unwrap();
@@ -981,7 +1024,7 @@ async fn a_twins_profile_is_served_to_prism_on_its_host_only(pool: PgPool) {
         Method::GET,
         host,
         &path,
-        Some(&token(&prism, L2_TWIN, nsid)),
+        Some(&token(&prism, L2_KRYPHOCRON_TWIN, nsid)),
     )
     .await;
     let w: Value = serde_json::from_str(&body).unwrap();
@@ -991,7 +1034,7 @@ async fn a_twins_profile_is_served_to_prism_on_its_host_only(pool: PgPool) {
     let blob = reqwest::Client::new()
         .get(e.url(&format!("/xrpc/{bnsid}?cid={}", profile::blob_cid(&png))))
         .header("host", host)
-        .bearer_auth(token(&prism, L2_TWIN, bnsid))
+        .bearer_auth(token(&prism, L2_KRYPHOCRON_TWIN, bnsid))
         .send()
         .await
         .unwrap();
@@ -1006,7 +1049,7 @@ async fn a_twins_profile_is_served_to_prism_on_its_host_only(pool: PgPool) {
             path.clone(),
             format!("/xrpc/{bnsid}?cid={}", profile::blob_cid(&png)),
         ] {
-            for t in [None, Some(token(&prism, L2_TWIN, nsid))] {
+            for t in [None, Some(token(&prism, L2_KRYPHOCRON_TWIN, nsid))] {
                 let (status, body) = call(&e, Method::GET, public, &p, t.as_deref()).await;
                 assert!(matches!(status, 404 | 501), "{public}{p}: {status}");
                 assert!(

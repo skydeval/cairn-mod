@@ -35,7 +35,7 @@ There is no prism-less mode.
             community PDSes (updateSubjectStatus, sendEmail)
             DID / PLC resolution, a fallback appview
   inbound label consumers: prism, Bluesky's appview, any client (public
-            labelers); prism only, authenticated (private twins)
+            labelers); prism only, authenticated (kryphocron twins)
 ```
 
 A single binary, `cairn`, with the subcommands `serve`, `migrate`,
@@ -44,7 +44,7 @@ database: it holds a Postgres session lock for as long as it runs, and a
 second process waits for it to exit. Media tokens, the label sequencer and
 the background workers all assume that one process.
 
-## Labelers and private twins
+## Labelers and kryphocron twins
 
 One `cairn serve` runs one or more **labelers**. Each is its own atproto
 labeler, with its own DID, signing key, label stream and hostname. cairn
@@ -57,7 +57,7 @@ tells them apart by the request's `Host`.
 - A labeler is either **moderation** (reports, cases, takedowns, labels;
   an Ozone instance of its own) or **labels-only** (publishes labels,
   nothing else).
-- A moderation labeler may have a **private twin**: a second identity that
+- A moderation labeler may have a **kryphocron twin**: a second identity that
   signs labels on kryphocron private posts and serves them only to prism.
   The primary always has one.
 - A **private (Umbrae) labeler**, in a build with Umbrae support, has no

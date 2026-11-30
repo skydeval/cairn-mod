@@ -88,7 +88,9 @@ pub fn classify(uri: &str, value: &serde_json::Value) -> Option<HiddenRecord> {
         }
         // Not moderable here: a like, a group, a bookmark, a list or its
         // entry, an exemption, a profile, a follow, a gate, a community
-        // feed, a list subscription.
+        // feed, a list subscription; and the kinds Umbrae added (a
+        // hidden block, status, verification, feed generator, starter pack
+        // and list opt-out), which Umbrae's label rule takes no label on.
         Ok(Some(
             Record::Like(_)
             | Record::Group(_)
@@ -101,7 +103,13 @@ pub fn classify(uri: &str, value: &serde_json::Value) -> Option<HiddenRecord> {
             | Record::Threadgate(_)
             | Record::Postgate(_)
             | Record::Feed(_)
-            | Record::ListSubscription(_),
+            | Record::ListSubscription(_)
+            | Record::Block(_)
+            | Record::Status(_)
+            | Record::Verification(_)
+            | Record::FeedGenerator(_)
+            | Record::Starterpack(_)
+            | Record::ListOptOut(_),
         )) => None,
         // Another writer's in-space label (or one of cairn's own, read
         // back): never moderable, and never read as cairn's label. cairn

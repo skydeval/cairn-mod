@@ -721,7 +721,7 @@ pub enum AddKind {
 pub async fn add(ctx: &Ctx<'_>, locus: &str, email: &str) -> Result<AddKind, AccountError> {
     if ctx.side != Side::Public {
         return Err(refused(
-            "A private twin has no account, by design; nothing was created.",
+            "A kryphocron twin has no account, by design; nothing was created.",
         ));
     }
     let i = identity_of(ctx)?;

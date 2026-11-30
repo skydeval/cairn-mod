@@ -194,7 +194,7 @@ async fn a_background_account_takedown(pool: PgPool) {
 }
 
 /// An event of a moderation labeler with no
-/// private twin on a `postPrivate` is `400 SubjectOutOfScope` before any read
+/// kryphocron twin on a `postPrivate` is `400 SubjectOutOfScope` before any read
 /// or lock, every event type, and writes nothing; a public post routes to
 /// its public identity.
 #[crate::testing::cairn_test]

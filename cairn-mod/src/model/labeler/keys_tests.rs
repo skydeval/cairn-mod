@@ -592,7 +592,7 @@ async fn missing_sidecars_are_written_for_every_identity(pool: PgPool) {
 #[test]
 fn an_unknown_side_fails_to_decode() {
     assert_eq!(Side::parse("public"), Some(Side::Public));
-    assert_eq!(Side::parse("private"), Some(Side::Private));
+    assert_eq!(Side::parse("private"), Some(Side::Kryphocron));
     for s in ["", "Public", "PRIVATE", "twin", "hidden", "public "] {
         assert_eq!(Side::parse(s), None, "{s:?}");
     }
@@ -607,6 +607,6 @@ fn an_unknown_side_fails_to_decode() {
             "cairn_web".into(),
         ))
     };
-    assert_eq!(row("private").unwrap().side, Side::Private);
+    assert_eq!(row("private").unwrap().side, Side::Kryphocron);
     assert!(matches!(row("other"), Err(sqlx::Error::Decode(_))));
 }

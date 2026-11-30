@@ -513,7 +513,7 @@ pub struct LabelerFacts {
     pub name: String,
     /// It is a moderation labeler.
     pub moderation: bool,
-    /// It has a private twin.
+    /// It has a kryphocron twin.
     pub twin: bool,
     /// Its Umbrae id, for an Umbrae labeler.
     pub umbrae_id: Option<String>,
@@ -650,7 +650,7 @@ impl ActionPanel {
             return p;
         }
         let private = crate::model::labels::identity::kind_for_subject(subject)
-            == crate::model::labels::LabelerKind::Private;
+            == crate::model::labels::LabelerKind::Kryphocron;
         if private && !l.twin {
             NO_TWIN_PANEL.clone_into(&mut p.no_twin);
             p.can_label = false;

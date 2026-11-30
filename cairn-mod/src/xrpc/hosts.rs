@@ -141,7 +141,7 @@ fn fingerprint(labeler: &Labeler, identity: &Identity) -> Fingerprint {
         did: identity.did.clone(),
         origin: identity.origin.clone(),
         twin: (identity.side == Side::Public)
-            .then(|| labeler.identity(Side::Private).map(|t| t.did.clone()))
+            .then(|| labeler.identity(Side::Kryphocron).map(|t| t.did.clone()))
             .flatten(),
     }
 }
@@ -280,7 +280,7 @@ mod tests {
                 Kind::Moderation,
                 vec![
                     identity(1, Side::Public, "mod.example"),
-                    identity(2, Side::Private, "labels-private.mod.example"),
+                    identity(2, Side::Kryphocron, "labels-private.mod.example"),
                 ],
             ),
             labeler(
@@ -288,7 +288,7 @@ mod tests {
                 Kind::Moderation,
                 vec![
                     identity(3, Side::Public, "eu.mod.example"),
-                    identity(4, Side::Private, "eu-private.mod.example:8443"),
+                    identity(4, Side::Kryphocron, "eu-private.mod.example:8443"),
                 ],
             ),
             labeler(

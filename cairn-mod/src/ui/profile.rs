@@ -195,7 +195,7 @@ async fn tab_response(
                     i.side.as_str(),
                     match i.side {
                         Side::Public => "Public identity",
-                        Side::Private => "Private twin",
+                        Side::Kryphocron => "Kryphocron twin",
                     },
                     &i.did,
                     i.handle.as_deref().unwrap_or_default(),

@@ -594,7 +594,7 @@ async fn drift_is_the_read_back_diff_per_labeler(pool: PgPool) {
     }
     // The twin's record drifts in every mode, unscoped included.
     let twin = l
-        .identity(crate::model::labeler::registry::Side::Private)
+        .identity(crate::model::labeler::registry::Side::Kryphocron)
         .unwrap();
     let mut c = pool.acquire().await.unwrap();
     publish::store_read(

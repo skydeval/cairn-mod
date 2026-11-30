@@ -38,8 +38,8 @@ pub enum Kind {
 pub enum Side {
     /// The public identity.
     Public,
-    /// A moderation labeler's private twin.
-    Private,
+    /// A moderation labeler's kryphocron twin (stored as `private`).
+    Kryphocron,
 }
 
 impl Side {
@@ -47,7 +47,7 @@ impl Side {
     pub fn as_str(self) -> &'static str {
         match self {
             Self::Public => "public",
-            Self::Private => "private",
+            Self::Kryphocron => "private",
         }
     }
 
@@ -56,7 +56,7 @@ impl Side {
     pub fn parse(s: &str) -> Option<Self> {
         match s {
             "public" => Some(Self::Public),
-            "private" => Some(Self::Private),
+            "private" => Some(Self::Kryphocron),
             _ => None,
         }
     }

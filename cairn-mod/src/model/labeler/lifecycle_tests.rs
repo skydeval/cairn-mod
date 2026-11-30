@@ -448,7 +448,7 @@ async fn populate(pool: &PgPool, id: i64, did: &str, subject: &str) {
 /// with Y's links untouched.
 #[crate::testing::cairn_test]
 async fn deleting_a_labeler_leaves_nothing_of_it_and_nothing_else_changes(pool: PgPool) {
-    use crate::testing::labelers::{L2_DID, L2_TWIN_DID};
+    use crate::testing::labelers::{L2_DID, L2_KRYPHOCRON_TWIN_DID};
     import_primary(&pool, &config_with("postgres://u@h/d", "/k", "").config).await;
     crate::auth::roles::add_member(&pool, ADMIN, crate::auth::roles::Role::Admin)
         .await
@@ -468,7 +468,13 @@ async fn deleting_a_labeler_leaves_nothing_of_it_and_nothing_else_changes(pool: 
     )
     .await;
     populate(&pool, x, L2_DID, "did:plc:xzaaaaaaaaaaaaaaaaaaaaaa").await;
-    populate(&pool, x, L2_TWIN_DID, "did:plc:x2zaaaaaaaaaaaaaaaaaaaaa").await;
+    populate(
+        &pool,
+        x,
+        L2_KRYPHOCRON_TWIN_DID,
+        "did:plc:x2zaaaaaaaaaaaaaaaaaaaaa",
+    )
+    .await;
     populate(
         &pool,
         y,
@@ -507,7 +513,7 @@ async fn deleting_a_labeler_leaves_nothing_of_it_and_nothing_else_changes(pool: 
         .await
         .unwrap();
 
-    let dids = vec![L2_DID.to_owned(), L2_TWIN_DID.to_owned()];
+    let dids = vec![L2_DID.to_owned(), L2_KRYPHOCRON_TWIN_DID.to_owned()];
     let keys: Vec<i64> = sqlx::query_scalar(
         "SELECT k.id FROM labeler_key k JOIN labeler_identity i ON i.id = k.identity_id
          WHERE i.labeler_id = $1",

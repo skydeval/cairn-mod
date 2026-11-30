@@ -31,7 +31,7 @@
 //!   cannot lose `owner` or be disabled, by any path, the CLI included (`400
 //!   LastOwner`). The built-in `owner` cannot be edited, renamed, reordered
 //!   or deleted.
-//! - **Identity DIDs**: a private twin's or a labels-only labeler's
+//! - **Identity DIDs**: a kryphocron twin's or a labels-only labeler's
 //!   DID is never a member.
 //! - **Audit**: every change is one `config_change` row, in the
 //!   change's transaction, under the chain-tip lock (which also serializes
@@ -390,7 +390,7 @@ async fn standing(conn: &mut PgConnection, did: &str) -> Result<Standing, sqlx::
     })
 }
 
-/// Why `did` may not be a member: a private twin's DID or a
+/// Why `did` may not be a member: a kryphocron twin's DID or a
 /// labels-only labeler's DID, whatever their state.
 ///
 /// # Errors

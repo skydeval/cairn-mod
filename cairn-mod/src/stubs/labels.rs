@@ -129,7 +129,7 @@ pub fn misrouted(src: &str, uri: &str, public_did: &str, private_did: &str) -> b
         return false;
     }
     match kind_for_uri(uri) {
-        Ok(LabelerKind::Private) => src == public_did,
+        Ok(LabelerKind::Kryphocron) => src == public_did,
         Ok(LabelerKind::Public) => src == private_did,
         Err(_) => src == public_did || src == private_did,
     }

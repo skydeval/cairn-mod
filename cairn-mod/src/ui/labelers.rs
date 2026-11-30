@@ -11,7 +11,7 @@
 //!   request, its reachability, the DID-document mode, the document check
 //!   in Ozone's terms, the proxy blocks, the document cairn serves, and a
 //!   warning while prism has not confirmed the identity), Definitions (the
-//!   editor, with live validation), Reasons (moderation), Private twin
+//!   editor, with live validation), Reasons (moderation), Kryphocron twin
 //!   (moderation), Keys, Publish ([`super::publish`]), Team, and Requests
 //!   and rules (labels-only; not available yet).
 //! - **The wizard** (`/ui/labelers/new`, `/ui/labelers/{id}/setup/{step}`),
@@ -314,7 +314,7 @@ pub async fn list(State(st): State<UiState>, headers: HeaderMap) -> Response {
                 state: state_words(&l.state),
                 did: public.map(|i| i.did.clone()).unwrap_or_default(),
                 handle: public.and_then(|i| ex(i).handle).unwrap_or_default(),
-                twin: l.identity(Side::Private).is_some(),
+                twin: l.identity(Side::Kryphocron).is_some(),
                 docs: l
                     .identities
                     .iter()
@@ -427,7 +427,7 @@ pub(crate) fn sub_tabs(l: &Labeler, current: &str) -> Vec<SubTab> {
         tabs.push(("reasons", "Reasons"));
         tabs.push(("reporting", "Who can report"));
         if !umbrae {
-            tabs.push(("twin", "Private twin"));
+            tabs.push(("twin", "Kryphocron twin"));
         }
     } else {
         tabs.push(("requests", "Requests and rules"));
@@ -893,7 +893,7 @@ struct LabelerTemplate<'a> {
     reason_groups: Vec<ReasonGroupView>,
     keys: Vec<KeysView>,
     team: Vec<TeamRow>,
-    has_twin: bool,
+    has_kryphocron_twin: bool,
     /// What apps can report to it (the Overview of a moderation labeler).
     reportable: Option<super::reportable::Reportable>,
     /// The Definitions or Reasons filter.
@@ -1049,7 +1049,7 @@ async fn labeler_page_with(
         let mut identities = Vec::new();
         if tab.is_empty() || tab == "twin" {
             for i in &l.identities {
-                if tab == "twin" && i.side != Side::Private {
+                if tab == "twin" && i.side != Side::Kryphocron {
                     continue;
                 }
                 let ex = extra.get(&i.id).cloned().unwrap_or_default();
@@ -1309,7 +1309,7 @@ async fn labeler_page_with(
             reasons,
             keys,
             team,
-            has_twin: l.identity(Side::Private).is_some(),
+            has_kryphocron_twin: l.identity(Side::Kryphocron).is_some(),
             // The Who can report tab shows it too: saving there changes it
             // (live editing updates it beside the form).
             reportable: if tab.is_empty() || tab == "reporting" {
@@ -1549,7 +1549,7 @@ pub async fn tab_post(
         },
         ("keys", "generate") => {
             let side = if f.get("side") == "private" {
-                Side::Private
+                Side::Kryphocron
             } else {
                 Side::Public
             };
@@ -1690,7 +1690,7 @@ const STEP_TITLES: [&str; 10] = [
     "Proxy",
     "DID document",
     "Definitions and reasons",
-    "Private twin",
+    "Kryphocron twin",
     "Publish",
     "Activate",
 ];
@@ -1734,7 +1734,7 @@ fn side_steps(l: &Labeler, side: Side, marked: &BTreeSet<(u8, String)>) -> [bool
     [
         true,
         // A twin needs no account (it publishes no record without one).
-        side == Side::Private
+        side == Side::Kryphocron
             || (i.pds_url.is_some() && (i.doc_mode != DocMode::CairnWeb || i.repo_key.is_some())),
         i.active_key.is_some(),
         m(5),
@@ -1781,7 +1781,7 @@ pub struct SideQuery {
 impl SideQuery {
     fn side(&self) -> Side {
         if self.side == "private" {
-            Side::Private
+            Side::Kryphocron
         } else {
             Side::Public
         }
@@ -1818,7 +1818,7 @@ pub struct StepFacts {
     /// The twin's steps 2–6, done.
     pub twin_steps: Vec<StepView>,
     /// It has a twin.
-    pub has_twin: bool,
+    pub has_kryphocron_twin: bool,
     /// Other labelers to copy lists from: `(id, name)`.
     pub others: Vec<(i64, String)>,
     /// Its stored handle, or empty.
@@ -1841,7 +1841,7 @@ pub struct StepFacts {
     pub pds_why: String,
     /// Step 8: the host a new twin is offered (`<host>` with `-private`
     /// before its first dot).
-    pub twin_host_default: String,
+    pub kryphocron_twin_host_default: String,
     /// Steps 8 and 9: what apps could report to it, when no post is.
     pub reportable: Option<super::reportable::Reportable>,
 }
@@ -1849,7 +1849,7 @@ pub struct StepFacts {
 /// The host step 8 offers a new twin: the public host with `-private`
 /// before its first dot (`mod2.example.com` → `mod2-private.example.com`),
 /// or before its port when it has no dot.
-pub fn twin_host(public_host: &str) -> String {
+pub fn kryphocron_twin_host(public_host: &str) -> String {
     let (name, port) = match public_host.rsplit_once(':') {
         Some((n, p)) if !n.is_empty() && p.chars().all(|c| c.is_ascii_digit()) => (n, Some(p)),
         _ => (public_host, None),
@@ -1891,7 +1891,7 @@ struct SetupTemplate<'a> {
 fn action_of(id: i64, step: u8, side: Side) -> String {
     match (step, side) {
         (1, _) => NEW_PATH.to_owned(),
-        (_, Side::Private) => format!("/ui/labelers/{id}/setup/{step}?side=private"),
+        (_, Side::Kryphocron) => format!("/ui/labelers/{id}/setup/{step}?side=private"),
         (_, Side::Public) => format!("/ui/labelers/{id}/setup/{step}"),
     }
 }
@@ -2134,7 +2134,7 @@ async fn step_response(
             }
         }
         let mut facts = StepFacts {
-            has_twin: l.identity(Side::Private).is_some(),
+            has_kryphocron_twin: l.identity(Side::Kryphocron).is_some(),
             ..StepFacts::default()
         };
         if let Some(i) = l.identity(side) {
@@ -2200,17 +2200,17 @@ async fn step_response(
                 .collect();
         }
         if step == 8 {
-            facts.twin_host_default = l
+            facts.kryphocron_twin_host_default = l
                 .identity(Side::Public)
-                .map(|i| twin_host(&i.host))
+                .map(|i| kryphocron_twin_host(&i.host))
                 .unwrap_or_default();
-            if let Some(t) = l.identity(Side::Private) {
+            if let Some(t) = l.identity(Side::Kryphocron) {
                 facts.did.clone_from(&t.did);
                 facts.host.clone_from(&t.host);
                 facts.doc_mode = t.doc_mode.as_str().to_owned();
                 facts.active_key = t.active_key.clone().unwrap_or_default();
                 facts.pds_url = t.pds_url.clone().unwrap_or_default();
-                let b = blocks(HostKind::of(l.kind, Side::Private), &t.host);
+                let b = blocks(HostKind::of(l.kind, Side::Kryphocron), &t.host);
                 facts.caddy = b.caddy;
                 facts.nginx = b.nginx;
                 facts.reach = reach(st, t).await;
@@ -2223,7 +2223,7 @@ async fn step_response(
                 facts.served = c.served.clone().unwrap_or_default();
             }
             let marked = setup::marked(&st.pool, id).await?;
-            let twin = side_steps(&l, Side::Private, &marked);
+            let twin = side_steps(&l, Side::Kryphocron, &marked);
             facts.twin_steps = (2..=6)
                 .map(|n| StepView {
                     n,
@@ -2344,7 +2344,7 @@ pub async fn step_post(
             "This labeler is set up; edit it on its own pages.",
         ));
     }
-    if side == Side::Private && (l.kind != Kind::Moderation || !(2..=6).contains(&step)) {
+    if side == Side::Kryphocron && (l.kind != Kind::Moderation || !(2..=6).contains(&step)) {
         return no_store(page(
             StatusCode::BAD_REQUEST,
             "refused",
@@ -2460,7 +2460,7 @@ pub async fn step_post(
                 Err(SetupError::Refused(
                     "A labels-only labeler has no twin.".into(),
                 ))
-            } else if f.get("op") == "skip" && l.identity(Side::Private).is_none() {
+            } else if f.get("op") == "skip" && l.identity(Side::Kryphocron).is_none() {
                 setup::mark_step(&st.pool, &s.did, id, 8, Side::Public)
                     .await
                     .map(|()| None)
@@ -2471,7 +2471,7 @@ pub async fn step_post(
                 let host = match f.get("host").trim() {
                     "" => l
                         .identity(Side::Public)
-                        .map(|i| twin_host(&i.host))
+                        .map(|i| kryphocron_twin_host(&i.host))
                         .unwrap_or_default(),
                     h => h.to_owned(),
                 };
@@ -2481,7 +2481,7 @@ pub async fn step_post(
                     &s.did,
                     id,
                     &IdentityInput {
-                        side: Side::Private,
+                        side: Side::Kryphocron,
                         doc_mode: DocMode::CairnWeb,
                         did: String::new(),
                         host,
@@ -2489,7 +2489,7 @@ pub async fn step_post(
                 )
                 .await;
                 let keyed = match added {
-                    Ok(_) => setup::generate_key(&st.pool, &dir, &s.did, id, Side::Private)
+                    Ok(_) => setup::generate_key(&st.pool, &dir, &s.did, id, Side::Kryphocron)
                         .await
                         .map(|_| ()),
                     Err(e) => Err(e),
@@ -2505,9 +2505,9 @@ pub async fn step_post(
                     Err(e) => Err(e),
                 }
             } else {
-                match l.identity(Side::Private) {
+                match l.identity(Side::Kryphocron) {
                     None => Err(SetupError::Refused(
-                        "Add a private twin, or choose no twin.".into(),
+                        "Add a kryphocron twin, or choose no twin.".into(),
                     )),
                     Some(t) => {
                         if setup::doc_check(st.flows.resolver(), t).await.matches() {
@@ -2541,8 +2541,8 @@ pub async fn step_post(
                 (_, 10) => format!("/ui/labelers/{id}"),
                 // A private labeler goes from its lists to activation.
                 (_, 7) if umbrae => format!("/ui/labelers/{id}/setup/10"),
-                (Side::Private, 6) => format!("/ui/labelers/{id}/setup/8"),
-                (Side::Private, n) => format!("/ui/labelers/{id}/setup/{}?side=private", n + 1),
+                (Side::Kryphocron, 6) => format!("/ui/labelers/{id}/setup/8"),
+                (Side::Kryphocron, n) => format!("/ui/labelers/{id}/setup/{}?side=private", n + 1),
                 // A labels-only labeler has no twin step.
                 (Side::Public, 7) if l.kind == Kind::LabelsOnly => {
                     format!("/ui/labelers/{id}/setup/9")
@@ -2606,7 +2606,7 @@ async fn account_post(
         Ok(()) => {
             tracing::info!(event = "ui_labeler_step", did = %s.did, labeler = id, step = 3, side = side.as_str(), op);
             no_store(see_other(&match side {
-                Side::Private => format!("/ui/labelers/{id}/setup/4?side=private"),
+                Side::Kryphocron => format!("/ui/labelers/{id}/setup/4?side=private"),
                 Side::Public => format!("/ui/labelers/{id}/setup/4"),
             }))
         }

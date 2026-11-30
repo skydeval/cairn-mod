@@ -1,7 +1,7 @@
 //! A twin's profile, served to prism alone. A twin
 //! has no account, so its profile is never written to a PDS; it
 //! is served from the twin's own origin, under the auth its label routes
-//! use ([`super::twin_router`]: prism's service JWT, `aud` the twin). No
+//! use ([`super::kryphocron_twin_router`]: prism's service JWT, `aud` the twin). No
 //! public route serves it. prism decides who sees it; prism converts this
 //! answer to its own shape.
 //!
@@ -40,7 +40,7 @@ pub const GET_PRIVATE_PROFILE_BLOB: &str = "tools.cairn.labeler.getPrivateProfil
 
 /// One twin's profile routes.
 #[derive(Clone)]
-struct Twin {
+struct KryphocronTwin {
     pool: PgPool,
     registry: Registry,
     labeler: i64,
@@ -55,7 +55,7 @@ fn no_store(mut r: Response) -> Response {
 }
 
 /// The answer without `indexedAt`: `None` when the twin is gone.
-fn answer(t: &Twin) -> Option<Value> {
+fn answer(t: &KryphocronTwin) -> Option<Value> {
     let entry = t.registry.entry(t.labeler)?;
     let l = entry.labeler.get();
     let twin = l.identities.iter().find(|i| i.id == t.identity)?;
@@ -106,7 +106,7 @@ async fn indexed_at(pool: &PgPool, identity: i64, etag: &str) -> Result<String, 
     Ok(crate::model::labels::label_time(at))
 }
 
-async fn get_profile(State(t): State<Twin>, headers: HeaderMap) -> Response {
+async fn get_profile(State(t): State<KryphocronTwin>, headers: HeaderMap) -> Response {
     if let Some(r) = super::label::refused(Some(&t.auth), &headers, GET_PRIVATE_PROFILE).await {
         return r;
     }
@@ -146,7 +146,7 @@ struct BlobQuery {
 }
 
 async fn get_blob(
-    State(t): State<Twin>,
+    State(t): State<KryphocronTwin>,
     headers: HeaderMap,
     Query(q): Query<BlobQuery>,
 ) -> Response {
@@ -211,7 +211,7 @@ pub fn routes(
     Router::new()
         .route(&format!("/xrpc/{GET_PRIVATE_PROFILE}"), get(get_profile))
         .route(&format!("/xrpc/{GET_PRIVATE_PROFILE_BLOB}"), get(get_blob))
-        .with_state(Twin {
+        .with_state(KryphocronTwin {
             pool: pool.clone(),
             registry: registry.clone(),
             labeler,

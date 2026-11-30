@@ -91,7 +91,7 @@ struct Poll {
 enum Asker {
     /// The primary's public identity.
     Public,
-    /// The primary's private twin.
+    /// The primary's kryphocron twin.
     Private,
     /// Another identity, by DID.
     Did(String),
@@ -223,7 +223,7 @@ impl Row {
             .map_or(Ok(LabelerKind::Public), kind_for_uri)
         {
             Ok(LabelerKind::Public) => Some(Asker::Public),
-            Ok(LabelerKind::Private) => Some(Asker::Private),
+            Ok(LabelerKind::Kryphocron) => Some(Asker::Private),
             Err(_) => None,
         }
     }
@@ -385,7 +385,7 @@ where
                     labeler == crate::model::labeler::PRIMARY,
                     Side::parse(&side)?,
                 ) {
-                    (true, Side::Private) => Asker::Private,
+                    (true, Side::Kryphocron) => Asker::Private,
                     (true, Side::Public) => Asker::Public,
                     (false, _) => Asker::Did(did),
                 };

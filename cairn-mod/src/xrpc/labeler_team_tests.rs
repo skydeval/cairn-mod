@@ -12,7 +12,7 @@ use crate::auth::service::tests::Issuer;
 use crate::clients::lexicon::Lexicons;
 use crate::config::Did;
 use crate::testing::config_with;
-use crate::testing::labelers::{L2_DID, L2_TWIN_DID, second_moderation_labeler};
+use crate::testing::labelers::{L2_DID, L2_KRYPHOCRON_TWIN_DID, second_moderation_labeler};
 use crate::xrpc::tests::{Env, PRIVATE_DID, env_of};
 
 const PRIMARY_DID: &str = "did:web:mod.example";
@@ -329,7 +329,7 @@ async fn only_prism_is_answered_on_each_labelers_origin(pool: PgPool) {
     .await;
     assert_eq!(a.status, 200, "{}", a.body);
     assert_eq!(a.body["labeler"], L2_DID);
-    assert_eq!(a.body["twin"], L2_TWIN_DID);
+    assert_eq!(a.body["twin"], L2_KRYPHOCRON_TWIN_DID);
     let a = call(
         holders_url(&l2.url(""), None),
         None,

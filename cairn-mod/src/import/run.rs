@@ -213,7 +213,7 @@ pub struct Summary {
     /// The parts the given values completed.
     pub completed: Vec<&'static str>,
     /// The twin's DID.
-    pub twin_did: String,
+    pub kryphocron_twin_did: String,
     /// The owner, `handle (did)` or the DID.
     pub owner: String,
     /// The files the run creates (or a dry run would), in order.
@@ -232,7 +232,7 @@ impl Summary {
             service_did: p.service_did.clone(),
             fetched: p.document.fetched,
             completed: p.document.completed.clone(),
-            twin_did: p.twin.did.clone(),
+            kryphocron_twin_did: p.twin.did.clone(),
             owner: p.owner.label(),
             files: p.files.iter().map(|f| f.path.clone()).collect(),
             generated: p.config_text.is_some(),
@@ -977,7 +977,7 @@ async fn plan_steps(
 ) -> Result<Planned, Refusal> {
     let current = plan.key.did_key();
     let (older_keys, members) = source_keys_and_members(snapshot.conn(), catalog, &current).await?;
-    if let Some(r) = plan.twin_refusal(members.iter().map(String::as_str), &older_keys) {
+    if let Some(r) = plan.kryphocron_twin_refusal(members.iter().map(String::as_str), &older_keys) {
         return Err(r);
     }
     let server_version = snapshot.server_version();
@@ -1112,7 +1112,7 @@ async fn write_steps(
         .map_err(|e| Refusal::SelfCheck(e.to_string()))?;
     let cfg = &plan.config.config;
     let older = &d.pre.older_keys;
-    let twin_key = plan.twin.signing_key();
+    let kryphocron_twin_key = plan.twin.signing_key();
     let sources = crate::model::labeler::import::Sources {
         public: crate::model::labeler::import::TomlIdentity {
             did: &plan.service_did,
@@ -1130,7 +1130,7 @@ async fn write_steps(
             origin: &plan.twin.origin,
             pds_url: plan.twin.pds_url.as_ref(),
             repo_key: plan.twin.repo_key.as_deref(),
-            key: Some(&**twin_key),
+            key: Some(&**kryphocron_twin_key),
             uuid: None,
             handle: None,
             did_document_base: None,

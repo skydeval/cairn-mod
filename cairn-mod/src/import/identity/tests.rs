@@ -324,34 +324,36 @@ fn an_existing_configs_identities_and_keys() {
     ));
 
     // A cairn_web twin with no file gets a key; a plc twin refuses.
-    let t = existing_twin(&loaded, &k, None, &[]).unwrap();
-    assert!(matches!(t.key, TwinKey::Generated(_)));
+    let t = existing_kryphocron_twin(&loaded, &k, None, &[]).unwrap();
+    assert!(matches!(t.key, KryphocronTwinKey::Generated(_)));
     assert_eq!(t.doc_mode, DocMode::CairnWeb);
     let plc = existing(&dir, Some(&format!("{d}/label.key")), &plc_twin);
-    let r = existing_twin(&plc, &k, None, &[]).unwrap_err();
+    let r = existing_kryphocron_twin(&plc, &k, None, &[]).unwrap_err();
     assert!(
-        matches!(r, Refusal::TwinInvalid(ref m) if m.contains("twin.key")),
+        matches!(r, Refusal::KryphocronTwinInvalid(ref m) if m.contains("twin.key")),
         "{r}"
     );
     // With the key its document publishes there, it imports with it.
-    let twin_key = SigningKey::generate();
-    twin_key.write_new(&dir.join("twin.key")).unwrap();
-    let t = existing_twin(&plc, &k, None, &[]).unwrap();
-    assert!(matches!(&t.key, TwinKey::Loaded(l) if l.same_key(&twin_key)));
-    assert!(twin_key_refusal(&t, &[twin_key.did_key()]).is_some());
-    assert!(twin_key_refusal(&t, &[k.did_key()]).is_none());
+    let kryphocron_twin_key = SigningKey::generate();
+    kryphocron_twin_key
+        .write_new(&dir.join("twin.key"))
+        .unwrap();
+    let t = existing_kryphocron_twin(&plc, &k, None, &[]).unwrap();
+    assert!(matches!(&t.key, KryphocronTwinKey::Loaded(l) if l.same_key(&kryphocron_twin_key)));
+    assert!(kryphocron_twin_key_refusal(&t, &[kryphocron_twin_key.did_key()]).is_some());
+    assert!(kryphocron_twin_key_refusal(&t, &[k.did_key()]).is_none());
     // --private-host naming another host.
-    let r = existing_twin(&loaded, &k, Some("other.example.com"), &[]).unwrap_err();
-    assert!(matches!(r, Refusal::TwinInvalid(_)), "{r}");
+    let r = existing_kryphocron_twin(&loaded, &k, Some("other.example.com"), &[]).unwrap_err();
+    assert!(matches!(r, Refusal::KryphocronTwinInvalid(_)), "{r}");
     // The twin's file holding the public key.
     std::fs::remove_file(dir.join("twin.key")).unwrap();
     k.write_new(&dir.join("twin.key")).unwrap();
-    let r = existing_twin(&loaded, &k, None, &[]).unwrap_err();
-    assert!(matches!(r, Refusal::TwinInvalid(_)), "{r}");
+    let r = existing_kryphocron_twin(&loaded, &k, None, &[]).unwrap_err();
+    assert!(matches!(r, Refusal::KryphocronTwinInvalid(_)), "{r}");
     // A file that does not load.
     std::fs::remove_file(dir.join("twin.key")).unwrap();
     std::fs::write(dir.join("twin.key"), "not hex").unwrap();
-    let r = existing_twin(&loaded, &k, None, &[]).unwrap_err();
+    let r = existing_kryphocron_twin(&loaded, &k, None, &[]).unwrap_err();
     assert!(matches!(r, Refusal::PathExists(_)), "{r}");
 
     // No signing_key_path; a relative one.
@@ -372,23 +374,27 @@ fn an_existing_configs_identities_and_keys() {
 #[test]
 fn the_generated_twin() {
     assert_eq!(
-        default_twin_host("mod.example.com"),
+        default_kryphocron_twin_host("mod.example.com"),
         "mod-private.example.com"
     );
-    let t = generated_twin(&public(), None, "/etc/cairn/private-label.key".into()).unwrap();
+    let t =
+        generated_kryphocron_twin(&public(), None, "/etc/cairn/private-label.key".into()).unwrap();
     assert_eq!(t.did, "did:web:mod-private.example.com");
     assert_eq!(t.doc_mode, DocMode::CairnWeb);
-    let t = generated_twin(&public(), Some("labels.example.net"), "/k".into()).unwrap();
+    let t = generated_kryphocron_twin(&public(), Some("labels.example.net"), "/k".into()).unwrap();
     assert_eq!(t.origin.as_str(), "https://labels.example.net");
-    let r = generated_twin(&public(), Some("mod.example.com"), "/k".into()).unwrap_err();
-    assert!(matches!(r, Refusal::TwinInvalid(_)), "{r}");
-    let r = twin_member_refusal(
+    let r = generated_kryphocron_twin(&public(), Some("mod.example.com"), "/k".into()).unwrap_err();
+    assert!(matches!(r, Refusal::KryphocronTwinInvalid(_)), "{r}");
+    let r = kryphocron_twin_member_refusal(
         &t.did,
         [("OZONE_ADMIN_DIDS", " did:web:labels.example.net")],
     )
     .unwrap();
-    assert!(matches!(r, Refusal::TwinInvalid(_)), "{r}");
-    assert!(twin_member_refusal(&t.did, [("OZONE_ADMIN_DIDS", "did:web:x.example")]).is_none());
+    assert!(matches!(r, Refusal::KryphocronTwinInvalid(_)), "{r}");
+    assert!(
+        kryphocron_twin_member_refusal(&t.did, [("OZONE_ADMIN_DIDS", "did:web:x.example")])
+            .is_none()
+    );
 }
 
 /// The owner: a DID that resolves, a handle claimed both ways; never the

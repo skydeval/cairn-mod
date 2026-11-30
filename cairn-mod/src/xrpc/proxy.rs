@@ -50,7 +50,7 @@ pub enum HostKind {
     /// A moderation labeler's public host, other than the primary's.
     Moderation,
     /// A twin's host.
-    Twin,
+    KryphocronTwin,
     /// A labels-only labeler's host.
     LabelsOnly,
 }
@@ -59,7 +59,7 @@ impl HostKind {
     /// The surface of an identity on `side` of a labeler of `kind`.
     pub fn of(kind: Kind, side: Side) -> Self {
         match (kind, side) {
-            (_, Side::Private) => Self::Twin,
+            (_, Side::Kryphocron) => Self::KryphocronTwin,
             (Kind::Moderation, Side::Public) => Self::Moderation,
             (Kind::LabelsOnly, Side::Public) => Self::LabelsOnly,
         }
@@ -88,8 +88,8 @@ fn caddy(kind: HostKind, authority: &str) -> String {
                  \t\t}\n\t}\n\n\thandle {\n\t\treverse_proxy cairn:8080\n\t}\n",
             );
         }
-        HostKind::Twin | HostKind::LabelsOnly => {
-            let paths: &[&str] = if kind == HostKind::Twin {
+        HostKind::KryphocronTwin | HostKind::LabelsOnly => {
+            let paths: &[&str] = if kind == HostKind::KryphocronTwin {
                 &TWIN_PATHS
             } else {
                 &LABELS_ONLY_PATHS
@@ -142,7 +142,7 @@ fn nginx(kind: HostKind, authority: &str) -> String {
          \x20   ssl_certificate_key /etc/nginx/tls/{host}-privkey.pem;\n\n\
          \x20   add_header {HSTS} always;\n"
     );
-    if kind == HostKind::Twin {
+    if kind == HostKind::KryphocronTwin {
         out.push_str("    access_log off;\n");
     }
     out.push_str(
@@ -161,8 +161,8 @@ fn nginx(kind: HostKind, authority: &str) -> String {
                 "    location / {\n        proxy_pass http://cairn;\n        proxy_http_version 1.1;\n    }\n",
             );
         }
-        HostKind::Twin | HostKind::LabelsOnly => {
-            let paths: &[&str] = if kind == HostKind::Twin {
+        HostKind::KryphocronTwin | HostKind::LabelsOnly => {
+            let paths: &[&str] = if kind == HostKind::KryphocronTwin {
                 &TWIN_PATHS
             } else {
                 &LABELS_ONLY_PATHS
@@ -223,7 +223,7 @@ mod tests {
 
     const EXAMPLES: [(HostKind, &str); 3] = [
         (HostKind::Moderation, "eu.cairn.example"),
-        (HostKind::Twin, "eu-private.cairn.example"),
+        (HostKind::KryphocronTwin, "eu-private.cairn.example"),
         (HostKind::LabelsOnly, "pronouns.cairn.example"),
     ];
 
@@ -269,7 +269,7 @@ mod tests {
     /// `createReport`; a moderation host proxies everything.
     #[test]
     fn each_kind_proxies_only_its_paths() {
-        let twin = blocks(HostKind::Twin, "eu-private.cairn.example");
+        let twin = blocks(HostKind::KryphocronTwin, "eu-private.cairn.example");
         assert_eq!(proxied_caddy(&twin.caddy), TWIN_PATHS);
         assert_eq!(twin.caddy.matches("reverse_proxy").count(), 1);
         assert!(twin.caddy.contains("respond 404"));
@@ -303,8 +303,8 @@ mod tests {
             assert!(!b.nginx.to_ascii_lowercase().contains("$http_authorization"));
         }
         assert_eq!(
-            HostKind::of(Kind::Moderation, Side::Private),
-            HostKind::Twin
+            HostKind::of(Kind::Moderation, Side::Kryphocron),
+            HostKind::KryphocronTwin
         );
         assert_eq!(
             HostKind::of(Kind::LabelsOnly, Side::Public),
@@ -314,12 +314,12 @@ mod tests {
 
     #[test]
     fn a_ported_host_listens_on_its_port_without_a_redirect() {
-        let b = blocks(HostKind::Twin, "eu-private.cairn.example:8443");
+        let b = blocks(HostKind::KryphocronTwin, "eu-private.cairn.example:8443");
         assert!(b.caddy.starts_with("eu-private.cairn.example:8443 {"));
         assert!(b.nginx.contains("listen 8443 ssl;"));
         assert!(b.nginx.contains("server_name eu-private.cairn.example;"));
         assert!(!b.nginx.contains("listen 80;"));
-        let b = blocks(HostKind::Twin, "eu-private.cairn.example");
+        let b = blocks(HostKind::KryphocronTwin, "eu-private.cairn.example");
         assert!(b.nginx.contains("listen 443 ssl;"));
         assert!(b.nginx.contains("listen 80;"));
     }

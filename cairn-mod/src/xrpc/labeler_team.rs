@@ -22,7 +22,7 @@
 //!   ([`roles::grants_on`]: the instance role's and the labeler role's,
 //!   owners included, neither while the member or the labeler's flag is
 //!   disabled) hold `horizon.reveal`, sorted, each once. `twin` the
-//!   labeler's private twin DID, when it has one. `updatedAt` (RFC 3339)
+//!   labeler's kryphocron twin DID, when it has one. `updatedAt` (RFC 3339)
 //!   changes only when the holder list does: a hash of the list and the
 //!   time it was first answered are stored per labeler (`reveal_holders`),
 //!   so it is stable across restarts. A change is noticed at the next read.

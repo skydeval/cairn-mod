@@ -1689,7 +1689,7 @@ async fn an_identity_without_an_account_is_no_account_not_a_failure(pool: PgPool
     let public = section(&html, "public");
     let twin = section(&html, "private");
     assert!(public.contains(NO_ACCOUNT), "{public}");
-    assert!(twin.contains(TWIN_NO_ACCOUNT), "{twin}");
+    assert!(twin.contains(KRYPHOCRON_TWIN_NO_ACCOUNT), "{twin}");
     for s in [public, twin] {
         assert!(
             !s.contains("class=\"record\"") && !s.contains("publish-form"),
@@ -1723,7 +1723,7 @@ async fn an_identity_without_an_account_is_no_account_not_a_failure(pool: PgPool
         signer: None,
         actor: ADMIN,
         labeler_id: 1,
-        side: crate::model::labeler::registry::Side::Private,
+        side: crate::model::labeler::registry::Side::Kryphocron,
     };
     assert!(matches!(
         crate::model::labeler::account::add(&ctx, "http://127.0.0.1:9", "a@b.example").await,

@@ -113,7 +113,7 @@ impl TomlKeys {
     fn side(&self, side: Side) -> &Result<Arc<SigningKey>, KeyFileError> {
         match side {
             Side::Public => &self.public,
-            Side::Private => &self.private,
+            Side::Kryphocron => &self.private,
         }
     }
 }
@@ -481,7 +481,7 @@ impl KeyRing {
         if identity.labeler_id != PRIMARY {
             return;
         }
-        let i = usize::from(identity.side == Side::Private);
+        let i = usize::from(identity.side == Side::Kryphocron);
         let generated = rows
             .iter()
             .any(|r| r.state == "active" && r.file != TOML_MARKER);
@@ -741,7 +741,7 @@ impl KeyRing {
             out.push((
                 id,
                 (public.did.clone(), key(&public.did)),
-                side(Side::Private).map(|p| (p.did.clone(), key(&p.did))),
+                side(Side::Kryphocron).map(|p| (p.did.clone(), key(&p.did))),
             ));
         }
         out

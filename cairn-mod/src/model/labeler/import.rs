@@ -381,7 +381,7 @@ pub async fn import_in(
     now: DateTime<Utc>,
 ) -> Result<ImportedIn, sqlx::Error> {
     let public_id = insert_identity(conn, Side::Public, &sources.public, now).await?;
-    insert_identity(conn, Side::Private, &sources.private, now).await?;
+    insert_identity(conn, Side::Kryphocron, &sources.private, now).await?;
     let definitions =
         store::insert_definitions(conn, PRIMARY, sources.definitions, "operator", now).await?;
     let reasons = store::insert_reasons(conn, PRIMARY, sources.reasons, "operator", now).await?;
@@ -783,7 +783,7 @@ pub async fn backfill(pool: &PgPool) -> Result<Backfilled, sqlx::Error> {
                 .iter()
                 .filter_map(|(id, uri)| {
                     let ask = match uri.as_deref().map(kind_for_uri) {
-                        Some(Ok(LabelerKind::Private)) => private,
+                        Some(Ok(LabelerKind::Kryphocron)) => private,
                         Some(Ok(LabelerKind::Public)) | None => public,
                         Some(Err(_)) => return None,
                     };

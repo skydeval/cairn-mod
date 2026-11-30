@@ -10,7 +10,7 @@ Its moderation API is compatible with Ozone, so existing tools keep working.
 - **Reports and actions.** Queues, claims, labels, takedowns, suspensions,
   strikes and policies, scheduled actions, appeals, and a reporter inbox.
 - **Roles.** Operator-defined roles with per-permission grants.
-- **Private posts.** Moderation labelers can have a private twin for
+- **Private posts.** Moderation labelers can have a kryphocron twin for
   kryphocron private content; the team reads it decoded.
 - **Umbrae labelers.** Optionally, labelers with no public presence at all,
   whose labels only Horizon's members (or a chosen audience of them) see,

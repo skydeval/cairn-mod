@@ -79,7 +79,7 @@ pub struct OzoneArgs {
     /// DID keeps its host).
     #[arg(long)]
     pub public_url: Option<String>,
-    /// The generated private twin's host. Default: the public host with
+    /// The generated kryphocron twin's host. Default: the public host with
     /// `-private` before its first dot.
     #[arg(long)]
     pub private_host: Option<String>,
@@ -343,7 +343,7 @@ fn print_outcome(o: &Outcome) {
     }
     if let Some(p) = &o.plan {
         println!(
-            "  identity: {}, its DID document {}{}; the private twin {}; the owner {}",
+            "  identity: {}, its DID document {}{}; the kryphocron twin {}; the owner {}",
             p.service_did,
             if p.fetched { "fetched" } else { "built" },
             if p.completed.is_empty() {
@@ -351,7 +351,7 @@ fn print_outcome(o: &Outcome) {
             } else {
                 format!(" and completed with {}", p.completed.join(", "))
             },
-            p.twin_did,
+            p.kryphocron_twin_did,
             p.owner
         );
         println!(

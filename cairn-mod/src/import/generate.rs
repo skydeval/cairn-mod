@@ -1028,9 +1028,9 @@ pub struct Render<'a> {
     /// `[service] repo_key` (a `did:key`), when known.
     pub repo_key: Option<&'a str>,
     /// The twin's DID.
-    pub twin_did: &'a str,
+    pub kryphocron_twin_did: &'a str,
     /// The twin's origin.
-    pub twin_origin: &'a str,
+    pub kryphocron_twin_origin: &'a str,
     /// `[prism] did`.
     pub prism_did: &'a str,
     /// The config directory (absolute).
@@ -1069,8 +1069,8 @@ pub fn render(plan: &EnvPlan, r: &Render<'_>) -> String {
         let _ = writeln!(s, "repo_key = {}", quote(k));
     }
     s.push_str("\n[private_labeler]\n");
-    let _ = writeln!(s, "did = {}", quote(r.twin_did));
-    let _ = writeln!(s, "public_url = {}", quote(r.twin_origin));
+    let _ = writeln!(s, "did = {}", quote(r.kryphocron_twin_did));
+    let _ = writeln!(s, "public_url = {}", quote(r.kryphocron_twin_origin));
     let _ = writeln!(s, "signing_key_path = {}", path_text(&dir.join(TWIN_KEY)));
 
     s.push_str("\n[database]\n");

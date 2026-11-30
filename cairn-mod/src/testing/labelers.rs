@@ -18,14 +18,14 @@ pub fn primary_key() -> SigningKey {
 }
 
 /// The test primary twin's key.
-pub fn twin_key() -> SigningKey {
+pub fn kryphocron_twin_key() -> SigningKey {
     SigningKey::from_bytes([0x43; 32])
 }
 
 /// Import labeler 1 from `config` with the test keys and the default lists,
 /// as the first start does, and load the registry.
 pub async fn import_primary(pool: &PgPool, config: &Config) -> Registry {
-    let (public, private) = (primary_key(), twin_key());
+    let (public, private) = (primary_key(), kryphocron_twin_key());
     let definitions = LabelValues::default_set();
     let reasons = ReasonList::default_list();
     import::import(
@@ -136,7 +136,7 @@ pub async fn same_roles_everywhere(pool: &PgPool) {
 /// The second test moderation labeler's public DID.
 pub const L2_DID: &str = "did:web:eu.mod.example";
 /// Its twin's DID.
-pub const L2_TWIN_DID: &str = "did:web:eu-private.mod.example";
+pub const L2_KRYPHOCRON_TWIN_DID: &str = "did:web:eu-private.mod.example";
 
 /// Labeler 2's public key.
 pub fn l2_key() -> SigningKey {
@@ -144,7 +144,7 @@ pub fn l2_key() -> SigningKey {
 }
 
 /// Labeler 2's twin key.
-pub fn l2_twin_key() -> SigningKey {
+pub fn l2_kryphocron_twin_key() -> SigningKey {
     SigningKey::from_bytes([0x53; 32])
 }
 
@@ -162,7 +162,7 @@ pub async fn contract_uniqueness(pool: &PgPool) {
 }
 
 /// Labeler 2: an active moderation labeler with a twin ([`L2_DID`],
-/// [`L2_TWIN_DID`]), holding a copy of the primary's definitions and reasons
+/// [`L2_KRYPHOCRON_TWIN_DID`]), holding a copy of the primary's definitions and reasons
 /// (when the primary was imported), after the contract swap. Returns its id.
 pub async fn second_moderation_labeler(pool: &PgPool) -> i64 {
     let id = insert_labeler(
@@ -175,9 +175,9 @@ pub async fn second_moderation_labeler(pool: &PgPool) -> i64 {
             key: Some(&l2_key()),
         },
         Some(NewIdentity {
-            did: L2_TWIN_DID,
+            did: L2_KRYPHOCRON_TWIN_DID,
             origin: "https://eu-private.mod.example",
-            key: Some(&l2_twin_key()),
+            key: Some(&l2_kryphocron_twin_key()),
         }),
     )
     .await;
@@ -261,6 +261,6 @@ pub fn with_second(
     labelers.with_labeler(
         id,
         (L2_DID, Arc::new(l2_key())),
-        Some((L2_TWIN_DID, Arc::new(l2_twin_key()))),
+        Some((L2_KRYPHOCRON_TWIN_DID, Arc::new(l2_kryphocron_twin_key()))),
     )
 }

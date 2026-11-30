@@ -1551,7 +1551,7 @@ async fn the_consumer_reads_both_labelers(pool: sqlx::PgPool) {
         }
     };
     let public_url = serve(PUB_DID, LabelerKind::Public, None).await;
-    let private_url = serve(PRIV_DID, LabelerKind::Private, Some(auth)).await;
+    let private_url = serve(PRIV_DID, LabelerKind::Kryphocron, Some(auth)).await;
 
     // One label on each labeler.
     let labelers = Labelers::new(

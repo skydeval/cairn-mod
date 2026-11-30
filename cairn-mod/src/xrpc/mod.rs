@@ -10,7 +10,7 @@
 //!   context ([`AppState::origin`]): its own Ozone instance, with
 //!   inbound service JWTs addressed to its DID only. The primary's
 //!   also carries the UI, `/metrics` and the OAuth client;
-//! - a twin, any labeler's: [`twin_router`], its DID document, two label
+//! - a twin, any labeler's: [`kryphocron_twin_router`], its DID document, two label
 //!   routes and its profile's two ([`labeler_profile`]), prism's service JWT
 //!   required on each, `404` for everything else;
 //! - a labels-only labeler: [`labels_only_router`].
@@ -160,7 +160,7 @@ impl Origin {
             labeler_id: labeler.id,
             did: public.did.clone(),
             url: public.origin.clone(),
-            twin: labeler.identity(Side::Private).map(|t| t.did.clone()),
+            twin: labeler.identity(Side::Kryphocron).map(|t| t.did.clone()),
         }
     }
 
@@ -434,16 +434,36 @@ fn profile_route(state: &AppState, labeler: i64) -> Router {
         })
 }
 
-fn did_json_route(registry: &Registry, labeler: i64, identity: i64) -> Router {
+/// `GET /.well-known/did.json` on a public identity's origin: as
+/// [`identity_did_json`], with `Access-Control-Allow-Origin: *` so a web
+/// client can resolve the `did:web` (a DID document is public). Never on a
+/// kryphocron twin's origin, which serves prism only.
+async fn public_did_json(state: State<IdentityRef>) -> Response {
+    let mut r = identity_did_json(state).await;
+    r.headers_mut().insert(
+        axum::http::header::ACCESS_CONTROL_ALLOW_ORIGIN,
+        axum::http::HeaderValue::from_static("*"),
+    );
+    r
+}
+
+/// An identity's `/.well-known/did.json`: with CORS open when `public`
+/// ([`public_did_json`]), without it on a kryphocron twin's origin.
+fn did_json_route(registry: &Registry, labeler: i64, identity: i64, public: bool) -> Router {
+    let route = if public {
+        get(public_did_json)
+    } else {
+        get(identity_did_json)
+    };
     Router::new()
-        .route("/.well-known/did.json", get(identity_did_json))
+        .route("/.well-known/did.json", route)
         .with_state(IdentityRef::new(registry, labeler, identity))
 }
 
 /// A twin's origin, for every twin: `/.well-known/did.json` and its two label routes,
 /// `auth` (prism's service JWT, `aud` the twin) required on both; every
 /// other path is `404` with an empty body.
-pub fn twin_router(
+pub fn kryphocron_twin_router(
     state: &AppState,
     labeler: i64,
     twin: &Identity,
@@ -459,7 +479,7 @@ pub fn twin_router(
             pool: state.pool.clone(),
             sequencer: state.sequencer.clone(),
             src: twin.did.clone(),
-            kind: LabelerKind::Private,
+            kind: LabelerKind::Kryphocron,
             auth: auth.clone(),
         },
         label::LabelQuery {
@@ -468,7 +488,7 @@ pub fn twin_router(
             auth,
         },
     )
-    .merge(did_json_route(&state.registry, labeler, twin.id))
+    .merge(did_json_route(&state.registry, labeler, twin.id, false))
     .merge(profile)
     .fallback(|| async { StatusCode::NOT_FOUND })
 }
@@ -497,7 +517,7 @@ pub fn labels_only_router(state: &AppState, labeler: i64, public: &Identity) -> 
             auth: None,
         },
     )
-    .merge(did_json_route(&state.registry, labeler, public.id))
+    .merge(did_json_route(&state.registry, labeler, public.id, true))
     .merge(atproto_did_route(&state.registry, labeler, public.id))
     .merge(profile_route(state, labeler))
     .route(
@@ -540,7 +560,7 @@ impl Surfaces {
     pub fn build(&self, labeler: &Labeler, identity: &Identity) -> Router {
         let p = &self.primary;
         match (identity.side, labeler.kind) {
-            (Side::Private, _) => {
+            (Side::Kryphocron, _) => {
                 let auth = if labeler.is_primary {
                     p.private_auth.clone()
                 } else {
@@ -549,7 +569,7 @@ impl Surfaces {
                         Some(p.config.prism.did.as_str()),
                     ))
                 };
-                twin_router(p, labeler.id, identity, auth)
+                kryphocron_twin_router(p, labeler.id, identity, auth)
             }
             (Side::Public, _) if labeler.is_primary => self.primary_router.clone(),
             (Side::Public, Kind::LabelsOnly) => labels_only_router(p, labeler.id, identity),
@@ -628,16 +648,15 @@ pub fn router(state: AppState) -> Router {
             auth: None,
         },
     );
-    let did_json =
-        state
-            .registry
-            .entry(state.origin.labeler_id)
-            .and_then(|e| e.labeler.get().identity(Side::Public).map(|i| i.id))
-            .map(|id| {
-                did_json_route(&state.registry, state.origin.labeler_id, id).merge(
-                    atproto_did_route(&state.registry, state.origin.labeler_id, id),
-                )
-            });
+    let did_json = state
+        .registry
+        .entry(state.origin.labeler_id)
+        .and_then(|e| e.labeler.get().identity(Side::Public).map(|i| i.id))
+        .map(|id| {
+            did_json_route(&state.registry, state.origin.labeler_id, id, true).merge(
+                atproto_did_route(&state.registry, state.origin.labeler_id, id),
+            )
+        });
     let profile = profile_route(&state, state.origin.labeler_id);
     let r = pds_proxy::routes(safelink::routes(report::routes(Router::new())))
         .route("/.well-known/ozone-metadata.json", get(ozone_metadata))

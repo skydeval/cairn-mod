@@ -1,5 +1,5 @@
 //! Several moderation labelers on one subject: the primary (labeler 1) and labeler 2, each with a
-//! public identity and a private twin, on the event path's order (the event,
+//! public identity and a kryphocron twin, on the event path's order (the event,
 //! its rows, its labels, the pending entries), with the PDS's confirmations
 //! written by hand where the pusher would.
 

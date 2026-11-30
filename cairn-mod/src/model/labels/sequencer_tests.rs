@@ -488,7 +488,7 @@ async fn each_stream_carries_its_own_labeler_only(pool: PgPool) {
 
     let public = serve_labeler(&pool, seq.clone(), SRC, LabelerKind::Public, None).await;
     // The private stream with no verifier: the routing alone is tested here.
-    let private = serve_labeler(&pool, seq, PRIV, LabelerKind::Private, None).await;
+    let private = serve_labeler(&pool, seq, PRIV, LabelerKind::Kryphocron, None).await;
     let url = |addr: &str| format!("ws://{addr}/xrpc/com.atproto.label.subscribeLabels?cursor=0");
     let (mut pub_ws, _) = tokio_tungstenite::connect_async(url(&public))
         .await
@@ -561,7 +561,7 @@ async fn future_cursor_is_judged_per_labeler(pool: PgPool) {
         "above the public head though below the private one"
     );
     assert_eq!(
-        run(PRIV, LabelerKind::Private, "2").await,
+        run(PRIV, LabelerKind::Kryphocron, "2").await,
         Ended::ClientGone
     );
     assert!(seq.subscribe("did:web:other.example").is_none());
@@ -616,7 +616,7 @@ async fn the_private_stream_answers_prism_only(pool: PgPool) {
     .await
     .unwrap();
     let (_stub, auth, prism) = private_auth().await;
-    let addr = serve_labeler(&pool, seq, PRIV, LabelerKind::Private, Some(auth)).await;
+    let addr = serve_labeler(&pool, seq, PRIV, LabelerKind::Kryphocron, Some(auth)).await;
     let base = format!("ws://{addr}/xrpc/com.atproto.label.subscribeLabels");
 
     let good = prism_token(&prism, "com.atproto.label.subscribeLabels");
@@ -704,7 +704,7 @@ async fn the_private_query_labels_answers_prism_only(pool: PgPool) {
     private_takedown(&pool, 1).await;
     takedown(&pool, 1, Duration::ZERO).await;
     let (_stub, auth, prism) = private_auth().await;
-    let addr = serve_labeler(&pool, seq, PRIV, LabelerKind::Private, Some(auth)).await;
+    let addr = serve_labeler(&pool, seq, PRIV, LabelerKind::Kryphocron, Some(auth)).await;
     let url = format!("http://{addr}/xrpc/com.atproto.label.queryLabels?uriPatterns=*");
     let client = reqwest::Client::new();
     for header in [

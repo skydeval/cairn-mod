@@ -92,7 +92,7 @@ pub fn event_as(
     community: Option<&super::community::Community>,
 ) -> Result<(), XrpcError> {
     if community.is_some_and(|c| community_takedown(ev, c)) {
-        if kind_for_subject(&ev.subject) == LabelerKind::Private {
+        if kind_for_subject(&ev.subject) == LabelerKind::Kryphocron {
             return Err(XrpcError::bad_request("SubjectOutOfScope", OUT_OF_SCOPE));
         }
         return Ok(());
@@ -114,7 +114,7 @@ pub fn event(ev: &Event) -> Result<(), XrpcError> {
         // act on (the hidden-post checks before this one refuse the rest).
         SubjectKind::Account | SubjectKind::Record(_) | SubjectKind::Hidden(_) => {}
     }
-    if kind_for_subject(&ev.subject) == LabelerKind::Private {
+    if kind_for_subject(&ev.subject) == LabelerKind::Kryphocron {
         return Err(XrpcError::bad_request("SubjectOutOfScope", OUT_OF_SCOPE));
     }
     match ev.kind {

@@ -246,7 +246,7 @@ async fn the_upgrade_changes_nothing_published(pool: PgPool) {
             &keys.public.key,
         ),
         (
-            Side::Private,
+            Side::Kryphocron,
             PRIVATE,
             "https://labels-private.mod.example",
             "labels-private.mod.example",
@@ -324,7 +324,7 @@ async fn the_upgrade_changes_nothing_published(pool: PgPool) {
         (vec![], vec![format!("1 {}", post.uri().unwrap())])
     );
     let public_id = l.identity(Side::Public).unwrap().id;
-    let private_id = l.identity(Side::Private).unwrap().id;
+    let private_id = l.identity(Side::Kryphocron).unwrap().id;
     for (check, want) in [
         (public_check, public_id),
         (private_check, private_id),

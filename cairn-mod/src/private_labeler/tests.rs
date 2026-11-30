@@ -354,7 +354,7 @@ fn hidden_posts_route_nowhere() {
     assert_eq!(kind_for_uri(&like), Err(RouteError::OutOfScope));
     let private = format!("at://{AUTHOR}/tools.kryphocron.feed.postPrivate/3kabcdefghij2");
     assert!(!subject::is_hidden_post(&private));
-    assert_eq!(kind_for_uri(&private), Ok(LabelerKind::Private));
+    assert_eq!(kind_for_uri(&private), Ok(LabelerKind::Kryphocron));
     for uri in [POST, AUTHOR] {
         assert!(!subject::is_hidden_post(uri));
         assert_eq!(kind_for_uri(uri), Ok(LabelerKind::Public));
@@ -517,6 +517,13 @@ fn only_posts_and_reposts_are_hidden_subjects() {
         umbrae_lexicons::POSTGATE,
         umbrae_lexicons::FEED,
         umbrae_lexicons::LIST_SUBSCRIPTION,
+        // The kinds Umbrae added: known, and still no label subject.
+        umbrae_lexicons::FEED_GENERATOR,
+        umbrae_lexicons::STARTERPACK,
+        umbrae_lexicons::LIST_OPT_OUT,
+        umbrae_lexicons::BSKY_VERIFICATION,
+        umbrae_lexicons::BSKY_STATUS,
+        umbrae_lexicons::BSKY_BLOCK,
         "tools.umbrae.somethingNew",
     ] {
         let uri = hidden_of(collection, "3kpostaaaaaa3");
@@ -636,6 +643,27 @@ fn hidden_versions_are_read_by_umbrae_rules() {
     let mut like = repost(&quoted);
     like["$type"] = json!(umbrae_lexicons::LIKE);
     assert_eq!(classify(&like_uri, &like), None);
+}
+
+/// A hidden post's self-labels (Umbrae) are read as on a public
+/// post: a post carrying them is still a post, its text on the Post card;
+/// malformed ones refuse the version, as Umbrae's rules do.
+#[test]
+fn a_hidden_post_with_self_labels_is_read() {
+    use super::hidden::{HiddenRead, HiddenRecord, classify, read};
+    let uri = hidden_of(umbrae_lexicons::POST, "3kpostaaaaaa3");
+    let at = "2026-11-15T10:00:00.000Z";
+    let labelled = json!({"$type": "tools.umbrae.post", "text": "hi", "createdAt": at,
+        "labels": {"$type": "com.atproto.label.defs#selfLabels", "values": [{"val": "nudity"}]}});
+    assert_eq!(
+        classify(&uri, &labelled),
+        Some(HiddenRecord::Post { quote: None })
+    );
+    assert!(matches!(read(&uri, &labelled), HiddenRead::Post(p) if p.text == "hi"));
+    let eleven: Vec<_> = (0..11).map(|i| json!({"val": format!("v{i}")})).collect();
+    let too_many = json!({"$type": "tools.umbrae.post", "text": "hi", "createdAt": at,
+        "labels": {"$type": "com.atproto.label.defs#selfLabels", "values": eleven}});
+    assert_eq!(classify(&uri, &too_many), None);
 }
 
 /// `can_view_label` reads every existing kind as an earlier release: a label on

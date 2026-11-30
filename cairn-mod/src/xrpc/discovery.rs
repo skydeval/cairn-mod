@@ -498,7 +498,7 @@ pub struct DocCheck {
 fn slot(kind: LabelerKind) -> usize {
     match kind {
         LabelerKind::Public => 0,
-        LabelerKind::Private => 1,
+        LabelerKind::Kryphocron => 1,
     }
 }
 
@@ -511,7 +511,7 @@ impl DocCheck {
     /// The labelers whose last check did not match, with why.
     pub fn mismatches(&self) -> Vec<(LabelerKind, String)> {
         let m = self.mismatch.lock().unwrap_or_else(PoisonError::into_inner);
-        [LabelerKind::Public, LabelerKind::Private]
+        [LabelerKind::Public, LabelerKind::Kryphocron]
             .into_iter()
             .filter_map(|k| m[slot(k)].clone().map(|why| (k, why)))
             .collect()
@@ -639,7 +639,7 @@ pub fn expected(
             key_multibase: labelers.public.key.public_multibase(),
         },
         Expected {
-            kind: LabelerKind::Private,
+            kind: LabelerKind::Kryphocron,
             did: labelers.private.did.clone(),
             origin: private.clone(),
             key_multibase: labelers.private.key.public_multibase(),
@@ -825,7 +825,7 @@ mod tests {
         );
         assert_eq!(handle_proof(&i).as_deref(), Some("did:web:eu.mod.example"));
         let mut twin = i.clone();
-        twin.side = crate::model::labeler::registry::Side::Private;
+        twin.side = crate::model::labeler::registry::Side::Kryphocron;
         assert_eq!(handle_proof(&twin), None);
         let mut other = i.clone();
         other.handle = Some("someone.example".into());
@@ -1048,7 +1048,7 @@ mod tests {
         check_documents(&r, &exp, &status).await;
         let m = status.mismatches();
         assert_eq!(m.len(), 1);
-        assert_eq!(m[0].0, LabelerKind::Private);
+        assert_eq!(m[0].0, LabelerKind::Kryphocron);
         assert!(m[0].1.contains("#atproto_labeler"), "{}", m[0].1);
         check_documents(&r, &exp, &status).await;
         assert!(status.mismatches()[0].1.contains("#atproto_label "));

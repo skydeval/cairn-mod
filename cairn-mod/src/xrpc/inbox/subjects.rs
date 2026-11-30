@@ -431,7 +431,7 @@ async fn enforcement(
     // post's labels are its twin's. Values only.
     let src = match kind_for_uri(&label_uri) {
         Ok(LabelerKind::Public) => Some(ctx.labeler.public.as_str()),
-        Ok(LabelerKind::Private) => ctx.labeler.private.as_deref(),
+        Ok(LabelerKind::Kryphocron) => ctx.labeler.private.as_deref(),
         Err(_) => None,
     };
     let mut labels: Vec<String> = match src {

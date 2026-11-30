@@ -207,7 +207,7 @@ async fn an_existing_config_is_read_and_only_missing_keys_written() {
     let mut i = inputs(&d, &[]);
     i.private_host = Some("elsewhere.example.net".into());
     let r = prepare(i, TARGET, None, false).unwrap_err();
-    assert!(matches!(r, Refusal::TwinInvalid(_)), "{r}");
+    assert!(matches!(r, Refusal::KryphocronTwinInvalid(_)), "{r}");
     // A config the loader refuses.
     std::fs::write(d.join("cairn.toml"), "[service]\n").unwrap();
     let r = prepare(inputs(&d, &[]), TARGET, None, false).unwrap_err();
@@ -224,6 +224,6 @@ fn an_env_team_did_naming_the_twin_refuses() {
         &[("OZONE_MODERATOR_DIDS", "did:web:mod-private.example.com")],
     );
     let r = prepare(i, TARGET, None, false).unwrap_err();
-    assert!(matches!(r, Refusal::TwinInvalid(_)), "{r}");
+    assert!(matches!(r, Refusal::KryphocronTwinInvalid(_)), "{r}");
     let _ = std::fs::remove_dir_all(&d);
 }

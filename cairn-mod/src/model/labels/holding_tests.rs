@@ -292,7 +292,7 @@ async fn refusals_write_nothing(pool: PgPool) {
     };
     assert!(matches!(
         apply(&pool, &labelers, id, &private, "she-her", None, MEMBER).await,
-        Err(HoldError::Route(RouteError::NoTwin))
+        Err(HoldError::Route(RouteError::NoKryphocronTwin))
     ));
     let s = subject("did:plc:azaaaaaaaaaaaaaaaaaaaaaa");
     for v in ["!takedown", "!hide", "spam", ""] {

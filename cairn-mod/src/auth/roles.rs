@@ -314,7 +314,7 @@ permissions! {
         "edit definitions and reasons";
     /// Identity, twin, request settings and rules, key rotation.
     LabelerSetup = "labeler.setup", Labeler,
-        "identity, private twin, request settings and rules, key rotation";
+        "identity, kryphocron twin, request settings and rules, key rotation";
     /// Publish.
     LabelerPublish = "labeler.publish", Labeler,
         "publish the labeler's records";

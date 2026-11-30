@@ -98,7 +98,7 @@ async fn the_identity_step_refuses_what_it_must(pool: PgPool) {
             &dir,
             ADMIN,
             eu,
-            &input(Side::Private, DocMode::Plc, MEMBER_A, "twin.eu.example"),
+            &input(Side::Kryphocron, DocMode::Plc, MEMBER_A, "twin.eu.example"),
         )
         .await,
     );
@@ -216,7 +216,12 @@ async fn the_identity_step_refuses_what_it_must(pool: PgPool) {
             &dir,
             ADMIN,
             tags,
-            &input(Side::Private, DocMode::CairnWeb, "", "tags-private.example"),
+            &input(
+                Side::Kryphocron,
+                DocMode::CairnWeb,
+                "",
+                "tags-private.example",
+            ),
         )
         .await,
     );

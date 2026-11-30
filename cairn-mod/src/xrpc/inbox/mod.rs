@@ -103,7 +103,7 @@ pub fn moderation_labelers(st: &AppState) -> Vec<InboxLabeler> {
         out.push(InboxLabeler {
             id: l.id,
             public: public.did.clone(),
-            private: l.identity(Side::Private).map(|i| i.did.clone()),
+            private: l.identity(Side::Kryphocron).map(|i| i.did.clone()),
             reason_listed: st
                 .registry
                 .entry(l.id)

@@ -175,7 +175,7 @@ pub enum Account {
 /// has no repo to write to. The primary's twin keeps its
 /// record.
 pub fn kinds_of(l: &Labeler, i: &Identity) -> Vec<RecordKind> {
-    if !l.is_primary && i.side == Side::Private && i.pds_url.is_none() {
+    if !l.is_primary && i.side == Side::Kryphocron && i.pds_url.is_none() {
         return Vec::new();
     }
     if l.kind == Kind::Moderation && i.side == Side::Public {
@@ -199,8 +199,8 @@ pub fn local_record(
     let public_moderation = l.kind == Kind::Moderation && i.side == Side::Public;
     match kind {
         RecordKind::Service if public_moderation => {
-            let has_twin = l.identity(Side::Private).is_some();
-            let mut r = service_record_for(has_twin, reasons, definitions, created_at);
+            let has_kryphocron_twin = l.identity(Side::Kryphocron).is_some();
+            let mut r = service_record_for(has_kryphocron_twin, reasons, definitions, created_at);
             // "Also hide reporting from other apps" (`super::reporting`).
             if l.reporting.hides_from_other_apps() {
                 hide_report_lists(&mut r);
@@ -904,11 +904,11 @@ impl IdentityPlan {
     /// Why nothing can be written to this identity's account, when it has
     /// none that cairn can write to.
     fn account_blocked(&self) -> Option<String> {
-        let twin = self.identity.side == Side::Private;
+        let twin = self.identity.side == Side::Kryphocron;
         match &self.account {
             Account::Present => None,
             Account::None if twin => Some(
-                "nothing to publish: a private twin has no account by design; its profile and label \
+                "nothing to publish: a kryphocron twin has no account by design; its profile and label \
                  definitions are served to prism privately"
                     .into(),
             ),

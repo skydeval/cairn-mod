@@ -19,7 +19,7 @@ use crate::model::labels::sequencer::Sequencer;
 use crate::model::labels::{LabelError, StoredLabel, emit_for_event, sign_label};
 use crate::model::subject::Subject;
 use crate::testing::labelers::{
-    NewIdentity, import_primary, insert_labeler, primary_key, twin_key,
+    NewIdentity, import_primary, insert_labeler, kryphocron_twin_key, primary_key,
 };
 use crate::xrpc::hosts::{Target, target};
 
@@ -31,7 +31,7 @@ const AUTHOR: &str = "did:plc:authorzaaaaaaaaaaaaaaaaa";
 fn toml() -> TomlKeys {
     TomlKeys {
         public: Ok(Arc::new(primary_key())),
-        private: Ok(Arc::new(twin_key())),
+        private: Ok(Arc::new(kryphocron_twin_key())),
     }
 }
 
@@ -122,7 +122,7 @@ async fn the_primary_pair_signs_byte_for_byte_as_before(pool: PgPool) {
     assert_eq!(ring.header(), KeyHeader::default());
     let labelers = ring.primary_labelers(PUB, PRIV);
     assert!(labelers.public.key.same_key(&primary_key()));
-    assert!(labelers.private.key.same_key(&twin_key()));
+    assert!(labelers.private.key.same_key(&kryphocron_twin_key()));
     for (subject, key) in [
         (Subject::account(AUTHOR).unwrap(), primary_key()),
         (
@@ -130,7 +130,7 @@ async fn the_primary_pair_signs_byte_for_byte_as_before(pool: PgPool) {
                 "at://{AUTHOR}/tools.kryphocron.feed.postPrivate/3k"
             ))
             .unwrap(),
-            twin_key(),
+            kryphocron_twin_key(),
         ),
     ] {
         let stored = takedown(&pool, &labelers, subject).await.unwrap();
@@ -399,7 +399,7 @@ async fn a_primary_without_its_key_refuses_unless_a_newer_key_exists(pool: PgPoo
         public: Err(KeyFileError::NotConfigured {
             setting: "[service] signing_key_path",
         }),
-        private: Ok(Arc::new(twin_key())),
+        private: Ok(Arc::new(kryphocron_twin_key())),
     };
     let (_, refusals) = KeyRing::start(&pool, None, missing.clone(), [false, true])
         .await
@@ -426,7 +426,7 @@ async fn a_primary_without_its_key_refuses_unless_a_newer_key_exists(pool: PgPoo
     );
     let labelers = ring.primary_labelers(PUB, PRIV);
     assert!(!labelers.public.key.same_key(&primary_key()));
-    assert!(labelers.private.key.same_key(&twin_key()));
+    assert!(labelers.private.key.same_key(&kryphocron_twin_key()));
 }
 
 /// The `plc` case: a parsed document naming one of the
@@ -669,7 +669,7 @@ async fn after_a_rotation_the_toml_key_is_not_read(pool: PgPool) {
         public: Err(KeyFileError::NotConfigured {
             setting: "[service] signing_key_path",
         }),
-        private: Ok(Arc::new(twin_key())),
+        private: Ok(Arc::new(kryphocron_twin_key())),
     };
     let (ring, refusals) = KeyRing::start(&pool, Some(dir), missing, [false, true])
         .await
