@@ -1,1 +1,0 @@
-{% let layers = crate::ui::layer::tabs() %}{% if !layers.is_empty() %}<nav class="tabs layer-tabs" aria-label="Layer">{% for l in layers %}<a href="{{ l.href }}"{% if l.current %} aria-current="page"{% endif %}>{{ l.label }}</a>{% endfor %}</nav>{% endif %}

@@ -18,9 +18,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   carried out by its Umbrae twin and stored there.
 - Manual labeling (`/ui/manual`): pull a subject up by a handle, DID, post
   link or address, to label or moderate it.
-- Layer tabs on Reports, Queue and Work: All (the default, every layer
-  together), Public, Kryphocron and Umbrae, for the layers the selected
-  labeler has. Each row shows its layer.
+- Every report of the selected labeler in one place: Home, Reports, Queue
+  and Work show its public, kryphocron and Umbrae reports together, each
+  row marked with its layer. Kryphocron and Umbrae links under Home and
+  Reports in the side menu show one layer alone.
 
 ### Changed
 
@@ -33,7 +34,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   The listing moved from `/ui/private-posts` to `/ui/kryphocron-posts`.
   Stored and wire names are unchanged.
 - Switch labeler no longer offers "Show its Umbrae layer's lists": the
-  layer tabs replace it, and a session never sits on the Umbrae twin's
+  lists show every layer, and a session never sits on the Umbrae twin's
   row, so Configure, Queues and Templates always belong to the labeler.
 - Labeling an Umbrae post with a moderation labeler selected no longer
   answers "this subject is not labeled here".

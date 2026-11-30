@@ -14,35 +14,32 @@
 //! and label stream never carry it. The member's grants are the same on
 //! both, since an Umbrae layer's team is its labeler's.
 //!
-//! **The lists** (Reports, Queue, the case layouts) read every layer of the
-//! selected labeler together, each row marked with its layer, or one layer
-//! at a time: **All**, **Public**, **Kryphocron**, **Umbrae** ([`Layer`]). A
-//! layer the labeler does not have is not offered, and a labeler with one
-//! layer shows no choice. The choice is a cookie ([`COOKIE`], set by
-//! `GET /ui/layer`), so it holds across the lists, their filters and their
-//! pages; only the lists read it ([`signed_in`]). The session itself never
-//! sits on the Umbrae layer's row: Configure, Queues and Templates always
-//! act on the labeler.
+//! **The lists** (Home, Reports, Queue, the case layouts) show every report
+//! of the selected labeler in one place: its public, kryphocron and Umbrae
+//! layers together, the Umbrae layer's rows read in beside the labeler's
+//! own, each row marked with its layer. Nobody switches to a layer. The
+//! side menu has a **Kryphocron** and an **Umbrae** link under Home and
+//! under Reports, for the layers the labeler has ([`sub_links`]): each
+//! shows that layer's reports alone (`?layer=`, [`Layer`]), and Home and
+//! Reports themselves show everything. The session never sits on the
+//! Umbrae layer's row: Configure, Queues and Templates always act on the
+//! labeler.
 
 #![deny(clippy::wildcard_enum_match_arm)]
 
-use axum::extract::{Query, State};
-use axum::http::{HeaderMap, HeaderValue, header};
-use axum::response::{IntoResponse, Response};
-use serde::Deserialize;
+use axum::http::HeaderMap;
+use axum::response::Response;
 use sqlx::PgPool;
 
+use super::nav;
 use super::session::Session;
-use super::{UiState, nav, no_store, see_other};
 use crate::model::labeler::umbrae_gate::{self, Acting};
 use crate::model::subject::{HiddenKind, Subject, SubjectKind};
 
-/// `GET /ui/layer?layer=&to=`: choose the lists' layer.
-pub const LAYER_PATH: &str = "/ui/layer";
-/// The cookie holding the lists' layer.
-pub const COOKIE: &str = "cairn_layer";
+/// The query parameter that narrows a list to one layer.
+pub const PARAM: &str = "layer";
 
-/// A list's layer sub-category.
+/// A list's layer.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub enum Layer {
     /// Every layer of the labeler.
@@ -57,8 +54,7 @@ pub enum Layer {
 }
 
 impl Layer {
-    /// The layer a link or the cookie names; anything else is
-    /// [`Layer::All`].
+    /// The layer a link names; anything else is [`Layer::All`].
     #[must_use]
     pub fn parse(s: &str) -> Self {
         match s {
@@ -69,11 +65,11 @@ impl Layer {
         }
     }
 
-    /// Its name in a link and in the cookie.
+    /// Its name in a link (empty for every layer).
     #[must_use]
     pub const fn as_str(self) -> &'static str {
         match self {
-            Self::All => "all",
+            Self::All => "",
             Self::Public => "public",
             Self::Kryphocron => "kryphocron",
             Self::Umbrae => "umbrae",
@@ -104,47 +100,116 @@ impl Layer {
     }
 }
 
-/// One layer tab above a list.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct LayerTab {
-    /// The layer's name.
-    pub label: &'static str,
-    /// The link that chooses it and comes back.
-    pub href: String,
-    /// The layer shown.
-    pub current: bool,
-}
-
 tokio::task_local! {
-    /// The layer tabs of the list being answered.
-    static TABS: std::sync::Mutex<Vec<LayerTab>>;
+    /// The layers the selected labeler has beside its public one, for the
+    /// request being answered ([`note`]).
+    static HAS: std::sync::Mutex<Vec<Layer>>;
 }
 
-/// Run `f` (a `/ui` request) with room for its list's layer tabs.
+/// Run `f` (a `/ui` request) with room for its labeler's layers.
 pub async fn scope<F: Future>(f: F) -> F::Output {
-    TABS.scope(std::sync::Mutex::new(Vec::new()), f).await
+    HAS.scope(std::sync::Mutex::new(Vec::new()), f).await
 }
 
-/// The layer tabs of the list being answered: empty outside a list, and
-/// for a labeler with one layer.
+/// The layers the selected labeler has beside its public one (Kryphocron,
+/// Umbrae), as [`note`] found them; none outside a signed-in request.
 #[must_use]
-pub fn tabs() -> Vec<LayerTab> {
-    TABS.try_with(|t| t.lock().map(|t| t.clone()).unwrap_or_default())
+pub fn has() -> Vec<Layer> {
+    HAS.try_with(|h| h.lock().map(|h| h.clone()).unwrap_or_default())
         .unwrap_or_default()
 }
 
+/// Note the layers session `s`'s labeler has, for the side menu's links and
+/// the rows' marks: Kryphocron with a kryphocron twin, Umbrae while its
+/// Umbrae layer is on and the member sees it.
+///
+/// # Errors
+///
+/// A database error.
+pub async fn note(pool: &PgPool, s: &Session) -> Result<(), sqlx::Error> {
+    let kryphocron: bool = sqlx::query_scalar(
+        "SELECT EXISTS (SELECT 1 FROM labeler_identity
+                        WHERE labeler_id = $1 AND side = 'private')",
+    )
+    .bind(s.labeler_id)
+    .fetch_one(pool)
+    .await?;
+    let mut found = Vec::new();
+    if kryphocron {
+        found.push(Layer::Kryphocron);
+    }
+    if s.umbrae.is_some() {
+        found.push(Layer::Umbrae);
+    }
+    let _ = HAS.try_with(|h| {
+        if let Ok(mut h) = h.lock() {
+            *h = found;
+        }
+    });
+    Ok(())
+}
+
 /// The mark a list row carries for `subject`'s layer; empty where the
-/// labeler has one layer ([`tabs`]).
+/// labeler has its public layer only.
 #[must_use]
 pub fn mark(subject: &Subject) -> &'static str {
-    let layered = TABS
-        .try_with(|t| t.lock().is_ok_and(|t| !t.is_empty()))
-        .unwrap_or(false);
-    if layered {
-        Layer::of(subject).label()
-    } else {
+    if has().is_empty() {
         ""
+    } else {
+        Layer::of(subject).label()
     }
+}
+
+/// One layer link of the side menu, under Home or Reports.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SubLink {
+    /// The layer's name.
+    pub label: &'static str,
+    /// The list, narrowed to the layer.
+    pub href: String,
+    /// The page shown.
+    pub current: bool,
+}
+
+/// The side menu's layer links under the item at `base` (`/ui`,
+/// `/ui/reports`): one per layer the labeler has beside its public one.
+/// `on_page` is whether the request is that item's page.
+#[must_use]
+pub fn sub_links(base: &str, on_page: impl std::borrow::Borrow<bool>) -> Vec<SubLink> {
+    let on_page = *on_page.borrow();
+    let asked = asked();
+    has()
+        .into_iter()
+        .map(|l| SubLink {
+            label: l.label(),
+            href: format!("{base}?{PARAM}={}", l.as_str()),
+            current: on_page && asked == l,
+        })
+        .collect()
+}
+
+/// The layer the request's `?layer=` names.
+#[must_use]
+pub fn asked() -> Layer {
+    Layer::parse(&nav::layer_param())
+}
+
+/// The layer the page a partial belongs to was asked for: the request's
+/// own `?layer=`, else its `Referer`'s (a refresh of part of a page).
+#[must_use]
+pub fn asked_of_page() -> Layer {
+    let own = asked();
+    if own != Layer::All {
+        return own;
+    }
+    nav::referer()
+        .and_then(|r| {
+            let query = r.split_once('?')?.1.to_owned();
+            url::form_urlencoded::parse(query.as_bytes())
+                .find(|(k, _)| k == PARAM)
+                .map(|(_, v)| Layer::parse(&v))
+        })
+        .unwrap_or_default()
 }
 
 /// The SQL test that `column` (a `labeler_id`) is labeler `param`'s own row
@@ -159,146 +224,29 @@ pub fn own_rows_sql(column: &str, param: &str) -> String {
     )
 }
 
-/// The layer the request's cookie names.
-#[must_use]
-pub fn chosen(headers: &HeaderMap) -> Layer {
-    headers
-        .get_all(header::COOKIE)
-        .iter()
-        .filter_map(|v| v.to_str().ok())
-        .flat_map(|v| v.split(';'))
-        .filter_map(|c| c.trim().split_once('='))
-        .find(|(k, _)| *k == COOKIE)
-        .map_or(Layer::All, |(_, v)| Layer::parse(v))
-}
-
-/// Session `s` reading layer `layer` of its labeler: every layer as it is,
-/// one of the labeler's own two narrowed to it, the Umbrae layer seated on
-/// that layer's row (as it is, when the labeler has none).
+/// Session `s` reading layer `layer` of its labeler: every layer as it is;
+/// one the labeler has, narrowed to it (the Umbrae layer seated on that
+/// layer's row for the read); one it does not have, every layer.
 #[must_use]
 pub fn on(s: &Session, layer: Layer) -> Session {
     match layer {
         Layer::All => s.clone(),
         Layer::Public => s.narrowed(false),
-        Layer::Kryphocron => s.narrowed(true),
+        Layer::Kryphocron if has().contains(&Layer::Kryphocron) => s.narrowed(true),
+        Layer::Kryphocron => s.clone(),
         Layer::Umbrae => s.umbrae.map_or_else(|| s.clone(), |id| s.seated_on(id)),
     }
 }
 
-/// The layers session `s`'s labeler has, in tab order; one entry (All)
-/// when it has only its public layer.
+/// The signed-in session of a list request, reading the layer its
+/// `?layer=` names ([`on`]); every layer without one.
 ///
 /// # Errors
 ///
-/// A database error.
-pub async fn offered(pool: &PgPool, s: &Session) -> Result<Vec<Layer>, sqlx::Error> {
-    let kryphocron: bool = sqlx::query_scalar(
-        "SELECT EXISTS (SELECT 1 FROM labeler_identity
-                        WHERE labeler_id = $1 AND side = 'private')",
-    )
-    .bind(s.labeler_id)
-    .fetch_one(pool)
-    .await?;
-    let mut out = vec![Layer::All];
-    if kryphocron || s.umbrae.is_some() {
-        out.push(Layer::Public);
-    }
-    if kryphocron {
-        out.push(Layer::Kryphocron);
-    }
-    if s.umbrae.is_some() {
-        out.push(Layer::Umbrae);
-    }
-    Ok(out)
-}
-
-/// Session `s` for a list: on the layer the request's cookie chooses, when
-/// its labeler has that layer (else every layer), with the list's tabs
-/// noted for the page ([`tabs`]).
-///
-/// # Errors
-///
-/// A database error.
-pub async fn for_list(
-    pool: &PgPool,
-    s: &Session,
-    headers: &HeaderMap,
-) -> Result<Session, sqlx::Error> {
-    let offered = offered(pool, s).await?;
-    let want = chosen(headers);
-    let layer = if offered.contains(&want) {
-        want
-    } else {
-        Layer::All
-    };
-    let here = nav::here();
-    let made: Vec<LayerTab> = if offered.len() > 1 {
-        offered
-            .iter()
-            .map(|l| LayerTab {
-                label: l.label(),
-                href: super::screens::href(
-                    LAYER_PATH,
-                    &[("layer", l.as_str()), ("to", here.as_str())],
-                ),
-                current: *l == layer,
-            })
-            .collect()
-    } else {
-        Vec::new()
-    };
-    let _ = TABS.try_with(|t| {
-        if let Ok(mut t) = t.lock() {
-            *t = made;
-        }
-    });
-    Ok(on(s, layer))
-}
-
-/// The signed-in session of a list request, on its layer ([`for_list`]).
-///
-/// # Errors
-///
-/// The sign-in redirect or refusal, or a database error's page.
+/// The sign-in redirect or refusal.
 pub async fn signed_in(pool: &PgPool, headers: &HeaderMap) -> Result<Session, Response> {
     let s = super::signed_in(pool, headers).await?;
-    for_list(pool, &s, headers)
-        .await
-        .map_err(|e| crate::error::Error::from(e).into_response())
-}
-
-/// `GET /ui/layer`'s query.
-#[derive(Debug, Default, Deserialize)]
-#[serde(default)]
-pub struct LayerQuery {
-    /// The layer to show.
-    pub layer: String,
-    /// The list to go back to.
-    pub to: String,
-}
-
-/// `GET /ui/layer?layer=&to=`: note the lists' layer in a cookie and go
-/// back to the list. It changes what the member's own lists show and
-/// nothing else, so it is a link.
-pub async fn choose(
-    State(st): State<UiState>,
-    headers: HeaderMap,
-    Query(q): Query<LayerQuery>,
-) -> Response {
-    if let Err(r) = super::signed_in(&st.pool, &headers).await {
-        return r;
-    }
-    let layer = Layer::parse(&q.layer);
-    let to = nav::return_to_or(&q.to, super::reports::REPORTS_PATH);
-    let mut r = no_store(see_other(to));
-    let cookie = format!(
-        "{COOKIE}={}; HttpOnly; Secure; SameSite=Lax; Path=/ui; Max-Age=31536000",
-        layer.as_str()
-    );
-    if let Ok(v) = HeaderValue::from_str(&cookie) {
-        r.headers_mut().append(header::SET_COOKIE, v);
-    }
-    r
+    Ok(on(&s, asked()))
 }
 
 /// Which layer carries out session `s`'s work on `subject`.

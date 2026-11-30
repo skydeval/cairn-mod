@@ -4,13 +4,17 @@
 </div>
 <form class="nav-search" role="search" method="get" action="/ui/subject"><input type="search" name="subject" aria-label="Search for an account or post" placeholder="Search: a handle, DID or post link" autocomplete="off" spellcheck="false" required></form>
 <ul class="nav-primary" aria-label="Main">
-<li><a class="item" href="/ui"{% if current == "home" %} aria-current="page"{% endif %}><span>Home</span></a></li>
+<li><a class="item" href="/ui"{% if current == "home" && crate::ui::layer::asked() == crate::ui::layer::Layer::All %} aria-current="page"{% endif %}><span>Home</span></a></li>
+{% for l in crate::ui::layer::sub_links("/ui", current == "home") %}<li><a class="item sub" href="{{ l.href }}"{% if l.current %} aria-current="page"{% endif %}><span>{{ l.label }}</span></a></li>
+{% endfor %}
 {% if crate::ui::work::offered() %}<li><a class="item" href="/ui/work"{% if current == "work" %} aria-current="page"{% endif %}><span>Work</span></a></li>{% endif %}
 {% if role != "triage" %}<li><a class="item" href="/ui/manual"{% if current == "manual" %} aria-current="page"{% endif %}><span>Manual labeling</span></a></li>{% endif %}
 </ul>
 <p class="sec" id="sec-moderation">Lists</p>
 <ul aria-labelledby="sec-moderation">
-<li><a class="item" href="/ui/reports"{% if current == "reports" %} aria-current="page"{% endif %}><span>Reports</span></a></li>
+<li><a class="item" href="/ui/reports"{% if current == "reports" && crate::ui::layer::asked() == crate::ui::layer::Layer::All %} aria-current="page"{% endif %}><span>Reports</span></a></li>
+{% for l in crate::ui::layer::sub_links("/ui/reports", current == "reports") %}<li><a class="item sub" href="{{ l.href }}"{% if l.current %} aria-current="page"{% endif %}><span>{{ l.label }}</span></a></li>
+{% endfor %}
 <li><a class="item" href="/ui/queue"{% if current == "queue" %} aria-current="page"{% endif %}><span>Queue</span></a></li>
 {% if !crate::ui::prefs::hidden("events") %}<li><a class="item" href="/ui/events"{% if current == "events" %} aria-current="page"{% endif %}><span>Events</span></a></li>{% endif %}
 {% if !crate::ui::prefs::hidden("scheduled") %}<li><a class="item" href="/ui/scheduled-actions"{% if current == "scheduled" %} aria-current="page"{% endif %}><span>Scheduled</span></a></li>{% endif %}

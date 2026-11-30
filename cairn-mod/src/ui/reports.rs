@@ -87,6 +87,9 @@ pub struct ReportsForm {
     pub sort: String,
     /// The page cursor.
     pub cursor: String,
+    /// One layer of the labeler (`kryphocron`, `umbrae`), or empty for
+    /// every layer ([`super::layer`]).
+    pub layer: String,
 }
 
 fn on(v: &str) -> bool {
@@ -155,6 +158,10 @@ impl ReportsForm {
             ("mine", if self.mine_on() { "on" } else { "" }),
             ("muted", if self.muted_on() { "on" } else { "" }),
             ("sort", if self.by_updated() { "updatedAt" } else { "" }),
+            (
+                super::layer::PARAM,
+                super::layer::Layer::parse(&self.layer).as_str(),
+            ),
         ]
     }
 

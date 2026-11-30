@@ -144,6 +144,8 @@ struct Here {
     outcome: &'static str,
     /// The query's `outcome` word, when it is a known one; else empty.
     outcome_word: &'static str,
+    /// The query's `layer` ([`super::layer`]), or empty.
+    layer: String,
     /// The request's own path and query, checked.
     path: Option<String>,
 }
@@ -167,6 +169,8 @@ impl Here {
                     let known = OUTCOMES.iter().find(|(w, _)| *w == v);
                     here.outcome = known.map_or("", |(_, s)| s);
                     here.outcome_word = known.map_or("", |(w, _)| w);
+                } else if k == super::layer::PARAM {
+                    here.layer = v.into_owned();
                 }
             }
         }
@@ -217,6 +221,12 @@ pub fn outcome() -> &'static str {
 #[must_use]
 pub fn outcome_word() -> &'static str {
     HERE.try_with(|h| h.outcome_word).unwrap_or_default()
+}
+
+/// The request's `?layer=`, or empty.
+#[must_use]
+pub fn layer_param() -> String {
+    HERE.try_with(|h| h.layer.clone()).unwrap_or_default()
 }
 
 /// `to`, with the request's own outcome word passed on ([`outcome_word`]).

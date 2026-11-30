@@ -592,16 +592,20 @@ async fn no_gated_field_reaches_the_list(pool: PgPool) {
     }
 }
 
-/// The lists' layer tabs. Labeler 2 has a kryphocron twin and an Umbrae
-/// layer (a labeler row of its own). With it selected, All lists every
-/// layer's reports; Public, Kryphocron and Umbrae each list their own and
-/// nothing of another layer's (an Umbrae report never shows under Public),
-/// filters and the htmx swap included; the session stays on labeler 2. A
-/// layer cookie the labeler has no layer for falls back to All, and a
-/// labeler with one layer shows no tabs.
+/// Every report of the selected labeler is in one place. Labeler 2 has a
+/// kryphocron twin and an Umbrae layer (a labeler row of its own). With
+/// labeler 2 selected, Reports lists every layer's reports together, the
+/// one stored on the Umbrae layer's row included, each row marked with its
+/// layer. The side menu has a Kryphocron and an Umbrae link under Home and
+/// under Reports: each lists its own layer's reports and nothing of
+/// another's (the Umbrae report is under Umbrae and never under
+/// Kryphocron), filters, pages' links and the htmx swap included. Any
+/// report opens from any of them, and the session stays on labeler 2. A
+/// layer the labeler does not have has no link, and its `?layer=` shows
+/// everything.
 #[cfg(feature = "umbrae")]
 #[crate::testing::cairn_test]
-async fn each_layer_tab_lists_its_own_reports(pool: PgPool) {
+async fn every_layers_reports_are_in_one_list_with_menu_links_per_layer(pool: PgPool) {
     use crate::model::labeler::registry::Kind;
     let e = env(&pool, false).await;
     let l2 = crate::testing::labelers::second_moderation_labeler(&pool).await;
@@ -621,19 +625,9 @@ async fn each_layer_tab_lists_its_own_reports(pool: PgPool) {
     .await
     .unwrap();
     let t = signed_in_as(&pool, TRIAGE, Role::Triage).await;
-    // No tabs on the primary, which has its public layer only here.
+    // The primary has no Umbrae layer: no Umbrae link in its menu.
     let (_, html) = e.get("/ui/reports", &t).await;
-    let primary_layers: i64 = sqlx::query_scalar(
-        "SELECT count(*) FROM labeler_identity WHERE labeler_id = 1 AND side = 'private'",
-    )
-    .fetch_one(&pool)
-    .await
-    .unwrap();
-    assert_eq!(
-        html.contains("aria-label=\"Layer\""),
-        primary_layers > 0,
-        "{html}"
-    );
+    assert!(!html.contains("/ui/reports?layer=umbrae"), "{html}");
     crate::testing::labelers::assign(&pool, TRIAGE, l2, "triage").await;
     sqlx::query("UPDATE ui_session SET labeler_id = $1 WHERE did = $2")
         .bind(l2)
@@ -663,40 +657,71 @@ async fn each_layer_tab_lists_its_own_reports(pool: PgPool) {
         made.push(r);
     }
     let (public, kryphocron, umbrae) = (made[0], made[1], made[2]);
-    let on = |layer: &str| Who {
-        cookie: format!("{}; {}={layer}", t.cookie, layer::COOKIE),
-        csrf: t.csrf.clone(),
-    };
 
-    // All, the default: every layer, each tab offered, rows marked.
+    // Reports: every layer together, rows marked, the menu's links there.
     let (status, html) = e.get("/ui/reports", &t).await;
     assert_eq!(status, 200, "{html}");
     assert_eq!(ids(&html), made, "{html}");
-    for tab in ["All", "Public", "Kryphocron", "Umbrae"] {
-        assert!(html.contains(&format!(">{tab}</a>")), "{tab}: {html}");
-    }
     assert!(html.contains("layer\">Kryphocron<"), "{html}");
     assert!(html.contains("layer\">Public<"), "{html}");
-
-    for (layer, want) in [
-        ("public", public),
-        ("kryphocron", kryphocron),
-        ("umbrae", umbrae),
+    for link in [
+        "class=\"item sub\" href=\"/ui?layer=kryphocron\"",
+        "class=\"item sub\" href=\"/ui?layer=umbrae\"",
+        "class=\"item sub\" href=\"/ui/reports?layer=kryphocron\"",
+        "class=\"item sub\" href=\"/ui/reports?layer=umbrae\"",
     ] {
-        let who = on(layer);
-        for path in ["/ui/reports", "/ui/reports?sort=updatedAt"] {
-            let (status, html) = e.get(path, &who).await;
+        assert!(html.contains(link), "{link}: {html}");
+    }
+    assert!(
+        html.contains("href=\"/ui/reports\" aria-current=\"page\""),
+        "{html}"
+    );
+
+    for (layer, want) in [("kryphocron", kryphocron), ("umbrae", umbrae)] {
+        for path in [
+            format!("/ui/reports?layer={layer}"),
+            format!("/ui/reports?layer={layer}&sort=updatedAt"),
+        ] {
+            let (status, html) = e.get(&path, &t).await;
             assert_eq!(status, 200, "{layer}: {html}");
-            assert_eq!(ids(&html), [want], "{layer} {path}: {html}");
-            let (_, swapped) = e.swap(path, &who).await;
-            assert_eq!(ids(&swapped), [want], "{layer} {path} swapped");
+            assert_eq!(ids(&html), [want], "{path}: {html}");
+            // The link shown is this layer's, not Reports itself, and the
+            // filter form and the status tabs keep the layer.
+            assert!(
+                html.contains(&format!(
+                    "href=\"/ui/reports?layer={layer}\" aria-current=\"page\""
+                )),
+                "{html}"
+            );
+            assert!(
+                !html.contains("href=\"/ui/reports\" aria-current=\"page\""),
+                "{html}"
+            );
+            assert!(
+                html.contains(&format!("name=\"layer\" value=\"{layer}\"")),
+                "{html}"
+            );
+            assert!(
+                html.contains(&format!("layer={layer}\">closed</a>")),
+                "{html}"
+            );
+            let (_, swapped) = e.swap(&path, &t).await;
+            assert_eq!(ids(&swapped), [want], "{path} swapped");
         }
-        // A report opens whichever layer the lists show.
+        // Any report opens, whichever layer is listed.
         for r in &made {
-            let (status, page) = e.get(&format!("/ui/reports/{r}"), &who).await;
+            let (status, page) = e.get(&format!("/ui/reports/{r}?layer={layer}"), &t).await;
             assert_eq!(status, 200, "{layer} report {r}: {page}");
         }
     }
+    let (_, html) = e.get("/ui/reports?layer=public", &t).await;
+    assert_eq!(ids(&html), [public], "{html}");
+    // Home answers on a layer too.
+    for path in ["/ui", "/ui?layer=umbrae", "/ui?layer=kryphocron"] {
+        let (status, page) = e.get(path, &t).await;
+        assert_eq!(status, 200, "{path}: {page}");
+    }
+
     // The stored selection never moved to the layer's row.
     let stored: i64 = sqlx::query_scalar("SELECT labeler_id FROM ui_session WHERE did = $1")
         .bind(TRIAGE)
@@ -716,7 +741,7 @@ async fn each_layer_tab_lists_its_own_reports(pool: PgPool) {
     let (_, html) = e.get("/ui/reports", &t).await;
     assert_eq!(ids(&html), made, "{html}");
 
-    // The layer off: its tab goes, and its cookie shows every layer left.
+    // The layer off: its link goes, and `?layer=umbrae` shows what is left.
     sqlx::query(
         "UPDATE labeler SET state = 'retired', retired_at = clock_timestamp() WHERE id = $1",
     )
@@ -724,42 +749,12 @@ async fn each_layer_tab_lists_its_own_reports(pool: PgPool) {
     .execute(&pool)
     .await
     .unwrap();
-    let (_, html) = e.get("/ui/reports", &on("umbrae")).await;
+    let (_, html) = e.get("/ui/reports?layer=umbrae", &t).await;
     assert_eq!(ids(&html), [public, kryphocron], "{html}");
-    assert!(!html.contains(">Umbrae</a>"), "{html}");
-}
-
-/// `GET /ui/layer` notes the layer in its cookie and goes back to the list;
-/// a `to` outside cairn's UI goes to Reports.
-#[crate::testing::cairn_test]
-async fn choosing_a_layer_sets_its_cookie_and_returns(pool: PgPool) {
-    let e = env(&pool, false).await;
-    let t = signed_in_as(&pool, TRIAGE, Role::Triage).await;
-    let client = reqwest::Client::builder()
-        .redirect(reqwest::redirect::Policy::none())
-        .build()
-        .unwrap();
-    for (query, to) in [
-        (
-            "layer=umbrae&to=%2Fui%2Fqueue%3Fsort%3Dpriority",
-            "/ui/queue?sort=priority",
-        ),
-        (
-            "layer=umbrae&to=https%3A%2F%2Fevil.example%2F",
-            "/ui/reports",
-        ),
-    ] {
-        let r = client
-            .get(e.url(&format!("{}?{query}", layer::LAYER_PATH)))
-            .header("cookie", &t.cookie)
-            .send()
-            .await
-            .unwrap();
-        assert_eq!(r.status(), 303);
-        assert_eq!(r.headers()["location"], to);
-        let cookie = r.headers()["set-cookie"].to_str().unwrap();
-        assert!(cookie.starts_with("cairn_layer=umbrae; "), "{cookie}");
-    }
+    assert!(
+        !html.contains("class=\"item sub\" href=\"/ui/reports?layer=umbrae\""),
+        "{html}"
+    );
     assert_eq!(layer::Layer::parse("nonsense"), layer::Layer::All);
 }
 

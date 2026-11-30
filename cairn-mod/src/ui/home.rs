@@ -420,7 +420,10 @@ impl Home {
     ///
     /// A database error.
     pub async fn gather(pool: &PgPool, s: &Session, w: Work, prefs: &Prefs) -> Result<Self, Error> {
-        let v = Viewer::from(s);
+        // Every layer's cases, or the one layer the menu's link under Home
+        // asks for.
+        let seen = super::layer::on(s, super::layer::asked_of_page());
+        let v = Viewer::from(&seen);
         let index = CaseIndex::gather(pool, v).await?;
         let facts = index.facts();
         let pins = prefs::pins(pool, &s.did).await?;

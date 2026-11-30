@@ -437,6 +437,10 @@ pub async fn signed_in(pool: &PgPool, headers: &HeaderMap) -> Result<Session, Re
             if let Err(e) = who::note(pool, &s).await {
                 tracing::warn!(event = "member_line_failed", error = %crate::error::Error::from(e));
             }
+            // The side menu's layer links; a failure here only leaves them out.
+            if let Err(e) = layer::note(pool, &s).await {
+                tracing::warn!(event = "layer_links_failed", error = %crate::error::Error::from(e));
+            }
             Ok(s)
         }
         Ok(session::Standing::None) => Err(no_store(see_other("/ui/login"))),
@@ -666,7 +670,6 @@ fn routes(state: UiState) -> Router {
         .route("/ui/team/roster", axum::routing::post(team::set_roster))
         .route("/ui/team/remove", axum::routing::post(team::remove))
         .route(team::SWITCH_PATH, get(team::switcher).post(team::switch))
-        .route(layer::LAYER_PATH, get(layer::choose))
         .route(verification::CONFIGURE_PATH, get(verification::configure))
         .route(
             verification::NOTE_PATH,
