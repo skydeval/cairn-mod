@@ -281,7 +281,12 @@ pub fn run(config_path: &Path, listen: SocketAddr) -> ExitCode {
         eprintln!("cairn serve: {e}");
         return ExitCode::from(STARTUP_FAILED);
     }
-    let loaded = match super::load_config(config_path) {
+    // No configuration yet: first-run setup, then on as a normal start.
+    let config_path = match super::setup::before_serve(config_path, listen) {
+        Ok(p) => p,
+        Err(code) => return code,
+    };
+    let loaded = match super::load_config(&config_path) {
         Ok(l) => l,
         Err(code) => return code,
     };
@@ -662,7 +667,7 @@ pub async fn labeler_start(
 }
 
 /// SIGTERM or SIGINT.
-async fn shutdown_signal() {
+pub(crate) async fn shutdown_signal() {
     use tokio::signal::unix::{SignalKind, signal};
     let mut term = match signal(SignalKind::terminate()) {
         Ok(s) => s,

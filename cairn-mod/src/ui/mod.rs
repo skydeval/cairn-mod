@@ -125,6 +125,7 @@ pub mod outbox;
 pub mod prefs;
 pub mod preview;
 pub mod profile;
+pub mod proxy;
 pub mod publish;
 pub mod queues;
 pub mod registry;
@@ -672,6 +673,7 @@ fn routes(state: UiState) -> Router {
         .route("/ui/team/remove", axum::routing::post(team::remove))
         .route(team::SWITCH_PATH, get(team::switcher).post(team::switch))
         .route(client::PATH, get(client::configure).post(client::post))
+        .route(proxy::PATH, get(proxy::configure).post(proxy::post))
         .route(verification::CONFIGURE_PATH, get(verification::configure))
         .route(
             verification::NOTE_PATH,

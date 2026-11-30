@@ -251,11 +251,6 @@ fn exit_78_cases() {
             |e| matches!(e, ConfigError::Invalid { key, .. } if key == "service.signing_key_path"),
         ),
         (
-            "missing [prism] section",
-            MINIMAL.replace("[prism]\ndid = \"did:web:prism.example\"\n", ""),
-            |e| *e == ConfigError::Missing("prism.did".into()),
-        ),
-        (
             "missing ui.oauth_key_path",
             MINIMAL.replace("oauth_key_path = \"/etc/cairn/oauth.key\"\n", ""),
             |e| *e == ConfigError::Missing("ui.oauth_key_path".into()),
@@ -410,11 +405,6 @@ fn exit_78_cases() {
         ),
         // The two labelers.
         (
-            "missing [private_labeler]",
-            MINIMAL.replace(PRIVATE, ""),
-            |e| *e == ConfigError::Missing("private_labeler.did".into()),
-        ),
-        (
             "missing private_labeler.did",
             MINIMAL.replace("did = \"did:web:labels-private.mod.example\"\n", ""),
             |e| *e == ConfigError::Missing("private_labeler.did".into()),
@@ -519,6 +509,31 @@ fn a_missing_signing_key_path_is_checked_at_the_start_not_here() {
     let c = ok(&none).config;
     assert_eq!(c.service.signing_key_path, None);
     assert_eq!(c.private_labeler.signing_key_path, None);
+}
+
+/// No `[private_labeler]`: the twin is derived from `[service]`. No
+/// `[prism]`: no prism is named.
+#[test]
+fn the_twin_and_prism_sections_are_optional() {
+    let c = ok(&MINIMAL
+        .replace(PRIVATE, "")
+        .replace("[prism]\ndid = \"did:web:prism.example\"\n", ""))
+    .config;
+    assert_eq!(
+        c.private_labeler.did.as_str(),
+        "did:web:kryphocron.mod.example"
+    );
+    assert_eq!(
+        c.private_labeler.public_url.as_str(),
+        "https://kryphocron.mod.example"
+    );
+    assert_eq!(
+        c.private_labeler.signing_key_path.as_deref(),
+        Some(std::path::Path::new("/etc/cairn/private-label.key"))
+    );
+    assert!(!c.prism.is_set());
+    assert_eq!(c.prism.did.as_str(), NO_PRISM_DID);
+    assert!(ok(MINIMAL).config.prism.is_set());
 }
 
 #[test]

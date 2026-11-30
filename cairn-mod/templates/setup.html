@@ -1,0 +1,82 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="robots" content="noindex, nofollow">
+<meta name="referrer" content="no-referrer">
+<title>cairn: setup</title>
+<link rel="stylesheet" href="{{ crate::ui::assets::css_href() }}">
+{% if stage == "done" %}<meta http-equiv="refresh" content="8; url=/ui/login">{% endif %}</head>
+<body>
+<header class="top"><span class="brand"><span>cairn</span></span></header>
+<main id="main" class="narrow">
+<h1>Set up cairn</h1>
+{% if !error.is_empty() %}<p class="banner error" role="alert">{{ error }}</p>{% endif %}
+{% if stage == "key" %}
+<section class="card"><h2>Setup key</h2>
+<p>cairn printed a setup key in its log when it started. Read it with <code>docker compose logs cairn</code> and enter it here.</p>
+<form method="post" action="/setup/key" class="stack"><label>Setup key <input name="key" autocomplete="off" required autofocus></label> <button>Continue</button></form></section>
+{% else if stage == "closed" %}
+<section class="card"><h2>Setup is finished</h2><p>This cairn is set up. <a href="/ui/login">Sign in</a>.</p></section>
+{% else if stage == "done" %}
+<section class="card"><h2>Done</h2>
+<p>cairn is set up for <code>{{ domain }}</code> and is starting. In a few seconds, <a href="/ui/login">sign in</a> as the owner.</p>
+{% if !hint.is_empty() %}<p class="muted">{{ hint }}</p>{% endif %}</section>
+{% else %}
+<p class="muted">Step {{ n }} of {{ total }} · <code>{{ domain }}</code></p>
+{% if stage == "owner" %}
+<section class="card"><h2>Owner</h2>
+<p>The account that owns this cairn: yours. The owner signs in and adds everyone else.</p>
+<form method="post" action="/setup/step" class="stack"><input type="hidden" name="step" value="owner">
+<label>Handle or DID <input name="v1" value="{{ v1 }}" placeholder="you.example.com" required autofocus></label>
+<button>Continue</button></form></section>
+{% else if stage == "name" %}
+<section class="card"><h2>Name</h2>
+<p>What this service calls itself when someone signs in to it.</p>
+<form method="post" action="/setup/step" class="stack"><input type="hidden" name="step" value="name">
+<label>Service name <input name="v1" value="{{ v1 }}" maxlength="80" required autofocus></label>
+<button>Continue</button></form></section>
+{% else if stage == "cloudflare" %}
+<section class="card"><h2>Cloudflare</h2>
+{% if !hint.is_empty() %}<p>{{ hint }}</p>{% endif %}
+<form method="post" action="/setup/step" class="stack"><input type="hidden" name="step" value="cloudflare">
+<label><input type="checkbox" name="on"{% if checked %} checked{% endif %}> This site is behind Cloudflare's proxy (orange cloud)</label>
+<p class="muted">When ticked, the proxy in front of cairn stops asking for a public certificate and takes each visitor's address from Cloudflare. It serves a Cloudflare origin certificate if you put one beside the compose file (<code>config/proxy/cloudflare-origin.pem</code> and <code>config/proxy/cloudflare-origin.key</code>; Cloudflare's SSL mode "Full (strict)"), and its own internal certificate otherwise (SSL mode "Full"). The "Flexible" mode is not supported. You can change this later under Configure.</p>
+<button>Continue</button></form></section>
+{% else if stage == "twin" %}
+<section class="card"><h2>Kryphocron twin</h2>
+<p>cairn labels kryphocron posts under a second identity with its own host. The host cannot change after this setup. It serves nothing until its DNS name points at this machine and the proxy routes it, so you can skip this and keep the default.</p>
+<form method="post" action="/setup/step" class="stack"><input type="hidden" name="step" value="twin">
+<label>Twin host <input name="v1" value="{{ v1 }}" required></label>
+<div class="row"><button>Continue</button> <button name="skip" value="1" formnovalidate>Skip: use {{ v2 }}</button></div></form></section>
+{% else if stage == "prism" %}
+<section class="card"><h2>Prism</h2>
+<p>The prism this cairn runs beside, if there is one. Without it cairn moderates public posts only.</p>
+<form method="post" action="/setup/step" class="stack"><input type="hidden" name="step" value="prism">
+<label>Prism's DID <input name="v1" value="{{ v1 }}" placeholder="did:web:prism.example.com"></label>
+<label>Prism's address (optional) <input name="v2" value="{{ v2 }}" placeholder="https://prism.example.com"></label>
+<div class="row"><button>Continue</button> <button name="skip" value="1" formnovalidate>Skip: no prism</button></div></form></section>
+{% else if stage == "client" %}
+<section class="card"><h2>Client</h2>
+<p>The app cairn's "Open in" links lead to. You can set or change it later under Configure.</p>
+<form method="post" action="/setup/step" class="stack"><input type="hidden" name="step" value="client">
+<label>Address <input name="v1" value="{{ v1 }}" placeholder="https://bsky.app"></label>
+<div class="row"><button>Continue</button> <button name="skip" value="1" formnovalidate>Skip: no links</button></div></form></section>
+{% else if stage == "relays" %}
+<section class="card"><h2>Relays</h2>
+<p>The relays cairn follows for public posts, one address per line. Each sends the whole public firehose.</p>
+<form method="post" action="/setup/step" class="stack"><input type="hidden" name="step" value="relays">
+<label>Relays <textarea name="v1" rows="4">{{ v1 }}</textarea></label>
+<label><input type="checkbox" name="on"{% if checked %} checked{% endif %}> Follow no relay</label>
+<div class="row"><button>Continue</button> <button name="skip" value="1" formnovalidate>Skip: use the defaults</button></div></form></section>
+{% else %}
+<section class="card"><h2>Review</h2>
+<dl class="facts">{% for (k, v) in summary %}<dt>{{ k }}</dt><dd>{{ v }}</dd>{% endfor %}</dl>
+<form method="post" action="/setup/finish" class="stack"><button>Finish setup</button></form></section>
+{% endif %}
+{% match back %}{% when Some with (b) %}<p class="back"><a href="/setup?step={{ b }}">← Back</a></p>{% when None %}{% endmatch %}
+{% endif %}
+</main>
+</body>
+</html>

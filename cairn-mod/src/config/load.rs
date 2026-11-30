@@ -54,8 +54,13 @@ pub fn load(text: &str, env: &dyn Fn(&str) -> Option<String>) -> Result<Loaded, 
     };
 
     let service = load_service(Section::take(&mut root, "service", out), out, rules)?;
-    let private_labeler =
-        load_private_labeler(Section::take(&mut root, "private_labeler", out), out, rules)?;
+    // No `[private_labeler]` section: the twin's identity is derived from
+    // `[service]`.
+    let private_labeler = if root.contains_key("private_labeler") {
+        load_private_labeler(Section::take(&mut root, "private_labeler", out), out, rules)?
+    } else {
+        derived_twin(&service)?
+    };
     check_labelers(&service, &private_labeler)?;
     let database = load_database(Section::take(&mut root, "database", out), env, out)?;
     let prism = load_prism(Section::take(&mut root, "prism", out), out, rules)?;
@@ -281,7 +286,38 @@ fn profile_link(v: &str) -> Result<String, String> {
     Ok(v.to_owned())
 }
 
-/// `[private_labeler]`: required, never set aside.
+/// The kryphocron twin of a configuration with no `[private_labeler]`
+/// section: the host `kryphocron.<the [service] public_url's host>`, its
+/// `did:web`, and the key file `private-label.key` beside `[service]
+/// signing_key_path`. Nothing reaches the twin until that host is routed to
+/// cairn; its DID is recorded at the first start like a configured one.
+///
+/// # Errors
+///
+/// The derived host is not a usable https origin.
+fn derived_twin(service: &ServiceConfig) -> Result<PrivateLabelerConfig, ConfigError> {
+    let origin = format!(
+        "https://{TWIN_HOST_PREFIX}{}",
+        service.public_url.authority()
+    );
+    let public_url = NormalizedUrl::https(&origin)
+        .map_err(|e| ConfigError::invalid("private_labeler.public_url", e))?;
+    let did = Did::parse(&crate::xrpc::discovery::did_web_of(&public_url))
+        .ok_or_else(|| ConfigError::invalid("private_labeler.did", "not a DID"))?;
+    Ok(PrivateLabelerConfig {
+        did,
+        public_url,
+        signing_key_path: service
+            .signing_key_path
+            .as_ref()
+            .map(|p| p.with_file_name("private-label.key")),
+        pds_url: None,
+        repo_key: None,
+    })
+}
+
+/// `[private_labeler]`: when present, `did` and `public_url` are required;
+/// never set aside.
 fn load_private_labeler(
     mut s: Section,
     out: &mut Vec<SetAside>,
@@ -424,7 +460,15 @@ fn load_prism(
     out: &mut Vec<SetAside>,
     rules: UrlRules<'_>,
 ) -> Result<PrismConfig, ConfigError> {
-    let did = s.req_did("did")?;
+    // No `did`: no prism. [`NO_PRISM_DID`] never resolves, so every prism
+    // call fails as it does while prism is unreachable, and no caller is
+    // taken for prism.
+    let did = match s.strict_opt("did", |v| {
+        Did::parse(v).ok_or_else(|| "not a DID".to_owned())
+    })? {
+        Some(did) => did,
+        None => Did::parse(NO_PRISM_DID).expect("a DID"),
+    };
     let url = s.strict_opt("url", |v| rules.https(v))?;
     let restore_grace_hours = s.opt_int("restore_grace_hours", 1..=i64::from(u32::MAX), 25, out);
     // A bad value is set aside: `off` makes no Umbrae-post request.

@@ -39,11 +39,15 @@ Contents:
   `cairn-mod/deploy/`.
 - **Two DIDs and two signing keys**, one pair for the primary labeler and
   one for its kryphocron twin, and an account (a repo at a PDS) for the
-  public one. [Labelers](labelers.md) explains what these are.
-- **An OAuth client key**, which the web UI uses for sign-in.
+  public one. [Labelers](labelers.md) explains what these are. The
+  Compose install's setup wizard makes the DIDs from your domain and
+  generates the keys.
+- **An OAuth client key**, which the web UI uses for sign-in. The wizard
+  generates it too.
 - **A prism.** prism is the appview that indexes kryphocron posts. It
   tells cairn who the community's members are, serves cairn the records it
-  captures, and enforces cairn's labels. cairn doesn't run without one.
+  captures, and enforces cairn's labels. cairn starts without one, but
+  everything that depends on prism waits until `[prism]` is configured.
   See [Integrations](integrations.md#prism) for what to ask prism's
   operator.
 
@@ -59,8 +63,145 @@ Three words come up everywhere below:
 ## Install with Docker Compose
 
 `cairn-mod/deploy/docker-compose.yml` builds cairn's image and runs cairn,
-Postgres 16 and Caddy. You need Docker with Compose, and ports 80 and 443
-free on the machine. Run every command below from `cairn-mod/deploy/`.
+Postgres 16 and Caddy. You need Docker with Compose, a domain pointing at
+the machine in DNS, and ports 80 and 443 free. Run every command below
+from `cairn-mod/deploy/`.
+
+**1. Set your domain** in `docker-compose.yml`. It is the one marked value
+at the top of the file:
+
+```yaml
+x-cairn-domain: &domain cairn.example.com
+```
+
+This is the host people open cairn at, and the primary labeler's public
+host. Nothing else needs editing, and there is no `.env` to write.
+
+**2. Start:**
+
+```sh
+docker compose up -d
+```
+
+The first run builds the image, which takes a while.
+
+**3. Read the setup key:**
+
+```sh
+docker compose logs cairn
+```
+
+cairn has no configuration yet, so it starts in setup mode and prints a
+one-time setup key and the address to open:
+
+```
+cairn setup: this cairn is not set up yet. Open https://cairn.example.com/setup and enter this setup key:
+
+    3f9c…
+```
+
+If the log says to set the domain instead, step 1 was skipped: cairn
+refuses to start setup with the placeholder domain.
+
+**4. Open the address, enter the key and answer the wizard.** It asks for:
+
+- **The owner:** your handle or DID. Nothing in the UI or the API can
+  create the first owner, so setup does. A handle is resolved and checked
+  in both directions, and the DID is what gets stored.
+- **A name** for the service, shown when someone signs in to it.
+- **Cloudflare:** tick the box if the domain is behind Cloudflare's proxy
+  (the orange cloud). See [Behind Cloudflare's proxy](#behind-cloudflares-proxy).
+- **The kryphocron twin's host**, **prism**, **the client** and **the
+  relays**: each on its own step, each with a Skip button. Skipping the
+  twin's host keeps the default, `kryphocron.` before your domain; the
+  host can't change afterwards. Everything else can be set later.
+
+Finishing writes cairn's configuration and three generated keys into the
+`cairn-config` volume, creates the database's tables and names the owner.
+cairn then starts as a normal instance by itself, and the wizard and the
+key are gone for good.
+
+**5. Sign in** at `https://cairn.example.com/ui` as the owner.
+
+### What setup mode is
+
+- cairn enters setup mode only when it has no configuration file and the
+  database has no member. With a configuration file it never does, and
+  with members but no configuration it refuses to start rather than run
+  setup over an existing install.
+- In setup mode cairn serves the wizard and nothing else: every other
+  route answers 503.
+- The setup key is new at every start in setup mode, and cairn keeps only
+  its hash. The wizard is served only for your domain and only over HTTPS;
+  a few wrong keys lock the form for a minute.
+- The configuration the wizard wrote is
+  `/var/lib/cairn/config/cairn.toml` in the container. Read it with
+  `docker compose exec cairn cat /var/lib/cairn/config/cairn.toml`; to
+  change it, see [Changing the configuration later](#changing-the-configuration-later).
+
+### Behind Cloudflare's proxy
+
+Out of the box Caddy asks for a public certificate for your domain and
+serves its own internal certificate until one is issued. That works with
+the domain pointed straight at the machine, and it also lets a domain
+proxied by Cloudflare in the "Full" SSL mode reach the wizard.
+
+Ticking the wizard's Cloudflare box (or Configure → Proxy later) tells
+Caddy the site is behind Cloudflare's proxy. Caddy then:
+
+- stops asking for a public certificate, since Cloudflare's proxy gets in
+  the way of some of the checks;
+- serves a Cloudflare origin certificate if you provide one, as
+  `config/proxy/cloudflare-origin.pem` and
+  `config/proxy/cloudflare-origin.key` beside the compose file: set
+  Cloudflare's SSL mode to **Full (strict)**;
+- otherwise serves its internal certificate: set the SSL mode to **Full**;
+- takes each visitor's address from Cloudflare's `CF-Connecting-IP`
+  header, for connections that come from Cloudflare's addresses, so logs
+  and limits see the visitor and not Cloudflare.
+
+The **Flexible** mode is not supported: cairn is never served over plain
+HTTP. A change takes a few seconds to apply, with no restart, and
+`docker compose logs caddy` says which certificate is in use and which
+SSL mode it needs. When the wizard is opened through Cloudflare it ticks
+the box for you.
+
+The list of Cloudflare's addresses is built into cairn
+(`cairn-mod/src/proxy.rs`, from <https://www.cloudflare.com/ips/>). It
+needs refreshing when Cloudflare changes theirs.
+
+### The kryphocron twin's host
+
+The twin serves nothing until its host reaches cairn. When you want it
+(prism's operator will ask for it), point the twin's name at the machine
+in DNS and put it in a `.env` file beside the compose file:
+
+```sh
+CAIRN_PRIVATE_DOMAIN=kryphocron.cairn.example.com
+```
+
+Then `docker compose up -d`. Caddy gets its certificate and routes it.
+
+### Changing the configuration later
+
+Most settings are changed in the UI under Configure. For a key that only
+the configuration file has (see [Configuration](#configuration)), copy
+the wizard's file out, edit it, and run cairn from your copy:
+
+```sh
+mkdir -p config
+docker compose cp cairn:/var/lib/cairn/config/cairn.toml config/cairn.toml
+```
+
+A `config/cairn.toml` wins over the wizard's file from the next
+`docker compose up -d --force-recreate cairn`. Its key paths still point
+into the `cairn-config` volume, which is fine: leave them.
+
+### Configuring by file
+
+You can skip the wizard and write the configuration yourself. With a
+`config/cairn.toml` in place before the first start, setup mode never
+runs.
 
 **1. Make the configuration folder and the three key files.** The folder
 `config/` is mounted read-only into the container as `/etc/cairn`.
@@ -119,31 +260,29 @@ so a file the configuration names later (a password file, say) goes in
 `config/` and is named as `/etc/cairn/<file>`. Every other key is
 described under [Configuration](#configuration).
 
-**3. Write `.env`** from the example:
+`[private_labeler]` and `[prism]` may be left out. Without
+`[private_labeler]` the twin's host is `kryphocron.` before the
+`[service]` host, with the key file `private-label.key` beside
+`[service] signing_key_path`. Without `[prism]` cairn runs with no prism,
+and everything that depends on one waits until it is configured.
+
+**3. Set the domain** in `docker-compose.yml` as above (the host of
+`[service] public_url`), and write `.env`:
 
 ```sh
-cp .env.example .env
-```
-
-```sh
-CAIRN_DOMAIN=cairn.example.com
 CAIRN_PRIVATE_DOMAIN=cairn-kry.example.com
-POSTGRES_PASSWORD=
 CAIRN_OWNER=you.example.com
 ```
 
-- `CAIRN_DOMAIN` is the public labeler's host and `CAIRN_PRIVATE_DOMAIN`
-  is the twin's: the hosts of the two `public_url`s in `cairn.toml`.
-  Point both names at this machine in DNS; Caddy gets their certificates.
-- `POSTGRES_PASSWORD` is set when the database is first created. Use
-  letters and digits only (it goes into a URL); `openssl rand -hex 24`
-  makes one.
-  Changing it in `.env` later doesn't change the database's password.
+- `CAIRN_PRIVATE_DOMAIN` is the twin's host: the host of
+  `[private_labeler] public_url`. Point it at this machine in DNS; Caddy
+  gets its certificate.
 - `CAIRN_OWNER` is your handle or DID. The first start, on an empty
-  database, names this account the owner, because nothing in the UI or
-  the API can create the first owner. A handle is resolved and checked in
-  both directions, and the DID is what gets stored. Later starts don't
-  read it.
+  database, names this account the owner. Later starts don't read it.
+- `POSTGRES_PASSWORD`, optional, is the database's password, set when the
+  database is first created (letters and digits only: it goes into a
+  URL). The database listens only on the compose file's private network,
+  where cairn is its one client, so the default is the fixed word `cairn`.
 
 **4. Start:**
 
@@ -151,15 +290,17 @@ CAIRN_OWNER=you.example.com
 docker compose up -d
 ```
 
-The first run builds the image, which takes a while. `docker compose ps`
-shows cairn as `healthy` once its sign-in page answers, and
-`docker compose logs cairn` shows why if it doesn't. A start that stops
-with exit code 78 names the configuration key or file it refused.
+`docker compose ps` shows cairn as `healthy` once its sign-in page
+answers, and `docker compose logs cairn` shows why if it doesn't. A start
+that stops with exit code 78 names the configuration key or file it
+refused.
 
 Without `CAIRN_OWNER`, name the owner yourself before the first start:
 `docker compose run --rm cairn migrate --owner you.example.com`.
 
 **5. Sign in** at `https://cairn.example.com/ui` with that account.
+
+### After the install
 
 From here:
 
@@ -172,7 +313,10 @@ What the compose file does for you:
 
 - **cairn:** one replica, the old container stopped before the new one
   starts, no swap for the container, a 90-second stop, `cairn migrate`
-  before every `cairn serve`, and a health check on the sign-in page.
+  before every `cairn serve` once there is a configuration, and a health
+  check on the sign-in page.
+- **The configuration:** the `cairn-config` volume, where the setup wizard
+  writes `cairn.toml` and its three keys.
 - **The key directory:** the `cairn-keys` volume, with the owner and mode
   cairn requires, so labelers can be added, a verifier signed in and
   labels written in community posts with no further setup (see
@@ -180,13 +324,16 @@ What the compose file does for you:
 - **Postgres:** the `postgres-data` volume, and cairn starts only once the
   database accepts connections.
 - **Caddy:** the two hosts, routed as [The reverse proxy](#the-reverse-proxy)
-  describes, with their certificates kept in a volume.
+  describes, with their certificates kept in a volume. Its start script
+  (`caddy-start.sh`) applies what cairn says about Cloudflare's proxy,
+  which cairn writes as one file in the `caddy-site` volume the two share.
+  cairn has no other access to Caddy or to Docker.
 - **Logs:** at most 100 MB a container. If a link service follows cairn's
   link-safety rules, ship cairn's logs somewhere that keeps them longer
   (see [Backups](#backups)).
 
-Back up the `postgres-data` and `cairn-keys` volumes and the `config/`
-folder (see [Backups](#backups)). `docker compose down -v` deletes the
+Back up the `postgres-data`, `cairn-keys` and `cairn-config` volumes and
+the `config/` folder (see [Backups](#backups)). `docker compose down -v` deletes the
 volumes: never run it on an install you want to keep.
 
 What stays optional, as commented lines to uncomment:
@@ -277,6 +424,15 @@ own proxy, load balancer or CDN.
   `/xrpc/tools.cairn.labeler.getPrivateProfileBlob`. It answers 404 to
   everything else. Don't log its requests: prism's `Authorization` header
   goes to it. The shipped templates pass exactly these five.
+- **The setup wizard needs `X-Forwarded-Proto`.** cairn serves first-run
+  setup only for requests the proxy marks as HTTPS
+  (`X-Forwarded-Proto: https`) for the instance's own host. Caddy sets the
+  header by default, and the nginx template sets it.
+- **Behind Cloudflare's proxy,** take the client address from
+  `CF-Connecting-IP` for connections from Cloudflare's addresses only. The
+  compose setup does this when the Cloudflare box is ticked (see
+  [Behind Cloudflare's proxy](#behind-cloudflares-proxy)); in a proxy of
+  your own it is yours to configure.
 - **Nothing under `/ui/` is written to disk.** In nginx that's
   `proxy_max_temp_file_size 0`. Caddy streams and has no disk buffer.
   Never enable a proxy cache.
@@ -372,10 +528,13 @@ How cairn treats a bad value depends on the key:
 | `horizon_url` | none | A fallback for the client that "Open in" links lead to: an https origin with no path. The client is normally set in the UI, and the value saved there wins. See [Integrations](integrations.md#choosing-the-client). |
 | `horizon_origins` | `[]` | Not used. A list of https origins is accepted, so older files load; any other value stops the start. |
 
-`[private_labeler]` is the primary's kryphocron twin. It is required and
-takes `did`, `public_url`, `signing_key_path`, and optionally `pds_url`
-and `repo_key`, with the same meanings. Its DID, host and key must all
-differ from the public identity's.
+`[private_labeler]` is the primary's kryphocron twin. It takes `did`,
+`public_url`, `signing_key_path`, and optionally `pds_url` and `repo_key`,
+with the same meanings. Its DID, host and key must all differ from the
+public identity's. The section may be left out: the twin is then the host
+`kryphocron.` before the `[service]` host, with that host's `did:web` and
+the key file `private-label.key` beside `[service] signing_key_path`. A
+section that is present needs its `did` and `public_url`.
 
 Once cairn has started, these DIDs and hosts are fixed: a later start with
 different ones exits 78. Setting `CAIRN_SIGNING_KEY` in the environment is
@@ -386,7 +545,7 @@ also a startup error, because keys must be files.
 | Section | Key | Default | Meaning |
 |---|---|---|---|
 | `[database]` | `url_env` | `CAIRN_DATABASE_URL` | The environment variable that holds the database URL. Strict. |
-| `[prism]` | `did` | required | prism's DID. Strict. |
+| `[prism]` | `did` | none | prism's DID. Strict. Without it cairn runs with no prism: every call to prism fails as it does while prism is unreachable, and no caller is taken for prism. |
 | | `url` | from prism's DID document | If set, it must equal the `#bsky_appview` endpoint in that document, or every read from prism fails. Strict. |
 | | `restore_grace_hours` | 25 | Keep it one hour above prism's `restore_wait_hours`. See [Integrations](integrations.md#prism). |
 | | `hidden_posts` | `"off"` | `"read"` lets cairn read Umbrae posts from prism. Set it when your prism serves them to cairn. See [Integrations](integrations.md#umbrae). |

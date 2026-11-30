@@ -12,6 +12,7 @@ pub mod probe;
 pub mod publish_service_record;
 pub mod restore_replay;
 pub mod serve;
+pub mod setup;
 #[cfg(feature = "stubs")]
 pub mod stubs;
 
@@ -124,7 +125,9 @@ pub enum Command {
 }
 
 /// Run a parsed command line and return the process exit code.
-pub fn run(cli: Cli) -> ExitCode {
+pub fn run(mut cli: Cli) -> ExitCode {
+    // With no file at `--config`, the configuration first-run setup wrote.
+    cli.config = setup::config_path(&cli.config);
     match cli.command {
         Command::Serve { listen } => serve::run(&cli.config, listen),
         Command::Migrate {

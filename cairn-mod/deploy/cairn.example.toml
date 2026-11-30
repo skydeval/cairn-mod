@@ -1,6 +1,7 @@
-# cairn's configuration, for the compose file beside it. Copy it to
-# config/cairn.toml and edit the values marked "yours". Every path is a
-# path inside the container: config/ is mounted at /etc/cairn.
+# cairn's configuration, for the compose file beside it, when you configure
+# by file instead of the setup wizard. Copy it to config/cairn.toml and edit
+# the values marked "yours". Every path is a path inside the container:
+# config/ is mounted at /etc/cairn. With a file here the wizard never runs.
 #
 # docs/running.md (Configuration) describes every key.
 
@@ -16,7 +17,9 @@ signing_key_path = "/etc/cairn/label.key"
 # pds_url = "https://pds.example.com"
 
 # The primary labeler's kryphocron twin. Its DID, host and key must all
-# differ from [service]'s.
+# differ from [service]'s. Without this section the twin is the host
+# kryphocron.<the [service] host>, with the key file private-label.key
+# beside [service] signing_key_path.
 [private_labeler]
 # Yours.
 did = "did:web:cairn-kry.example.com"
@@ -31,6 +34,7 @@ signing_key_path = "/etc/cairn/private-label.key"
 [labelers]
 key_dir = "/var/lib/cairn/labeler-keys"
 
+# Without this section cairn runs with no prism.
 [prism]
 # Yours: the DID of the prism cairn runs beside.
 did = "did:web:prism.example.com"

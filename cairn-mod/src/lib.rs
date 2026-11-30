@@ -44,6 +44,7 @@ mod ozone_sandbox;
 #[cfg(feature = "umbrae")]
 pub mod private_labeler;
 pub mod process;
+pub mod proxy;
 pub mod purge;
 pub mod reindex;
 pub mod relay;

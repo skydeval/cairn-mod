@@ -81,6 +81,13 @@ pub fn default_relay_urls() -> Vec<NormalizedUrl> {
     load::default_relays()
 }
 
+/// `[prism] did` of a configuration that names no prism: a `did:web` on the
+/// reserved `.invalid` domain, which never resolves.
+pub const NO_PRISM_DID: &str = "did:web:prism.invalid";
+
+/// What a derived kryphocron twin's host adds before the `[service]` host.
+pub const TWIN_HOST_PREFIX: &str = "kryphocron.";
+
 /// The default config file path, used when `--config` is not given.
 pub const DEFAULT_CONFIG_PATH: &str = "/etc/cairn/cairn.toml";
 
@@ -349,7 +356,7 @@ pub struct DatabaseConfig {
 /// `[prism]`.
 #[derive(Debug, Clone, PartialEq)]
 pub struct PrismConfig {
-    /// prism's DID. Required.
+    /// prism's DID; [`NO_PRISM_DID`] when the configuration names none.
     pub did: Did,
     /// Optional; must equal the DID document's `#bsky_appview` endpoint.
     pub url: Option<NormalizedUrl>,
@@ -358,6 +365,13 @@ pub struct PrismConfig {
     /// `hidden_posts`: whether cairn reads Umbrae posts from prism.
     /// Default [`HiddenPosts::Off`].
     pub hidden_posts: HiddenPosts,
+}
+
+impl PrismConfig {
+    /// Whether the configuration names a prism.
+    pub fn is_set(&self) -> bool {
+        self.did.as_str() != NO_PRISM_DID
+    }
 }
 
 /// `[chat]`: the chat service the `chat.bsky.moderation.*` methods are

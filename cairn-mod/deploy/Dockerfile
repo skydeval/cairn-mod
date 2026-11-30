@@ -50,7 +50,18 @@ RUN apt-get update \
 RUN useradd --system --uid 1000 --create-home \
       --home-dir /var/lib/cairn --shell /usr/sbin/nologin cairn \
     && chmod 0750 /var/lib/cairn \
-    && install -d -o cairn -g cairn -m 0700 /var/lib/cairn/labeler-keys
+    && install -d -o cairn -g cairn -m 0700 /var/lib/cairn/labeler-keys \
+    && install -d -o cairn -g cairn -m 0700 /var/lib/cairn/config \
+    && install -d -o cairn -g cairn -m 0755 /var/lib/cairn/proxy
+# First-run setup: with no configuration file, `cairn serve` on an empty
+# database serves the setup wizard, and writes the configuration and its
+# keys into CAIRN_SETUP_DIR (a volume in the compose file). Every command
+# reads that configuration when --config names no file.
+# /var/lib/cairn/proxy is the folder cairn shares with the proxy (the
+# compose file mounts one volume there and in the proxy's container, and
+# sets CAIRN_PROXY_DIR to it).
+ENV CAIRN_SETUP_DIR=/var/lib/cairn/config \
+    CAIRN_KEY_DIR=/var/lib/cairn/labeler-keys
 COPY --from=builder /build/target/release/cairn /usr/local/bin/cairn
 # The entrypoint script; its mode is set here so it does not depend on the
 # file's mode in the checkout.
@@ -62,7 +73,8 @@ EXPOSE 8080
 # is given) before `cairn serve`, and starts serve only if the migrate exits
 # 0; an older image on a database a newer one migrated therefore exits 70
 # instead of serving. On an empty database it names CAIRN_OWNER, when set,
-# as the owner. Every other command runs as given, so
+# as the owner. With no configuration file at all it starts serve directly,
+# which serves the setup wizard. Every other command runs as given, so
 # `docker compose run --rm cairn migrate` and `… cairn admin …` use the same
 # image, user and mounts as the server.
 ENTRYPOINT ["/usr/local/bin/cairn-entrypoint"]

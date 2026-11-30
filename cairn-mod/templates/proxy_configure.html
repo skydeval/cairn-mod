@@ -1,0 +1,23 @@
+{% extends "screen.html" %}
+{% block title %}proxy{% endblock %}
+{% block nav %}{% let current = "configure" %}{% include "nav.html" %}{% endblock %}
+{% block banners %}{% include "status.html" %}{% endblock %}
+{% block eyebrow %}<a href="/ui/configure">Configure</a> · Proxy{% endblock %}
+{% block content %}
+<p class="back"><a href="/ui/configure">← Configure</a></p>
+<h1>Configure</h1>
+{% let ctab = "proxy" %}{% include "configure_tabs.html" %}
+<p class="muted">How the proxy in front of cairn gets its certificate and reads each visitor's address.</p>
+<section class="card" id="cloudflare">
+<h2>Cloudflare</h2>
+{% if !managed %}<p>cairn does not manage the proxy in front of it here, so there is nothing to set. See the proxy's own configuration.</p>{% else %}
+<p>{% if cloudflare %}On: the proxy asks for no public certificate and takes each visitor's address from Cloudflare.{% else %}Off: the proxy gets a public certificate for this site itself.{% endif %}</p>
+{% if !edit %}<p class="muted">Read only: a member with labeler.setup on the primary labeler (an owner or an admin) changes this.</p>{% else %}
+<form method="post" action="/ui/configure/proxy" class="stack">
+<input type="hidden" name="csrf" value="{{ csrf }}">
+<label><input type="checkbox" name="cloudflare"{% if cloudflare %} checked{% endif %}> This site is behind Cloudflare's proxy (orange cloud)</label>
+<p class="muted">When ticked, the proxy serves a Cloudflare origin certificate if there is one beside the compose file (<code>config/proxy/cloudflare-origin.pem</code> and <code>config/proxy/cloudflare-origin.key</code>; Cloudflare's SSL mode "Full (strict)"), and its own internal certificate otherwise (SSL mode "Full"). The "Flexible" mode is not supported. A change takes a few seconds to apply; the proxy's log says which certificate it serves.</p>
+<div class="row"><button type="submit">Save</button></div>
+</form>{% endif %}{% endif %}
+</section>
+{% endblock %}
