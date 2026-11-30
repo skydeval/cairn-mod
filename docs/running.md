@@ -58,28 +58,37 @@ Three words come up everywhere below:
 
 ## Install with Docker Compose
 
-`cairn-mod/deploy/docker-compose.yml` runs cairn, Postgres 16 and Caddy.
-Run every command below from `cairn-mod/deploy/`.
+`cairn-mod/deploy/docker-compose.yml` builds cairn's image and runs cairn,
+Postgres 16 and Caddy. You need Docker with Compose, and ports 80 and 443
+free on the machine. Run every command below from `cairn-mod/deploy/`.
 
-**1. Make the three key files.** Each key is 32 random bytes written as 64
-hex characters. The two label keys are secp256k1 keys and the OAuth key is
-a P-256 key; random bytes are a valid key for both.
+**1. Make the configuration folder and the three key files.** The folder
+`config/` is mounted read-only into the container as `/etc/cairn`.
 
 ```sh
-openssl rand -hex 32 > label.key
-openssl rand -hex 32 > private-label.key
-openssl rand -hex 32 > oauth.key
-chmod 600 label.key private-label.key oauth.key
-sudo chown 1000:1000 label.key private-label.key oauth.key
+mkdir config
+openssl rand -hex 32 > config/label.key
+openssl rand -hex 32 > config/private-label.key
+openssl rand -hex 32 > config/oauth.key
+chmod 600 config/*.key
+sudo chown 1000:1000 config/*.key
 ```
 
-The container runs as user 1000, and cairn refuses a key file that isn't
-mode `0600` and owned by its own user. `private-label.key` is the
-kryphocron twin's key; the file name is historical (see
-[Names you will see](labelers.md#names-you-will-see)).
+Each key is 32 random bytes written as 64 hex characters. The two label
+keys are secp256k1 keys and the OAuth key is a P-256 key; random bytes are
+a valid key for both. The container runs as user 1000, and cairn refuses a
+key file that isn't mode `0600` and owned by its own user.
+`private-label.key` is the kryphocron twin's key; the file name is
+historical (see [Names you will see](labelers.md#names-you-will-see)).
 
-**2. Write `cairn.toml`** next to the compose file. This is the smallest
-one that starts:
+**2. Write `config/cairn.toml`** from the example:
+
+```sh
+cp cairn.example.toml config/cairn.toml
+```
+
+Edit the values it marks as yours. Without its comments and optional
+parts, it is:
 
 ```toml
 [service]
@@ -92,6 +101,9 @@ did = "did:web:cairn-kry.example.com"
 public_url = "https://cairn-kry.example.com"
 signing_key_path = "/etc/cairn/private-label.key"
 
+[labelers]
+key_dir = "/var/lib/cairn/labeler-keys"
+
 [prism]
 did = "did:web:prism.example.com"
 
@@ -101,32 +113,49 @@ oauth_key_path = "/etc/cairn/oauth.key"
 
 `[service]` is the primary labeler's public identity and
 `[private_labeler]` is its kryphocron twin. The two must have different
-DIDs, hosts and keys. Every other key is described under
-[Configuration](#configuration).
+DIDs, hosts and keys. `key_dir` is the compose file's `cairn-keys` volume;
+leave it as it is. Every path in the file is a path inside the container,
+so a file the configuration names later (a password file, say) goes in
+`config/` and is named as `/etc/cairn/<file>`. Every other key is
+described under [Configuration](#configuration).
 
-**3. Write `.env`:**
+**3. Write `.env`** from the example:
+
+```sh
+cp .env.example .env
+```
 
 ```sh
 CAIRN_DOMAIN=cairn.example.com
 CAIRN_PRIVATE_DOMAIN=cairn-kry.example.com
-POSTGRES_PASSWORD=<a long random password>
+POSTGRES_PASSWORD=<letters and digits; openssl rand -hex 24 makes one>
+CAIRN_OWNER=you.example.com
 ```
 
-`CAIRN_DOMAIN` is the public labeler's host and `CAIRN_PRIVATE_DOMAIN` is
-the twin's. Point both names at this machine in DNS; Caddy gets their
-certificates.
+- `CAIRN_DOMAIN` is the public labeler's host and `CAIRN_PRIVATE_DOMAIN`
+  is the twin's: the hosts of the two `public_url`s in `cairn.toml`.
+  Point both names at this machine in DNS; Caddy gets their certificates.
+- `POSTGRES_PASSWORD` is set when the database is first created.
+  Changing it in `.env` later doesn't change the database's password.
+- `CAIRN_OWNER` is your handle or DID. The first start, on an empty
+  database, names this account the owner, because nothing in the UI or
+  the API can create the first owner. A handle is resolved and checked in
+  both directions, and the DID is what gets stored. Later starts don't
+  read it.
 
-**4. Create the database and name yourself the owner, then start:**
+**4. Start:**
 
 ```sh
-docker compose run --rm cairn migrate --owner you.example.com
 docker compose up -d
 ```
 
-`--owner` takes your handle or DID. It is required the first time, on an
-empty database, because nothing in the UI or the API can create the first
-owner. A handle is resolved and checked in both directions, and the DID is
-what gets stored.
+The first run builds the image, which takes a while. `docker compose ps`
+shows cairn as `healthy` once its sign-in page answers, and
+`docker compose logs cairn` shows why if it doesn't. A start that stops
+with exit code 78 names the configuration key or file it refused.
+
+Without `CAIRN_OWNER`, name the owner yourself before the first start:
+`docker compose run --rm cairn migrate --owner you.example.com`.
 
 **5. Sign in** at `https://cairn.example.com/ui/` with that account.
 
@@ -137,14 +166,41 @@ From here:
 - Add your team: [Moderating](moderating.md#roles-and-permissions).
 - Connect your PDS and your client: [Integrations](integrations.md).
 
-What the compose file already does for you: one replica, the old container
-stopped before the new one starts, no swap for the cairn container, a
-90-second stop, and `cairn migrate` before every `cairn serve`.
+What the compose file does for you:
 
-What it doesn't do: it mounts no writable key directory. Before you add a
-second labeler, sign in a verifier or turn on Umbrae, add a volume for it
-and set `[labelers] key_dir` to its path inside the container (see
-[The key directory](labelers.md#the-key-directory)).
+- **cairn:** one replica, the old container stopped before the new one
+  starts, no swap for the container, a 90-second stop, `cairn migrate`
+  before every `cairn serve`, and a health check on the sign-in page.
+- **The key directory:** the `cairn-keys` volume, with the owner and mode
+  cairn requires, so labelers can be added, a verifier signed in and
+  labels written in community posts with no further setup (see
+  [The key directory](labelers.md#the-key-directory)).
+- **Postgres:** the `postgres-data` volume, and cairn starts only once the
+  database accepts connections.
+- **Caddy:** the two hosts, routed as [The reverse proxy](#the-reverse-proxy)
+  describes, with their certificates kept in a volume.
+- **Logs:** at most 100 MB a container. If a link service follows cairn's
+  link-safety rules, ship cairn's logs somewhere that keeps them longer
+  (see [Backups](#backups)).
+
+Back up the `postgres-data` and `cairn-keys` volumes and the `config/`
+folder (see [Backups](#backups)). `docker compose down -v` deletes the
+volumes: never run it on an install you want to keep.
+
+What stays optional, as commented lines to uncomment:
+
+- **A further labeler's host:** a site block in `Caddyfile` (it carries an
+  example of each kind), then `docker compose restart caddy`.
+- **Umbrae support:** the `CAIRN_FEATURES` build argument in the compose
+  file, after adding the Umbrae crates (see
+  [Umbrae support in the build](#umbrae-support-in-the-build)).
+- **Your own proxy instead of Caddy:** the `ports` line of the cairn
+  service, which publishes cairn to `127.0.0.1:8080` only, with the caddy
+  service removed.
+
+One-off commands run in the same image with the same mounts:
+`docker compose exec cairn cairn admin status` on the running container,
+or `docker compose run --rm cairn admin status` when it is stopped.
 
 ## Running it without Compose
 

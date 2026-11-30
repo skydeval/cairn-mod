@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # The image entrypoint's case, on a host with Docker: the image builds from
-# the crate folder, its entrypoint is mode 0755, and against a database that
+# the crate folder, its entrypoint is mode 0755, on an empty database with no
+# CAIRN_OWNER `serve` exits 64 and never serves, and against a database that
 # holds a migration the image does not embed, `serve` exits 70 with sqlx's
 # VersionMissing line in every argument order and never serves; without that
 # row it serves; any other command runs as given.
@@ -84,6 +85,15 @@ run() {
   docker rm -f cairn-entrypoint-case-run >/dev/null 2>&1 || true
   echo "$rc"
 }
+
+echo "==> an empty database"
+rc="$(run serve --listen 0.0.0.0:8080)"
+if [ "$rc" = 64 ] && grep -q "no members yet" "$work/out" && ! grep -q 'serving' "$work/out"; then
+  check ok "an empty database without CAIRN_OWNER: serve exits 64 and never serves"
+else
+  check no "an empty database without CAIRN_OWNER: serve exited $rc"
+  cat "$work/out"
+fi
 
 echo "==> migrate"
 rc="$(run --config /etc/cairn/cairn.toml migrate --owner did:web:owner.example)"

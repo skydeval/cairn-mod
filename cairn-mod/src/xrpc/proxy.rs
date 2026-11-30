@@ -5,10 +5,12 @@
 //! - **A moderation labeler's public host** proxies everything to cairn,
 //!   with the long-request timeouts of the primary's host for its
 //!   `tools.ozone.*` routes (no UI routes: the UI is the primary's only).
-//! - **A twin's host** proxies only `/.well-known/did.json` and the two
+//! - **A twin's host** proxies only `/.well-known/did.json`, the two
 //!   `com.atproto.label.*` paths (the stream's websocket upgrade passing
-//!   through), answers `404` to anything else, and keeps no access log, so
-//!   prism's `Authorization` header is never logged.
+//!   through) and the twin's two profile paths
+//!   ([`super::labeler_profile`]), answers `404` to anything else, and
+//!   keeps no access log, so prism's `Authorization` header is never
+//!   logged.
 //! - **A labels-only labeler's host** proxies `did.json`, `atproto-did`
 //!   (its handle's proof, when its handle is the host), the two label
 //!   paths and `createReport` (so a report a PDS proxies to it gets cairn's
@@ -21,11 +23,13 @@
 
 use crate::model::labeler::registry::{Kind, Side};
 
-/// The paths a twin's host proxies.
-pub const TWIN_PATHS: [&str; 3] = [
+/// The paths a twin's host proxies: every route cairn serves on it.
+pub const TWIN_PATHS: [&str; 5] = [
     "/.well-known/did.json",
     "/xrpc/com.atproto.label.queryLabels",
     "/xrpc/com.atproto.label.subscribeLabels",
+    "/xrpc/tools.cairn.labeler.getPrivateProfile",
+    "/xrpc/tools.cairn.labeler.getPrivateProfileBlob",
 ];
 
 /// The paths a labels-only labeler's host proxies.
@@ -264,11 +268,15 @@ mod tests {
             .collect()
     }
 
-    /// A twin's host proxies its three paths only, keeps no access log, and
-    /// passes `Host` and the upgrade through; a labels-only host adds
-    /// `createReport`; a moderation host proxies everything.
+    /// A twin's host proxies its five paths only (the profile's two are the
+    /// routes cairn serves under those names), keeps no access log, and
+    /// passes `Host` and the upgrade through; a labels-only host proxies
+    /// its own five; a moderation host proxies everything.
     #[test]
     fn each_kind_proxies_only_its_paths() {
+        use crate::xrpc::labeler_profile::{GET_PRIVATE_PROFILE, GET_PRIVATE_PROFILE_BLOB};
+        assert_eq!(TWIN_PATHS[3], format!("/xrpc/{GET_PRIVATE_PROFILE}"));
+        assert_eq!(TWIN_PATHS[4], format!("/xrpc/{GET_PRIVATE_PROFILE_BLOB}"));
         let twin = blocks(HostKind::KryphocronTwin, "eu-private.cairn.example");
         assert_eq!(proxied_caddy(&twin.caddy), TWIN_PATHS);
         assert_eq!(twin.caddy.matches("reverse_proxy").count(), 1);

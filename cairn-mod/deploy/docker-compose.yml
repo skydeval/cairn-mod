@@ -1,30 +1,53 @@
-# cairn, its Postgres and a Caddy front. Run from this folder (cairn-mod/deploy/).
+# cairn, its Postgres and Caddy. Run from this folder (cairn-mod/deploy/).
 #
-# Before the first start: copy cairn.toml next to this file and the key files
-# below (each `chmod 600`, `chown 1000:1000`), set CAIRN_DOMAIN (the public
-# labeler's host), CAIRN_PRIVATE_DOMAIN (the kryphocron twin's host) and
-# POSTGRES_PASSWORD in .env, then:
+# Before the first start:
 #
-#   docker compose run --rm cairn migrate --owner <your DID>
-#   docker compose up -d
+#   1. `mkdir config`, copy cairn.example.toml to config/cairn.toml and
+#      edit it. The folder is mounted read-only at /etc/cairn, so every
+#      file the configuration names goes in it.
+#   2. Make the three key files in config/ (label.key, private-label.key,
+#      oauth.key: `openssl rand -hex 32 > config/<name>`), each
+#      `chmod 600` and `chown 1000:1000` (the user the image runs as).
+#   3. Copy .env.example to .env and set the two hosts, the database
+#      password and CAIRN_OWNER (your handle or DID).
+#   4. Point both hosts at this machine in DNS, with ports 80 and 443 open.
 #
-# (`--owner` names the installer as the owner; it is required on an empty
-# database and not needed afterwards.)
+# Then `docker compose up -d`. docs/running.md explains each step.
 #
 # Every start of the `cairn` service runs `cairn migrate` before `cairn
 # serve` (the image's entrypoint), and serves only if the migrate exits 0.
+# On an empty database the migrate names CAIRN_OWNER as the owner; after
+# that CAIRN_OWNER is not read.
 # An upgrade is: `docker compose stop cairn`, back up the database, then
 # `docker compose up -d --build` from the new release's files.
 #
 # One cairn per database: the service is not replicated, and compose's
 # recreate stops and removes the old container before it starts the new
 # one, so the new container's migrate never runs while the old one serves.
+#
+# The volumes: `postgres-data` is the database and `cairn-keys` is the key
+# directory. Back both up, and never run `docker compose down -v`, which
+# deletes them.
+
+# Each container keeps at most 100 MB of logs. If a link service follows
+# cairn's link-safety rules, ship cairn's logs somewhere that keeps them as
+# long as your database backups (docs/running.md, Backups).
+x-logging: &logging
+  driver: json-file
+  options:
+    max-size: "20m"
+    max-file: "5"
 
 services:
   cairn:
     build:
       context: ..
       dockerfile: deploy/Dockerfile
+      # Umbrae support is a cargo feature, off by default. To build with
+      # it, add the Umbrae crates to ../Cargo.toml (docs/running.md, Umbrae
+      # support in the build), then uncomment:
+      # args:
+      #   CAIRN_FEATURES: umbrae
     restart: unless-stopped
     # A stop gives open connections 20 s and the outside calls in flight
     # (an email's send, a divert's uploads, and their recording) 60 s more
@@ -38,14 +61,44 @@ services:
       # instance lock is a session lock, which a transaction pooler would
       # not keep.
       CAIRN_DATABASE_URL: postgres://cairn:${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in .env}@postgres:5432/cairn
+      # The owner the entrypoint names on an empty database.
+      CAIRN_OWNER: ${CAIRN_OWNER:-}
+      # The log filter (default: info).
+      # RUST_LOG: info
     volumes:
-      - ./cairn.toml:/etc/cairn/cairn.toml:ro
-      - ./label.key:/etc/cairn/label.key:ro
-      - ./private-label.key:/etc/cairn/private-label.key:ro
-      - ./oauth.key:/etc/cairn/oauth.key:ro
+      # cairn.toml and every file it names: the three key files and any
+      # password, header, credentials, reasons or definitions file.
+      - ./config:/etc/cairn:ro
+      # The key directory ([labelers] key_dir): the keys cairn generates
+      # for new labelers and the sign-in sessions it keeps. The image
+      # gives a new volume the owner and mode cairn requires.
+      - cairn-keys:/var/lib/cairn/labeler-keys
     expose:
       # Not published: Caddy is the only ingress.
       - "8080"
+    # To put a proxy of your own on this machine in front instead (the
+    # nginx template, for one), remove the caddy service and publish cairn
+    # to localhost only:
+    # ports:
+    #   - "127.0.0.1:8080:8080"
+    healthcheck:
+      # The image has no HTTP client; bash asks for the sign-in page.
+      test:
+        - CMD
+        - bash
+        - -c
+        - "exec 3<>/dev/tcp/127.0.0.1/8080 && printf 'GET /ui/login HTTP/1.0\\r\\nHost: localhost\\r\\n\\r\\n' >&3 && head -n 1 <&3 | grep -q ' 200 '"
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      # cairn listens once its migrate is done; an upgrade's can take
+      # longer than this, and the container is then unhealthy until it
+      # ends. Nothing restarts it for that.
+      start_period: 120s
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
     # No swap for process memory: memswap_limit equals mem_limit.
     mem_limit: 2g
     memswap_limit: 2g
@@ -55,6 +108,7 @@ services:
       replicas: 1
       update_config:
         order: stop-first
+    logging: *logging
     networks:
       - cairn
 
@@ -62,17 +116,24 @@ services:
     # Postgres 14 or later (the instance lock sets idle_session_timeout).
     image: postgres:16.6-bookworm
     restart: unless-stopped
+    stop_grace_period: 60s
     environment:
       POSTGRES_USER: cairn
       POSTGRES_DB: cairn
+      # Read only when the volume is first created; changing it later does
+      # not change the database's password.
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in .env}
     volumes:
       - postgres-data:/var/lib/postgresql/data
     healthcheck:
-      test: ["CMD", "pg_isready", "-U", "cairn", "-d", "cairn"]
+      # Over TCP: while the image sets a new database up, its server
+      # listens on the socket only, and is not ready for cairn.
+      test: ["CMD", "pg_isready", "-h", "127.0.0.1", "-U", "cairn", "-d", "cairn"]
       interval: 5s
       timeout: 5s
       retries: 10
+      start_period: 30s
+    logging: *logging
     networks:
       - cairn
 
@@ -81,6 +142,8 @@ services:
     # aborted upstream response through as an abort.
     image: caddy:2.8.4-alpine
     restart: unless-stopped
+    # Started, not healthy: Caddy gets its certificates while cairn
+    # migrates, and answers 502 until cairn listens.
     depends_on:
       - cairn
     ports:
@@ -90,14 +153,20 @@ services:
       CAIRN_DOMAIN: ${CAIRN_DOMAIN:?set CAIRN_DOMAIN in .env}
       CAIRN_PRIVATE_DOMAIN: ${CAIRN_PRIVATE_DOMAIN:?set CAIRN_PRIVATE_DOMAIN in .env}
     volumes:
+      # The Caddyfile holds the two hosts above. A further labeler's host
+      # is a site added to it (its commented examples), then
+      # `docker compose restart caddy`.
       - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      # Caddy's certificates and their account keys.
       - caddy-data:/data
       - caddy-config:/config
+    logging: *logging
     networks:
       - cairn
 
 volumes:
   postgres-data:
+  cairn-keys:
   caddy-data:
   caddy-config:
 

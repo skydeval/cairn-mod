@@ -1,0 +1,66 @@
+# cairn's configuration, for the compose file beside it. Copy it to
+# config/cairn.toml and edit the values marked "yours". Every path is a
+# path inside the container: config/ is mounted at /etc/cairn.
+#
+# docs/running.md (Configuration) describes every key.
+
+# The primary labeler's public identity, and cairn's own service identity.
+[service]
+# Yours: the labeler's DID. For did:web it is the public host below.
+did = "did:web:cairn.example.com"
+# Yours: the host set as CAIRN_DOMAIN in .env.
+public_url = "https://cairn.example.com"
+signing_key_path = "/etc/cairn/label.key"
+# The PDS that holds the labeler account's repo, where its records are
+# published.
+# pds_url = "https://pds.example.com"
+
+# The primary labeler's kryphocron twin. Its DID, host and key must all
+# differ from [service]'s.
+[private_labeler]
+# Yours.
+did = "did:web:cairn-kry.example.com"
+# Yours: the host set as CAIRN_PRIVATE_DOMAIN in .env.
+public_url = "https://cairn-kry.example.com"
+signing_key_path = "/etc/cairn/private-label.key"
+
+# The key directory: the compose file's cairn-keys volume. cairn keeps the
+# keys of the labelers you add in it, and its sign-in sessions (the
+# verifier's, the one that writes labels in community posts, and the
+# Aurora Locus trust link's key).
+[labelers]
+key_dir = "/var/lib/cairn/labeler-keys"
+
+[prism]
+# Yours: the DID of the prism cairn runs beside.
+did = "did:web:prism.example.com"
+# "read" once prism serves Umbrae posts.
+# hidden_posts = "read"
+
+[ui]
+oauth_key_path = "/etc/cairn/oauth.key"
+
+# Umbrae: needs an image built with Umbrae support (the compose file's
+# commented build argument).
+# [umbrae]
+# enabled = true
+
+# The relays cairn follows. The default is these two; each sends the whole
+# public firehose (docs/running.md, Relays, has the cost). `urls = []`
+# turns the relay log off.
+# [relays]
+# urls = ["wss://bsky.network", "wss://relay.fire.hose.cam"]
+
+# The appview cairn reads profiles and context from, usually prism's.
+# [hydration]
+# appview_url = "https://prism.example.com"
+
+# A community PDS that carries out cairn's takedowns.
+# [[enforcement.pds]]
+# url = "https://pds.example.com"
+# did = "did:web:pds.example.com"
+
+# The link an author sees for a takedown whose policy has no link of its
+# own: your community's guidelines.
+# [inbox]
+# policy_default_url = "https://example.com/guidelines"

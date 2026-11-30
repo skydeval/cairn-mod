@@ -23,7 +23,16 @@ COPY lexicons lexicons
 COPY templates templates
 COPY static static
 COPY src src
-RUN cargo build --release --locked --bin cairn
+# Cargo features to build with, separated by commas. Empty (the default)
+# is the default build, from the committed lock. `umbrae` needs the Umbrae
+# crates added to Cargo.toml first; the committed lock does not list them,
+# so a build with features lets cargo add to the lock.
+ARG CAIRN_FEATURES=""
+RUN if [ -z "$CAIRN_FEATURES" ]; then \
+      cargo build --release --locked --bin cairn; \
+    else \
+      cargo build --release --bin cairn --features "$CAIRN_FEATURES"; \
+    fi
 
 # ---- runtime ----
 FROM debian:bookworm-slim
@@ -31,12 +40,17 @@ FROM debian:bookworm-slim
 RUN apt-get update \
     && apt-get install -y --no-install-recommends ca-certificates \
     && rm -rf /var/lib/apt/lists/*
-# A fixed UID: the signing-key loader requires the key file to be owned by
-# the effective UID and mode 0600, so the host-side `chown 1000:1000` of the
-# key files stays valid across image releases.
+# A fixed UID: cairn requires each key file to be owned by the effective
+# UID and mode 0600, so the host-side `chown 1000:1000` of the key files
+# stays valid across image releases.
+#
+# /var/lib/cairn/labeler-keys is the key directory ([labelers] key_dir),
+# which cairn requires to be owned by its user and mode 0700. A new named
+# volume mounted there takes this owner and mode from the image.
 RUN useradd --system --uid 1000 --create-home \
       --home-dir /var/lib/cairn --shell /usr/sbin/nologin cairn \
-    && chmod 0750 /var/lib/cairn
+    && chmod 0750 /var/lib/cairn \
+    && install -d -o cairn -g cairn -m 0700 /var/lib/cairn/labeler-keys
 COPY --from=builder /build/target/release/cairn /usr/local/bin/cairn
 # The entrypoint script; its mode is set here so it does not depend on the
 # file's mode in the checkout.
@@ -47,7 +61,8 @@ EXPOSE 8080
 # The entrypoint runs `cairn migrate` (with the same `--config`, wherever it
 # is given) before `cairn serve`, and starts serve only if the migrate exits
 # 0; an older image on a database a newer one migrated therefore exits 70
-# instead of serving. Every other command runs as given, so
+# instead of serving. On an empty database it names CAIRN_OWNER, when set,
+# as the owner. Every other command runs as given, so
 # `docker compose run --rm cairn migrate` and `… cairn admin …` use the same
 # image, user and mounts as the server.
 ENTRYPOINT ["/usr/local/bin/cairn-entrypoint"]

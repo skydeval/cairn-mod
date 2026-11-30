@@ -2,3 +2,5 @@
 .claude
 docs/internal
 cairn-mod/target
+cairn-mod/deploy/.env
+cairn-mod/deploy/config/

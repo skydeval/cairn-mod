@@ -995,13 +995,9 @@ mod proxy_template_tests {
         );
     }
 
-    /// The kryphocron twin's routes: its DID document and the
-    /// two `com.atproto.label.*` paths, nothing else.
-    const PRIVATE_PATHS: [&str; 3] = [
-        "/.well-known/did.json",
-        "/xrpc/com.atproto.label.queryLabels",
-        "/xrpc/com.atproto.label.subscribeLabels",
-    ];
+    /// The kryphocron twin's routes: its DID document, the two
+    /// `com.atproto.label.*` paths and its profile's two, nothing else.
+    const PRIVATE_PATHS: [&str; 5] = crate::xrpc::proxy::TWIN_PATHS;
 
     /// The text of the block opened by `open` (which ends in `{`), to its
     /// matching `}`.
@@ -1059,7 +1055,7 @@ mod proxy_template_tests {
             .expect("the private server");
         let start = n[..at].rfind("server {").unwrap();
         let private = block(&n[start..], "server {");
-        // Exactly the three proxied locations, then 404 for the rest.
+        // Exactly the five proxied locations, then 404 for the rest.
         let proxied: Vec<&str> = private
             .lines()
             .map(str::trim)
@@ -1067,7 +1063,7 @@ mod proxy_template_tests {
             .map(|l| l.trim_end_matches(" {"))
             .collect();
         assert_eq!(proxied, PRIVATE_PATHS);
-        assert_eq!(private.matches("proxy_pass http://cairn;").count(), 3);
+        assert_eq!(private.matches("proxy_pass http://cairn;").count(), 5);
         let rest = block(private, "location / {");
         assert!(rest.contains("return 404;") && !rest.contains("proxy_pass"));
         // The upgrade on the stream; Host passed through; no access log.

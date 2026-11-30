@@ -63,54 +63,37 @@ can also import an existing Ozone database.
 
 ## Quick start
 
-You need Docker, two hostnames pointing at the machine (one for the
-labeler, one for its kryphocron twin), and the DID of the prism you will
-run beside. The compose file in [`cairn-mod/deploy/`](cairn-mod/deploy)
-runs cairn, Postgres and Caddy.
+You need Docker with Compose, two hostnames pointing at the machine (one
+for the labeler, one for its kryphocron twin) with ports 80 and 443 free,
+and the DID of the prism you will run beside. The compose file in
+[`cairn-mod/deploy/`](cairn-mod/deploy) builds cairn and runs it with
+Postgres and Caddy.
 
 ```sh
 cd cairn-mod/deploy
 
-# 1. Three keys: 64 hex characters each, readable only by the container's user.
-openssl rand -hex 32 > label.key
-openssl rand -hex 32 > private-label.key
-openssl rand -hex 32 > oauth.key
-chmod 600 *.key && sudo chown 1000:1000 *.key
+# 1. The configuration folder and three keys: 64 hex characters each,
+#    readable only by the container's user.
+mkdir config
+openssl rand -hex 32 > config/label.key
+openssl rand -hex 32 > config/private-label.key
+openssl rand -hex 32 > config/oauth.key
+chmod 600 config/*.key && sudo chown 1000:1000 config/*.key
 
-# 2. The configuration.
-cat > cairn.toml <<'EOF'
-[service]
-did = "did:web:cairn.example.com"
-public_url = "https://cairn.example.com"
-signing_key_path = "/etc/cairn/label.key"
+# 2. The configuration: set the two DIDs and hosts, and prism's DID.
+cp cairn.example.toml config/cairn.toml
 
-[private_labeler]
-did = "did:web:cairn-kry.example.com"
-public_url = "https://cairn-kry.example.com"
-signing_key_path = "/etc/cairn/private-label.key"
+# 3. The two hosts, a database password, and your handle as the owner.
+cp .env.example .env
 
-[prism]
-did = "did:web:prism.example.com"
-
-[ui]
-oauth_key_path = "/etc/cairn/oauth.key"
-EOF
-
-# 3. The hostnames and the database password.
-cat > .env <<'EOF'
-CAIRN_DOMAIN=cairn.example.com
-CAIRN_PRIVATE_DOMAIN=cairn-kry.example.com
-POSTGRES_PASSWORD=change-me
-EOF
-
-# 4. Create the database, name yourself the owner, and start.
-docker compose run --rm cairn migrate --owner you.example.com
+# 4. Start. The first run builds the image.
 docker compose up -d
 ```
 
-Then sign in at `https://cairn.example.com/ui/` with the account you named
-as owner. `[private_labeler]` is the kryphocron twin; the name is
-historical.
+Edit `config/cairn.toml` and `.env` before step 4. Then sign in at
+`https://cairn.example.com/ui/` (your labeler's host) with the account you
+named as owner. `[private_labeler]` in the configuration is the kryphocron
+twin; the name is historical.
 
 [Running cairn](docs/running.md#install-with-docker-compose) explains each
 step and what to do next.

@@ -1,4 +1,6 @@
-# cairn behind Caddy: the compose form's front.
+# cairn behind Caddy: the proxy docker-compose.yml runs. Caddy gets each
+# site's certificate itself, so every host below must resolve to this
+# machine, with ports 80 and 443 open.
 #
 # - Nothing under /ui/ is written to disk: reverse_proxy streams, no
 #   response_buffers are set, and no cache module is enabled.
@@ -10,8 +12,8 @@
 #   on Caddy 2.8.4 (the compose file's pin, and the minimum release), with
 #   and without a source Content-Length, over HTTP/1.1 and HTTP/2.
 # - /ui/media/private/* and /ui/media/hidden/* are never written to an
-#   access log (log_skip, Caddy 2.8+): each path names a private or hidden
-#   post's blob and a response's size is that blob's size.
+#   access log (log_skip, Caddy 2.8+): each path names a kryphocron or
+#   Umbrae post's blob and a response's size is that blob's size.
 # - subscribeLabels' WebSocket upgrade passes through reverse_proxy as is.
 # - Long requests (@long) get a 200 s read timeout, set explicitly so the
 #   bound is stated: emitEvent and cairn's email form posts (a send is
@@ -25,16 +27,17 @@
 #   and cairn's service identity ([service] public_url); {$CAIRN_PRIVATE_DOMAIN}
 #   is the kryphocron twin ([private_labeler] public_url), a different host.
 #   Both reach the one cairn serve, which tells them apart by Host; Caddy
-#   passes Host through as is (never set header_up Host). The private host
-#   proxies only its DID document and the two com.atproto.label.* routes
-#   (subscribeLabels' WebSocket upgrade passes as is) and answers 404 to
+#   passes Host through as is (never set header_up Host). The kryphocron
+#   twin's host proxies only its DID document, the two com.atproto.label.*
+#   routes (subscribeLabels' WebSocket upgrade passes as is) and the two
+#   routes prism reads the twin's profile from, and answers 404 to
 #   anything else. Neither site has an access log, so prism's Authorization
 #   header is never logged; if one is added, never enable log_credentials.
 
 {$CAIRN_PRIVATE_DOMAIN} {
 	header Strict-Transport-Security "max-age=31536000; includeSubDomains"
 
-	@labels path /.well-known/did.json /xrpc/com.atproto.label.queryLabels /xrpc/com.atproto.label.subscribeLabels
+	@labels path /.well-known/did.json /xrpc/com.atproto.label.queryLabels /xrpc/com.atproto.label.subscribeLabels /xrpc/tools.cairn.labeler.getPrivateProfile /xrpc/tools.cairn.labeler.getPrivateProfileBlob
 	handle @labels {
 		reverse_proxy cairn:8080
 	}
@@ -96,13 +99,14 @@
 #	}
 # }
 #
-# A twin's host proxies its DID document and the two label routes only,
-# with no access log (prism's Authorization header is never logged):
+# A twin's host proxies its DID document, the two label routes and the
+# twin's two profile routes only, with no access log (prism's
+# Authorization header is never logged):
 #
 # eu-private.cairn.example {
 #	header Strict-Transport-Security "max-age=31536000; includeSubDomains"
 #
-#	@labels path /.well-known/did.json /xrpc/com.atproto.label.queryLabels /xrpc/com.atproto.label.subscribeLabels
+#	@labels path /.well-known/did.json /xrpc/com.atproto.label.queryLabels /xrpc/com.atproto.label.subscribeLabels /xrpc/tools.cairn.labeler.getPrivateProfile /xrpc/tools.cairn.labeler.getPrivateProfileBlob
 #	handle @labels {
 #		reverse_proxy cairn:8080
 #	}
