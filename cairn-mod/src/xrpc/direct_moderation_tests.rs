@@ -454,18 +454,15 @@ async fn a_caller_the_labeler_is_not_there_for_learns_nothing(pool: PgPool) {
     assert_eq!(writes(&pool).await, before);
 }
 
-/// CORS: Horizon's origins alone, exactly; a preflight from one is allowed
-/// `POST` with the two headers and no credentials; any other origin gets no
-/// CORS header; every answer varies by origin and is `no-store`.
+/// CORS: any origin may call; a preflight allows `POST` with the two headers
+/// and no credentials; every answer carries `*` and is `no-store`.
 #[crate::testing::cairn_test]
-async fn cors_allows_only_horizon_origins(pool: PgPool) {
-    const PREVIEW: &str = "https://preview.horizon.example";
+async fn cors_allows_any_origin_without_credentials(pool: PgPool) {
     let t = setup(&pool, true).await;
-    let base = with_config(&t, |c| c.service.horizon_origins = vec![PREVIEW.to_owned()]).await;
     for nsid in ALL {
-        for origin in [HORIZON, PREVIEW] {
+        for origin in [HORIZON, "https://client.example", "http://127.0.0.1:5180"] {
             let a = send(
-                &base,
+                &t.base,
                 reqwest::Method::OPTIONS,
                 nsid,
                 None,
@@ -476,21 +473,20 @@ async fn cors_allows_only_horizon_origins(pool: PgPool) {
             assert_eq!(a.status, 204);
             assert_eq!(
                 header(&a, "access-control-allow-origin").as_deref(),
-                Some(origin)
+                Some("*")
             );
             assert_eq!(
                 header(&a, "access-control-allow-methods").as_deref(),
-                Some("POST")
+                Some("POST, OPTIONS")
             );
             assert_eq!(
                 header(&a, "access-control-allow-headers").as_deref(),
                 Some("authorization, content-type")
             );
             assert!(header(&a, "access-control-allow-credentials").is_none());
-            assert_eq!(header(&a, "vary").as_deref(), Some("Origin"));
             assert_eq!(header(&a, "cache-control").as_deref(), Some("no-store"));
             let a = send(
-                &base,
+                &t.base,
                 reqwest::Method::POST,
                 nsid,
                 None,
@@ -501,27 +497,8 @@ async fn cors_allows_only_horizon_origins(pool: PgPool) {
             assert_eq!(a.status, 401);
             assert_eq!(
                 header(&a, "access-control-allow-origin").as_deref(),
-                Some(origin)
+                Some("*")
             );
-        }
-        for other in [
-            "https://evil.example",
-            "http://horizon.example",
-            "https://horizon.example.evil.example",
-            "https://preview.horizon.example:8443",
-            "null",
-        ] {
-            for method in [reqwest::Method::OPTIONS, reqwest::Method::POST] {
-                let a = send(&base, method, nsid, None, Some(&json!({})), Some(other)).await;
-                assert!(
-                    a.headers
-                        .keys()
-                        .all(|k| !k.as_str().starts_with("access-control-")),
-                    "{nsid} {other}: {:?}",
-                    a.headers
-                );
-                assert_eq!(header(&a, "vary").as_deref(), Some("Origin"));
-            }
         }
     }
 }

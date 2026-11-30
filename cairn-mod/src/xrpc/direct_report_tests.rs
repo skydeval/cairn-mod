@@ -304,179 +304,55 @@ async fn a_non_member_learns_nothing(pool: PgPool) {
     assert_eq!(events(&pool).await, before);
 }
 
-/// CORS: `[service] horizon_url` alone, exactly; a preflight from it is
-/// allowed `POST` with the two headers; any other origin gets no CORS
-/// header, on the preflight and on the answer.
+/// CORS: any origin may call (web clients and their previews): the
+/// preflight allows `POST` with the two headers and no credentials, and the
+/// answer itself, a refusal included, carries `*`.
 #[crate::testing::cairn_test]
-async fn cors_allows_horizon_alone(pool: PgPool) {
+async fn cors_allows_any_origin_without_credentials(pool: PgPool) {
     let t = setup(&pool, true).await;
     for nsid in [CREATE_DIRECT_REPORT, GET_MY_DIRECT_REPORTS] {
-        let a = send(
-            &t.base,
-            reqwest::Method::OPTIONS,
-            nsid,
-            None,
-            None,
-            Some(HORIZON),
-        )
-        .await;
-        assert_eq!(a.status, 204);
-        assert_eq!(
-            header(&a, "access-control-allow-origin").as_deref(),
-            Some(HORIZON)
-        );
-        assert_eq!(
-            header(&a, "access-control-allow-methods").as_deref(),
-            Some("POST")
-        );
-        assert_eq!(
-            header(&a, "access-control-allow-headers").as_deref(),
-            Some("authorization, content-type")
-        );
-        assert!(header(&a, "access-control-allow-credentials").is_none());
-        assert_eq!(header(&a, "vary").as_deref(), Some("Origin"));
-        for other in [
-            "https://evil.example",
-            "http://horizon.example",
-            "https://horizon.example:8443",
-            "https://horizon.example.evil.example",
-            "null",
-        ] {
+        for origin in [HORIZON, "https://client.example", "http://127.0.0.1:5180"] {
             let a = send(
                 &t.base,
                 reqwest::Method::OPTIONS,
                 nsid,
                 None,
                 None,
-                Some(other),
+                Some(origin),
             )
             .await;
-            assert!(
-                a.headers
-                    .keys()
-                    .all(|k| !k.as_str().starts_with("access-control-")),
-                "{other}: {:?}",
-                a.headers
+            assert_eq!(a.status, 204);
+            assert_eq!(
+                header(&a, "access-control-allow-origin").as_deref(),
+                Some("*"),
+                "{origin}"
             );
+            assert_eq!(
+                header(&a, "access-control-allow-methods").as_deref(),
+                Some("POST, OPTIONS")
+            );
+            assert_eq!(
+                header(&a, "access-control-allow-headers").as_deref(),
+                Some("authorization, content-type")
+            );
+            assert!(header(&a, "access-control-allow-credentials").is_none());
             let a = send(
                 &t.base,
                 reqwest::Method::POST,
                 nsid,
                 None,
                 Some(&json!({})),
-                Some(other),
+                Some(origin),
             )
             .await;
-            assert!(
-                header(&a, "access-control-allow-origin").is_none(),
-                "{other}"
+            assert_eq!(a.status, 401);
+            assert_eq!(
+                header(&a, "access-control-allow-origin").as_deref(),
+                Some("*")
             );
+            assert!(header(&a, "access-control-allow-credentials").is_none());
         }
-        // The answer itself, a refusal included, carries Horizon's origin.
-        let a = send(
-            &t.base,
-            reqwest::Method::POST,
-            nsid,
-            None,
-            Some(&json!({})),
-            Some(HORIZON),
-        )
-        .await;
-        assert_eq!(a.status, 401);
-        assert_eq!(
-            header(&a, "access-control-allow-origin").as_deref(),
-            Some(HORIZON)
-        );
-        let a = send(
-            &t.base,
-            reqwest::Method::POST,
-            nsid,
-            None,
-            Some(&json!({})),
-            None,
-        )
-        .await;
-        assert!(header(&a, "access-control-allow-origin").is_none());
     }
-}
-
-/// CORS with `[service] horizon_origins`: each extra origin is allowed,
-/// exactly; a lookalike of one is refused; `horizon_url` is still allowed.
-#[crate::testing::cairn_test]
-async fn cors_allows_each_extra_horizon_origin(pool: PgPool) {
-    const PREVIEW: &str = "https://preview.horizon.example";
-    const TEST_HOST: &str = "https://horizon-test.example";
-    let t = setup(&pool, true).await;
-    let mut route = t.route.clone();
-    let mut c = (*route.app.config).clone();
-    c.service.horizon_origins = vec![PREVIEW.to_owned(), TEST_HOST.to_owned()];
-    route.app.config = Arc::new(c);
-    let base = serve(&route).await;
-    let allowed = |a: &Answer| header(a, "access-control-allow-origin");
-    for origin in [PREVIEW, TEST_HOST, HORIZON] {
-        let a = send(
-            &base,
-            reqwest::Method::OPTIONS,
-            CREATE_DIRECT_REPORT,
-            None,
-            None,
-            Some(origin),
-        )
-        .await;
-        assert_eq!(allowed(&a).as_deref(), Some(origin), "{origin}");
-        assert_eq!(
-            header(&a, "access-control-allow-methods").as_deref(),
-            Some("POST")
-        );
-        assert_eq!(header(&a, "vary").as_deref(), Some("Origin"));
-        let a = send(
-            &base,
-            reqwest::Method::POST,
-            GET_MY_DIRECT_REPORTS,
-            None,
-            Some(&json!({})),
-            Some(origin),
-        )
-        .await;
-        assert_eq!(allowed(&a).as_deref(), Some(origin), "{origin}");
-    }
-    for lookalike in [
-        "https://preview.horizon.example.evil.example",
-        "https://preview.horizon.example:8443",
-        "http://preview.horizon.example",
-        "https://preview.horizon.example/",
-        "https://Preview.horizon.example",
-        "https://xpreview.horizon.example",
-    ] {
-        let a = send(
-            &base,
-            reqwest::Method::OPTIONS,
-            CREATE_DIRECT_REPORT,
-            None,
-            None,
-            Some(lookalike),
-        )
-        .await;
-        assert!(
-            a.headers
-                .keys()
-                .all(|k| !k.as_str().starts_with("access-control-")),
-            "{lookalike}: {:?}",
-            a.headers
-        );
-        assert_eq!(header(&a, "vary").as_deref(), Some("Origin"));
-    }
-    // Without the key, an extra origin is not allowed.
-    let a = send(
-        &t.base,
-        reqwest::Method::OPTIONS,
-        CREATE_DIRECT_REPORT,
-        None,
-        None,
-        Some(PREVIEW),
-    )
-    .await;
-    assert!(allowed(&a).is_none());
 }
 
 /// The PDS-proxied `createReport` cannot reach an Umbrae labeler: the

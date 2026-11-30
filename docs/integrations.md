@@ -366,12 +366,9 @@ public host under `/direct/xrpc/`.
   report through `getMyDirectReports`. A hidden-post report to a public
   labeler is an ordinary account report there and notifies its reporter on
   close as usual.
-- **CORS.** A browser call is allowed from `[service] horizon_url`, and from
-  any origin in `[service] horizon_origins` (for Horizon's preview or test
-  deployments), each matched exactly against the browser's `Origin`. Write
-  them as the browser sends them: `https`, the host in lower case, no
-  default port and no trailing slash. Every other origin gets no CORS
-  header. Horizon's native app makes no CORS check.
+- **CORS.** A browser call is allowed from any origin: the direct methods
+  take a bearer service token and no cookie, so every answer carries
+  `Access-Control-Allow-Origin: *`.
 
 ### Moderating Umbrae labelers
 
