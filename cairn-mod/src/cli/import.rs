@@ -370,9 +370,48 @@ fn print_outcome(o: &Outcome) {
             println!("  item {i}");
         }
     }
+    // The write pass's counts when it ran, else the plan pass's.
+    let tally = o
+        .committed
+        .as_ref()
+        .map(|c| &c.tally)
+        .or_else(|| o.plan.as_ref().and_then(|p| p.planned.as_ref()));
+    if let Some(t) = tally {
+        for l in tally_lines(t, o.committed.is_some()) {
+            println!("  {l}");
+        }
+    }
     for l in &o.files_left {
         println!("  {l}");
     }
+}
+
+/// The data's counts as printed: one line per table with a row read,
+/// written or held back, then one per item reason. `written` is false for a
+/// plan that wrote nothing.
+fn tally_lines(t: &crate::import::items::Tally, written: bool) -> Vec<String> {
+    let verb = if written { "wrote" } else { "would write" };
+    let mut out = Vec::new();
+    for (table, c) in &t.tables {
+        if c.read == 0 && c.written == 0 && c.skipped == 0 {
+            continue;
+        }
+        let held = if c.skipped == 0 {
+            String::new()
+        } else {
+            format!(", held back or skipped {}", c.skipped)
+        };
+        out.push(format!(
+            "rows {table}: read {}, {verb} {}{held}",
+            c.read, c.written
+        ));
+    }
+    for (reason, n) in &t.reasons {
+        out.push(format!(
+            "rows noted {reason}: {n} (each is a row of import_item)"
+        ));
+    }
+    out
 }
 
 #[cfg(test)]
@@ -398,6 +437,29 @@ mod tests {
             quiet_window: 75,
             dry_run: true,
         }
+    }
+
+    #[test]
+    fn the_counts_are_printed_per_table_and_per_reason() {
+        let mut t = crate::import::items::Tally::default();
+        t.read("label", 11);
+        t.written("label", 11);
+        t.written("member_role", 7);
+        t.read("report", 3);
+        t.written("report", 2);
+        t.skipped("report", 1);
+        t.read("label_sig_history", 0);
+        *t.reasons.entry("undefined_value_in_history").or_default() += 5;
+        assert_eq!(
+            tally_lines(&t, false),
+            [
+                "rows label: read 11, would write 11",
+                "rows member_role: read 0, would write 7",
+                "rows report: read 3, would write 2, held back or skipped 1",
+                "rows noted undefined_value_in_history: 5 (each is a row of import_item)",
+            ]
+        );
+        assert_eq!(tally_lines(&t, true)[0], "rows label: read 11, wrote 11");
     }
 
     #[test]

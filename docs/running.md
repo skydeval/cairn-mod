@@ -939,6 +939,30 @@ What it does:
 
 A run that fails removes exactly the files it made and commits nothing.
 
+What it prints, in a dry run and in a real one: the source's version, the
+identity, each file, each configuration item, then one `rows` line per
+table (rows read, written, held back or skipped) and one `rows noted` line
+per kind of note. Each note is a row of the target's `import_item` table
+(the source table and id, and why); the run itself, with its counts, is
+the one row of `import_run`.
+
+Two things the env file must say, or the import refuses:
+`OZONE_DID_PLC_URL` is `https://plc.directory`, and every service URL is
+https after `--rebase`.
+
+`--config` defaults to `/etc/cairn/cairn.toml` and `--key-dir` to
+`/var/lib/cairn/labeler-keys`; `--config-dir` defaults to the config's
+directory.
+
+Afterwards:
+
+1. Run `cairn admin audit verify`. It must say every chain is intact.
+2. Start `cairn serve` with the generated config, behind the proxy, at the
+   labeler's host and at the twin's host.
+3. Query `com.atproto.label.queryLabels` at the labeler's host. The labels
+   are Ozone's own, with the signatures Ozone made: the key is the same.
+4. Outbox rows Ozone had not delivered are retried from the first start.
+
 The source role needs `USAGE` on the schema, `SELECT` on its tables and
 `label_id_seq`, and the right to lock them: `MAINTAIN` on PostgreSQL 17
 and later, `UPDATE` before that. Ozone's own role has all of these.
