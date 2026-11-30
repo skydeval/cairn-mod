@@ -1,123 +1,118 @@
-# cairn
+# cairn-mod
 
-cairn is a moderation service for ATProto communities. One cairn instance
-runs a community's labelers, takes the reports sent to them, and gives the
-moderation team a web UI to act on them. It moderates public content,
-kryphocron posts and Umbrae posts with one team and one set of tools.
+cairn-mod is a moderation platform for the AT Protocol, written in Rust.
+One instance runs as many labelers as you need, takes the reports sent to
+them, and gives your team a fast web UI to work through them: for a small
+community with two moderators, or a network with a full trust and safety
+team.
 
-Status: 0.2, early. It runs a live service, but expect rough edges.
+It labels and moderates on three layers with one team and one set of tools:
 
-## Who it's for
+- **Public**: ordinary ATProto records, labeled the standard way.
+- **Kryphocron**: posts only their audience can read.
+- **Umbrae**: posts only a group's or community's members can read.
 
-cairn is for a community that runs its own corner of the ATProto network:
-its own PDS, the [prism](docs/integrations.md#prism) appview, and a client
-such as Horizon. It suits a community that:
+A label on a kryphocron or Umbrae post reaches only the people allowed to
+see that post. Nothing about it appears on a public label stream.
 
-- wants its own moderation team and rules, not only a shared public
-  labeler;
-- has content that isn't public, which a public labeler can't see or
-  label without giving it away;
-- already uses Ozone, or tools built for Ozone, and wants them to keep
-  working.
+Status: 0.2. It runs a live service today; expect some rough edges.
 
-cairn needs a prism to run: prism tells it who the community's members
-are and enforces its labels. It can't be used without one.
+## Why cairn-mod
 
-## What it does
+**Many labelers, one instance.** Run several moderation labelers and any
+number of plain labels-only labelers side by side: a primary labeler for
+the whole network, a regional one, a community's own, a topical tagger.
+Each has its own DID, signing key, label definitions and team, and you
+create, publish and retire them from the UI. Other moderation services run
+one labeler per install; cairn-mod is built around running many.
 
-**Labelers.** A labeler is an ATProto service that publishes labels, the
-signed statements apps use to warn about, blur or hide content. One cairn
-runs several: full moderation labelers and plain labels-only ones, each
-with its own DID, key and label definitions.
+**One labeler, three layers.** A moderation labeler is the same labeler on
+public, kryphocron and Umbrae content. Moderators act on whatever is in
+front of them, and cairn-mod routes each label to the right place.
 
-**Three layers.** A community's content can sit on three layers: public
-posts; kryphocron posts, which only their audience can read; and Umbrae
-posts, which only a group's members can read. One moderation labeler
-covers all three. Moderators pick a labeler and act on whatever is in
-front of them; cairn delivers each label only to those allowed to see the
-content it is about. Umbrae is optional and off by default.
-
-**Reports and actions.** Reports become tickets in queues. Moderators
+**Built for the daily work.** Reports become cases in queues. Moderators
 claim, comment, escalate, label, take down, suspend and reverse; apply
-strikes and policies; schedule takedowns; act on many subjects at once;
-and email account holders. Reporters and authors see outcomes in an inbox
-and can appeal.
+strikes and policies; schedule actions; work many subjects at once; and
+write to account holders. Nine case layouts cover wide and narrow screens,
+with keyboard shortcuts and per-member preferences. Reporters and authors
+see outcomes and can appeal.
 
-**A UI for the work.** A home screen that says what needs you, nine case
-layouts for wide and narrow screens, keyboard shortcuts, and settings each
-member keeps for themselves.
+**Evidence that holds up.** cairn-mod keeps signature-checked copies of
+reported records and follows relays for the subjects it tracks, so the team
+sees what was actually posted, even after an edit or a delete. Every
+moderation action lands in a hash-chained audit log.
 
-**Evidence.** cairn keeps its own signature-checked copies of reported
-records and follows relays for the subjects it tracks, so the team sees
-what was actually posted, even after an edit or a delete.
+**Your roles, your rules.** Define roles as sets of permissions, rank them,
+and grant them per labeler. Built-in roles cover the common cases.
 
-**Roles.** Roles are yours to define, each a set of permissions, ranked,
-and granted per labeler.
+**Verification and badges.** Grant and revoke verification from the UI,
+with the badges your appview defines.
 
-**Verification.** One verifier account per instance, with badges, granted
-and revoked by the team.
+**Community labelers.** A community can have its own Umbrae labeler, with
+labels written into the community's own posts and seen only by its members.
 
-**Ozone-compatible.** Each moderation labeler serves Ozone's moderation
-API, so the stock Ozone UI and Ozone-aware tools work against it. cairn
-can also import an existing Ozone database.
+**Rust, one binary, Postgres.** No runtime to manage beyond the database.
+Server-rendered UI with no build step. Runs comfortably on a small VPS and
+has room to grow.
+
+**Speaks the Ozone API.** Each moderation labeler also serves Ozone's
+moderation API, so tools written for Ozone work against it, and an existing
+Ozone database can be imported.
 
 ## Quick start
 
-You need Docker with Compose, two hostnames pointing at the machine (one
-for the labeler, one for its kryphocron twin) with ports 80 and 443 free,
-and the DID of the prism you will run beside. The compose file in
-[`cairn-mod/deploy/`](cairn-mod/deploy) builds cairn and runs it with
-Postgres and Caddy.
+You need a machine with Docker and Compose, and a domain pointing at it
+with ports 80 and 443 free.
 
-```sh
-cd cairn-mod/deploy
+1. Set your domain at the top of
+   [`cairn-mod/deploy/docker-compose.yml`](cairn-mod/deploy/docker-compose.yml),
+   in place of `cairn.example.com`.
+2. Start it:
 
-# 1. The configuration folder and three keys: 64 hex characters each,
-#    readable only by the container's user.
-mkdir config
-openssl rand -hex 32 > config/label.key
-openssl rand -hex 32 > config/private-label.key
-openssl rand -hex 32 > config/oauth.key
-chmod 600 config/*.key && sudo chown 1000:1000 config/*.key
+   ```sh
+   cd cairn-mod/deploy
+   docker compose up -d
+   ```
 
-# 2. The configuration: set the two DIDs and hosts, and prism's DID.
-cp cairn.example.toml config/cairn.toml
+3. Get the setup key:
 
-# 3. The two hosts, a database password, and your handle as the owner.
-cp .env.example .env
+   ```sh
+   docker compose logs cairn
+   ```
 
-# 4. Start. The first run builds the image.
-docker compose up -d
-```
+4. Open `https://your-domain/setup`, enter the key, and follow the wizard.
+   It asks who the owner is and what to call the service; everything else
+   is optional and can be set later. cairn-mod generates its own keys.
+   Behind Cloudflare's proxy? Tick the wizard's Cloudflare box.
 
-Edit `config/cairn.toml` and `.env` before step 4. Then sign in at
-`https://cairn.example.com/ui` (your labeler's host) with the account you
-named as owner. `[private_labeler]` in the configuration is the kryphocron
-twin.
+Then sign in at `https://your-domain/ui/login` with the owner's account and
+add your first labeler. [Running cairn-mod](docs/running.md) covers
+everything after that, and configuring by file for those who prefer it.
 
-[Running cairn](docs/running.md#install-with-docker-compose) explains each
-step and what to do next.
+## Works with
+
+- **Clients.** [Zenith](https://atzenith.social) is the client cairn-mod is
+  built alongside: it shows labels on all three layers and reports to
+  cairn-mod directly. Any Bluesky-compatible client works for public
+  labels. You choose the client your team's "open in" links use.
+- **Appview.** [prism](docs/integrations.md#prism) serves kryphocron and
+  Umbrae content and enforces their labels; those two layers need it.
+  Public moderation works without it.
+- **PDS.** Any PDS for public content. [Aurora Locus](docs/integrations.md)
+  can host and manage labeler accounts for a cairn-mod instance.
 
 ## Documentation
 
-Read them in this order the first time.
-
 | | For | Covers |
 |---|---|---|
-| [Running cairn](docs/running.md) | the operator | installing, the proxy, every configuration key, upgrading, backups, monitoring, relays, CDN invalidation, the command line |
-| [Labelers](docs/labelers.md) | whoever sets labelers up | what a labeler is, the three layers, adding and publishing one, kryphocron twins, Umbrae twins, Umbrae and community labelers, audiences |
-| [Integrations](docs/integrations.md) | the operator, and developers of neighbouring services | clients (Horizon, Zenith, Bluesky-compatible), prism, Aurora Locus and other PDSes, link services, the Ozone-compatible API, cairn's own methods |
-| [Moderating](docs/moderating.md) | the team | the screens, reports and case layouts, actions, strikes, email, appeals, roles and permissions, verification and badges, link safety, statistics |
+| [Running cairn-mod](docs/running.md) | the operator | installing, configuration, upgrading, backups, monitoring, relays, the command line |
+| [Labelers](docs/labelers.md) | whoever sets labelers up | the three layers, adding and publishing a labeler, kryphocron and Umbrae twins, community labelers, audiences |
+| [Moderating](docs/moderating.md) | the team | the screens, reports and case layouts, actions, strikes, appeals, roles and permissions, verification, statistics |
+| [Integrations](docs/integrations.md) | operators and developers | clients, prism, PDSes, the Ozone-compatible API, cairn-mod's own methods |
 | [Restoring the database](docs/restoring.md) | the operator, on a bad day | the restore runbook |
-| [Architecture](docs/architecture.md) | contributors | how it's built, the trust model, the source layout, building and testing |
+| [Architecture](docs/architecture.md) | contributors | how it's built, the trust model, building and testing |
 
 Changes are in the [changelog](CHANGELOG.md).
-
-## Development
-
-The crate is in [`cairn-mod/`](cairn-mod). See
-[Architecture](docs/architecture.md#building-and-testing) for how to build
-and test it.
 
 ## License
 
