@@ -14,7 +14,7 @@
 //!
 //! **An Umbrae post or repost** (an open Umbrae subject with a basis of its
 //! own, the same rule): its subject screen shows the Umbrae post its held
-//! versions name, as Umbrae's rules read them ([`hidden_named`]): a post's
+//! versions name, as Umbrae's rules read them ([`umbrae_named`]): a post's
 //! quote of an Umbrae post in its own Umbrae (or, in a community, the same
 //! community), or a repost's post. It is read
 //! from E5 alone, never a public source, and shown to the moderation team
@@ -38,7 +38,7 @@
 #![deny(clippy::wildcard_enum_match_arm)]
 
 #[cfg(all(test, feature = "umbrae"))]
-mod hidden_named_tests;
+mod umbrae_named_tests;
 
 use askama::Template;
 use axum::extract::{Query, State};
@@ -60,12 +60,12 @@ use crate::clients::prism::e5::{ListAnswer, ListBy, ListedPost};
 use crate::error::{Error, XrpcError};
 use crate::model::context::{self, Relation};
 use crate::model::record::{decode_block, value_to_json};
-use crate::model::subject::{HiddenUri, POST_PRIVATE, Subject, SubjectKind};
+use crate::model::subject::{POST_PRIVATE, Subject, SubjectKind, UmbraeUri};
 
 /// The context listing route.
 pub const CONTEXT_PATH: &str = "/ui/context";
 /// The Kryphocron posts listing route.
-pub const PRIVATE_POSTS_PATH: &str = "/ui/kryphocron-posts";
+pub const KRYPHOCRON_POSTS_PATH: &str = "/ui/kryphocron-posts";
 /// An E5 listing page.
 pub const E5_PAGE: u8 = 25;
 /// A PDS `listRecords` page (5 records of at most 1,000,000 bytes of
@@ -96,8 +96,8 @@ fn when(t: DateTime<Utc>) -> String {
 }
 
 /// Whether `uri` is a `postPrivate` record URI (by `did`, when given).
-fn private_uri(uri: &str, did: Option<&str>) -> bool {
-    Subject::record(uri).is_ok_and(|s| s.is_private_post() && did.is_none_or(|d| s.did() == d))
+fn kryphocron_uri(uri: &str, did: Option<&str>) -> bool {
+    Subject::record(uri).is_ok_and(|s| s.is_kryphocron_post() && did.is_none_or(|d| s.did() == d))
 }
 
 /// One post shown in a listing: decoded when cairn holds it, else with
@@ -149,7 +149,7 @@ async fn entry(conn: &mut PgConnection, uri: &str, viewing: Viewing) -> Result<P
         let t = compact(conn, uri, viewing).await?;
         e.html = CompactTemplate { a: &t }.render().map_err(render_err)?;
     } else {
-        e.capture = private_uri(uri, None);
+        e.capture = kryphocron_uri(uri, None);
     }
     Ok(e)
 }
@@ -285,7 +285,7 @@ pub async fn context_listing(
     };
     let Some(anchor) = Subject::record(&q.anchor)
         .ok()
-        .filter(Subject::is_private_post)
+        .filter(Subject::is_kryphocron_post)
     else {
         return refused(&not_revealable());
     };
@@ -324,7 +324,7 @@ pub async fn context_listing(
                 let mut entries = Vec::new();
                 for p in posts
                     .iter()
-                    .filter(|p| private_uri(&p.uri, None) && p.uri != a)
+                    .filter(|p| kryphocron_uri(&p.uri, None) && p.uri != a)
                 {
                     entries.push(e5_entry(&mut conn, p, viewing).await?);
                 }
@@ -368,7 +368,7 @@ pub async fn context_listing(
 /// The Kryphocron posts listing's query.
 #[derive(Debug, Default, Deserialize)]
 #[serde(default)]
-pub struct PrivatePostsQuery {
+pub struct KryphocronPostsQuery {
     /// The author's DID.
     pub did: String,
     /// `e5` (the default) or `pds`.
@@ -378,10 +378,10 @@ pub struct PrivatePostsQuery {
 }
 
 /// `GET /ui/kryphocron-posts` (module docs).
-pub async fn private_posts(
+pub async fn kryphocron_posts(
     State(st): State<UiState>,
     headers: HeaderMap,
-    Query(q): Query<PrivatePostsQuery>,
+    Query(q): Query<KryphocronPostsQuery>,
 ) -> Response {
     let s = match member(&st.pool, &headers).await {
         Ok(s) => s,
@@ -421,17 +421,18 @@ pub async fn private_posts(
             ListAnswer::Page { posts, cursor, .. } => {
                 e5_posts = posts
                     .into_iter()
-                    .filter(|p| private_uri(&p.uri, Some(&did)))
+                    .filter(|p| kryphocron_uri(&p.uri, Some(&did)))
                     .collect();
                 match cursor {
                     Some(c) => {
                         next = url(
-                            PRIVATE_POSTS_PATH,
+                            KRYPHOCRON_POSTS_PATH,
                             &[("did", &did), ("source", "e5"), ("cursor", &c)],
                         );
                     }
                     None => {
-                        continue_pds = url(PRIVATE_POSTS_PATH, &[("did", &did), ("source", "pds")]);
+                        continue_pds =
+                            url(KRYPHOCRON_POSTS_PATH, &[("did", &did), ("source", "pds")]);
                     }
                 }
             }
@@ -449,11 +450,11 @@ pub async fn private_posts(
             PdsListing::Page { posts, cursor } => {
                 pds_posts = posts
                     .into_iter()
-                    .filter(|v| private_uri(&v.uri, Some(&did)))
+                    .filter(|v| kryphocron_uri(&v.uri, Some(&did)))
                     .collect();
                 if let Some(c) = cursor {
                     next = url(
-                        PRIVATE_POSTS_PATH,
+                        KRYPHOCRON_POSTS_PATH,
                         &[("did", &did), ("source", "pds"), ("cursor", &c)],
                     );
                 }
@@ -554,8 +555,8 @@ pub async fn anchor_refs(
             // A record value keeps the URIs it was written with: an old-form
             // Umbrae reference is read in its new form.
             let uri = crate::model::subject::umbrae_uri::normalize_stored(&uri).into_owned();
-            let hidden = crate::model::subject::is_hidden_uri(&uri);
-            if !(uri.starts_with("at://") || hidden) || uri == anchor {
+            let umbrae = crate::model::subject::is_umbrae_uri(&uri);
+            if !(uri.starts_with("at://") || umbrae) || uri == anchor {
                 continue;
             }
             match refs
@@ -588,8 +589,8 @@ pub struct ContextSectionTemplate<'a> {
 
 /// The Kryphocron posts section on an account's screen.
 #[derive(Template)]
-#[template(path = "private_posts_section.html")]
-pub struct PrivatePostsTemplate<'a> {
+#[template(path = "kryphocron_posts_section.html")]
+pub struct KryphocronPostsTemplate<'a> {
     /// The held posts, rendered compact, newest first.
     pub held: &'a [PostEntry],
     /// cairn holds more than the section shows.
@@ -601,8 +602,8 @@ pub struct PrivatePostsTemplate<'a> {
 /// The Umbrae post an Umbrae subject's held versions name, on its subject
 /// screen.
 #[derive(Template)]
-#[template(path = "hidden_named_section.html")]
-pub struct HiddenNamedTemplate<'a> {
+#[template(path = "umbrae_named_section.html")]
+pub struct UmbraeNamedTemplate<'a> {
     /// The heading: "Quoted post" or "Reposted post".
     pub title: &'a str,
     /// The posts, each with its relation (`quote` or `repost`).
@@ -618,7 +619,7 @@ pub struct HiddenNamedTemplate<'a> {
 /// # Errors
 ///
 /// A database error.
-pub async fn hidden_refs(
+pub async fn umbrae_refs(
     conn: &mut PgConnection,
     anchor: &str,
 ) -> Result<Vec<(&'static str, String, String, Vec<String>)>, sqlx::Error> {
@@ -634,7 +635,7 @@ pub async fn hidden_refs(
         let Ok(value) = decode_block(&block) else {
             continue;
         };
-        let Some((relation, uri, cid)) = hidden_named_by(anchor, &value_to_json(&value)) else {
+        let Some((relation, uri, cid)) = umbrae_named_by(anchor, &value_to_json(&value)) else {
             continue;
         };
         match refs
@@ -650,22 +651,22 @@ pub async fn hidden_refs(
 
 /// The Umbrae post one version `v` of the Umbrae record `anchor` names.
 #[cfg(feature = "umbrae")]
-fn hidden_named_by(anchor: &str, v: &Value) -> Option<(&'static str, String, String)> {
-    use crate::private_labeler::hidden::{HiddenRecord, classify};
+fn umbrae_named_by(anchor: &str, v: &Value) -> Option<(&'static str, String, String)> {
+    use crate::umbrae_labeler::posts::{UmbraeRecord, classify};
     match classify(anchor, v)? {
-        HiddenRecord::Post { quote } => quote.map(|q| ("quote", q.uri, q.cid)),
-        HiddenRecord::Repost { subject } => Some(("repost", subject.uri, subject.cid)),
+        UmbraeRecord::Post { quote } => quote.map(|q| ("quote", q.uri, q.cid)),
+        UmbraeRecord::Repost { subject } => Some(("repost", subject.uri, subject.cid)),
     }
 }
 
 /// A build without Umbrae support reads no Umbrae record.
 #[cfg(not(feature = "umbrae"))]
-fn hidden_named_by(_anchor: &str, _v: &Value) -> Option<(&'static str, String, String)> {
+fn umbrae_named_by(_anchor: &str, _v: &Value) -> Option<(&'static str, String, String)> {
     None
 }
 
 /// The Umbrae posts an Umbrae subject's held versions name
-/// ([`hidden_refs`]), each shown as a client shows it, under the reveal
+/// ([`umbrae_refs`]), each shown as a client shows it, under the reveal
 /// basis: `None` unless the subject is an open Umbrae post or repost with a
 /// basis of its own in cairn's log ([`own_basis`]) and the viewer is on the
 /// moderation team. A named post cairn does not hold yet is read now, from
@@ -675,21 +676,21 @@ fn hidden_named_by(_anchor: &str, _v: &Value) -> Option<(&'static str, String, S
 /// # Errors
 ///
 /// A database or template error.
-pub async fn hidden_named(
+pub async fn umbrae_named(
     conn: &mut PgConnection,
     service: Option<&dyn UiService>,
     subject: &Subject,
     viewing: Viewing,
 ) -> Result<Option<Vec<PostEntry>>, Error> {
-    let Some(anchor) = subject.hidden_uri().filter(|h| h.is_open()) else {
+    let Some(anchor) = subject.umbrae_uri().filter(|h| h.is_open()) else {
         return Ok(None);
     };
     if !viewing.decode || own_basis(&mut *conn, subject).await?.is_none() {
         return Ok(None);
     }
     let mut out = Vec::new();
-    for (relation, uri, cid, versions) in hidden_refs(&mut *conn, anchor.as_bind()).await? {
-        let Some(named) = HiddenUri::parse_post(&uri) else {
+    for (relation, uri, cid, versions) in umbrae_refs(&mut *conn, anchor.as_bind()).await? {
+        let Some(named) = UmbraeUri::parse_post(&uri) else {
             continue;
         };
         let author = named.author().unwrap_or_default().to_owned();
@@ -699,7 +700,7 @@ pub async fn hidden_named(
             && let Err(e) = svc.manual_reread(&uri, &author).await
         {
             // The author's DID only: an Umbrae URI is never logged.
-            tracing::warn!(event = "hidden_named_read_failed", did = %author, status = %e.status());
+            tracing::warn!(event = "umbrae_named_read_failed", did = %author, status = %e.status());
         }
         let mut e = PostEntry {
             uri: uri.clone(),
@@ -720,7 +721,7 @@ pub async fn hidden_named(
 
 /// The Context section (a kryphocron post with a basis of its own), the
 /// Kryphocron posts section (an account with the account basis) or an Umbrae
-/// subject's named post ([`hidden_named`]), rendered, or empty. `service`
+/// subject's named post ([`umbrae_named`]), rendered, or empty. `service`
 /// reads a named Umbrae post cairn does not hold yet.
 ///
 /// # Errors
@@ -759,8 +760,8 @@ pub async fn section_for(
             .map_err(render_err)
         }
         // An Umbrae post's quoted post, or an Umbrae repost's post.
-        SubjectKind::Hidden(_) => {
-            let refs = hidden_named(&mut c, service, subject, viewing)
+        SubjectKind::Umbrae(_) => {
+            let refs = umbrae_named(&mut c, service, subject, viewing)
                 .await?
                 .unwrap_or_default();
             if refs.is_empty() {
@@ -771,7 +772,7 @@ pub async fn section_for(
             } else {
                 "Quoted post"
             };
-            HiddenNamedTemplate { title, refs: &refs }
+            UmbraeNamedTemplate { title, refs: &refs }
                 .render()
                 .map_err(render_err)
         }
@@ -797,10 +798,10 @@ pub async fn section_for(
             for u in uris.iter().take(usize::try_from(HELD_SHOWN).unwrap_or(0)) {
                 held.push(entry(&mut c, u, viewing).await?);
             }
-            PrivatePostsTemplate {
+            KryphocronPostsTemplate {
                 held: &held,
                 more,
-                listing: &url(PRIVATE_POSTS_PATH, &[("did", did), ("source", "e5")]),
+                listing: &url(KRYPHOCRON_POSTS_PATH, &[("did", did), ("source", "e5")]),
             }
             .render()
             .map_err(render_err)

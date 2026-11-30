@@ -287,7 +287,7 @@ async fn finishing_names_the_owner_and_ends_the_key(pool: sqlx::PgPool) {
     assert_eq!(c.service.did.as_str(), "did:web:mod.example");
     assert_eq!(c.service.public_url.as_str(), "https://mod.example");
     assert_eq!(
-        c.private_labeler.did.as_str(),
+        c.kryphocron_labeler.did.as_str(),
         "did:web:kryphocron.mod.example"
     );
     assert!(!c.prism.is_set());
@@ -299,9 +299,10 @@ async fn finishing_names_the_owner_and_ends_the_key(pool: sqlx::PgPool) {
     assert!(c.relays.urls.is_empty());
     let public =
         crate::auth::key::SigningKey::load(c.service.signing_key_path.as_deref().unwrap()).unwrap();
-    let twin =
-        crate::auth::key::SigningKey::load(c.private_labeler.signing_key_path.as_deref().unwrap())
-            .unwrap();
+    let twin = crate::auth::key::SigningKey::load(
+        c.kryphocron_labeler.signing_key_path.as_deref().unwrap(),
+    )
+    .unwrap();
     assert!(!public.same_key(&twin));
     crate::ui::oauth::EcKey::load(&c.ui.oauth_key_path).unwrap();
     // No secret is in the configuration or on the pages.

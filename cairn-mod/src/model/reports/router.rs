@@ -315,8 +315,8 @@ pub(crate) fn build_row(
         // An Umbrae post or repost (a stored path that is a whole URI) routes
         // as a record of its Umbrae collection, keyed by its author and full
         // URI as the event is; one this build cannot parse is skipped.
-        SubjectKind::Hidden(h) if h.is_open() => ("record", Some(h.collection().to_owned())),
-        SubjectKind::Hidden(_) => return None,
+        SubjectKind::Umbrae(h) if h.is_open() => ("record", Some(h.collection().to_owned())),
+        SubjectKind::Umbrae(_) => return None,
         SubjectKind::Message { .. } => ("message", None),
         SubjectKind::Convo { convo_id } if convo_id.is_empty() => ("account", None),
         SubjectKind::Convo { .. } => ("conversation", None),

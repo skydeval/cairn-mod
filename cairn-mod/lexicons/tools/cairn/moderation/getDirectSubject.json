@@ -17,7 +17,7 @@
               "refs": [
                 "com.atproto.admin.defs#repoRef",
                 "com.atproto.repo.strongRef",
-                "tools.cairn.moderation.defs#hiddenPostRef"
+                "tools.cairn.moderation.defs#umbraePostRef"
               ]
             }
           }
@@ -35,7 +35,7 @@
               "refs": [
                 "com.atproto.admin.defs#repoRef",
                 "com.atproto.repo.strongRef",
-                "tools.cairn.moderation.defs#hiddenPostRef"
+                "tools.cairn.moderation.defs#umbraePostRef"
               ],
               "description": "The subject as sent."
             },
@@ -49,7 +49,7 @@
       "errors": [
         { "name": "InvalidRequest", "description": "labeler not available, or a malformed subject." },
         { "name": "MembershipUnavailable", "description": "The caller's membership could not be checked; try again." },
-        { "name": "HiddenPostsUnavailable", "description": "Umbrae posts are not available on this service." },
+        { "name": "UmbraePostsUnavailable", "description": "Umbrae posts are not available on this service." },
         { "name": "AuthenticationRequired", "description": "Not the member's service JWT for this method, addressed to this service." }
       ]
     },

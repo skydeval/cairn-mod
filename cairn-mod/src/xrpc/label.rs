@@ -4,7 +4,7 @@
 //! - **Public labeler:** no authentication.
 //! - **Kryphocron twin:** prism's service JWT on every request
 //!   (`Authorization: Bearer`; a token in the query string is never read),
-//!   checked by [`crate::auth::service::ServiceAuth::private_labels`]
+//!   checked by [`crate::auth::service::ServiceAuth::kryphocron_labels`]
 //!   **before** the websocket upgrade and before any read of label rows or
 //!   of the head. Every refusal, a missing header or a request that is not
 //!   an upgrade included, is the one `401` of

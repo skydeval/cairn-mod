@@ -13,7 +13,7 @@ use sqlx::PgPool;
 
 use super::*;
 use crate::auth::service::tests::Issuer;
-use crate::config::{Did, HiddenPosts, Mode};
+use crate::config::{Did, Mode, UmbraePosts};
 use crate::intake::tests::{
     AUTHOR, E1, Index, REASON, REPORTER, Records, Resolver, intake, scoped,
 };
@@ -23,7 +23,7 @@ use crate::model::scope::E1Caller;
 use crate::outbox::pusher::PusherHandle;
 use crate::testing::config_with;
 use crate::testing::labelers::{assign, umbrae_labeler};
-use crate::xrpc::tests::{Env, PRIVATE_DID, env_of};
+use crate::xrpc::tests::{Env, KRYPHOCRON_DID, env_of};
 
 const SERVICE: &str = "did:web:mod.example";
 const PRISM: &str = "did:plc:prismprismprismprismpris";
@@ -59,7 +59,7 @@ fn config(enabled: bool) -> Config {
     config.prism.did = Did::parse(PRISM).unwrap();
     config.umbrae.enabled = enabled;
     config.service.horizon_url = Some(HORIZON.to_owned());
-    config.prism.hidden_posts = HiddenPosts::Read;
+    config.prism.umbrae_posts = UmbraePosts::Read;
     config
 }
 
@@ -124,9 +124,9 @@ async fn setup(pool: &PgPool, enabled: bool) -> T {
         .with_umbrae(tags, TAGS);
     let mut h = intake(pool, scoped(Mode::Community));
     let mut c = (*h.config).clone();
-    c.prism.hidden_posts = HiddenPosts::Read;
+    c.prism.umbrae_posts = UmbraePosts::Read;
     h.config = Arc::new(c);
-    *h.index.hidden.lock().unwrap() = true;
+    *h.index.umbrae.lock().unwrap() = true;
     *h.index.answer.lock().unwrap() =
         Some(crate::model::snapshot::chain::IndexAnswer::NotFound { degraded: false });
     let route = Route {
@@ -305,7 +305,7 @@ async fn only_the_members_own_token_is_answered(pool: PgPool) {
         for (why, token) in [
             ("no token", None),
             ("another lxm", Some(tok(&m, SERVICE, other))),
-            ("aud the twin", Some(tok(&m, PRIVATE_DID, nsid))),
+            ("aud the twin", Some(tok(&m, KRYPHOCRON_DID, nsid))),
             (
                 "aud the labeler form",
                 Some(tok(&m, &format!("{SERVICE}#atproto_labeler"), nsid)),
@@ -663,7 +663,7 @@ async fn an_audience_label_is_a_record_with_its_audience_and_is_pulled(pool: PgP
     let t = setup(&pool, true).await;
     let moderator = t.e.issuer(MODERATOR);
     let members: BTreeSet<String> = [MODERATOR.to_owned()].into();
-    let audience = crate::private_labeler::settings::save_audience(
+    let audience = crate::umbrae_labeler::settings::save_audience(
         &pool, ADMIN, t.umbrae, None, "Trusted", &members,
     )
     .await
@@ -765,7 +765,7 @@ async fn each_method_answers_for_the_labeler(pool: PgPool) {
     // getDirectLabeler: the values; audiences, their members for
     // labeler.setup alone; the flag targets for cases.triage.
     let members: BTreeSet<String> = [MODERATOR.to_owned()].into();
-    let audience = crate::private_labeler::settings::save_audience(
+    let audience = crate::umbrae_labeler::settings::save_audience(
         &pool, ADMIN, t.umbrae, None, "Trusted", &members,
     )
     .await
@@ -839,7 +839,7 @@ async fn each_method_answers_for_the_labeler(pool: PgPool) {
     let background = Index::default();
     let opts = crate::intake::emit::EmitOptions {
         outside: Default::default(),
-        hidden_evidence: None,
+        umbrae_evidence: None,
         labelers: &t.route.emit.app.labelers,
         deadline: tokio::time::Instant::now() + std::time::Duration::from_secs(10),
         interactive_first: 0,
@@ -916,10 +916,10 @@ async fn each_method_answers_for_the_labeler(pool: PgPool) {
     assert_eq!(a.status, 200, "{}", a.body);
     let a = ask(&t, &moderator, GET_DIRECT_SUBJECT, &tags_subject).await;
     assert_eq!(a.body["labels"], json!([]), "{}", a.body);
-    // Umbrae-post reads off: a hiddenPostRef is refused, writing nothing.
-    let off = with_config(&t, |c| c.prism.hidden_posts = HiddenPosts::Off).await;
-    let hidden = json!({
-        "$type": crate::xrpc::direct_report::HIDDEN_POST_REF,
+    // Umbrae-post reads off: an umbraePostRef is refused, writing nothing.
+    let off = with_config(&t, |c| c.prism.umbrae_posts = UmbraePosts::Off).await;
+    let umbrae = json!({
+        "$type": crate::xrpc::direct_report::UMBRAE_POST_REF,
         "uri": format!(
             "at:space/{AUTHOR}/tools.umbrae.space/3kgroupaaaaa2/{AUTHOR}/tools.umbrae.post/3kpostaaaaaa2"
         ),
@@ -929,9 +929,9 @@ async fn each_method_answers_for_the_labeler(pool: PgPool) {
         &off,
         &moderator,
         EMIT_DIRECT_EVENT,
-        &json!({"labeler": UMBRAE, "subject": hidden, "event": comment()}),
+        &json!({"labeler": UMBRAE, "subject": umbrae, "event": comment()}),
     )
     .await;
-    assert_eq!(a.body["error"], "HiddenPostsUnavailable", "{}", a.body);
+    assert_eq!(a.body["error"], "UmbraePostsUnavailable", "{}", a.body);
     assert_eq!(writes(&pool).await, before);
 }

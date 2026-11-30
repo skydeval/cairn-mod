@@ -84,7 +84,7 @@ async fn env(pool: &PgPool, umbrae_host: Option<&str>) -> Env {
         },
         reasons: crate::model::reasons::ReasonList::default_list().into(),
         service_did: loaded.config.service.did.as_str().to_owned(),
-        private_labeler_did: loaded.config.private_labeler.did.as_str().to_owned(),
+        kryphocron_labeler_did: loaded.config.kryphocron_labeler.did.as_str().to_owned(),
         public_sources: Arc::new(loaded.config.snapshot.public_sources.clone()),
         service: None,
         refresh_gate: Arc::default(),
@@ -371,7 +371,7 @@ async fn the_labels_panel_shows_an_umbrae_label_to_its_holders_only(pool: PgPool
                 &subject,
                 GatherCtx {
                     labeler_id: 1,
-                    private_labeler: "did:web:labels-private.mod.example",
+                    kryphocron_labeler: "did:web:labels-kryphocron.mod.example",
                     public_sources: &[],
                     relay_reachable: true,
                     viewer,
@@ -561,7 +561,7 @@ async fn a_delete_takes_the_umbrae_tables_in_order(pool: PgPool) {
         .insert(&pool)
         .await;
     flag(1, on_primary).await;
-    sqlx::query("INSERT INTO hidden_evidence (event_id, uri) VALUES ($1, $2)")
+    sqlx::query("INSERT INTO umbrae_evidence (event_id, uri) VALUES ($1, $2)")
         .bind(escalate)
         .bind("at:space/did:plc:umbraeauthorzaaaaaaaaaaa/tools.umbrae.space/x")
         .execute(&pool)
@@ -612,7 +612,7 @@ async fn a_delete_takes_the_umbrae_tables_in_order(pool: PgPool) {
         "umbrae_flag",
         "umbrae_record",
         "umbrae_image",
-        "hidden_evidence",
+        "umbrae_evidence",
     ] {
         assert_eq!(
             e.n(&format!("SELECT count(*) FROM {table}")).await,

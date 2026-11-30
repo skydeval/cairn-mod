@@ -685,7 +685,7 @@ where
                 stop: st.app.stop.clone(),
                 ..Default::default()
             },
-            hidden_evidence: None,
+            umbrae_evidence: None,
             labelers: &st.app.labelers,
             deadline,
             interactive_first: MAX_IN_FLIGHT,

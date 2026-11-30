@@ -34,7 +34,7 @@ use sqlx::PgPool;
 use super::nav;
 use super::session::Session;
 use crate::model::labeler::umbrae_gate::{self, Acting};
-use crate::model::subject::{HiddenKind, Subject, SubjectKind};
+use crate::model::subject::{Subject, SubjectKind, UmbraeKind};
 
 /// The query parameter that narrows a list to one layer.
 pub const PARAM: &str = "layer";
@@ -90,9 +90,9 @@ impl Layer {
     /// The layer `subject` belongs to.
     #[must_use]
     pub fn of(subject: &Subject) -> Self {
-        if subject.hidden_uri().is_some() {
+        if subject.umbrae_uri().is_some() {
             Self::Umbrae
-        } else if subject.is_private_post() {
+        } else if subject.is_kryphocron_post() {
             Self::Kryphocron
         } else {
             Self::Public
@@ -129,7 +129,7 @@ pub fn has() -> Vec<Layer> {
 pub async fn note(pool: &PgPool, s: &Session) -> Result<(), sqlx::Error> {
     let kryphocron: bool = sqlx::query_scalar(
         "SELECT EXISTS (SELECT 1 FROM labeler_identity
-                        WHERE labeler_id = $1 AND side = 'private')",
+                        WHERE labeler_id = $1 AND side = 'kryphocron')",
     )
     .bind(s.labeler_id)
     .fetch_one(pool)
@@ -256,7 +256,7 @@ pub async fn signed_in(pool: &PgPool, headers: &HeaderMap) -> Result<Session, Re
 /// A database error.
 pub async fn acting(pool: &PgPool, s: &Session, subject: &Subject) -> Result<Acting, sqlx::Error> {
     let mut conn = pool.acquire().await?;
-    umbrae_gate::acting_for(&mut conn, s.labeler_id, subject.hidden_uri().is_some()).await
+    umbrae_gate::acting_for(&mut conn, s.labeler_id, subject.umbrae_uri().is_some()).await
 }
 
 /// Session `s` seated on the layer that carries out its work on `subject`
@@ -306,14 +306,14 @@ pub async fn for_report(pool: &PgPool, s: &Session, id: i64) -> Result<Session, 
 pub fn subject_kind(subject: &Subject) -> &'static str {
     match subject.kind() {
         SubjectKind::Account => "account",
-        SubjectKind::Record(_) if subject.is_private_post() => "kryphocron_post",
+        SubjectKind::Record(_) if subject.is_kryphocron_post() => "kryphocron_post",
         SubjectKind::Record(_) => "record",
         SubjectKind::Message { .. } => "message",
         SubjectKind::Convo { .. } => "conversation",
-        SubjectKind::Hidden(h) => match h.kind() {
-            Some(HiddenKind::Post) => "hidden_post",
-            Some(HiddenKind::Repost) => "hidden_repost",
-            None => "hidden_record",
+        SubjectKind::Umbrae(h) => match h.kind() {
+            Some(UmbraeKind::Post) => "umbrae_post",
+            Some(UmbraeKind::Repost) => "umbrae_repost",
+            None => "umbrae_record",
         },
     }
 }

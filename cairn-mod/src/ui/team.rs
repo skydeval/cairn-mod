@@ -562,7 +562,7 @@ pub async fn add(State(st): State<UiState>, headers: HeaderMap, body: Bytes) -> 
             ));
         }
     };
-    if account.did == st.private_labeler_did {
+    if account.did == st.kryphocron_labeler_did {
         return no_store(page(
             StatusCode::BAD_REQUEST,
             "refused",

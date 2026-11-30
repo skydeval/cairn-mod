@@ -348,7 +348,7 @@ fn subject_events(subject: &subj::Subject) -> subj::Pred {
         SubjectKind::Account
         | SubjectKind::Record(_)
         | SubjectKind::Convo { .. }
-        | SubjectKind::Hidden(_) => p,
+        | SubjectKind::Umbrae(_) => p,
     }
 }
 
@@ -423,14 +423,14 @@ async fn enforcement(
     let subject = status.key.to_subject();
     let account = match subject.kind() {
         SubjectKind::Account | SubjectKind::Convo { .. } => true,
-        SubjectKind::Record(_) | SubjectKind::Message { .. } | SubjectKind::Hidden(_) => false,
+        SubjectKind::Record(_) | SubjectKind::Message { .. } | SubjectKind::Umbrae(_) => false,
     };
     let label_uri = subject.to_param();
     // The labeler's own rows for the subject: a kryphocron
     // post's labels are its twin's. Values only.
     let src = match kind_for_uri(&label_uri) {
         Ok(LabelerKind::Public) => Some(ctx.labeler.public.as_str()),
-        Ok(LabelerKind::Kryphocron) => ctx.labeler.private.as_deref(),
+        Ok(LabelerKind::Kryphocron) => ctx.labeler.kryphocron.as_deref(),
         Err(_) => None,
     };
     let mut labels: Vec<String> = match src {

@@ -61,7 +61,7 @@ async fn env(pool: &PgPool) -> Env {
         },
         reasons: crate::model::reasons::ReasonList::default_list().into(),
         service_did: loaded.config.service.did.as_str().to_owned(),
-        private_labeler_did: loaded.config.private_labeler.did.as_str().to_owned(),
+        kryphocron_labeler_did: loaded.config.kryphocron_labeler.did.as_str().to_owned(),
         public_sources: Arc::new(loaded.config.snapshot.public_sources.clone()),
         service: None,
         refresh_gate: Arc::default(),

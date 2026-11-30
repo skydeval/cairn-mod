@@ -144,14 +144,14 @@ pub struct Origin {
 }
 
 impl Origin {
-    /// The primary's, from `[service]` and `[private_labeler]` (which the
+    /// The primary's, from `[service]` and `[kryphocron_labeler]` (which the
     /// database's primary pair equals, checked at every start).
     pub fn primary(config: &Config) -> Self {
         Self {
             labeler_id: PRIMARY,
             did: config.service.did.as_str().to_owned(),
             url: config.service.public_url.as_str().to_owned(),
-            twin: Some(config.private_labeler.did.as_str().to_owned()),
+            twin: Some(config.kryphocron_labeler.did.as_str().to_owned()),
         }
     }
 
@@ -192,7 +192,7 @@ pub struct AppState {
     /// (the primary's: the service identity).
     pub auth: Arc<ServiceAuth>,
     /// The primary twin's label endpoints' verifier (prism only).
-    pub private_auth: Arc<ServiceAuth>,
+    pub kryphocron_auth: Arc<ServiceAuth>,
     /// The label fan-out.
     pub sequencer: Sequencer,
     /// The labeler DID-document check's last verdicts.
@@ -530,7 +530,7 @@ pub fn labels_only_router(state: &AppState, labeler: i64, public: &Identity) -> 
 }
 
 /// Builds a verifier: `aud`, and the one issuer it accepts (`Some` for a
-/// twin's label routes: `[prism] did`, [`ServiceAuth::private_labels`]).
+/// twin's label routes: `[prism] did`, [`ServiceAuth::kryphocron_labels`]).
 pub type Verifier = Arc<dyn Fn(&str, Option<&str>) -> ServiceAuth + Send + Sync>;
 
 /// The routes `cairn serve` merges onto a moderation labeler's [`router`]
@@ -564,7 +564,7 @@ impl Surfaces {
         match (identity.side, labeler.kind) {
             (Side::Kryphocron, _) => {
                 let auth = if labeler.is_primary {
-                    p.private_auth.clone()
+                    p.kryphocron_auth.clone()
                 } else {
                     Arc::new((self.verifier)(
                         &identity.did,

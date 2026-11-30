@@ -220,7 +220,7 @@ async fn the_identity_step_refuses_what_it_must(pool: PgPool) {
                 Side::Kryphocron,
                 DocMode::CairnWeb,
                 "",
-                "tags-private.example",
+                "tags-kryphocron.example",
             ),
         )
         .await,

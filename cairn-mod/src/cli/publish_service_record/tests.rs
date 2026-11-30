@@ -10,7 +10,7 @@ use crate::model::scope::{E1Failed, Memberships};
 use crate::testing::{Reply, StubServer, config_with};
 
 const SERVICE_DID: &str = "did:web:mod.example";
-const PRIVATE_DID: &str = "did:web:labels-private.mod.example";
+const KRYPHOCRON_DID: &str = "did:web:labels-kryphocron.mod.example";
 const GET: &str = "/xrpc/com.atproto.repo.getRecord";
 const PUT: &str = "/xrpc/com.atproto.repo.putRecord";
 const CREATE: &str = "/xrpc/com.atproto.repo.createRecord";
@@ -109,7 +109,7 @@ fn loaded_at(stub: &StubServer) -> Loaded {
     let mut l = loaded("");
     let url = crate::config::NormalizedUrl::parse(&stub.url()).unwrap();
     l.config.service.pds_url = Some(url.clone());
-    l.config.private_labeler.pds_url = Some(url);
+    l.config.kryphocron_labeler.pds_url = Some(url);
     l
 }
 
@@ -198,7 +198,7 @@ fn the_password_file_must_be_0600_and_ours() {
 #[test]
 fn the_labeler_argument_takes_the_pair_or_a_did() {
     assert_eq!(Which::parse("public"), Ok(Which::Public));
-    assert_eq!(Which::parse("private"), Ok(Which::Private));
+    assert_eq!(Which::parse("kryphocron"), Ok(Which::Kryphocron));
     assert_eq!(Which::parse("both"), Ok(Which::Both));
     assert_eq!(
         Which::parse("did:plc:eulabelerzaaaaaaaaaaaaaa"),
@@ -326,7 +326,7 @@ async fn a_published_record_is_swapped_and_a_concurrent_change_stops(pool: PgPoo
         LOGIN,
         [Reply::json(
             200,
-            &json!({"accessJwt": "A", "refreshJwt": "R", "did": PRIVATE_DID}),
+            &json!({"accessJwt": "A", "refreshJwt": "R", "did": KRYPHOCRON_DID}),
         )],
     );
     stub.script(
@@ -347,7 +347,7 @@ async fn a_published_record_is_swapped_and_a_concurrent_change_stops(pool: PgPoo
     );
     stub.script("POST", LOGOUT, [Reply::status(200)]);
     let l = loaded("");
-    let t = &targets(&l, &pool, &Which::Private).await.unwrap()[0];
+    let t = &targets(&l, &pool, &Which::Kryphocron).await.unwrap()[0];
     let pds = Url::parse(&stub.url()).unwrap();
     let w = write_identity(&pool, &stub_http(), &pds, "pw", t, None)
         .await
@@ -430,7 +430,7 @@ async fn refusals_come_before_any_network_call(pool: PgPool) {
     // and E1 would answer; the list check stops first.
     let both = PasswordFiles {
         public: &pw,
-        private: &pw,
+        kryphocron: &pw,
     };
     let err = publish(
         &l,
@@ -458,10 +458,10 @@ async fn refusals_come_before_any_network_call(pool: PgPool) {
     .unwrap_err();
     assert!(matches!(err, PublishError::Pds(_)), "{err}");
     assert_eq!(published(&pool).await, None);
-    // `--private-password-file` is read only when the kryphocron record is
+    // `--kryphocron-password-file` is read only when the kryphocron record is
     // written: a public-only run gets past it (to the PDS), a run for both
     // refuses it (exit 78) before any call.
-    let missing = Path::new("/nonexistent/private.password");
+    let missing = Path::new("/nonexistent/kryphocron.password");
     let err = publish(
         &loaded(""),
         &pool,
@@ -469,7 +469,7 @@ async fn refusals_come_before_any_network_call(pool: PgPool) {
         &HttpClient::new(),
         PasswordFiles {
             public: &pw,
-            private: missing,
+            kryphocron: missing,
         },
         &Which::Public,
     )
@@ -483,7 +483,7 @@ async fn refusals_come_before_any_network_call(pool: PgPool) {
         &HttpClient::new(),
         PasswordFiles {
             public: &pw,
-            private: missing,
+            kryphocron: missing,
         },
         &Which::Both,
     )
@@ -507,10 +507,10 @@ async fn refusals_come_before_any_network_call(pool: PgPool) {
 /// The kryphocron twin's record: the one label value set, and the
 /// three lists present and empty.
 #[test]
-fn the_private_record_lists_label_values_only() {
+fn the_kryphocron_record_lists_label_values_only() {
     let l = loaded("");
     let (reasons, labels) = load_lists(&l).unwrap();
-    let r = private_service_record(&labels, "t");
+    let r = kryphocron_service_record(&labels, "t");
     assert_eq!(r["$type"], SERVICE_COLLECTION);
     assert_eq!(r["subjectTypes"], json!([]));
     assert_eq!(r["reasonTypes"], json!([]));
@@ -527,7 +527,7 @@ fn the_private_record_lists_label_values_only() {
 /// the list is left out, so every collection, the kryphocron one included, is
 /// offered for reports to the public DID.
 #[test]
-fn a_labeler_without_a_twin_offers_no_private_collection() {
+fn a_labeler_without_a_twin_offers_no_kryphocron_collection() {
     let without = subject_collections_for(false).unwrap();
     assert!(!without.contains(&crate::model::subject::POST_PRIVATE));
     assert_eq!(without, PUBLIC_MODERABLE);
@@ -535,12 +535,12 @@ fn a_labeler_without_a_twin_offers_no_private_collection() {
 }
 
 #[crate::testing::cairn_test]
-async fn both_writes_the_private_record_first_to_its_own_repo(pool: PgPool) {
+async fn both_writes_the_kryphocron_record_first_to_its_own_repo(pool: PgPool) {
     let stub = StubServer::start().await;
-    empty_pds(&stub, &[PRIVATE_DID, SERVICE_DID], 3);
+    empty_pds(&stub, &[KRYPHOCRON_DID, SERVICE_DID], 3);
     let l = loaded_at(&stub);
     let pw = file("pw", "public-pass", 0o600);
-    let ppw = file("ppw", "private-pass", 0o600);
+    let ppw = file("ppw", "kryphocron-pass", 0o600);
     let out = publish(
         &l,
         &pool,
@@ -548,21 +548,21 @@ async fn both_writes_the_private_record_first_to_its_own_repo(pool: PgPool) {
         &stub_http(),
         PasswordFiles {
             public: &pw,
-            private: &ppw,
+            kryphocron: &ppw,
         },
         &Which::Both,
     )
     .await
     .unwrap();
     assert_eq!(out.len(), 2);
-    assert_eq!(out[0].did, PRIVATE_DID);
+    assert_eq!(out[0].did, KRYPHOCRON_DID);
     assert_eq!(out[0].records[0].1, "bafy0");
     assert_eq!(out[1].records[0].1, "bafy1");
     assert_eq!(out[1].mode, Some(Mode::Community));
     let logins = stub.requests_to(LOGIN);
     assert_eq!(
         body(&logins[0]),
-        json!({"identifier": PRIVATE_DID, "password": "private-pass"})
+        json!({"identifier": KRYPHOCRON_DID, "password": "kryphocron-pass"})
     );
     assert_eq!(
         body(&logins[1]),
@@ -570,12 +570,12 @@ async fn both_writes_the_private_record_first_to_its_own_repo(pool: PgPool) {
     );
     let creates = stub.requests_to(CREATE);
     assert_eq!(creates.len(), 3);
-    let private = body(&creates[0]);
-    assert_eq!(private["repo"], PRIVATE_DID);
-    assert_eq!(private["record"]["subjectTypes"], json!([]));
+    let kryphocron = body(&creates[0]);
+    assert_eq!(kryphocron["repo"], KRYPHOCRON_DID);
+    assert_eq!(kryphocron["record"]["subjectTypes"], json!([]));
     assert_eq!(
         creates[0].headers["authorization"],
-        format!("Bearer ACCESS-{PRIVATE_DID}").as_str()
+        format!("Bearer ACCESS-{KRYPHOCRON_DID}").as_str()
     );
     assert_eq!(body(&creates[1])["repo"], SERVICE_DID);
     assert_eq!(body(&creates[2])["collection"], REASON_SET_COLLECTION);
@@ -585,11 +585,11 @@ async fn both_writes_the_private_record_first_to_its_own_repo(pool: PgPool) {
 }
 
 #[crate::testing::cairn_test]
-async fn the_private_labeler_alone_records_no_mode_and_needs_no_scope(pool: PgPool) {
+async fn the_kryphocron_labeler_alone_records_no_mode_and_needs_no_scope(pool: PgPool) {
     let stub = StubServer::start().await;
-    empty_pds(&stub, &[PRIVATE_DID], 1);
+    empty_pds(&stub, &[KRYPHOCRON_DID], 1);
     let l = loaded_at(&stub);
-    let ppw = file("ppw", "private-pass", 0o600);
+    let ppw = file("ppw", "kryphocron-pass", 0o600);
     let out = publish(
         &l,
         &pool,
@@ -597,9 +597,9 @@ async fn the_private_labeler_alone_records_no_mode_and_needs_no_scope(pool: PgPo
         &stub_http(),
         PasswordFiles {
             public: Path::new("/nonexistent/public.password"),
-            private: &ppw,
+            kryphocron: &ppw,
         },
-        &Which::Private,
+        &Which::Kryphocron,
     )
     .await
     .unwrap();
@@ -624,7 +624,7 @@ async fn the_public_record_needs_no_scope(pool: PgPool) {
         &stub_http(),
         PasswordFiles {
             public: &pw,
-            private: Path::new("/nonexistent/private.password"),
+            kryphocron: Path::new("/nonexistent/kryphocron.password"),
         },
         &Which::Public,
     )
@@ -637,7 +637,7 @@ async fn the_public_record_needs_no_scope(pool: PgPool) {
 }
 
 #[crate::testing::cairn_test]
-async fn a_private_session_for_another_did_writes_nothing_at_all(pool: PgPool) {
+async fn a_kryphocron_session_for_another_did_writes_nothing_at_all(pool: PgPool) {
     let stub = StubServer::start().await;
     // The kryphocron twin's password signs in as the service account.
     empty_pds(&stub, &[SERVICE_DID, SERVICE_DID], 3);
@@ -650,7 +650,7 @@ async fn a_private_session_for_another_did_writes_nothing_at_all(pool: PgPool) {
         &stub_http(),
         PasswordFiles {
             public: &pw,
-            private: &pw,
+            kryphocron: &pw,
         },
         &Which::Both,
     )
@@ -658,7 +658,7 @@ async fn a_private_session_for_another_did_writes_nothing_at_all(pool: PgPool) {
     .unwrap_err();
     assert!(
         err.to_string()
-            .contains("not did:web:labels-private.mod.example"),
+            .contains("not did:web:labels-kryphocron.mod.example"),
         "{err}"
     );
     assert!(stub.requests_to(CREATE).is_empty());
@@ -723,7 +723,7 @@ async fn a_did_names_any_identity_and_the_publish_is_recorded(pool: PgPool) {
         &stub_http(),
         PasswordFiles {
             public: &pw,
-            private: Path::new("/nonexistent"),
+            kryphocron: Path::new("/nonexistent"),
         },
         &Which::Did(eu.into()),
     )
@@ -784,7 +784,7 @@ async fn a_did_names_any_identity_and_the_publish_is_recorded(pool: PgPool) {
         &stub_http(),
         PasswordFiles {
             public: &pw,
-            private: &pw,
+            kryphocron: &pw,
         },
         &Which::Did("did:plc:nobodyzaaaaaaaaaaaaaaaaa".into()),
     )
@@ -802,9 +802,9 @@ public_url = "https://mod.example"
 signing_key_path = "/k"
 pds_url = "https://pds.example"
 repo_key = "did:key:zQ3shwPCvpBTKrDwtwYtJfrBD1nCBHbwwp4PRtyhDGA98s3oN"
-[private_labeler]
-did = "did:web:labels-private.mod.example"
-public_url = "https://labels-private.mod.example"
+[kryphocron_labeler]
+did = "did:web:labels-kryphocron.mod.example"
+public_url = "https://labels-kryphocron.mod.example"
 signing_key_path = "/pk"
 [prism]
 did = "did:web:prism.example"

@@ -6,7 +6,7 @@
 //!    and ready ([`crate::db::indexes::not_ready`]), exit 78 otherwise.
 //! 2. **Import** ([`import`]), once: one transaction, under the instance
 //!    lock and the chain-tip lock, writes the primary's two identities from
-//!    `[service]` and `[private_labeler]` (`did`, `public_url`, `pds_url`,
+//!    `[service]` and `[kryphocron_labeler]` (`did`, `public_url`, `pds_url`,
 //!    `repo_key`; the DIDs were already compared with, or on a fresh
 //!    install recorded in, `service_state.labeler_dids`), their keys (the
 //!    TOML key files, as `n = 0` rows marked `toml`), the definitions and
@@ -122,8 +122,8 @@ pub enum Publish<'a> {
 pub struct Sources<'a> {
     /// `[service]`.
     pub public: TomlIdentity<'a>,
-    /// `[private_labeler]`.
-    pub private: TomlIdentity<'a>,
+    /// `[kryphocron_labeler]`.
+    pub kryphocron: TomlIdentity<'a>,
     /// The definitions as `load()` resolved them.
     pub definitions: &'a LabelValues,
     /// Where they came from (`file` or `default`).
@@ -157,11 +157,11 @@ impl<'a> Sources<'a> {
                 did_document_base: None,
                 older_keys: &[],
             },
-            private: TomlIdentity {
-                did: config.private_labeler.did.as_str(),
-                origin: &config.private_labeler.public_url,
-                pds_url: config.private_labeler.pds_url.as_ref(),
-                repo_key: config.private_labeler.repo_key.as_deref(),
+            kryphocron: TomlIdentity {
+                did: config.kryphocron_labeler.did.as_str(),
+                origin: &config.kryphocron_labeler.public_url,
+                pds_url: config.kryphocron_labeler.pds_url.as_ref(),
+                repo_key: config.kryphocron_labeler.repo_key.as_deref(),
                 key: keys.1,
                 uuid: None,
                 handle: None,
@@ -381,7 +381,7 @@ pub async fn import_in(
     now: DateTime<Utc>,
 ) -> Result<ImportedIn, sqlx::Error> {
     let public_id = insert_identity(conn, Side::Public, &sources.public, now).await?;
-    insert_identity(conn, Side::Kryphocron, &sources.private, now).await?;
+    insert_identity(conn, Side::Kryphocron, &sources.kryphocron, now).await?;
     let definitions =
         store::insert_definitions(conn, PRIMARY, sources.definitions, "operator", now).await?;
     let reasons = store::insert_reasons(conn, PRIMARY, sources.reasons, "operator", now).await?;
@@ -400,9 +400,9 @@ pub async fn import_in(
         reasons,
         body: serde_json::json!({
             "public": sources.public.did,
-            "private": sources.private.did,
+            "kryphocron": sources.kryphocron.did,
             "keys": usize::from(sources.public.key.is_some())
-                + usize::from(sources.private.key.is_some()),
+                + usize::from(sources.kryphocron.key.is_some()),
             "definitions": definitions,
             "definitionsFrom": sources.definitions_from,
             "reasons": reasons,
@@ -599,7 +599,7 @@ pub async fn owner_on_primary(pool: &PgPool) -> Result<bool, sqlx::Error> {
 /// A difference between the database's primary pair and the TOML.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PairMismatch {
-    /// `public` or `private`.
+    /// `public` or `kryphocron`.
     pub side: &'static str,
     /// What the database holds (`did origin`).
     pub recorded: String,
@@ -608,7 +608,7 @@ pub struct PairMismatch {
 }
 
 /// Compare the database's primary pair with `[service]` and
-/// `[private_labeler]`: `did` and `public_url` must match.
+/// `[kryphocron_labeler]`: `did` and `public_url` must match.
 /// `None` when they do, or before the import.
 ///
 /// # Errors
@@ -624,11 +624,11 @@ pub async fn check_primary(
             .fetch_all(pool)
             .await?;
     for (side, did, origin) in rows {
-        let (name, want_did, want_origin) = if side == "private" {
+        let (name, want_did, want_origin) = if side == "kryphocron" {
             (
-                "private",
-                config.private_labeler.did.as_str(),
-                config.private_labeler.public_url.as_str(),
+                "kryphocron",
+                config.kryphocron_labeler.did.as_str(),
+                config.kryphocron_labeler.public_url.as_str(),
             )
         } else {
             (
@@ -761,7 +761,7 @@ pub async fn backfill(pool: &PgPool) -> Result<Backfilled, sqlx::Error> {
             .fetch_all(pool)
             .await?;
     let id_of = |side: &str| pair.iter().find(|(s, _)| s == side).map(|(_, id)| *id);
-    if let (Some(public), Some(private)) = (id_of("public"), id_of("private")) {
+    if let (Some(public), Some(kryphocron)) = (id_of("public"), id_of("kryphocron")) {
         let mut after = 0_i64;
         loop {
             let mut tx = pool.begin().await?;
@@ -783,7 +783,7 @@ pub async fn backfill(pool: &PgPool) -> Result<Backfilled, sqlx::Error> {
                 .iter()
                 .filter_map(|(id, uri)| {
                     let ask = match uri.as_deref().map(kind_for_uri) {
-                        Some(Ok(LabelerKind::Kryphocron)) => private,
+                        Some(Ok(LabelerKind::Kryphocron)) => kryphocron,
                         Some(Ok(LabelerKind::Public)) | None => public,
                         Some(Err(_)) => return None,
                     };

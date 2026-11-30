@@ -92,7 +92,7 @@ enum Asker {
     /// The primary's public identity.
     Public,
     /// The primary's kryphocron twin.
-    Private,
+    Kryphocron,
     /// Another identity, by DID.
     Did(String),
 }
@@ -101,7 +101,7 @@ impl Asker {
     fn name(&self) -> &str {
         match self {
             Self::Public => "public",
-            Self::Private => "private",
+            Self::Kryphocron => "kryphocron",
             Self::Did(d) => d,
         }
     }
@@ -115,17 +115,17 @@ pub struct Restore {
     /// The primary public identity's client (DIDs and public records).
     pub public: E6Client,
     /// The primary twin's client (`tools.kryphocron.*` records).
-    pub private: E6Client,
+    pub kryphocron: E6Client,
     others: std::collections::BTreeMap<String, E6Client>,
     polls: Mutex<std::collections::HashMap<Asker, Poll>>,
 }
 
 impl Restore {
     /// E6 over the primary pair's clients.
-    pub fn new(public: E6Client, private: E6Client) -> Self {
+    pub fn new(public: E6Client, kryphocron: E6Client) -> Self {
         Self {
             public,
-            private,
+            kryphocron,
             others: std::collections::BTreeMap::new(),
             polls: Mutex::default(),
         }
@@ -141,7 +141,7 @@ impl Restore {
     fn client(&self, asker: &Asker) -> Option<&E6Client> {
         match asker {
             Asker::Public => Some(&self.public),
-            Asker::Private => Some(&self.private),
+            Asker::Kryphocron => Some(&self.kryphocron),
             Asker::Did(d) => self.others.get(d),
         }
     }
@@ -223,7 +223,7 @@ impl Row {
             .map_or(Ok(LabelerKind::Public), kind_for_uri)
         {
             Ok(LabelerKind::Public) => Some(Asker::Public),
-            Ok(LabelerKind::Kryphocron) => Some(Asker::Private),
+            Ok(LabelerKind::Kryphocron) => Some(Asker::Kryphocron),
             Err(_) => None,
         }
     }
@@ -385,7 +385,7 @@ where
                     labeler == crate::model::labeler::PRIMARY,
                     Side::parse(&side)?,
                 ) {
-                    (true, Side::Kryphocron) => Asker::Private,
+                    (true, Side::Kryphocron) => Asker::Kryphocron,
                     (true, Side::Public) => Asker::Public,
                     (false, _) => Asker::Did(did),
                 };

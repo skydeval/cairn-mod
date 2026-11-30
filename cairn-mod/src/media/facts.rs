@@ -66,12 +66,12 @@ impl Row {
 /// `[media] sources` host (its media is served only through prism).
 pub fn clear_refs(uri: &str, value: &LexValue) -> std::collections::BTreeMap<BlobCid, Declared> {
     let tier = read_tier(uri);
-    if tier == ReadTier::Hidden {
+    if tier == ReadTier::Umbrae {
         return std::collections::BTreeMap::new();
     }
-    let private = tier == ReadTier::Private;
+    let kryphocron = tier == ReadTier::Kryphocron;
     match value {
-        LexValue::Map(m) if private => {
+        LexValue::Map(m) if kryphocron => {
             let mut clear = m.clone();
             for k in ["text", "facets", "embed"] {
                 clear.remove(k);

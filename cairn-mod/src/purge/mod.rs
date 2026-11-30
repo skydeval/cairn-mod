@@ -36,7 +36,7 @@
 //!   Event transactions clear both marks (`lock_for_event`), and an account
 //!   takedown's capture transactions do too
 //!   ([`OrderedTx::clear_purge_marks`]).
-//! - **Kept**: `moderation_event`, `private_view`, `label`, outbox,
+//! - **Kept**: `moderation_event`, `kryphocron_view`, `label`, outbox,
 //!   report-layer, inbox and safelink rows. A capture of a purged DID's post
 //!   is refused with [`snapshot_purged`] and writes no row.
 //! - **Nothing decoded** is ever stored: kryphocron posts are decoded from the

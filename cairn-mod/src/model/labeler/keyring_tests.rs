@@ -24,14 +24,14 @@ use crate::testing::labelers::{
 use crate::xrpc::hosts::{Target, target};
 
 const PUB: &str = "did:web:mod.example";
-const PRIV: &str = "did:web:labels-private.mod.example";
+const PRIV: &str = "did:web:labels-kryphocron.mod.example";
 const L2: &str = "did:web:eu.mod.example";
 const AUTHOR: &str = "did:plc:authorzaaaaaaaaaaaaaaaaa";
 
 fn toml() -> TomlKeys {
     TomlKeys {
         public: Ok(Arc::new(primary_key())),
-        private: Ok(Arc::new(kryphocron_twin_key())),
+        kryphocron: Ok(Arc::new(kryphocron_twin_key())),
     }
 }
 
@@ -122,7 +122,7 @@ async fn the_primary_pair_signs_byte_for_byte_as_before(pool: PgPool) {
     assert_eq!(ring.header(), KeyHeader::default());
     let labelers = ring.primary_labelers(PUB, PRIV);
     assert!(labelers.public.key.same_key(&primary_key()));
-    assert!(labelers.private.key.same_key(&kryphocron_twin_key()));
+    assert!(labelers.kryphocron.key.same_key(&kryphocron_twin_key()));
     for (subject, key) in [
         (Subject::account(AUTHOR).unwrap(), primary_key()),
         (
@@ -176,7 +176,7 @@ async fn a_bad_key_file_makes_only_its_identity_unable_to_sign(pool: PgPool) {
     k2.write_new(&path).unwrap();
     let (ring, refusals) = start(&pool, Some(&dir)).await;
     assert!(refusals.is_empty());
-    assert!(ring.signer.unwrap().unwrap().same_key(&k2));
+    assert!(ring.signer(L2).unwrap().unwrap().same_key(&k2));
     assert!(can_sign(&pool, L2).await);
 
     let unable = |why: &'static str| {
@@ -184,7 +184,7 @@ async fn a_bad_key_file_makes_only_its_identity_unable_to_sign(pool: PgPool) {
         let pool = pool.clone();
         async move {
             ring.reload().await;
-            let b = ring.signer.unwrap_err();
+            let b = ring.signer(L2).unwrap_err();
             assert_eq!(b.error_name(), "LabelerKeyUnavailable", "{why}");
             assert!(b.why().contains(why), "{}", b.why());
             assert!(!can_sign(&pool, L2).await);
@@ -211,7 +211,7 @@ async fn a_bad_key_file_makes_only_its_identity_unable_to_sign(pool: PgPool) {
     // The right file back: it signs again without a restart.
     k2.write_new(&path).unwrap();
     ring.reload().await;
-    assert!(ring.signer.unwrap().is_some());
+    assert!(ring.signer(L2).unwrap().is_some());
     assert!(can_sign(&pool, L2).await);
 }
 
@@ -345,7 +345,7 @@ async fn a_generating_orphan_blocks_nothing(pool: PgPool) {
         .write_new(&dir.join(&orphan))
         .unwrap();
     let (ring, _) = start(&pool, Some(&dir)).await;
-    assert_eq!(ring.signer.unwrap().unwrap().did_key(), g.public_key);
+    assert_eq!(ring.signer(L2).unwrap().unwrap().did_key(), g.public_key);
     assert!(ring.header().unable.is_empty());
 }
 
@@ -362,7 +362,7 @@ async fn a_new_key_joins_on_the_registrys_notification(pool: PgPool) {
         .await
         .unwrap();
     assert_eq!(
-        ring.signer.unwrap_err().error_name(),
+        ring.signer(L2).unwrap_err().error_name(),
         "LabelerKeyUnavailable",
         "no key yet"
     );
@@ -377,7 +377,7 @@ async fn a_new_key_joins_on_the_registrys_notification(pool: PgPool) {
     .unwrap();
     let mut joined = false;
     for _ in 0..200 {
-        if let Ok(Some(k)) = ring.signer
+        if let Ok(Some(k)) = ring.signer(L2)
             && k.did_key() == g.public_key
         {
             joined = true;
@@ -399,7 +399,7 @@ async fn a_primary_without_its_key_refuses_unless_a_newer_key_exists(pool: PgPoo
         public: Err(KeyFileError::NotConfigured {
             setting: "[service] signing_key_path",
         }),
-        private: Ok(Arc::new(kryphocron_twin_key())),
+        kryphocron: Ok(Arc::new(kryphocron_twin_key())),
     };
     let (_, refusals) = KeyRing::start(&pool, None, missing.clone(), [false, true])
         .await
@@ -426,7 +426,7 @@ async fn a_primary_without_its_key_refuses_unless_a_newer_key_exists(pool: PgPoo
     );
     let labelers = ring.primary_labelers(PUB, PRIV);
     assert!(!labelers.public.key.same_key(&primary_key()));
-    assert!(labelers.private.key.same_key(&kryphocron_twin_key()));
+    assert!(labelers.kryphocron.key.same_key(&kryphocron_twin_key()));
 }
 
 /// The `plc` case: a parsed document naming one of the
@@ -621,7 +621,7 @@ async fn a_key_dir_that_cannot_be_read_closes_unknown_hosts(pool: PgPool) {
     let (ring, _) = start(&pool, None).await;
     assert!(ring.lost_hosts().get().key_dir_unreadable);
     assert_eq!(
-        ring.signer.unwrap_err().error_name(),
+        ring.signer(L2).unwrap_err().error_name(),
         "LabelerKeyUnavailable"
     );
     assert!(ring.signer(PUB).is_ok());
@@ -632,7 +632,7 @@ async fn a_key_dir_that_cannot_be_read_closes_unknown_hosts(pool: PgPool) {
     std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o750)).unwrap();
     let (ring, _) = start(&pool, Some(&dir)).await;
     assert!(
-        ring.signer.unwrap().is_some(),
+        ring.signer(L2).unwrap().is_some(),
         "keys it can read keep working"
     );
     assert!(ring.header().dir_unusable.is_some());
@@ -669,7 +669,7 @@ async fn after_a_rotation_the_toml_key_is_not_read(pool: PgPool) {
         public: Err(KeyFileError::NotConfigured {
             setting: "[service] signing_key_path",
         }),
-        private: Ok(Arc::new(kryphocron_twin_key())),
+        kryphocron: Ok(Arc::new(kryphocron_twin_key())),
     };
     let (ring, refusals) = KeyRing::start(&pool, Some(dir), missing, [false, true])
         .await

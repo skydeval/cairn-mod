@@ -63,7 +63,7 @@ fn strings<'a>(record: &'a Value, field: &str) -> Vec<&'a str> {
 pub const PUBLIC_RECORDS: &str =
     "public posts and other public records (lists, feeds, starter packs and the rest)";
 /// Said for the kryphocron posts a twin takes.
-pub const PRIVATE_POSTS: &str = "kryphocron posts (through its kryphocron twin)";
+pub const KRYPHOCRON_POSTS: &str = "kryphocron posts (through its kryphocron twin)";
 
 /// The summary of `record` (a moderation labeler's public service record,
 /// `None` while it cannot be computed), for a labeler with or without a
@@ -94,14 +94,14 @@ pub fn of_record(record: Option<&Value>, has_kryphocron_twin: bool) -> Reportabl
                     what.push(PUBLIC_RECORDS);
                     posts = true;
                     if has_kryphocron_twin {
-                        what.push(PRIVATE_POSTS);
+                        what.push(KRYPHOCRON_POSTS);
                     }
                 }
                 Some(_) => {
                     let listed = strings(record, "subjectCollections");
                     posts = listed
                         .iter()
-                        .any(|c| c.ends_with(".post") || c.ends_with("Private"));
+                        .any(|c| c.ends_with(".post") || c.ends_with("Kryphocron"));
                     what.extend(listed.into_iter().map(collection_words));
                 }
             }
@@ -196,7 +196,7 @@ mod tests {
         let r = of_record(Some(&twin), true);
         assert_eq!(
             r.what,
-            format!("accounts, {PUBLIC_RECORDS}, {PRIVATE_POSTS}")
+            format!("accounts, {PUBLIC_RECORDS}, {KRYPHOCRON_POSTS}")
         );
         assert!(!r.no_posts && !r.nothing);
         assert_eq!(r.why, "");

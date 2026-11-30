@@ -238,7 +238,7 @@ impl Setup {
         if !a.client.is_empty() {
             s += &format!("horizon_url = {}\n", quote(&a.client));
         }
-        s += "\n# The kryphocron twin. Its DID and host cannot change once cairn has run.\n[private_labeler]\n";
+        s += "\n# The kryphocron twin. Its DID and host cannot change once cairn has run.\n[kryphocron_labeler]\n";
         s += &format!("did = {}\n", quote(&format!("did:web:{twin}")));
         s += &format!("public_url = {}\n", quote(&format!("https://{twin}")));
         s += &format!("signing_key_path = {}\n", file(TWIN_KEY));

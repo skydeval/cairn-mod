@@ -729,7 +729,7 @@ async fn labeler_probe(loaded: &crate::config::Loaded, did: &str) -> ExitCode {
     let signer =
         crate::auth::outbound::ServiceSigner::new(did, key, Arc::new(crate::clock::SystemClock));
     let client = crate::clients::prism::e6::E6Client::new(Arc::new(
-        crate::clients::prism::PrismClient::private_labeler(
+        crate::clients::prism::PrismClient::kryphocron_labeler(
             http,
             resolver,
             signer,
@@ -1272,7 +1272,7 @@ async fn member(loaded: &crate::config::Loaded, command: &MemberCommand) -> Exit
     };
     let did = &account.did;
     let label = account.label();
-    if did == loaded.config.private_labeler.did.as_str() {
+    if did == loaded.config.kryphocron_labeler.did.as_str() {
         return fail(BAD_ARGUMENT, "the kryphocron twin's DID cannot be a member");
     }
     let pool = match super::connect(loaded).await {
@@ -1649,7 +1649,12 @@ mod tests {
                 false,
                 Some("nowhere"),
             ),
-            add("did:web:labels-private.mod.example", "triage", false, None),
+            add(
+                "did:web:labels-kryphocron.mod.example",
+                "triage",
+                false,
+                None,
+            ),
         ] {
             assert_eq!(member(&loaded, &c).await, bad, "{c:?}");
         }
@@ -1879,7 +1884,7 @@ mod tests {
         let labelers = crate::model::labels::Labelers::new(
             "did:web:mod.example",
             Arc::new(crate::auth::key::SigningKey::from_bytes([7; 32])),
-            "did:web:labels-private.mod.example",
+            "did:web:labels-kryphocron.mod.example",
             Arc::new(crate::auth::key::SigningKey::from_bytes([9; 32])),
         );
         let mut tx = OrderedTx::begin(pool).await.unwrap();
@@ -1901,14 +1906,14 @@ mod tests {
     async fn labels_prints_the_state_and_the_labeler_from_the_database(pool: sqlx::PgPool) {
         use crate::model::events::{Event, EventType};
         let loaded = crate::cli::tests::config_for(&pool).await;
-        let private = Subject::record(
+        let kryphocron = Subject::record(
             "at://did:plc:authorzaaaaaaaaaaaaaaaaa/tools.kryphocron.feed.postPrivate/3k",
         )
         .unwrap();
         let account = Subject::account("did:plc:authorzaaaaaaaaaaaaaaaaa").unwrap();
         let mut takedown = Event::new(
             EventType::Takedown,
-            private.clone(),
+            kryphocron.clone(),
             "did:plc:modzaaaaaaaaaaaaaaaaaaaa",
         );
         takedown.subject_cid = Some("bafypriv".into());
@@ -1936,7 +1941,7 @@ mod tests {
         .await
         .unwrap();
 
-        let text = labels_report(&pool, &loaded.config, &private)
+        let text = labels_report(&pool, &loaded.config, &kryphocron)
             .await
             .unwrap();
         let lines: Vec<&str> = text.lines().collect();
@@ -1946,7 +1951,7 @@ mod tests {
         );
         assert_eq!(
             lines[1],
-            "labeler kryphocron did:web:labels-private.mod.example"
+            "labeler kryphocron did:web:labels-kryphocron.mod.example"
         );
         assert!(
             lines[2].starts_with("!takedown\tbafypriv\tactive\tcts "),

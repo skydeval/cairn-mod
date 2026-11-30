@@ -27,7 +27,7 @@ use crate::model::snapshot::e5::InstanceClock;
 use crate::model::subject::{POST_PRIVATE, Subject};
 use crate::relay::TrackedSet;
 use crate::relay::tracked::Class;
-use crate::testing::{LabelFixture, OutboxFixture, TEST_PRIVATE_LABELER, TestSubject};
+use crate::testing::{LabelFixture, OutboxFixture, TEST_KRYPHOCRON_LABELER, TestSubject};
 
 const CACHE: &str = "https://cache.example";
 
@@ -185,7 +185,7 @@ async fn version(pool: &PgPool, uri: &str, cid: &str) -> Option<(String, String,
 }
 
 #[crate::testing::cairn_test]
-async fn a_private_capture_reads_e5_and_the_pds_and_agreement_sets_no_marks(pool: PgPool) {
+async fn a_kryphocron_capture_reads_e5_and_the_pds_and_agreement_sets_no_marks(pool: PgPool) {
     let h = default_capture(&pool);
     let uri = priv_uri();
     let x = pv(1);
@@ -225,7 +225,7 @@ async fn the_capture_is_stored_before_the_takedown_label(pool: PgPool) {
     let labelers = Labelers::new(
         crate::testing::TEST_PUBLIC_LABELER,
         Arc::new(SigningKey::from_bytes([0x42; 32])),
-        TEST_PRIVATE_LABELER,
+        TEST_KRYPHOCRON_LABELER,
         Arc::new(SigningKey::from_bytes([0x43; 32])),
     );
     let mut tx = OrderedTx::begin(&pool).await.unwrap();
@@ -375,7 +375,7 @@ async fn a_pds_deletion_against_an_e5_version_is_held(pool: PgPool) {
 async fn an_earlier_takedown_still_applied_makes_both_answers_failed_reads(pool: PgPool) {
     let h = default_capture(&pool);
     let uri = priv_uri();
-    let subject = TestSubject::private_post(AUTHOR, "3kp");
+    let subject = TestSubject::kryphocron_post(AUTHOR, "3kp");
     // An earlier takedown's reversal not yet confirmed at the PDS, and its
     // negation still pending: the record row may still be applied, and the
     // `!takedown` label still stands at prism.
@@ -384,7 +384,7 @@ async fn an_earlier_takedown_still_applied_makes_both_answers_failed_reads(pool:
         .insert(&pool)
         .await;
     LabelFixture::new(
-        TEST_PRIVATE_LABELER,
+        TEST_KRYPHOCRON_LABELER,
         &uri,
         "!takedown",
         Utc::now() - TimeDelta::hours(1),
@@ -508,7 +508,7 @@ async fn tracked_records(pool: &PgPool, n: usize, open: &[usize]) -> Vec<String>
     let mut uris = Vec::new();
     for i in 0..n {
         let rkey = format!("r{i:02}");
-        let subject = TestSubject::private_post(AUTHOR, &rkey);
+        let subject = TestSubject::kryphocron_post(AUTHOR, &rkey);
         crate::testing::EventFixture::new("modEventComment", &subject)
             .insert(pool)
             .await;

@@ -136,7 +136,7 @@ async fn reveal_holders(
 ) -> Result<Response, XrpcError> {
     let origin = &st.origin;
     // prism alone (`[prism] did`), addressed to this origin's labeler.
-    st.private_auth
+    st.kryphocron_auth
         .verify_header_to(authorization(headers), GET_REVEAL_HOLDERS, &origin.did)
         .await
         .map_err(|_| XrpcError::authentication_required())?;

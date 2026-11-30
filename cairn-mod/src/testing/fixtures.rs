@@ -35,7 +35,7 @@ impl TestSubject {
     }
 
     /// A `tools.kryphocron.feed.postPrivate` record.
-    pub fn private_post(did: &str, rkey: &str) -> Self {
+    pub fn kryphocron_post(did: &str, rkey: &str) -> Self {
         Self::record(did, "tools.kryphocron.feed.postPrivate", rkey)
     }
 
@@ -148,7 +148,7 @@ impl EventFixture {
              VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, clock_timestamp(),
                      (SELECT 1 + greatest(
                           (SELECT coalesce(max(chain_seq), 0) FROM moderation_event),
-                          (SELECT coalesce(max(chain_seq), 0) FROM private_view))),
+                          (SELECT coalesce(max(chain_seq), 0) FROM kryphocron_view))),
                      decode(repeat('00', 32), 'hex'), decode(repeat('00', 32), 'hex'), $12)
              RETURNING id",
         )
@@ -575,7 +575,7 @@ mod tests {
         assert!(!a.is_record());
         assert_eq!(a.uri(), None);
         assert_eq!(a.uri_or_did(), "did:plc:azaaaaaaaaaaaaaaaaaaaaaa");
-        let r = TestSubject::private_post("did:plc:azaaaaaaaaaaaaaaaaaaaaaa", "3k");
+        let r = TestSubject::kryphocron_post("did:plc:azaaaaaaaaaaaaaaaaaaaaaa", "3k");
         assert_eq!(r.record_path, "tools.kryphocron.feed.postPrivate/3k");
         assert_eq!(
             r.uri().as_deref(),

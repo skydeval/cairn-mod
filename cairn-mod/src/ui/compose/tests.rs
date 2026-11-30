@@ -99,7 +99,7 @@ async fn env_with(pool: &PgPool, panel: PanelConfig) -> Env {
         },
         reasons: ReasonList::default_list().into(),
         service_did: loaded.config.service.did.as_str().to_owned(),
-        private_labeler_did: loaded.config.private_labeler.did.as_str().to_owned(),
+        kryphocron_labeler_did: loaded.config.kryphocron_labeler.did.as_str().to_owned(),
         public_sources: Arc::new(loaded.config.snapshot.public_sources.clone()),
         service: Some(Arc::new(route)),
         refresh_gate: Arc::default(),
@@ -431,7 +431,7 @@ async fn email_events_show_as_text_with_their_badges(pool: PgPool) {
 /// either role.
 #[crate::testing::cairn_test]
 async fn the_email_bodies_are_shown_to_privacy_view_holders_only(pool: PgPool) {
-    const BODY: &str = "PRIVATE-BODY-MARK-83";
+    const BODY: &str = "KRYPHOCRON-BODY-MARK-83";
     const SCHEDULED: &str = "SCHEDULED-BODY-MARK-91";
     let e = env(&pool, &["pds.example"]).await;
     let (m, _) = sign_in(&pool, MODERATOR, Role::Moderator).await;

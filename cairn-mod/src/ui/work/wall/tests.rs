@@ -13,7 +13,7 @@ use super::*;
 use crate::auth::roles::Role;
 use crate::model::cid::BlobCid;
 use crate::testing::fixtures::{ReportFixture, TestSubject, VersionFixture};
-use crate::ui::private_tests::stored;
+use crate::ui::kryphocron_tests::stored;
 use crate::ui::reports_tests::{MODERATOR, env, signed_in_as};
 
 /// The batch bar over any group of cases is exactly the batch actions every

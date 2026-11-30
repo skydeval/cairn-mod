@@ -267,7 +267,7 @@ async fn the_purge_step(pool: PgPool) {
         .member("did:plc:triagezaaaaaaaaaaaaaaaaa", Role::Triage)
         .await;
     let did = "did:plc:gonezaaaaaaaaaaaaaaaaaaa";
-    let (r, _) = ReportFixture::new(&TestSubject::private_post(did, "1"))
+    let (r, _) = ReportFixture::new(&TestSubject::kryphocron_post(did, "1"))
         .insert(&pool)
         .await;
     set_purging(&pool, did).await;

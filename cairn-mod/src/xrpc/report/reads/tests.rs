@@ -110,10 +110,10 @@ async fn each_filter_matches_what_it_should(pool: PgPool) {
         .await;
     // Whole seconds, so the stored (microsecond) times equal these.
     let base = Utc::now().trunc_subsecs(0) - Duration::hours(10);
-    let a_post = TestSubject::private_post("did:plc:azaaaaaaaaaaaaaaaaaaaaaa", "1");
+    let a_post = TestSubject::kryphocron_post("did:plc:azaaaaaaaaaaaaaaaaaaaaaa", "1");
     let a_pub = TestSubject::public_post("did:plc:azaaaaaaaaaaaaaaaaaaaaaa", "2");
     let a_acct = TestSubject::account("did:plc:azaaaaaaaaaaaaaaaaaaaaaa");
-    let b_post = TestSubject::private_post("did:plc:bzaaaaaaaaaaaaaaaaaaaaaa", "1");
+    let b_post = TestSubject::kryphocron_post("did:plc:bzaaaaaaaaaaaaaaaaaaaaaa", "1");
     let post = R::new(a_post.clone(), base).insert(&pool).await;
     let public = R::new(a_pub.clone(), base + Duration::hours(1))
         .insert(&pool)
@@ -265,7 +265,7 @@ async fn paging_loses_and_repeats_nothing(pool: PgPool) {
         let r = R {
             updated_at: updated,
             ..R::new(
-                TestSubject::private_post("did:plc:azaaaaaaaaaaaaaaaaaaaaaa", &i.to_string()),
+                TestSubject::kryphocron_post("did:plc:azaaaaaaaaaaaaaaaaaaaaaa", &i.to_string()),
                 created,
             )
         };
@@ -340,7 +340,7 @@ async fn strict_access_hides_listings_only(pool: PgPool) {
         status: "queued",
         queue_id: s,
         ..R::new(
-            TestSubject::private_post("did:plc:azaaaaaaaaaaaaaaaaaaaaaa", "1"),
+            TestSubject::kryphocron_post("did:plc:azaaaaaaaaaaaaaaaaaaaaaa", "1"),
             Utc::now() - Duration::hours(1),
         )
     }

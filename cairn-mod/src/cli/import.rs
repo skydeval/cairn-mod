@@ -17,7 +17,7 @@
 //! identities, keys and configuration come from the env and the flags, or,
 //! when `--config` exists, from it: `--config-dir` (default the config's
 //! directory) gets the generated key and secret files, `--key-dir` is the
-//! generated `[labelers] key_dir`, `--private-host` names the generated
+//! generated `[labelers] key_dir`, `--kryphocron-host` names the generated
 //! twin's host, and `--pds-url` (with `--repo-key`), `--repo-key` and
 //! `--handle` complete a did:web document cairn serves.
 //!
@@ -79,10 +79,9 @@ pub struct OzoneArgs {
     /// DID keeps its host).
     #[arg(long)]
     pub public_url: Option<String>,
-    /// The generated kryphocron twin's host (`private` is the twin's stored
-    /// name). Default: the public host with `-private` before its first dot.
+    /// The generated kryphocron twin's host. Default: the public host with `-kryphocron` before its first dot.
     #[arg(long)]
-    pub private_host: Option<String>,
+    pub kryphocron_host: Option<String>,
     /// For a did:web document cairn serves that names no PDS: the PDS of
     /// the labeler's repo (needs --repo-key).
     #[arg(long)]
@@ -256,7 +255,7 @@ fn options(
         owner: owner.clone(),
         prism_did: prism_did.clone(),
         public_url: args.public_url.clone(),
-        private_host: args.private_host.clone(),
+        kryphocron_host: args.kryphocron_host.clone(),
         pds_url,
         repo_key,
         handle,
@@ -427,7 +426,7 @@ mod tests {
             key_dir: DEFAULT_KEY_DIR.into(),
             rebase: Vec::new(),
             public_url: None,
-            private_host: None,
+            kryphocron_host: None,
             pds_url: None,
             repo_key: None,
             handle: None,

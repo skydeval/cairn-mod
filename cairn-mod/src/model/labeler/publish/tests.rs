@@ -133,7 +133,10 @@ async fn after_the_migration_a_read_back_shows_no_drift(pool: PgPool) {
     // TOML lists (the defaults), for community.
     let (reasons, labels) = crate::cli::publish_service_record::load_lists(&loaded).unwrap();
     let t = "2026-10-01T00:00:00.000Z";
-    let (public, private) = ("did:web:mod.example", "did:web:labels-private.mod.example");
+    let (public, kryphocron) = (
+        "did:web:mod.example",
+        "did:web:labels-kryphocron.mod.example",
+    );
     let (_pds, url) = pds_with(&[
         (
             public,
@@ -142,14 +145,14 @@ async fn after_the_migration_a_read_back_shows_no_drift(pool: PgPool) {
         ),
         (public, REASON_SET_COLLECTION, reasons.reason_set_record(t)),
         (
-            private,
+            kryphocron,
             SERVICE_COLLECTION,
-            private_service_record(&labels, t),
+            kryphocron_service_record(&labels, t),
         ),
     ])
     .await;
     set_pds(&pool, public, &url).await;
-    set_pds(&pool, private, &url).await;
+    set_pds(&pool, kryphocron, &url).await;
     registry.reload(1).await.unwrap();
     let r = resolver("http://127.0.0.1:9");
     let l = registry.primary().unwrap().labeler.get();
@@ -198,7 +201,7 @@ async fn after_the_migration_a_read_back_shows_no_drift(pool: PgPool) {
     registry.reload(1).await.unwrap();
     let drift = super::drift(&pool, &registry).await.unwrap();
     let dids: Vec<&str> = drift.iter().map(|d| d.did.as_str()).collect();
-    assert_eq!(dids, [public, private], "{drift:?}");
+    assert_eq!(dids, [public, kryphocron], "{drift:?}");
     let plans = plan(&pool, &r, &registry, 1, Some(Mode::Community))
         .await
         .unwrap()

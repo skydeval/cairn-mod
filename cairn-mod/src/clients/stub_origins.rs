@@ -504,7 +504,7 @@ mod tests {
 did = "did:web:mod.example"
 public_url = "https://mod.example"
 signing_key_path = "/k"
-{private}
+{kryphocron}
 [prism]
 did = "did:plc:prismstubzaaaaaaaaaaaaaa"
 url = "http://127.0.0.1:7100"
@@ -513,7 +513,7 @@ oauth_key_path = "/o"
 {dev}
 {rest}
 "#,
-            private = crate::testing::PRIVATE_LABELER_TOML
+            kryphocron = crate::testing::KRYPHOCRON_LABELER_TOML
         );
         crate::config::load(&text, &|n| {
             (n == "CAIRN_DATABASE_URL").then(|| "postgres://u@h/d".to_owned())
@@ -592,7 +592,7 @@ did = "did:web:pds.example"
         // Nor is the kryphocron twin's.
         let text = format!(
             "[service]\ndid = \"did:web:mod.example\"\npublic_url = \"https://mod.example\"\n\
-             signing_key_path = \"/k\"\n[private_labeler]\ndid = \"did:web:p.example\"\n\
+             signing_key_path = \"/k\"\n[kryphocron_labeler]\ndid = \"did:web:p.example\"\n\
              public_url = \"http://127.0.0.1:7100\"\nsigning_key_path = \"/pk\"\n\
              [prism]\ndid = \"did:plc:prismstubzaaaaaaaaaaaaaa\"\n[ui]\noauth_key_path = \"/o\"\n{DEV}"
         );
@@ -601,7 +601,7 @@ did = "did:web:pds.example"
         })
         .unwrap_err();
         assert!(
-            err.to_string().contains("private_labeler.public_url"),
+            err.to_string().contains("kryphocron_labeler.public_url"),
             "{err}"
         );
     }

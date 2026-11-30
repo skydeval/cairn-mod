@@ -57,7 +57,7 @@ use crate::clients::pds::{
     RecordSource,
 };
 use crate::config::PublicSource;
-use crate::model::subject::{HiddenUri, ReadTier, read_tier};
+use crate::model::subject::{ReadTier, UmbraeUri, read_tier};
 use crate::outbox::own_takedown::{Covered, Judgment, OwnTakedownCheck};
 use crate::telemetry::Redacted;
 
@@ -131,62 +131,62 @@ impl IndexAnswer {
 }
 
 /// The failure text of an Umbrae-post read that sent nothing: reads are off
-/// (`[prism] hidden_posts = "off"`), `[snapshot] e5 = "absent"`, or the URI
+/// (`[prism] umbrae_posts = "off"`), `[snapshot] e5 = "absent"`, or the URI
 /// does not parse in this build.
-pub const HIDDEN_UNREAD: &str = "Umbrae-post reads are not available";
+pub const UMBRAE_UNREAD: &str = "Umbrae-post reads are not available";
 
 /// E5, `tools.cairn.appview.getRecordVersions`.
 pub trait IndexSource: Send + Sync {
     /// Read the version prism holds now for `uri`.
     fn get_record_versions(&self, uri: &str) -> impl Future<Output = IndexAnswer> + Send;
 
-    /// Whether this source reads Umbrae posts (`[prism] hidden_posts =
+    /// Whether this source reads Umbrae posts (`[prism] umbrae_posts =
     /// "read"`). `false` unless a source says so: the chain then reads no
     /// Umbrae post at all.
-    fn hidden_reads(&self) -> bool {
+    fn umbrae_reads(&self) -> bool {
         false
     }
 
     /// Read the version prism holds now for the Umbrae post `uri`, with
     /// the URI in a `POST` body. A source that does not read Umbrae posts
     /// sends nothing.
-    fn get_hidden_versions(&self, uri: &HiddenUri) -> impl Future<Output = IndexAnswer> + Send {
+    fn get_umbrae_versions(&self, uri: &UmbraeUri) -> impl Future<Output = IndexAnswer> + Send {
         let _ = uri;
-        std::future::ready(IndexAnswer::Failed(HIDDEN_UNREAD.to_owned()))
+        std::future::ready(IndexAnswer::Failed(UMBRAE_UNREAD.to_owned()))
     }
 }
 
 /// E5's answer for the Umbrae post `uri`: one `POST` when `index` reads
 /// Umbrae posts, E5 is present and the URI parses; otherwise
-/// [`HIDDEN_UNREAD`], with nothing sent.
-pub async fn hidden_versions<I: IndexSource>(
+/// [`UMBRAE_UNREAD`], with nothing sent.
+pub async fn umbrae_versions<I: IndexSource>(
     uri: &str,
     index: &I,
     e5_absent: bool,
     deadline: Option<Instant>,
     e5_cap: Option<Duration>,
 ) -> IndexAnswer {
-    match HiddenUri::parse(uri) {
-        Some(h) if index.hidden_reads() && !e5_absent => {
-            within(deadline, e5_cap, index.get_hidden_versions(&h), || {
+    match UmbraeUri::parse(uri) {
+        Some(h) if index.umbrae_reads() && !e5_absent => {
+            within(deadline, e5_cap, index.get_umbrae_versions(&h), || {
                 IndexAnswer::Failed("over the request budget".into())
             })
             .await
         }
-        _ => IndexAnswer::Failed(HIDDEN_UNREAD.to_owned()),
+        _ => IndexAnswer::Failed(UMBRAE_UNREAD.to_owned()),
     }
 }
 
 /// E5's answer for `uri` by its read tier: an Umbrae post's by
-/// [`hidden_versions`], any other's by `getRecordVersions`.
+/// [`umbrae_versions`], any other's by `getRecordVersions`.
 pub async fn e5_versions<I: IndexSource>(
     uri: &str,
     index: &I,
     deadline: Option<Instant>,
     e5_cap: Option<Duration>,
 ) -> IndexAnswer {
-    if read_tier(uri) == ReadTier::Hidden {
-        return hidden_versions(uri, index, false, deadline, e5_cap).await;
+    if read_tier(uri) == ReadTier::Umbrae {
+        return umbrae_versions(uri, index, false, deadline, e5_cap).await;
     }
     within(deadline, e5_cap, index.get_record_versions(uri), || {
         IndexAnswer::Failed("over the request budget".into())
@@ -196,7 +196,7 @@ pub async fn e5_versions<I: IndexSource>(
 
 /// Whether `answer` is an Umbrae-post read that sent nothing.
 pub fn is_unread(answer: &IndexAnswer) -> bool {
-    matches!(answer, IndexAnswer::Failed(m) if m == HIDDEN_UNREAD)
+    matches!(answer, IndexAnswer::Failed(m) if m == UMBRAE_UNREAD)
 }
 
 /// The read of an Umbrae post: E5 alone, by `POST`, and only when `index`
@@ -204,14 +204,14 @@ pub fn is_unread(answer: &IndexAnswer) -> bool {
 /// incomplete read that sends nothing. No DID resolution, no PDS, record
 /// cache or AppView read, and never a [`PdsReason`]. `NotFound` and
 /// `Versions` complete it; `Failed` leaves it for the site's own retry.
-pub async fn read_hidden<I: IndexSource>(
+pub async fn read_umbrae<I: IndexSource>(
     uri: &str,
     index: &I,
     e5_absent: bool,
     deadline: Option<Instant>,
     e5_cap: Option<Duration>,
 ) -> ReadOutcome {
-    let answer = hidden_versions(uri, index, e5_absent, deadline, e5_cap).await;
+    let answer = umbrae_versions(uri, index, e5_absent, deadline, e5_cap).await;
     let sent = !is_unread(&answer);
     ReadOutcome {
         completed: answer.is_parsed(),
@@ -367,7 +367,7 @@ impl<'a> ChainInput<'a> {
 
     /// Whether the tier is not public: a kryphocron post's or an Umbrae
     /// post's, whose E5 answers keep the kryphocron tier's clocks and marks.
-    pub fn private(&self) -> bool {
+    pub fn kryphocron(&self) -> bool {
         self.tier != ReadTier::Public
     }
 }
@@ -572,8 +572,8 @@ where
 {
     // An Umbrae post: E5 alone. `resolve` is dropped unpolled, so the
     // author's DID is not resolved either.
-    if input.tier == ReadTier::Hidden {
-        return read_hidden(
+    if input.tier == ReadTier::Umbrae {
+        return read_umbrae(
             input.uri,
             index,
             input.e5_absent,
@@ -647,7 +647,7 @@ where
     let mut completed = false;
     let mut degraded = false;
 
-    if input.private() {
+    if input.kryphocron() {
         let ((host, account), next) = if input.e5_absent {
             (resolve.await, Some(PdsReason::Fallback))
         } else {
@@ -1011,7 +1011,7 @@ pub async fn apply_read<O: OwnTakedownCheck>(
         let mut ruled = false;
         match answer {
             Answer::Index(e5) => {
-                if input.private() && !e5.is_token_miss() {
+                if input.kryphocron() && !e5.is_token_miss() {
                     super::e5::record_uri_clock(conn, input.uri, input.did, e5.is_parsed()).await?;
                 }
                 if let IndexAnswer::Versions { versions, live, .. } = e5
@@ -1046,7 +1046,7 @@ pub async fn apply_read<O: OwnTakedownCheck>(
                         }
                         // A version dropped by the CID check stored nothing
                         // and does not count as served.
-                        if input.private() && (stored_any || live.is_some()) {
+                        if input.kryphocron() && (stored_any || live.is_some()) {
                             e5_served = true;
                             super::note_e5_served(conn, input.uri, outcome.e5_sent_at).await?;
                         }
@@ -1060,12 +1060,12 @@ pub async fn apply_read<O: OwnTakedownCheck>(
                                     at: l.at,
                                     degraded: *degraded,
                                 },
-                                input.private(),
+                                input.kryphocron(),
                             )
                             .await?;
                             // A held disagreement always has a re-read
                             // behind it (a degraded answer settles nothing).
-                            if input.private()
+                            if input.kryphocron()
                                 && !input.e5_reread
                                 && !*degraded
                                 && applied_live == super::LiveOutcome::HeldByFallback
@@ -1073,7 +1073,7 @@ pub async fn apply_read<O: OwnTakedownCheck>(
                                 held_disagreement(conn, input, &l.cid).await?;
                             }
                         }
-                        if input.private() {
+                        if input.kryphocron() {
                             let last = live
                                 .as_ref()
                                 .map(|l| l.cid.clone())
@@ -1084,7 +1084,7 @@ pub async fn apply_read<O: OwnTakedownCheck>(
                     IndexAnswer::NotFound { degraded } => {
                         // Under cairn's takedown at prism a `RecordNotFound`
                         // is prism's removal, never "prism lost the record".
-                        if input.private()
+                        if input.kryphocron()
                             && !degraded
                             && !own.under_prism_takedown(conn, input.uri, input.did).await?
                         {
@@ -1184,7 +1184,7 @@ pub async fn apply_read<O: OwnTakedownCheck>(
                                 input.did,
                                 &LiveFact::Current(cid.clone()),
                                 LiveSource::Pds,
-                                input.private(),
+                                input.kryphocron(),
                             )
                             .await?;
                             // A PDS write ignored under the `state_at` rule
@@ -1202,14 +1202,14 @@ pub async fn apply_read<O: OwnTakedownCheck>(
                             input.did,
                             &LiveFact::Deleted,
                             LiveSource::Pds,
-                            input.private(),
+                            input.kryphocron(),
                         )
                         .await?;
                         // An applied reading of the deletion, first or
                         // repeat: whether this read's own E5 answer served
                         // the URI (a relay follow-up, a "no record" read or
                         // a fallback reading: no).
-                        if input.private() && live == super::LiveOutcome::Written {
+                        if input.kryphocron() && live == super::LiveOutcome::Written {
                             super::note_deletion_reading(conn, input.uri, e5_served).await?;
                         }
                         if *reason == Some(PdsReason::Fallback) {

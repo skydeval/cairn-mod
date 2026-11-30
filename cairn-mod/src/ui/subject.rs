@@ -21,7 +21,7 @@
 //!   the failing-restore line and the re-index notes;
 //! - cairn's hosting log for the URI and its DID, "per the relay log",
 //!   worded by each row's class, and the purge line;
-//! - the event history and, where there is one, the `private_view` history
+//! - the event history and, where there is one, the `kryphocron_view` history
 //!   of reveals recorded before cairn decoded kryphocron posts on capture.
 //!
 //! Below the panels, outside the refreshed part, the action panels
@@ -113,8 +113,8 @@ pub fn parse_subject_in(s: &str, convo: Option<&str>) -> Option<Subject> {
 pub fn parse_shown(s: &str, convo: Option<&str>) -> Option<Subject> {
     // An Umbrae post opens by its URI (closed when this build cannot parse
     // it, so no action is offered on it).
-    if crate::model::subject::is_hidden_uri(s) {
-        return Subject::hidden_screen(s);
+    if crate::model::subject::is_umbrae_uri(s) {
+        return Subject::umbrae_screen(s);
     }
     let parsed = Subject::parse_stored(s).ok()?;
     Some(match (parsed.kind(), convo.filter(|c| !c.is_empty())) {
@@ -131,7 +131,7 @@ pub fn parse_shown(s: &str, convo: Option<&str>) -> Option<Subject> {
             | SubjectKind::Record(_)
             | SubjectKind::Message { .. }
             | SubjectKind::Convo { .. }
-            | SubjectKind::Hidden(_),
+            | SubjectKind::Umbrae(_),
             _,
         ) => parsed,
     })
@@ -142,7 +142,7 @@ pub fn parse_shown(s: &str, convo: Option<&str>) -> Option<Subject> {
 pub(crate) fn record_uri(subject: &Subject) -> Option<String> {
     match subject.kind() {
         SubjectKind::Record(r) => Some(format!("at://{}/{}", subject.did(), r.path())),
-        SubjectKind::Hidden(h) => Some(h.as_bind().to_owned()),
+        SubjectKind::Umbrae(h) => Some(h.as_bind().to_owned()),
         SubjectKind::Account | SubjectKind::Message { .. } | SubjectKind::Convo { .. } => None,
     }
 }
@@ -209,7 +209,7 @@ pub struct VersionLine {
     pub unreadable: bool,
     /// A public (`app.bsky.*`) version's media, through cairn's public path;
     /// a kryphocron post's show on its Post card.
-    pub media: Vec<crate::media::private::MediaItem>,
+    pub media: Vec<crate::media::kryphocron::MediaItem>,
 }
 
 /// The media of a stored public version: every blob ref, served from
@@ -218,7 +218,7 @@ pub fn public_media(
     collection: &str,
     did: &str,
     block: &[u8],
-) -> Vec<crate::media::private::MediaItem> {
+) -> Vec<crate::media::kryphocron::MediaItem> {
     if !collection.starts_with("app.bsky.") {
         return Vec::new();
     }
@@ -227,10 +227,10 @@ pub fn public_media(
     };
     crate::model::record::blob_refs(&value)
         .into_iter()
-        .map(|(cid, d)| crate::media::private::MediaItem {
+        .map(|(cid, d)| crate::media::kryphocron::MediaItem {
             src: crate::media::gate::public_path(did, &cid),
             cid: cid.canonical(),
-            kind: crate::media::private::kind_of(&d),
+            kind: crate::media::kryphocron::kind_of(&d),
             place: "",
             coverage: "",
             facts: String::new(),
@@ -305,7 +305,7 @@ pub struct NoteLine {
     pub at: String,
 }
 
-/// One `private_view` row.
+/// One `kryphocron_view` row.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ViewLine {
     /// The moderator.
@@ -335,7 +335,7 @@ pub struct SubjectView {
     /// A record subject.
     pub is_record: bool,
     /// A kryphocron post.
-    pub private: bool,
+    pub kryphocron: bool,
     /// The review state, or `none` with no status row.
     pub review: String,
     /// Taken down.
@@ -396,7 +396,7 @@ pub struct GatherCtx<'a> {
     /// The selected labeler: its status row and its reports.
     pub labeler_id: i64,
     /// The kryphocron twin's DID (any other `src` is the public one's).
-    pub private_labeler: &'a str,
+    pub kryphocron_labeler: &'a str,
     /// `[snapshot] public_sources`.
     pub public_sources: &'a [PublicSource],
     /// Some relay is connected (the re-read note's "may never succeed").
@@ -515,7 +515,7 @@ impl SubjectView {
             convo: subject.convo_param().unwrap_or_default().to_owned(),
             did: did.clone(),
             is_record: matches!(subject.kind(), SubjectKind::Record(_)),
-            private: subject.is_private_post(),
+            kryphocron: subject.is_kryphocron_post(),
             review: "none".to_owned(),
             ..Self::default()
         };
@@ -529,7 +529,7 @@ impl SubjectView {
         .unwrap_or_default();
         self::status(conn, ctx.labeler_id, subject, &mut v).await?;
         if let Some(target) = subject.label_target() {
-            v.labels = labels(conn, &target, ctx.private_labeler).await?;
+            v.labels = labels(conn, &target, ctx.kryphocron_labeler).await?;
             v.labels
                 .extend(umbrae_labels(conn, &target, ctx.viewer).await?);
         }
@@ -647,7 +647,7 @@ async fn status(
 async fn labels(
     conn: &mut PgConnection,
     uri: &str,
-    private_labeler: &str,
+    kryphocron_labeler: &str,
 ) -> Result<Vec<LabelLine>, sqlx::Error> {
     type Row = (
         String,
@@ -672,7 +672,7 @@ async fn labels(
              LEFT JOIN labeler l ON l.id = i.labeler_id
              WHERE NOT latest.neg
                AND (latest.exp IS NULL OR latest.exp::timestamptz > clock_timestamp())
-             ORDER BY l.id NULLS LAST, i.side = 'private', latest.src, latest.id",
+             ORDER BY l.id NULLS LAST, i.side = 'kryphocron', latest.src, latest.id",
             on.render(1)
         )))
         .fetch_all(conn)
@@ -681,11 +681,11 @@ async fn labels(
     Ok(rows
         .into_iter()
         .map(|(src, cid, val, exp, name, side)| {
-            let private = match side.as_deref() {
-                Some(s) => s == "private",
-                None => src == private_labeler,
+            let kryphocron = match side.as_deref() {
+                Some(s) => s == "kryphocron",
+                None => src == kryphocron_labeler,
             };
-            let side_word = if private { "kryphocron" } else { "public" };
+            let side_word = if kryphocron { "kryphocron" } else { "public" };
             let source = format!(
                 "{} · {side_word} · {src}",
                 name.unwrap_or_else(|| "unknown labeler".into())
@@ -1330,7 +1330,7 @@ async fn views(conn: &mut PgConnection, uri: Option<&str>) -> Result<Vec<ViewLin
     );
     let rows: Vec<Row> = sqlx::query_as(
         "SELECT moderator_did, cid, basis, relation, rationale, created_at
-         FROM private_view
+         FROM kryphocron_view
          WHERE subject_uri = $1 OR subject_uri = cairn_umbrae_legacy($1)
          ORDER BY id DESC",
     )
@@ -1466,7 +1466,7 @@ pub(crate) async fn view_for(
     let mut conn = st.pool.acquire().await?;
     let ctx = GatherCtx {
         labeler_id,
-        private_labeler: &st.private_labeler_did,
+        kryphocron_labeler: &st.kryphocron_labeler_did,
         public_sources: &st.public_sources,
         relay_reachable: st.status.relays.any_connected(),
         viewer: &s.did,
@@ -1523,7 +1523,7 @@ pub async fn subject(
         if !typed.is_empty()
             && !typed.starts_with("did:")
             && !typed.starts_with("at://")
-            && !crate::model::subject::is_hidden_uri(typed)
+            && !crate::model::subject::is_umbrae_uri(typed)
             && let Ok(a) = st.flows.account(typed).await
         {
             let mut to = url::form_urlencoded::Serializer::new(String::new());
@@ -1533,7 +1533,7 @@ pub async fn subject(
         // A post link, or a record's address by its author's handle, read
         // as the Manual labeling page reads it: that record's screen.
         if let Ok(
-            t @ (super::manual::Typed::Record { .. } | super::manual::Typed::HiddenLink { .. }),
+            t @ (super::manual::Typed::Record { .. } | super::manual::Typed::UmbraeLink { .. }),
         ) = super::manual::read(&q.subject)
             && let Ok(Ok(found)) = super::manual::resolve(&st, t).await
         {
@@ -1736,7 +1736,7 @@ pub async fn refresh(
         && let Err(e) = svc.refresh(&subject).await
     {
         // An Umbrae post's URI is not logged (its author's DID is).
-        let named = match subject.hidden_uri() {
+        let named = match subject.umbrae_uri() {
             Some(_) => subject.did().to_owned(),
             None => subject.to_param(),
         };

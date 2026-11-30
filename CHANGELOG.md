@@ -33,8 +33,8 @@ off by default, and needs a build with the `umbrae` feature.
 - **Reports from the client.** A client such as Zenith sends reports about
   Umbrae posts to cairn directly (`tools.cairn.report.createDirectReport`,
   `getMyDirectReports`).
-- **Umbrae posts read from prism** under `[prism] hidden_posts = "read"`,
-  and the `horizon.hidden_posts` permission for reading them in the
+- **Umbrae posts read from prism** under `[prism] umbrae_posts = "read"`,
+  and the `horizon.umbrae_posts` permission for reading them in the
   client.
 - **Three layers for one labeler.** A moderation labeler's page has a
   Kryphocron tab and an Umbrae tab beside its Overview. Moderators pick a
@@ -110,11 +110,8 @@ off by default, and needs a build with the `umbrae` feature.
 
 ### Changed
 
-- **Naming.** The screens, messages and docs say kryphocron and Umbrae
-  throughout. Some stored and wire names say "private" for the kryphocron
-  layer and "hidden" for Umbrae; they are unchanged, so nothing that
-  talks to cairn needs to change, and the docs list them under "Names you
-  will see".
+- **Naming.** Code, configuration, stored names, wire names and docs say
+  kryphocron and Umbrae throughout.
 - The methods a client calls directly (`/direct/xrpc/`) accept calls from
   any origin. `[service] horizon_origins` is no longer used.
 - A public labeler's `/.well-known/did.json` can be read from a browser on

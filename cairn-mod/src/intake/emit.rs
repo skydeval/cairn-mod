@@ -13,7 +13,7 @@
 //!
 //! 0. **The labeler**: a public labeler's identity for the subject (`400
 //!    SubjectOutOfScope`), no audience, and no Umbrae post named in the
-//!    comment, tags or `reportAction` note (`400 HiddenPostUriInText`); an
+//!    comment, tags or `reportAction` note (`400 UmbraePostUriInText`); an
 //!    Umbrae labeler's refusals instead (no takedown, email, chat, age
 //!    assurance or kryphocron post) and a live audience;
 //! 1. **The label hold**: a takedown, reverseTakedown or label event
@@ -94,7 +94,7 @@ use crate::model::labels::{LabelError, Labelers, emit_for_event, emit_for_event_
 use crate::model::scope::{self, MembershipSource};
 use crate::model::snapshot::chain::{self, AppviewSource, IndexSource};
 use crate::model::snapshot::{insert_report_row, takedown_reread};
-use crate::model::subject::HiddenUri;
+use crate::model::subject::UmbraeUri;
 use crate::outbox::rows::{self, CoveredSet, Takedown, TargetMatch, TargetResolver};
 use crate::outbox::{release, restore};
 use crate::outside::intent::{self, Kind, NewIntent, Outcome as Settle, Settled, Settlement};
@@ -195,18 +195,18 @@ pub struct EmitOptions<'a, I> {
     /// labeler only. Never part of the event, so nothing hashed changes.
     pub audience: Option<&'a str>,
     /// An Umbrae post carried as evidence on this `modEventReport` (its URI
-    /// and CID): written as a `hidden_evidence` row keyed by the event's
+    /// and CID): written as a `umbrae_evidence` row keyed by the event's
     /// id, in the event's own transaction. `None` for every other caller;
     /// set on any other event type it is refused before the transaction,
     /// as a bug.
-    pub hidden_evidence: Option<(HiddenUri, Option<String>)>,
+    pub umbrae_evidence: Option<(UmbraeUri, Option<String>)>,
 }
 
-/// `400 HiddenPostsUnavailable`: Umbrae-post reads are off (`[prism]
-/// hidden_posts = "off"`), so no write may name an Umbrae post.
-pub fn hidden_posts_unavailable() -> XrpcError {
+/// `400 UmbraePostsUnavailable`: Umbrae-post reads are off (`[prism]
+/// umbrae_posts = "off"`), so no write may name an Umbrae post.
+pub fn umbrae_posts_unavailable() -> XrpcError {
     XrpcError::bad_request(
-        "HiddenPostsUnavailable",
+        "UmbraePostsUnavailable",
         "Umbrae posts are not available on this instance",
     )
 }
@@ -216,36 +216,36 @@ pub fn hidden_posts_unavailable() -> XrpcError {
 /// reads are off; an Umbrae subject this build cannot parse; a takedown or
 /// its reversal on one (an Umbrae post is never taken down); evidence on an
 /// event that is not a report.
-pub(super) fn check_hidden(
+pub(super) fn check_umbrae(
     ev: &Event,
-    evidence: Option<&(HiddenUri, Option<String>)>,
-    reads: crate::config::HiddenPosts,
+    evidence: Option<&(UmbraeUri, Option<String>)>,
+    reads: crate::config::UmbraePosts,
 ) -> Result<(), XrpcError> {
-    check_hidden_for(ev, evidence, reads, false)
+    check_umbrae_for(ev, evidence, reads, false)
 }
 
-/// [`check_hidden`], except that `community_takedown` (a community
+/// [`check_umbrae`], except that `community_takedown` (a community
 /// labeler's takedown, or its reversal, of a post in its community's
 /// Umbrae: its `!takedown` label there) is not refused as a takedown.
-pub(super) fn check_hidden_for(
+pub(super) fn check_umbrae_for(
     ev: &Event,
-    evidence: Option<&(HiddenUri, Option<String>)>,
-    reads: crate::config::HiddenPosts,
+    evidence: Option<&(UmbraeUri, Option<String>)>,
+    reads: crate::config::UmbraePosts,
     community_takedown: bool,
 ) -> Result<(), XrpcError> {
     if evidence.is_some() && ev.kind != EventType::Report {
-        tracing::error!(event = "hidden_evidence_misused", kind = ?ev.kind);
+        tracing::error!(event = "umbrae_evidence_misused", kind = ?ev.kind);
         return Err(XrpcError::internal());
     }
-    let off = reads == crate::config::HiddenPosts::Off;
+    let off = reads == crate::config::UmbraePosts::Off;
     if evidence.is_some() && off {
-        return Err(hidden_posts_unavailable());
+        return Err(umbrae_posts_unavailable());
     }
-    let Some(h) = ev.subject.hidden_uri() else {
+    let Some(h) = ev.subject.umbrae_uri() else {
         return Ok(());
     };
     if off {
-        return Err(hidden_posts_unavailable());
+        return Err(umbrae_posts_unavailable());
     }
     if !h.is_open() {
         return Err(XrpcError::invalid_request(
@@ -262,13 +262,13 @@ pub(super) fn check_hidden_for(
 
 /// Write `evidence` for the report event `event_id`, in its transaction
 /// after the event.
-pub(super) async fn write_hidden_evidence(
+pub(super) async fn write_umbrae_evidence(
     tx: &mut OrderedTx,
     event_id: i64,
-    evidence: &(HiddenUri, Option<String>),
+    evidence: &(UmbraeUri, Option<String>),
 ) -> Result<(), XrpcError> {
     let conn = tx.after_chain_tip().map_err(|e| tx_error(e.into()))?;
-    sqlx::query("INSERT INTO hidden_evidence (event_id, uri, cid) VALUES ($1, $2, $3)")
+    sqlx::query("INSERT INTO umbrae_evidence (event_id, uri, cid) VALUES ($1, $2, $3)")
         .bind(event_id)
         .bind(evidence.0.as_bind())
         .bind(evidence.1.as_deref())
@@ -595,10 +595,10 @@ where
             .umbrae_layer(ev, opts)
             .await?
             .is_some_and(|layer| umbrae_gate::layer_takedown(ev, &layer));
-        check_hidden_for(
+        check_umbrae_for(
             ev,
-            opts.hidden_evidence.as_ref(),
-            self.config.prism.hidden_posts,
+            opts.umbrae_evidence.as_ref(),
+            self.config.prism.umbrae_posts,
             community_takedown,
         )?;
         let Prelude { tracked, scoped_at } = self.prelude(ev, opts, true).await?;
@@ -621,7 +621,7 @@ where
         // A community labeler's takedown of an Umbrae post is its label
         // there: the common path.
         match ev.kind {
-            EventType::Takedown if !is_chat(&ev.subject) && ev.subject.hidden_uri().is_none() => {
+            EventType::Takedown if !is_chat(&ev.subject) && ev.subject.umbrae_uri().is_none() => {
                 self.emit_takedown(ev, opts).await
             }
             EventType::Report => self.emit_report(ev, opts).await,
@@ -1334,8 +1334,8 @@ where
                 {
                     // The evidence row beside its event, written again
                     // with it on a retried run.
-                    Ok(f) => match &opts.hidden_evidence {
-                        Some(e) => write_hidden_evidence(&mut tx, f.event_id, e)
+                    Ok(f) => match &opts.umbrae_evidence {
+                        Some(e) => write_umbrae_evidence(&mut tx, f.event_id, e)
                             .await
                             .map(|()| f),
                         None => Ok(f),
@@ -1698,7 +1698,7 @@ where
             // reversal: its `!takedown` label there (the prelude refused
             // every other takedown of an Umbrae post).
             EventType::Takedown | EventType::ReverseTakedown
-                if ev.subject.hidden_uri().is_some() =>
+                if ev.subject.umbrae_uri().is_some() =>
             {
                 emit_for_event_to(tx, opts.labelers, &ev, &written, None)
                     .await

@@ -12,7 +12,7 @@
 //! There are two label keys, one per labeler, each in
 //! its own file under these rules: `[service] signing_key_path` signs the
 //! public labeler's labels (its DID document's `#atproto_label` key) and
-//! cairn's outbound service JWTs; `[private_labeler]
+//! cairn's outbound service JWTs; `[kryphocron_labeler]
 //! signing_key_path` signs the kryphocron twin's labels and nothing else.
 
 use std::fmt;

@@ -28,11 +28,11 @@ async fn env_labelers_with(pool: &PgPool, layer: bool) -> (Env, i64, i64) {
     let l2 = second_moderation_labeler(pool).await;
     #[cfg(feature = "umbrae")]
     let umbrae_layer = if layer {
-        let id = crate::private_labeler::twin::enable(
+        let id = crate::umbrae_labeler::twin::enable(
             pool,
             "operator",
             l2,
-            &crate::private_labeler::twin::Settings {
+            &crate::umbrae_labeler::twin::Settings {
                 apps: vec!["https://prism.example/umbrae/client-metadata.json".to_owned()],
                 communities: Vec::new(),
             },
@@ -91,8 +91,8 @@ async fn env_labelers_with(pool: &PgPool, layer: bool) -> (Env, i64, i64) {
     let mut c = (*h.config).clone();
     c.enforcement.pds = vec![target(PDS)];
     if umbrae_layer.is_some() {
-        c.prism.hidden_posts = crate::config::HiddenPosts::Read;
-        *h.index.hidden.lock().unwrap() = true;
+        c.prism.umbrae_posts = crate::config::UmbraePosts::Read;
+        *h.index.umbrae.lock().unwrap() = true;
     }
     h.config = Arc::new(c);
     let h = Arc::new(h);
@@ -132,7 +132,7 @@ async fn env_labelers_with(pool: &PgPool, layer: bool) -> (Env, i64, i64) {
         },
         reasons: ReasonList::default_list().into(),
         service_did: loaded.config.service.did.as_str().to_owned(),
-        private_labeler_did: loaded.config.private_labeler.did.as_str().to_owned(),
+        kryphocron_labeler_did: loaded.config.kryphocron_labeler.did.as_str().to_owned(),
         public_sources: Arc::new(loaded.config.snapshot.public_sources.clone()),
         service: Some(route.clone()),
         refresh_gate: Arc::default(),
@@ -341,8 +341,8 @@ async fn hidden_controls_are_refused_server_side(pool: PgPool) {
     let (e, l2, l3) = env_labelers(&pool).await;
     let (cookie, csrf) = sign_in(&pool, MODERATOR, Role::Moderator).await;
     select(&pool, MODERATOR, l3).await;
-    let private = format!("at://{AUTHOR}/tools.kryphocron.feed.postPrivate/3kprivate");
-    let page = e.screen(&cookie, &private).await;
+    let kryphocron = format!("at://{AUTHOR}/tools.kryphocron.feed.postPrivate/3kkryphocron");
+    let page = e.screen(&cookie, &kryphocron).await;
     assert!(
         page.contains(super::super::actions::NO_TWIN_PANEL),
         "{page}"
@@ -359,7 +359,7 @@ async fn hidden_controls_are_refused_server_side(pool: PgPool) {
                 &cookie,
                 &[
                     ("csrf", &csrf),
-                    ("subject", &private),
+                    ("subject", &kryphocron),
                     ("action", action),
                     ("cid", "bafyreib2rxk3rh6kzwq"),
                     extra,
@@ -410,7 +410,7 @@ async fn hidden_controls_are_refused_server_side(pool: PgPool) {
 /// nothing is written.
 #[cfg(feature = "umbrae")]
 #[crate::testing::cairn_test]
-async fn a_hidden_post_is_handled_on_the_umbrae_layer(pool: PgPool) {
+async fn an_umbrae_post_is_handled_on_the_umbrae_layer(pool: PgPool) {
     use crate::model::labeler::umbrae_gate::NO_UMBRAE_LAYER;
     use crate::ui::manual::MANUAL_PATH;
     let (e, l2, _) = env_labelers_with(&pool, true).await;
@@ -513,7 +513,7 @@ async fn a_hidden_post_is_handled_on_the_umbrae_layer(pool: PgPool) {
 
     // The layer off: the refusal says what to do, and nothing is written.
     let events = count(&pool, "SELECT count(*) FROM moderation_event").await;
-    crate::private_labeler::twin::disable(&pool, "operator", l2)
+    crate::umbrae_labeler::twin::disable(&pool, "operator", l2)
         .await
         .unwrap();
     let (status, _, body) = e.post(&cookie, &label).await;

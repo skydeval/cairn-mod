@@ -9,13 +9,13 @@
 //!
 //! - a file that cannot be read or parsed;
 //! - a missing or unusable required key (`[service] did`, `public_url`;
-//!   the same two of `[private_labeler]`; `[prism] did`; `[ui]
+//!   the same two of `[kryphocron_labeler]`; `[prism] did`; `[ui]
 //!   oauth_key_path`; the database URL in the environment). A missing
 //!   `signing_key_path` is checked by `cairn serve` once the database has
 //!   been read: it is exit 78 there unless the identity's key no
 //!   longer comes from it;
 //! - a labeler identity key (`did`, `public_url`, `signing_key_path`,
-//!   `pds_url`, `repo_key` of `[service]` or `[private_labeler]`) with a bad
+//!   `pds_url`, `repo_key` of `[service]` or `[kryphocron_labeler]`) with a bad
 //!   value, a `public_url` that is not an https origin (no path), or the two
 //!   labelers sharing a DID, a host or a key path;
 //! - a `[service] mode` that is not one of the three modes;
@@ -163,8 +163,8 @@ impl std::fmt::Display for Did {
 pub struct Config {
     /// `[service]`: the public labeler and cairn's service identity.
     pub service: ServiceConfig,
-    /// `[private_labeler]`: the labeler of `tools.kryphocron.*` records.
-    pub private_labeler: PrivateLabelerConfig,
+    /// `[kryphocron_labeler]`: the labeler of `tools.kryphocron.*` records.
+    pub kryphocron_labeler: KryphocronLabelerConfig,
     /// `[database]`.
     pub database: DatabaseConfig,
     /// `[prism]`.
@@ -325,11 +325,11 @@ pub struct ServiceConfig {
 /// `[service] profile_link`'s default.
 pub const DEFAULT_PROFILE_LINK: &str = "https://bsky.app/profile/{actor}";
 
-/// `[private_labeler]`: it signs and serves the labels on
+/// `[kryphocron_labeler]`: it signs and serves the labels on
 /// `tools.kryphocron.*` records, to prism only. Every key but the optional
 /// two is required, and a bad value in any of them exits 78.
 #[derive(Debug, Clone, PartialEq)]
-pub struct PrivateLabelerConfig {
+pub struct KryphocronLabelerConfig {
     /// Its DID, different from `[service] did`.
     pub did: Did,
     /// Its https origin, on a different host from `[service] public_url`.
@@ -362,9 +362,9 @@ pub struct PrismConfig {
     pub url: Option<NormalizedUrl>,
     /// Default 25.
     pub restore_grace_hours: u32,
-    /// `hidden_posts`: whether cairn reads Umbrae posts from prism.
-    /// Default [`HiddenPosts::Off`].
-    pub hidden_posts: HiddenPosts,
+    /// `umbrae_posts`: whether cairn reads Umbrae posts from prism.
+    /// Default [`UmbraePosts::Off`].
+    pub umbrae_posts: UmbraePosts,
 }
 
 impl PrismConfig {
@@ -384,12 +384,12 @@ pub struct ChatConfig {
     pub did: Did,
 }
 
-/// `[prism] hidden_posts`: Umbrae-post reads from prism. `"read"` is for a
+/// `[prism] umbrae_posts`: Umbrae-post reads from prism. `"read"` is for a
 /// prism that serves Umbrae posts to cairn; under `"off"` cairn makes no
 /// request about an Umbrae post, and refuses a write that names one
-/// (`HiddenPostsUnavailable`).
+/// (`UmbraePostsUnavailable`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-pub enum HiddenPosts {
+pub enum UmbraePosts {
     /// `"off"`, the default: no Umbrae-post reads.
     #[default]
     Off,
@@ -397,7 +397,7 @@ pub enum HiddenPosts {
     Read,
 }
 
-impl HiddenPosts {
+impl UmbraePosts {
     /// The config spelling.
     pub fn as_str(self) -> &'static str {
         match self {

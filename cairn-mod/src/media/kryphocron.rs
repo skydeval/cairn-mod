@@ -1,7 +1,7 @@
 //! Kryphocron media.
 //!
 //! A decoded kryphocron post's images and video load from
-//! `/ui/media/private/<did>/<cid>`, as public media loads from its own path
+//! `/ui/media/kryphocron/<did>/<cid>`, as public media loads from its own path
 //! ([`super::gate`]): served to a member of the moderation team only for a
 //! CID that a stored kryphocron-tier version of that DID references, either
 //!
@@ -21,19 +21,19 @@ use sqlx::PgPool;
 
 use crate::model::cid::BlobCid;
 use crate::model::record::{Declared, blob_refs, decode_block};
-use crate::xrpc::compat::{is_private_collection, split_uri};
+use crate::xrpc::compat::{is_kryphocron_collection, split_uri};
 
 /// The kryphocron route's prefix.
-pub const PRIVATE_PREFIX: &str = "/ui/media/private/";
+pub const KRYPHOCRON_PREFIX: &str = "/ui/media/kryphocron/";
 
 /// The kryphocron path of `(did, cid)`.
-pub fn private_path(did: &str, cid: &BlobCid) -> String {
-    format!("{PRIVATE_PREFIX}{did}/{}", cid.canonical())
+pub fn kryphocron_path(did: &str, cid: &BlobCid) -> String {
+    format!("{KRYPHOCRON_PREFIX}{did}/{}", cid.canonical())
 }
 
 /// One CID the kryphocron path serves for a DID.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub struct PrivateRef {
+pub struct KryphocronRef {
     /// The declared facts of every ref to it (stored and decoded).
     pub declared: Declared,
     /// A stored version's value holds it (a held ref); else only decode
@@ -47,19 +47,20 @@ pub struct PrivateRef {
 /// # Errors
 ///
 /// A database error.
-pub async fn private_refs(
+pub async fn kryphocron_refs(
     pool: &PgPool,
     did: &str,
-) -> Result<BTreeMap<BlobCid, PrivateRef>, sqlx::Error> {
+) -> Result<BTreeMap<BlobCid, KryphocronRef>, sqlx::Error> {
     let rows: Vec<(String, Vec<u8>)> =
         sqlx::query_as("SELECT uri, value_cbor FROM subject_snapshot WHERE did = $1")
             .bind(did)
             .fetch_all(pool)
             .await?;
-    let mut out: BTreeMap<BlobCid, PrivateRef> = BTreeMap::new();
+    let mut out: BTreeMap<BlobCid, KryphocronRef> = BTreeMap::new();
     for (uri, block) in rows {
-        let private = split_uri(&uri).is_some_and(|(d, c, _)| d == did && is_private_collection(c));
-        if !private {
+        let kryphocron =
+            split_uri(&uri).is_some_and(|(d, c, _)| d == did && is_kryphocron_collection(c));
+        if !kryphocron {
             continue;
         }
         let Ok(value) = decode_block(&block) else {
@@ -197,11 +198,11 @@ mod tests {
     }
 
     #[test]
-    fn the_private_path_names_the_did_and_canonical_cid() {
+    fn the_kryphocron_path_names_the_did_and_canonical_cid() {
         let cid = BlobCid::parse(B).unwrap();
         assert_eq!(
-            private_path("did:plc:azaaaaaaaaaaaaaaaaaaaaaa", &cid),
-            format!("/ui/media/private/did:plc:azaaaaaaaaaaaaaaaaaaaaaa/{B}")
+            kryphocron_path("did:plc:azaaaaaaaaaaaaaaaaaaaaaa", &cid),
+            format!("/ui/media/kryphocron/did:plc:azaaaaaaaaaaaaaaaaaaaaaa/{B}")
         );
     }
 }

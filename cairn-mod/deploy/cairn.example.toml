@@ -18,14 +18,14 @@ signing_key_path = "/etc/cairn/label.key"
 
 # The primary labeler's kryphocron twin. Its DID, host and key must all
 # differ from [service]'s. Without this section the twin is the host
-# kryphocron.<the [service] host>, with the key file private-label.key
+# kryphocron.<the [service] host>, with the key file kryphocron-label.key
 # beside [service] signing_key_path.
-[private_labeler]
+[kryphocron_labeler]
 # Yours.
 did = "did:web:cairn-kry.example.com"
-# Yours: the host set as CAIRN_PRIVATE_DOMAIN in .env.
+# Yours: the host set as CAIRN_KRYPHOCRON_DOMAIN in .env.
 public_url = "https://cairn-kry.example.com"
-signing_key_path = "/etc/cairn/private-label.key"
+signing_key_path = "/etc/cairn/kryphocron-label.key"
 
 # The key directory: the compose file's cairn-keys volume. cairn keeps the
 # keys of the labelers you add in it, and its sign-in sessions (the
@@ -39,7 +39,7 @@ key_dir = "/var/lib/cairn/labeler-keys"
 # Yours: the DID of the prism cairn runs beside.
 did = "did:web:prism.example.com"
 # "read" when your prism serves Umbrae posts.
-# hidden_posts = "read"
+# umbrae_posts = "read"
 
 [ui]
 oauth_key_path = "/etc/cairn/oauth.key"

@@ -51,8 +51,8 @@ fn rendered(p: &EnvPlan) -> (String, Result<Loaded, Refusal>) {
             snapshot_at: "2026-11-23T00:00:00+00:00",
             pds_url: Some("https://pds.example.com"),
             repo_key: Some("did:key:zQ3shokFTS3brHcDQrn82RUDfCZESWL1ZdCEJwekUDPQiYBme"),
-            kryphocron_twin_did: "did:web:mod-private.example.com",
-            kryphocron_twin_origin: "https://mod-private.example.com",
+            kryphocron_twin_did: "did:web:mod-kryphocron.example.com",
+            kryphocron_twin_origin: "https://mod-kryphocron.example.com",
             prism_did: "did:web:prism.example",
             config_dir: &d,
             key_dir: Path::new("/var/lib/cairn/labeler-keys"),
@@ -139,8 +139,8 @@ fn a_full_env_generates_a_config_that_loads_with_nothing_set_aside() {
         Some(Path::new("/etc/cairn/label.key"))
     );
     assert_eq!(
-        c.private_labeler.did.as_str(),
-        "did:web:mod-private.example.com"
+        c.kryphocron_labeler.did.as_str(),
+        "did:web:mod-kryphocron.example.com"
     );
     assert_eq!(c.enforcement.pds.len(), 1);
     assert_eq!(

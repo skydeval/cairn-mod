@@ -1,7 +1,7 @@
 //! A community labeler's kept OAuth session: "Sign in as the labeler
 //! account to write labels into community posts", on the labeler's
 //! Overview, and the writes the in-space outbox makes through it
-//! ([`crate::private_labeler::in_space`]).
+//! ([`crate::umbrae_labeler::in_space`]).
 //!
 //! - **Who.** Every change here (sign in, sign out, retry) needs
 //!   `labeler.setup` on the labeler and the CSRF token, and is audited on its
@@ -63,7 +63,7 @@ use crate::clients::http::Answer;
 use crate::db::audit::{NewConfigChange, append_config_change};
 use crate::db::txn::OrderedTx;
 use crate::error::Error;
-use crate::private_labeler::in_space::{self, Session, Worker};
+use crate::umbrae_labeler::in_space::{self, Session, Worker};
 use crate::verification::{OAuthFail, store};
 
 /// "Sign in as the labeler account".
@@ -612,7 +612,7 @@ pub async fn twin_account(
     id: i64,
 ) -> Result<Option<Result<String, String>>, sqlx::Error> {
     let mut conn = pool.acquire().await?;
-    let Some(t) = crate::private_labeler::twin::of(&mut conn, id).await? else {
+    let Some(t) = crate::umbrae_labeler::twin::of(&mut conn, id).await? else {
         return Ok(None);
     };
     drop(conn);

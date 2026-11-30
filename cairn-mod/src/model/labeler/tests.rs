@@ -23,14 +23,14 @@ use crate::model::subject::Subject;
 use crate::testing::{LabelFixture, OutboxFixture, TestSubject};
 
 const PUBLIC: &str = "did:web:mod.example";
-const PRIVATE: &str = "did:web:labels-private.mod.example";
+const KRYPHOCRON: &str = "did:web:labels-kryphocron.mod.example";
 const AUTHOR: &str = "did:plc:authorzaaaaaaaaaaaaaaaaa";
 
 fn labelers() -> Labelers {
     Labelers::new(
         PUBLIC,
         Arc::new(SigningKey::from_bytes([0x42; 32])),
-        PRIVATE,
+        KRYPHOCRON,
         Arc::new(SigningKey::from_bytes([0x43; 32])),
     )
 }
@@ -65,7 +65,7 @@ async fn import_lists(
     let l = labelers();
     let sources = Sources::from_config(
         &loaded.config,
-        (Some(&*l.public.key), Some(&*l.private.key)),
+        (Some(&*l.public.key), Some(&*l.kryphocron.key)),
         definitions,
         reasons,
     );
@@ -153,22 +153,22 @@ async fn the_upgrade_changes_nothing_published(pool: PgPool) {
         (PUBLIC, AUTHOR.to_owned()),
         (PUBLIC, post.uri().unwrap()),
         (
-            PRIVATE,
-            TestSubject::private_post(AUTHOR, "2").uri().unwrap(),
+            KRYPHOCRON,
+            TestSubject::kryphocron_post(AUTHOR, "2").uri().unwrap(),
         ),
     ] {
         LabelFixture::new(src, &uri, "!hide", t).insert(&pool).await;
     }
     let public_check = reindex_check(&pool, post.uri().as_deref()).await;
-    let private_uri = TestSubject::private_post(AUTHOR, "9").uri().unwrap();
-    let private_check = reindex_check(&pool, Some(&private_uri)).await;
+    let kryphocron_uri = TestSubject::kryphocron_post(AUTHOR, "9").uri().unwrap();
+    let kryphocron_check = reindex_check(&pool, Some(&kryphocron_uri)).await;
     sqlx::query(
         "INSERT INTO service_state (key, value, updated_at) VALUES
            ('labeler_dids', $1, clock_timestamp()),
            ('published_mode', jsonb_build_object('mode', 'community', 'service_cid', 'bafysvc',
                 'reason_set_cid', 'bafyrs', 'at', clock_timestamp()), clock_timestamp())",
     )
-    .bind(serde_json::json!({"public": PUBLIC, "private": PRIVATE}))
+    .bind(serde_json::json!({"public": PUBLIC, "kryphocron": KRYPHOCRON}))
     .execute(&pool)
     .await
     .unwrap();
@@ -190,7 +190,7 @@ async fn the_upgrade_changes_nothing_published(pool: PgPool) {
     .await;
     takedown(
         &pool,
-        Subject::record(&TestSubject::private_post(AUTHOR, "4").uri().unwrap()).unwrap(),
+        Subject::record(&TestSubject::kryphocron_post(AUTHOR, "4").uri().unwrap()).unwrap(),
     )
     .await;
     let not_one: i64 = sqlx::query_scalar(
@@ -214,8 +214,8 @@ async fn the_upgrade_changes_nothing_published(pool: PgPool) {
     let events_sql = "SELECT id, chain_seq, hash FROM moderation_event ORDER BY id";
     let events_before: Vec<(i64, i64, Vec<u8>)> =
         sqlx::query_as(events_sql).fetch_all(&pool).await.unwrap();
-    let (public_head, private_head) = (head(&pool, PUBLIC).await, head(&pool, PRIVATE).await);
-    assert_eq!((public_head, private_head), (3, 2));
+    let (public_head, kryphocron_head) = (head(&pool, PUBLIC).await, head(&pool, KRYPHOCRON).await);
+    assert_eq!((public_head, kryphocron_head), (3, 2));
 
     // The restart: the first start imports and backfills.
     assert_eq!(
@@ -247,10 +247,10 @@ async fn the_upgrade_changes_nothing_published(pool: PgPool) {
         ),
         (
             Side::Kryphocron,
-            PRIVATE,
-            "https://labels-private.mod.example",
-            "labels-private.mod.example",
-            &keys.private.key,
+            KRYPHOCRON,
+            "https://labels-kryphocron.mod.example",
+            "labels-kryphocron.mod.example",
+            &keys.kryphocron.key,
         ),
     ] {
         let i = l.identity(side).unwrap();
@@ -324,10 +324,10 @@ async fn the_upgrade_changes_nothing_published(pool: PgPool) {
         (vec![], vec![format!("1 {}", post.uri().unwrap())])
     );
     let public_id = l.identity(Side::Public).unwrap().id;
-    let private_id = l.identity(Side::Kryphocron).unwrap().id;
+    let kryphocron_id = l.identity(Side::Kryphocron).unwrap().id;
     for (check, want) in [
         (public_check, public_id),
-        (private_check, private_id),
+        (kryphocron_check, kryphocron_id),
         (account_check, public_id),
     ] {
         let ask: Vec<i64> =
@@ -382,10 +382,10 @@ async fn the_upgrade_changes_nothing_published(pool: PgPool) {
     assert_eq!(
         takedown(
             &pool,
-            Subject::record(&TestSubject::private_post(AUTHOR, "5").uri().unwrap()).unwrap()
+            Subject::record(&TestSubject::kryphocron_post(AUTHOR, "5").uri().unwrap()).unwrap()
         )
         .await,
-        private_head + 1
+        kryphocron_head + 1
     );
     assert!(audit::verify(&pool).await.unwrap().is_clean());
 
@@ -488,14 +488,14 @@ locales = [{ lang = "en", name = "Spam", description = "Spam" }]
     assert_eq!(*primary.definitions.get(), definitions);
     assert_eq!(*primary.reasons.get(), reasons);
     // The records built from the rows are the records built from the files.
-    use crate::cli::publish_service_record::{private_service_record, service_record};
+    use crate::cli::publish_service_record::{kryphocron_service_record, service_record};
     assert_eq!(
         service_record(&primary.reasons.get(), &primary.definitions.get(), "t"),
         service_record(&reasons, &definitions, "t")
     );
     assert_eq!(
-        private_service_record(&primary.definitions.get(), "t"),
-        private_service_record(&definitions, "t")
+        kryphocron_service_record(&primary.definitions.get(), "t"),
+        kryphocron_service_record(&definitions, "t")
     );
     assert_eq!(
         primary.reasons.get().reason_set_record("t"),
@@ -548,7 +548,7 @@ async fn the_cache_reloads_on_notify_without_a_restart(pool: PgPool) {
     let definitions = registry.primary().unwrap().definitions.clone();
     let reasons = registry.primary().unwrap().reasons.clone();
     let _sequencer =
-        Sequencer::start_with_registry(pool.clone(), &[PUBLIC, PRIVATE], registry.clone())
+        Sequencer::start_with_registry(pool.clone(), &[PUBLIC, KRYPHOCRON], registry.clone())
             .await
             .unwrap();
     let add = |identifier: &'static str, notify_it: bool, commit: bool| {
@@ -653,7 +653,7 @@ async fn the_built_in_roles_and_wire_defaults(pool: PgPool) {
     let owner = &roles[0].4;
     let admin = &roles[1].4;
     // The original 26, with 0023's two splits, 0028's
-    // `horizon.reveal`, 0030's seven and 0031's `horizon.hidden_posts`.
+    // `horizon.reveal`, 0030's seven and 0031's `horizon.umbrae_posts`.
     assert_eq!(owner.len(), 37, "every permission");
     for p in admin {
         assert!(owner.contains(p), "{p}");
@@ -792,7 +792,7 @@ async fn import_in_writes_the_imports_values_and_the_account_command_edits_them(
     let record = serde_json::json!({"$type": "app.bsky.labeler.service"});
     let mut sources = Sources::from_config(
         &loaded.config,
-        (Some(&*l.public.key), Some(&*l.private.key)),
+        (Some(&*l.public.key), Some(&*l.kryphocron.key)),
         &defs,
         &reasons,
     );

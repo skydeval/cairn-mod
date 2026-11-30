@@ -14,13 +14,13 @@ use sqlx::PgPool;
 
 use super::*;
 use crate::auth::service::tests::Issuer;
-use crate::config::{Config, Did, HiddenPosts, Mode};
+use crate::config::{Config, Did, Mode, UmbraePosts};
 use crate::intake::tests::{
     AUTHOR, E1, Index, REASON, REPORTER, Records, Resolver, intake, scoped,
 };
 use crate::model::labeler::registry::Kind;
 use crate::testing::config_with;
-use crate::xrpc::tests::{Env, PRIVATE_DID, env_of};
+use crate::xrpc::tests::{Env, KRYPHOCRON_DID, env_of};
 
 const SERVICE: &str = "did:web:mod.example";
 const PRISM: &str = "did:plc:prismprismprismprismpris";
@@ -43,11 +43,11 @@ fn config(enabled: bool) -> Config {
     config.prism.did = Did::parse(PRISM).unwrap();
     config.umbrae.enabled = enabled;
     config.service.horizon_url = Some(HORIZON.to_owned());
-    config.prism.hidden_posts = HiddenPosts::Read;
+    config.prism.umbrae_posts = UmbraePosts::Read;
     config
 }
 
-fn hidden_uri() -> String {
+fn umbrae_uri() -> String {
     format!(
         "at:space/{OWNER}/tools.umbrae.space/3kgroupaaaaa2/{AUTHOR}/tools.umbrae.post/3kpostaaaaaa2"
     )
@@ -78,9 +78,9 @@ async fn setup(pool: &PgPool, enabled: bool) -> T {
     app.labelers = app.labelers.clone().with_umbrae(umbrae, UMBRAE);
     let mut h = intake(pool, scoped(Mode::Community));
     let mut c = (*h.config).clone();
-    c.prism.hidden_posts = HiddenPosts::Read;
+    c.prism.umbrae_posts = UmbraePosts::Read;
     h.config = Arc::new(c);
-    *h.index.hidden.lock().unwrap() = true;
+    *h.index.umbrae.lock().unwrap() = true;
     *h.index.answer.lock().unwrap() =
         Some(crate::model::snapshot::chain::IndexAnswer::NotFound { degraded: false });
     let route = Route {
@@ -174,8 +174,8 @@ fn repo_ref() -> Value {
     json!({"$type": "com.atproto.admin.defs#repoRef", "did": AUTHOR})
 }
 
-fn hidden_ref() -> Value {
-    json!({"$type": HIDDEN_POST_REF, "uri": hidden_uri()})
+fn umbrae_ref() -> Value {
+    json!({"$type": UMBRAE_POST_REF, "uri": umbrae_uri()})
 }
 
 fn report(labeler: &str, subject: Value) -> Value {
@@ -204,7 +204,7 @@ async fn only_the_members_own_token_is_answered(pool: PgPool) {
         for (why, token) in [
             ("no token", None),
             ("another lxm", Some(tok(&member, SERVICE, other))),
-            ("aud the twin", Some(tok(&member, PRIVATE_DID, nsid))),
+            ("aud the twin", Some(tok(&member, KRYPHOCRON_DID, nsid))),
             (
                 "aud the labeler form",
                 Some(tok(&member, &format!("{SERVICE}#atproto_labeler"), nsid)),
@@ -262,8 +262,8 @@ async fn a_non_member_learns_nothing(pool: PgPool) {
     let bodies = [
         report(UMBRAE, repo_ref()),
         report(UNUSED, repo_ref()),
-        report(SERVICE, hidden_ref()),
-        report(UMBRAE, hidden_ref()),
+        report(SERVICE, umbrae_ref()),
+        report(UMBRAE, umbrae_ref()),
         json!({}),
         json!({"labeler": 3}),
     ];
@@ -409,7 +409,7 @@ async fn a_pds_proxied_report_cannot_reach_an_umbrae_labeler(pool: PgPool) {
 /// the PDS-proxied `createReport`, and a PDS-proxied report naming an
 /// Umbrae post is refused outright.
 #[crate::testing::cairn_test]
-async fn a_hidden_uri_never_lands_in_public_report_text(pool: PgPool) {
+async fn an_umbrae_uri_never_lands_in_public_report_text(pool: PgPool) {
     let t = setup(&pool, true).await;
     let who = t.e.issuer(REPORTER);
     let route = crate::xrpc::create_report::ReportRoute {
@@ -431,8 +431,8 @@ async fn a_hidden_uri_never_lands_in_public_report_text(pool: PgPool) {
         h
     };
     for subject in [
-        hidden_ref(),
-        json!({"$type": "com.atproto.repo.strongRef", "uri": hidden_uri(), "cid": "bafyreie5737gdxlw5i64vzichcalba3z2v5n6icifvx5xytvske7mr3hpm"}),
+        umbrae_ref(),
+        json!({"$type": "com.atproto.repo.strongRef", "uri": umbrae_uri(), "cid": "bafyreie5737gdxlw5i64vzichcalba3z2v5n6icifvx5xytvske7mr3hpm"}),
     ] {
         let e = crate::xrpc::create_report::handle_for(
             &route,
@@ -442,23 +442,23 @@ async fn a_hidden_uri_never_lands_in_public_report_text(pool: PgPool) {
         )
         .await
         .unwrap_err();
-        assert_eq!(e.body().error, "HiddenPostReportDirect", "{subject}");
+        assert_eq!(e.body().error, "UmbraePostReportDirect", "{subject}");
     }
     if cfg!(feature = "umbrae") {
         let e = crate::xrpc::create_report::handle_for(
             &route,
             crate::model::labeler::PRIMARY,
             &headers(&who),
-            &pds(repo_ref(), format!("see {}", hidden_uri())),
+            &pds(repo_ref(), format!("see {}", umbrae_uri())),
         )
         .await
         .unwrap_err();
-        assert_eq!(e.body().error, "HiddenPostUriInText");
-        let mut b = report(SERVICE, hidden_ref());
-        b["reason"] = Value::String(format!("also {} here", hidden_uri()));
+        assert_eq!(e.body().error, "UmbraePostUriInText");
+        let mut b = report(SERVICE, umbrae_ref());
+        b["reason"] = Value::String(format!("also {} here", umbrae_uri()));
         let a = ask(&t, &who, CREATE_DIRECT_REPORT, &b).await;
         assert_eq!(a.status, 400);
-        assert_eq!(a.body["error"], "HiddenPostUriInText");
+        assert_eq!(a.body["error"], "UmbraePostUriInText");
         // An Umbrae labeler's moderators may read it.
         let a = ask(
             &t,
@@ -466,7 +466,7 @@ async fn a_hidden_uri_never_lands_in_public_report_text(pool: PgPool) {
             CREATE_DIRECT_REPORT,
             &json!({
                 "labeler": UMBRAE, "subject": repo_ref(), "reasonType": REASON,
-                "reason": format!("see {}", hidden_uri()),
+                "reason": format!("see {}", umbrae_uri()),
             }),
         )
         .await;
@@ -482,14 +482,14 @@ async fn a_hidden_uri_never_lands_in_public_report_text(pool: PgPool) {
 }
 
 /// A Horizon member's Umbrae-post reports after a router batch: the public
-/// labeler's report row joins its `hidden_evidence` on `event_id`, and the
+/// labeler's report row joins its `umbrae_evidence` on `event_id`, and the
 /// Umbrae moderation labeler's is one report row in its queue, keyed by
 /// the author's DID and the full URI. No `tools.ozone.*` answer on the
 /// primary's origin carries the URI, and each method that takes a subject
 /// refuses the URI by its syntax.
 #[cfg(feature = "umbrae")]
 #[crate::testing::cairn_test]
-async fn hidden_post_reports_route_and_no_ozone_answer_names_them(pool: PgPool) {
+async fn umbrae_post_reports_route_and_no_ozone_answer_names_them(pool: PgPool) {
     use crate::auth::roles::Role;
     let t = setup(&pool, true).await;
     let who = t.e.issuer(REPORTER);
@@ -497,32 +497,32 @@ async fn hidden_post_reports_route_and_no_ozone_answer_names_them(pool: PgPool) 
         &t,
         &who,
         CREATE_DIRECT_REPORT,
-        &report(SERVICE, hidden_ref()),
+        &report(SERVICE, umbrae_ref()),
     )
     .await;
     assert_eq!(public.status, 200, "{}", public.body);
-    let hidden = ask(
+    let umbrae = ask(
         &t,
         &who,
         CREATE_DIRECT_REPORT,
-        &report(UMBRAE, hidden_ref()),
+        &report(UMBRAE, umbrae_ref()),
     )
     .await;
-    assert_eq!(hidden.status, 200, "{}", hidden.body);
+    assert_eq!(umbrae.status, 200, "{}", umbrae.body);
     crate::model::reports::router::run_batch(&pool, SERVICE)
         .await
         .unwrap();
     // The public labeler's report joins its evidence on event_id.
     let joined: Vec<(i64, String, String, String)> = sqlx::query_as(
         "SELECT r.labeler_id, r.did, r.record_path, h.uri
-         FROM report r JOIN hidden_evidence h ON h.event_id = r.event_id",
+         FROM report r JOIN umbrae_evidence h ON h.event_id = r.event_id",
     )
     .fetch_all(&pool)
     .await
     .unwrap();
     assert_eq!(
         joined,
-        [(1, AUTHOR.to_owned(), String::new(), hidden_uri())],
+        [(1, AUTHOR.to_owned(), String::new(), umbrae_uri())],
         "the account report, with the post as evidence"
     );
     // The Umbrae labeler's: one row, the author and the full URI.
@@ -532,7 +532,7 @@ async fn hidden_post_reports_route_and_no_ozone_answer_names_them(pool: PgPool) 
             .fetch_all(&pool)
             .await
             .unwrap();
-    assert_eq!(rows, [(AUTHOR.to_owned(), hidden_uri())]);
+    assert_eq!(rows, [(AUTHOR.to_owned(), umbrae_uri())]);
     // The primary's tools.ozone.* answers name no Umbrae post.
     let m =
         t.e.member("did:plc:ozonemoderatorzaaaaaaaaa", Role::Moderator)
@@ -569,7 +569,7 @@ async fn hidden_post_reports_route_and_no_ozone_answer_names_them(pool: PgPool) 
     // The URI as a parameter: refused by its syntax, or, for queryEvents
     // (which answers a subject it cannot parse with no events, as Ozone
     // does), nothing.
-    let q: String = url::form_urlencoded::byte_serialize(hidden_uri().as_bytes()).collect();
+    let q: String = url::form_urlencoded::byte_serialize(umbrae_uri().as_bytes()).collect();
     for (nsid, query) in [
         ("tools.ozone.moderation.getRecord", format!("uri={q}")),
         (
@@ -690,7 +690,7 @@ async fn umbrae_work_notifies_no_one_and_leaves_the_inbox(pool: PgPool) {
     let labelers = t.route.app.labelers.clone();
     let opts = crate::intake::emit::EmitOptions {
         outside: Default::default(),
-        hidden_evidence: None,
+        umbrae_evidence: None,
         labelers: &labelers,
         deadline: tokio::time::Instant::now() + std::time::Duration::from_secs(10),
         interactive_first: 8,
@@ -748,7 +748,7 @@ async fn umbrae_work_notifies_no_one_and_leaves_the_inbox(pool: PgPool) {
         &t,
         &reporter,
         CREATE_DIRECT_REPORT,
-        &report(SERVICE, hidden_ref()),
+        &report(SERVICE, umbrae_ref()),
     )
     .await;
     assert_eq!(a.status, 200, "{}", a.body);
@@ -771,7 +771,7 @@ async fn umbrae_work_notifies_no_one_and_leaves_the_inbox(pool: PgPool) {
 /// A member's report to an Umbrae labeler lands in its case space by the
 /// member, and is listed with its Umbrae id; an Umbrae-post report to a
 /// public labeler is its author's account report with the post as
-/// evidence, listed as the `hiddenPostRef`; a public labeler takes nothing
+/// evidence, listed as the `umbraePostRef`; a public labeler takes nothing
 /// else here; a kryphocron post is refused on an Umbrae labeler; with Umbrae
 /// labelers off, the Umbrae id is not available and its entry is left out.
 #[cfg(feature = "umbrae")]
@@ -793,11 +793,11 @@ async fn reports_are_filed_and_listed_by_labeler(pool: PgPool) {
         &t,
         &who,
         CREATE_DIRECT_REPORT,
-        &report(SERVICE, hidden_ref()),
+        &report(SERVICE, umbrae_ref()),
     )
     .await;
     assert_eq!(a.status, 200, "{}", a.body);
-    assert_eq!(a.body["subject"]["uri"], hidden_uri());
+    assert_eq!(a.body["subject"]["uri"], umbrae_uri());
     let id = a.body["id"].as_i64().unwrap();
     let (labeler, did, path): (i64, String, String) = sqlx::query_as(
         "SELECT labeler_id, subject_did, subject_record_path FROM moderation_event WHERE id = $1",
@@ -808,12 +808,12 @@ async fn reports_are_filed_and_listed_by_labeler(pool: PgPool) {
     .unwrap();
     assert_eq!((labeler, did.as_str(), path.as_str()), (1, AUTHOR, ""));
     let evidence: String =
-        sqlx::query_scalar("SELECT uri FROM hidden_evidence WHERE event_id = $1")
+        sqlx::query_scalar("SELECT uri FROM umbrae_evidence WHERE event_id = $1")
             .bind(id)
             .fetch_one(&pool)
             .await
             .unwrap();
-    assert_eq!(evidence, hidden_uri());
+    assert_eq!(evidence, umbrae_uri());
     // A public labeler takes only an Umbrae post here; an unknown or
     // labels-only id is not available; a kryphocron post not on Umbrae.
     let a = ask(&t, &who, CREATE_DIRECT_REPORT, &report(SERVICE, repo_ref())).await;
@@ -821,7 +821,7 @@ async fn reports_are_filed_and_listed_by_labeler(pool: PgPool) {
     assert_ne!(a.body["message"], "labeler not available");
     let a = ask(&t, &who, CREATE_DIRECT_REPORT, &report(UNUSED, repo_ref())).await;
     assert_eq!(a.body["message"], "labeler not available");
-    let private = json!({
+    let kryphocron = json!({
         "$type": "com.atproto.repo.strongRef",
         "uri": crate::intake::tests::priv_uri(),
         "cid": crate::intake::tests::cid_of(&crate::intake::tests::value(
@@ -829,15 +829,15 @@ async fn reports_are_filed_and_listed_by_labeler(pool: PgPool) {
             1
         )),
     });
-    let a = ask(&t, &who, CREATE_DIRECT_REPORT, &report(UMBRAE, private)).await;
+    let a = ask(&t, &who, CREATE_DIRECT_REPORT, &report(UMBRAE, kryphocron)).await;
     assert_eq!(a.body["error"], "SubjectOutOfScope", "{}", a.body);
-    // The listing: newest first, the Umbrae post as its hiddenPostRef.
+    // The listing: newest first, the Umbrae post as its umbraePostRef.
     let a = ask(&t, &who, GET_MY_DIRECT_REPORTS, &json!({})).await;
     let reports = a.body["reports"].as_array().unwrap().clone();
     assert_eq!(reports.len(), 2, "{}", a.body);
     assert_eq!(reports[0]["labeler"], SERVICE);
-    assert_eq!(reports[0]["subject"]["$type"], HIDDEN_POST_REF);
-    assert_eq!(reports[0]["subject"]["uri"], hidden_uri());
+    assert_eq!(reports[0]["subject"]["$type"], UMBRAE_POST_REF);
+    assert_eq!(reports[0]["subject"]["uri"], umbrae_uri());
     assert_eq!(reports[0]["state"], "open");
     assert_eq!(reports[1]["labeler"], UMBRAE);
     assert_eq!(reports[1]["subject"]["did"], AUTHOR);
@@ -851,11 +851,11 @@ async fn reports_are_filed_and_listed_by_labeler(pool: PgPool) {
     )
     .await;
     assert_eq!(next.body["reports"][0]["labeler"], UMBRAE);
-    // Umbrae-post reads off: a hiddenPostRef is refused before any write.
+    // Umbrae-post reads off: an umbraePostRef is refused before any write.
     let before = events(&pool).await;
     let mut off = t.route.clone();
     let mut c = (*off.app.config).clone();
-    c.prism.hidden_posts = HiddenPosts::Off;
+    c.prism.umbrae_posts = UmbraePosts::Off;
     off.app.config = Arc::new(c);
     let headers = |nsid: &str| {
         let mut h = HeaderMap::new();
@@ -865,15 +865,15 @@ async fn reports_are_filed_and_listed_by_labeler(pool: PgPool) {
         );
         h
     };
-    let body = Bytes::from(serde_json::to_vec(&report(UMBRAE, hidden_ref())).unwrap());
+    let body = Bytes::from(serde_json::to_vec(&report(UMBRAE, umbrae_ref())).unwrap());
     let e = create(&off, &headers(CREATE_DIRECT_REPORT), &body)
         .await
         .unwrap_err();
-    assert_eq!(e.body().error, "HiddenPostsUnavailable");
+    assert_eq!(e.body().error, "UmbraePostsUnavailable");
     assert_eq!(events(&pool).await, before);
     // Umbrae labelers off: the id is not available, and its entry is gone.
     let mut c = (*off.app.config).clone();
-    c.prism.hidden_posts = HiddenPosts::Read;
+    c.prism.umbrae_posts = UmbraePosts::Read;
     c.umbrae.enabled = false;
     off.app.config = Arc::new(c);
     let body = Bytes::from(serde_json::to_vec(&report(UMBRAE, repo_ref())).unwrap());
@@ -903,7 +903,7 @@ async fn make_community(pool: &PgPool, id: i64) {
     )
     .bind(id)
     .bind(app)
-    .bind(crate::private_labeler::community::policy_for(app))
+    .bind(crate::umbrae_labeler::community::policy_for(app))
     .execute(pool)
     .await
     .unwrap();

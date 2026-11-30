@@ -28,7 +28,7 @@ const ID: &str = "did:web:cairn.example:labeler:abcdefghijklmnopqrstuvwxyz";
 const MODERATOR: &str = "did:plc:moderatorzaaaaaaaaaaaaaa";
 const POST: &str = "at://did:plc:authorzaaaaaaaaaaaaaaaaa/app.bsky.feed.post/3kabcdefghij2";
 
-fn hidden_post() -> String {
+fn umbrae_post() -> String {
     umbrae_core::uri::SpaceRef::new(AUTHOR, umbrae_lexicons::SPACE_TYPE, "3kgroupaaaaa2")
         .unwrap()
         .record(AUTHOR, umbrae_lexicons::POST, "3kpostaaaaaa2")
@@ -40,7 +40,7 @@ fn labelers(id: i64) -> Labelers {
     Labelers::new(
         "did:web:mod.example",
         Arc::new(SigningKey::from_bytes([7; 32])),
-        "did:web:labels-private.mod.example",
+        "did:web:labels-kryphocron.mod.example",
         Arc::new(SigningKey::from_bytes([9; 32])),
     )
     .with_umbrae(id, ID)
@@ -52,7 +52,7 @@ async fn umbrae_labeler(pool: &PgPool, kind: &str) -> i64 {
     let id: i64 = sqlx::query_scalar(
         "INSERT INTO labeler (slug, display_name, kind, state, created_at, created_by,
                               activated_at, umbrae_id)
-         VALUES ('hidden', 'Hidden', $1, 'active', clock_timestamp(), 'operator',
+         VALUES ('umbrae', 'Umbrae', $1, 'active', clock_timestamp(), 'operator',
                  clock_timestamp(), $2)
          RETURNING id",
     )
@@ -104,7 +104,7 @@ fn opts<'a>(
 ) -> EmitOptions<'a, Index> {
     EmitOptions {
         outside: Default::default(),
-        hidden_evidence: None,
+        umbrae_evidence: None,
         labelers,
         deadline: Instant::now() + std::time::Duration::from_secs(10),
         interactive_first: 8,
@@ -226,13 +226,13 @@ async fn an_umbrae_label_event_writes_its_records_only(pool: PgPool) {
 /// Every refusal of an Umbrae labeler, at the event path's first step:
 /// nothing is read or written.
 #[crate::testing::cairn_test]
-async fn an_umbrae_labeler_refuses_takedowns_email_chat_and_private_posts(pool: PgPool) {
+async fn an_umbrae_labeler_refuses_takedowns_email_chat_and_kryphocron_posts(pool: PgPool) {
     let id = umbrae_labeler(&pool, "moderation").await;
     let h = intake(&pool, scoped(Mode::Community));
     let background = Index::default();
     let labelers = labelers(id);
     let account = Subject::account(AUTHOR).unwrap();
-    let private = Subject::record(&format!(
+    let kryphocron = Subject::record(&format!(
         "at://{AUTHOR}/tools.kryphocron.feed.postPrivate/3kp"
     ))
     .unwrap();
@@ -280,7 +280,7 @@ async fn an_umbrae_labeler_refuses_takedowns_email_chat_and_private_posts(pool: 
             ),
             "UmbraeLabelerUnsupported",
         ),
-        (ev(EventType::Comment, &private), "SubjectOutOfScope"),
+        (ev(EventType::Comment, &kryphocron), "SubjectOutOfScope"),
     ] {
         assert_eq!(
             refuse::event(&e).unwrap_err().body().error,
@@ -503,7 +503,7 @@ async fn definition_saves_rebuild_the_singletons(pool: PgPool) {
 #[crate::testing::cairn_test]
 async fn the_profile_record_keeps_its_images(pool: PgPool) {
     let id = umbrae_labeler(&pool, "moderation").await;
-    settings::save_profile_text(&pool, MODERATOR, id, "Hidden", "Members only")
+    settings::save_profile_text(&pool, MODERATOR, id, "Umbrae", "Members only")
         .await
         .unwrap();
     let png = |n: u8| {
@@ -520,7 +520,7 @@ async fn the_profile_record_keeps_its_images(pool: PgPool) {
         .unwrap();
     let mut c = pool.acquire().await.unwrap();
     let p = store::profile(&mut c, id).await.unwrap();
-    assert_eq!(p.display_name.as_deref(), Some("Hidden"));
+    assert_eq!(p.display_name.as_deref(), Some("Umbrae"));
     let avatar = p.avatar.unwrap();
     assert_eq!(
         avatar.cid,
@@ -671,7 +671,7 @@ async fn a_community_labeler_writes_only_under_its_policy(pool: PgPool) {
     let labelers = Labelers::new(
         "did:web:mod.example",
         Arc::new(SigningKey::from_bytes([7; 32])),
-        "did:web:labels-private.mod.example",
+        "did:web:labels-kryphocron.mod.example",
         Arc::new(SigningKey::from_bytes([9; 32])),
     )
     .with_umbrae(id, &umbrae_id);
@@ -742,15 +742,15 @@ async fn a_community_labeler_writes_only_under_its_policy(pool: PgPool) {
 
 /// A public labeler's text that its moderators read through their PDS
 /// never names an Umbrae post: an event's comment and tags, and a report
-/// activity's note, are refused `400 HiddenPostUriInText`; an Umbrae
+/// activity's note, are refused `400 UmbraePostUriInText`; an Umbrae
 /// labeler's are its own.
 #[crate::testing::cairn_test]
-async fn a_public_labelers_text_names_no_hidden_post(pool: PgPool) {
+async fn a_public_labelers_text_names_no_umbrae_post(pool: PgPool) {
     let id = umbrae_labeler(&pool, "moderation").await;
     let h = intake(&pool, scoped(Mode::Community));
     let background = Index::default();
     let labelers = labelers(id);
-    let text = format!("see {}", hidden_post());
+    let text = format!("see {}", umbrae_post());
     let mut comment = Event::new(
         EventType::Comment,
         Subject::account(AUTHOR).unwrap(),
@@ -758,13 +758,13 @@ async fn a_public_labelers_text_names_no_hidden_post(pool: PgPool) {
     );
     comment.comment = Some(text.clone());
     let mut tag = Event::new(EventType::Tag, Subject::account(AUTHOR).unwrap(), MODERATOR);
-    tag.add_tags = vec![hidden_post()];
+    tag.add_tags = vec![umbrae_post()];
     for ev in [&comment, &tag] {
         let err = h
             .emit(ev, &opts(&labelers, &background, None))
             .await
             .unwrap_err();
-        assert_eq!(err.body().error, "HiddenPostUriInText", "{:?}", ev.kind);
+        assert_eq!(err.body().error, "UmbraePostUriInText", "{:?}", ev.kind);
     }
     crate::intake::tests::no_rows(&pool).await;
     // On the Umbrae labeler the comment stands.
@@ -791,7 +791,7 @@ async fn a_public_labelers_text_names_no_hidden_post(pool: PgPool) {
     )
     .await
     .unwrap_err();
-    assert_eq!(err.body().error, "HiddenPostUriInText");
+    assert_eq!(err.body().error, "UmbraePostUriInText");
 }
 
 /// A moderation Umbrae labeler labels an open Umbrae post: its record's
@@ -799,17 +799,17 @@ async fn a_public_labelers_text_names_no_hidden_post(pool: PgPool) {
 /// is refused the same event, and a labels-only labeler, Umbrae or not,
 /// never takes an Umbrae post as a subject.
 #[crate::testing::cairn_test]
-async fn a_moderation_umbrae_labeler_labels_an_open_hidden_post(pool: PgPool) {
+async fn a_moderation_umbrae_labeler_labels_an_open_umbrae_post(pool: PgPool) {
     let id = umbrae_labeler(&pool, "moderation").await;
     let mut h = intake(&pool, scoped(Mode::Community));
     let mut config = (*h.config).clone();
-    config.prism.hidden_posts = crate::config::HiddenPosts::Read;
+    config.prism.umbrae_posts = crate::config::UmbraePosts::Read;
     h.config = Arc::new(config);
-    *h.index.hidden.lock().unwrap() = true;
+    *h.index.umbrae.lock().unwrap() = true;
     let background = Index::default();
     let labelers = labelers(id);
-    let uri = hidden_post();
-    let subject = Subject::hidden(&uri).unwrap();
+    let uri = umbrae_post();
+    let subject = Subject::umbrae(&uri).unwrap();
     let mut ev = Event::new(EventType::Label, subject, MODERATOR);
     ev.labeler_id = id;
     ev.create_label_vals = vec!["spam".to_owned()];
@@ -838,7 +838,7 @@ async fn a_moderation_umbrae_labeler_labels_an_open_hidden_post(pool: PgPool) {
 }
 
 /// An Umbrae repost of [`AUTHOR`]'s with record key `rkey`.
-fn hidden_repost(rkey: &str) -> String {
+fn umbrae_repost(rkey: &str) -> String {
     umbrae_core::uri::SpaceRef::new(AUTHOR, umbrae_lexicons::SPACE_TYPE, "3kgroupaaaaa2")
         .unwrap()
         .record(AUTHOR, umbrae_lexicons::REPOST, rkey)
@@ -852,21 +852,21 @@ fn hidden_repost(rkey: &str) -> String {
 /// `400 SubjectOutOfScope` writing nothing, since nobody could be shown it;
 /// a negation still goes out.
 #[crate::testing::cairn_test]
-async fn a_label_on_a_hidden_repost_needs_a_held_version(pool: PgPool) {
+async fn a_label_on_an_umbrae_repost_needs_a_held_version(pool: PgPool) {
     let id = umbrae_labeler(&pool, "moderation").await;
     let mut h = intake(&pool, scoped(Mode::Community));
     let mut config = (*h.config).clone();
-    config.prism.hidden_posts = crate::config::HiddenPosts::Read;
+    config.prism.umbrae_posts = crate::config::UmbraePosts::Read;
     h.config = Arc::new(config);
-    *h.index.hidden.lock().unwrap() = true;
+    *h.index.umbrae.lock().unwrap() = true;
     let background = Index::default();
     let labelers = labelers(id);
 
     // No version held: refused, nothing written.
-    let unheld = hidden_repost("3krepostaaaa3");
+    let unheld = umbrae_repost("3krepostaaaa3");
     let mut ev = Event::new(
         EventType::Label,
-        Subject::hidden(&unheld).unwrap(),
+        Subject::umbrae(&unheld).unwrap(),
         MODERATOR,
     );
     ev.labeler_id = id;
@@ -894,16 +894,16 @@ async fn a_label_on_a_hidden_repost_needs_a_held_version(pool: PgPool) {
     assert_eq!(records[0].2["neg"], true);
 
     // E5 serves a version naming the reposted post: the label is written.
-    let held = hidden_repost("3krepostaaaa2");
+    let held = umbrae_repost("3krepostaaaa2");
     let version = serde_json::json!({
         "$type": "tools.umbrae.repost",
-        "subject": {"uri": hidden_post(), "cid": crate::intake::tests::cid_of(
+        "subject": {"uri": umbrae_post(), "cid": crate::intake::tests::cid_of(
             &serde_json::json!({"$type": "tools.umbrae.post", "text": "hi",
                                 "createdAt": "2026-01-01T00:00:00.000Z"}))},
         "createdAt": "2026-01-01T00:00:00.000Z"
     });
     *h.index.answer.lock().unwrap() = Some(crate::intake::tests::e5_version(&version));
-    let mut ev = Event::new(EventType::Label, Subject::hidden(&held).unwrap(), MODERATOR);
+    let mut ev = Event::new(EventType::Label, Subject::umbrae(&held).unwrap(), MODERATOR);
     ev.labeler_id = id;
     ev.create_label_vals = vec!["spam".to_owned()];
     h.emit(&ev, &opts(&labelers, &background, None))
@@ -911,13 +911,11 @@ async fn a_label_on_a_hidden_repost_needs_a_held_version(pool: PgPool) {
         .unwrap();
     let mut conn = pool.acquire().await.unwrap();
     assert_eq!(
-        super::hidden::reposted_post(&mut conn, &held)
-            .await
-            .unwrap(),
-        Some(hidden_post())
+        super::posts::reposted_post(&mut conn, &held).await.unwrap(),
+        Some(umbrae_post())
     );
     assert_eq!(
-        super::hidden::reposted_post(&mut conn, &unheld)
+        super::posts::reposted_post(&mut conn, &unheld)
             .await
             .unwrap(),
         None
@@ -937,7 +935,7 @@ async fn a_label_on_a_hidden_repost_needs_a_held_version(pool: PgPool) {
 #[crate::testing::cairn_test]
 async fn old_form_labels_in_force_are_issued_again_in_the_new_form(pool: PgPool) {
     let id = umbrae_labeler(&pool, "moderation").await;
-    let new = hidden_post();
+    let new = umbrae_post();
     let old = crate::model::subject::umbrae_uri::UmbraeRecordUri::parse(&new)
         .unwrap()
         .legacy_spelling();

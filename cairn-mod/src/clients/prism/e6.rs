@@ -7,7 +7,7 @@
 //! - The poll is background work ([`CallClass::Background`]). The
 //!   public labeler's calls share its prism bucket with E1 and E5; the
 //!   kryphocron twin's (for `tools.kryphocron.*` records) go through its own
-//!   client and bucket ([`PrismClient::private_labeler`]).
+//!   client and bucket ([`PrismClient::kryphocron_labeler`]).
 //! - Only a `200` that is valid against the committed lexicon is used, and
 //!   only when every `state` and `lastAnswer` is one this client knows and
 //!   every time parses: anything else is a failed read, never guessed. A
@@ -263,7 +263,7 @@ pub struct E6Client {
 
 impl E6Client {
     /// An E6 client over `prism`: the public labeler's shared client, or
-    /// the kryphocron twin's ([`PrismClient::private_labeler`]).
+    /// the kryphocron twin's ([`PrismClient::kryphocron_labeler`]).
     pub fn new(prism: Arc<PrismClient>) -> Self {
         Self {
             prism,

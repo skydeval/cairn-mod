@@ -52,7 +52,7 @@ mkdir -p "$work/config/proxy" "$work/curl"
 chmod 0755 "$work" "$work/config" "$work/config/proxy"
 chmod 0777 "$work/curl"
 cat >"$work/.env" <<EOF
-CAIRN_PRIVATE_DOMAIN=http://$twin
+CAIRN_KRYPHOCRON_DOMAIN=http://$twin
 EOF
 cat >"$work/override.yml" <<EOF
 services:
@@ -185,8 +185,8 @@ s="$(code -d "key=$key" "https://$public/setup/key")"
 case "$s" in 303 | 200) check no "the setup key still works: $s" ;; *) check ok "the setup key is dead ($s)" ;; esac
 s="$(code "https://$public/setup")"
 [ "$s" != 200 ] && check ok "the wizard is gone ($s)" || check no "the wizard still answers"
-got="$(dc exec -T cairn sh -c 'cd /var/lib/cairn/config && stat -c "%n %u %a" cairn.toml label.key private-label.key oauth.key | tr "\n" " "')"
-[ "$got" = "cairn.toml 1000 600 label.key 1000 600 private-label.key 1000 600 oauth.key 1000 600 " ] \
+got="$(dc exec -T cairn sh -c 'cd /var/lib/cairn/config && stat -c "%n %u %a" cairn.toml label.key kryphocron-label.key oauth.key | tr "\n" " "')"
+[ "$got" = "cairn.toml 1000 600 label.key 1000 600 kryphocron-label.key 1000 600 oauth.key 1000 600 " ] \
   && check ok "the configuration and its keys are in the config volume, mode 0600" \
   || check no "the config volume holds: $got"
 grep -qE "$key" <<<"$(dc exec -T cairn cat /var/lib/cairn/config/cairn.toml)" \
@@ -227,7 +227,7 @@ grep -q "did:web:$twin" <<<"$doc" && check ok "the twin's host serves the twin's
   || check no "the twin's DID document: $doc"
 s="$(status "$twin" /ui/login)"
 [ "$s" = 404 ] && check ok "the twin's host answers 404 to the UI" || check no "the twin's /ui/login: $s"
-for m in com.atproto.label.queryLabels tools.cairn.labeler.getPrivateProfile; do
+for m in com.atproto.label.queryLabels tools.cairn.labeler.getKryphocronProfile; do
   s="$(status "$twin" "/xrpc/$m")"
   [ "$s" = 401 ] && check ok "the twin's host passes $m to cairn (401 without prism's token)" \
     || check no "the twin's $m: $s"

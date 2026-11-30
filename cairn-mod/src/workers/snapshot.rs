@@ -129,14 +129,14 @@ where
              WHERE r.status IN ('unavailable', 'not_found')
                AND r.next_attempt_at <> 'infinity'
                AND (r.next_attempt_at <= clock_timestamp()
-                    OR (NOT $2 AND (r.uri LIKE $3 OR {hidden})
+                    OR (NOT $2 AND (r.uri LIKE $3 OR {umbrae})
                         AND least($1::timestamptz, s.e5_failing_since) + interval '30 minutes'
                             <= clock_timestamp()
                         AND r.last_attempt_at
                             < least($1::timestamptz, s.e5_failing_since) + interval '30 minutes'))
              ORDER BY r.next_attempt_at, r.id
              LIMIT $4",
-            hidden = crate::model::subject::hidden_uri_sql("r.uri")
+            umbrae = crate::model::subject::umbrae_uri_sql("r.uri")
         ))
         .bind(self.e5_clock.since())
         .bind(self.config.snapshot.e5_absent)
@@ -328,11 +328,11 @@ where
                 break;
             };
             let parsed = match crate::model::subject::read_tier(&parent) {
-                crate::model::subject::ReadTier::Hidden => {
-                    crate::model::subject::Subject::hidden(&parent)
+                crate::model::subject::ReadTier::Umbrae => {
+                    crate::model::subject::Subject::umbrae(&parent)
                 }
                 crate::model::subject::ReadTier::Public
-                | crate::model::subject::ReadTier::Private => {
+                | crate::model::subject::ReadTier::Kryphocron => {
                     crate::model::subject::Subject::record(&parent)
                 }
             };
@@ -384,13 +384,14 @@ async fn stored_parent(pool: &sqlx::PgPool, uri: &str) -> Result<Option<String>,
         .filter(|p| match crate::model::subject::read_tier(p) {
             // An Umbrae parent is read as Umbrae posts are (E5 alone); only an
             // Umbrae post is a parent, never a repost.
-            crate::model::subject::ReadTier::Hidden => {
-                crate::model::subject::HiddenUri::parse_post(p).is_some()
-                    && crate::model::subject::Subject::hidden(p).is_ok()
+            crate::model::subject::ReadTier::Umbrae => {
+                crate::model::subject::UmbraeUri::parse_post(p).is_some()
+                    && crate::model::subject::Subject::umbrae(p).is_ok()
             }
-            crate::model::subject::ReadTier::Public | crate::model::subject::ReadTier::Private => {
+            crate::model::subject::ReadTier::Public
+            | crate::model::subject::ReadTier::Kryphocron => {
                 crate::model::subject::Subject::record(p).is_ok_and(|s| {
-                    s.is_private_post()
+                    s.is_kryphocron_post()
                         || matches!(
                             s.kind(),
                             crate::model::subject::SubjectKind::Record(r)

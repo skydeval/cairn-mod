@@ -91,7 +91,7 @@ struct FlagRow {
 /// (an Umbrae labeler acts on no chat subject).
 fn flaggable(subject: &Subject) -> bool {
     match subject.kind() {
-        SubjectKind::Account | SubjectKind::Record(_) | SubjectKind::Hidden(_) => true,
+        SubjectKind::Account | SubjectKind::Record(_) | SubjectKind::Umbrae(_) => true,
         SubjectKind::Message { .. } | SubjectKind::Convo { .. } => false,
     }
 }
@@ -291,7 +291,7 @@ async fn file(
             .is_some_and(|g| g.has(Permission::CasesTriage));
     drop(conn);
     let cid = match subject.kind() {
-        SubjectKind::Record(_) | SubjectKind::Hidden(_) => f.text("cid"),
+        SubjectKind::Record(_) | SubjectKind::Umbrae(_) => f.text("cid"),
         SubjectKind::Account | SubjectKind::Message { .. } | SubjectKind::Convo { .. } => None,
     };
     let Some(svc) = &st.service else {

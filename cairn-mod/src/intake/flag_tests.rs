@@ -14,7 +14,7 @@ use tokio::time::Instant;
 
 use super::*;
 use crate::auth::key::SigningKey;
-use crate::config::{HiddenPosts, Mode};
+use crate::config::{Mode, UmbraePosts};
 use crate::intake::tests::{AUTHOR, FakeIntake, Index, REASON, intake, scoped};
 use crate::model::labeler::PRIMARY;
 use crate::model::snapshot::chain::IndexAnswer;
@@ -24,7 +24,7 @@ const MODERATOR: &str = "did:plc:moderatorzaaaaaaaaaaaaaa";
 const OWNER: &str = "did:plc:ownerzaaaaaaaaaaaaaaaaaa";
 const POST: &str = "at://did:plc:authorzaaaaaaaaaaaaaaaaa/app.bsky.feed.post/3kabcdefghij2";
 
-fn hidden_uri() -> String {
+fn umbrae_uri() -> String {
     format!(
         "at:space/{OWNER}/tools.umbrae.space/3kgroupaaaaa2/{AUTHOR}/tools.umbrae.post/3kpostaaaaaa2"
     )
@@ -34,7 +34,7 @@ fn labelers(id: i64) -> Labelers {
     Labelers::new(
         "did:web:mod.example",
         Arc::new(SigningKey::from_bytes([7; 32])),
-        "did:web:labels-private.mod.example",
+        "did:web:labels-kryphocron.mod.example",
         Arc::new(SigningKey::from_bytes([9; 32])),
     )
     .with_umbrae(id, ID)
@@ -58,12 +58,12 @@ async fn umbrae_labeler(pool: &PgPool) -> i64 {
 }
 
 /// An intake whose E5 reads Umbrae posts when `reads` is `Read`.
-fn flag_intake(pool: &PgPool, reads: HiddenPosts) -> FakeIntake {
+fn flag_intake(pool: &PgPool, reads: UmbraePosts) -> FakeIntake {
     let mut h = intake(pool, scoped(Mode::Community));
     let mut config = (*h.config).clone();
-    config.prism.hidden_posts = reads;
+    config.prism.umbrae_posts = reads;
     h.config = Arc::new(config);
-    *h.index.hidden.lock().unwrap() = reads == HiddenPosts::Read;
+    *h.index.umbrae.lock().unwrap() = reads == UmbraePosts::Read;
     h
 }
 
@@ -120,7 +120,7 @@ async fn event(pool: &PgPool, id: i64) -> EventRow {
 #[crate::testing::cairn_test]
 async fn a_flag_writes_the_escalation_and_a_plain_report(pool: PgPool) {
     let id = umbrae_labeler(&pool).await;
-    let h = flag_intake(&pool, HiddenPosts::Read);
+    let h = flag_intake(&pool, UmbraePosts::Read);
     *h.index.answer.lock().unwrap() = Some(IndexAnswer::NotFound { degraded: false });
     let (labelers, background) = (labelers(id), Index::default());
     let subject = Subject::record(POST).unwrap();
@@ -168,7 +168,7 @@ async fn a_flag_writes_the_escalation_and_a_plain_report(pool: PgPool) {
         (id, PRIMARY, done.escalate_event, done.report_event)
     );
     assert_eq!(
-        count(&pool, "SELECT count(*) FROM hidden_evidence").await,
+        count(&pool, "SELECT count(*) FROM umbrae_evidence").await,
         0
     );
     // Asked to, the target's case is escalated in the same flag.
@@ -201,13 +201,13 @@ async fn a_flag_writes_the_escalation_and_a_plain_report(pool: PgPool) {
 /// Umbrae-post reads are off, are refused writing nothing.
 #[cfg(feature = "umbrae")]
 #[crate::testing::cairn_test]
-async fn a_hidden_post_is_flagged_as_its_authors_account(pool: PgPool) {
+async fn an_umbrae_post_is_flagged_as_its_authors_account(pool: PgPool) {
     let id = umbrae_labeler(&pool).await;
-    let uri = hidden_uri();
-    let subject = Subject::hidden(&uri).unwrap();
+    let uri = umbrae_uri();
+    let subject = Subject::umbrae(&uri).unwrap();
     let (labelers, background) = (labelers(id), Index::default());
     // Refusals first: nothing is written, nothing read.
-    let off = flag_intake(&pool, HiddenPosts::Off);
+    let off = flag_intake(&pool, UmbraePosts::Off);
     let e = off
         .file_flag(
             &flag(id, subject.clone()),
@@ -217,21 +217,21 @@ async fn a_hidden_post_is_flagged_as_its_authors_account(pool: PgPool) {
         )
         .await
         .unwrap_err();
-    assert_eq!(e.body().error, "HiddenPostsUnavailable");
-    let h = flag_intake(&pool, HiddenPosts::Read);
+    assert_eq!(e.body().error, "UmbraePostsUnavailable");
+    let h = flag_intake(&pool, UmbraePosts::Read);
     let mut named = flag(id, subject.clone());
     named.comment = Some(format!("see {uri}"));
     let e = h
         .file_flag(&named, &labelers, &background, deadline())
         .await
         .unwrap_err();
-    assert_eq!(e.body().error, "HiddenPostUriInText");
+    assert_eq!(e.body().error, "UmbraePostUriInText");
     assert_eq!(
         count(&pool, "SELECT count(*) FROM moderation_event").await,
         0
     );
-    assert!(h.index.hidden_calls.lock().unwrap().is_empty());
-    assert!(off.index.hidden_calls.lock().unwrap().is_empty());
+    assert!(h.index.umbrae_calls.lock().unwrap().is_empty());
+    assert!(off.index.umbrae_calls.lock().unwrap().is_empty());
 
     *h.index.answer.lock().unwrap() = Some(IndexAnswer::NotFound { degraded: false });
     let done = h
@@ -250,10 +250,10 @@ async fn a_hidden_post_is_flagged_as_its_authors_account(pool: PgPool) {
     );
     assert_eq!(
         comment.as_deref(),
-        Some(hidden_report_comment(Some("please look")).as_str())
+        Some(umbrae_report_comment(Some("please look")).as_str())
     );
     let (event_id, stored): (i64, String) =
-        sqlx::query_as("SELECT event_id, uri FROM hidden_evidence")
+        sqlx::query_as("SELECT event_id, uri FROM umbrae_evidence")
             .fetch_one(&pool)
             .await
             .unwrap();
@@ -262,18 +262,18 @@ async fn a_hidden_post_is_flagged_as_its_authors_account(pool: PgPool) {
         (done.report_event, uri.as_str())
     );
     // E5 alone read the post, by POST.
-    assert_eq!(h.index.hidden_calls.lock().unwrap().len(), 1);
+    assert_eq!(h.index.umbrae_calls.lock().unwrap().len(), 1);
 }
 
 /// A build or a labeler that is not Umbrae flags nothing.
 #[crate::testing::cairn_test]
 async fn only_an_umbrae_labeler_flags(pool: PgPool) {
     let id = umbrae_labeler(&pool).await;
-    let h = flag_intake(&pool, HiddenPosts::Read);
+    let h = flag_intake(&pool, UmbraePosts::Read);
     let plain = Labelers::new(
         "did:web:mod.example",
         Arc::new(SigningKey::from_bytes([7; 32])),
-        "did:web:labels-private.mod.example",
+        "did:web:labels-kryphocron.mod.example",
         Arc::new(SigningKey::from_bytes([9; 32])),
     );
     let background = Index::default();

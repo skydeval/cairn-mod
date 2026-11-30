@@ -13,7 +13,7 @@ use crate::clients::lexicon::Lexicons;
 use crate::config::Did;
 use crate::testing::config_with;
 use crate::testing::labelers::{L2_DID, L2_KRYPHOCRON_TWIN_DID, second_moderation_labeler};
-use crate::xrpc::tests::{Env, PRIVATE_DID, env_of};
+use crate::xrpc::tests::{Env, KRYPHOCRON_DID, env_of};
 
 const PRIMARY_DID: &str = "did:web:mod.example";
 const PRISM: &str = "did:plc:prismprismprismprismpris";
@@ -244,7 +244,7 @@ async fn only_prism_is_answered_on_each_labelers_origin(pool: PgPool) {
         ),
         (
             "prism, aud the twin",
-            Some(tok(&prism, PRIVATE_DID, GET_REVEAL_HOLDERS)),
+            Some(tok(&prism, KRYPHOCRON_DID, GET_REVEAL_HOLDERS)),
         ),
         (
             "prism, aud another labeler",
@@ -300,11 +300,11 @@ async fn only_prism_is_answered_on_each_labelers_origin(pool: PgPool) {
         assert_eq!(a.status, 200, "{aud}: {}", a.body);
         lex.validate_output(GET_REVEAL_HOLDERS, &a.body).unwrap();
         assert_eq!(a.body["labeler"], PRIMARY_DID);
-        assert_eq!(a.body["twin"], PRIVATE_DID);
+        assert_eq!(a.body["twin"], KRYPHOCRON_DID);
     }
     // A labeler that is not this origin's: its twin, another labeler, an
     // unknown DID: 400.
-    for l in [PRIVATE_DID, L2_DID, "did:web:nobody.example"] {
+    for l in [KRYPHOCRON_DID, L2_DID, "did:web:nobody.example"] {
         let a = call(
             holders_url(&base, Some(l)),
             None,
@@ -342,8 +342,8 @@ async fn only_prism_is_answered_on_each_labelers_origin(pool: PgPool) {
     // A twin's host never serves it.
     let a = call(
         holders_url(&base, None),
-        Some("labels-private.mod.example"),
-        Some(tok(&prism, PRIVATE_DID, GET_REVEAL_HOLDERS)),
+        Some("labels-kryphocron.mod.example"),
+        Some(tok(&prism, KRYPHOCRON_DID, GET_REVEAL_HOLDERS)),
         None,
     )
     .await;

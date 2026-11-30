@@ -126,7 +126,7 @@ async fn an_acknowledge_closes_linked_reports(pool: PgPool) {
     .execute(&pool)
     .await
     .unwrap();
-    let (on_record, _) = ReportFixture::new(&TestSubject::private_post(AUTHOR, "1"))
+    let (on_record, _) = ReportFixture::new(&TestSubject::kryphocron_post(AUTHOR, "1"))
         .insert(&pool)
         .await;
     let out = emit(

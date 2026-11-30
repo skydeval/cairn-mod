@@ -252,7 +252,7 @@ async fn a_listing_sends_exactly_one_selector_with_limit_and_cursor() {
         cursor,
         degraded,
     } = e5
-        .list_private_posts(
+        .list_kryphocron_posts(
             &ListBy::Author("did:plc:authorzaaaaaaaaaaaaaaaaa".into()),
             100,
             Some("c1"),
@@ -268,7 +268,7 @@ async fn a_listing_sends_exactly_one_selector_with_limit_and_cursor() {
     assert!(!degraded);
 
     for by in [ListBy::ReplyParent(URI.into()), ListBy::QuoteOf(URI.into())] {
-        e5.list_private_posts(&by, 0, None).await;
+        e5.list_kryphocron_posts(&by, 0, None).await;
     }
     let calls = stub.requests_to(&format!("/xrpc/{LIST_NSID}"));
     assert_eq!(
@@ -363,10 +363,10 @@ fn listed_posts_have_no_path_into_the_snapshot_store() {
     assert!(!chain.contains("ListedPost"));
 }
 
-const HIDDEN: &str = "at:space/did:plc:ownerzaaaaaaaaaaaaaaaaaa/tools.umbrae.space/3kgroupaaaaa2/did:plc:authorzaaaaaaaaaaaaaaaaa/tools.umbrae.post/3kpostaaaaaa2";
+const UMBRAE: &str = "at:space/did:plc:ownerzaaaaaaaaaaaaaaaaaa/tools.umbrae.space/3kgroupaaaaa2/did:plc:authorzaaaaaaaaaaaaaaaaa/tools.umbrae.post/3kpostaaaaaa2";
 
-fn hidden_value() -> (serde_json::Value, String) {
-    let value = json!({"$type": "tools.umbrae.post", "text": "hidden", "createdAt": AT});
+fn umbrae_value() -> (serde_json::Value, String) {
+    let value = json!({"$type": "tools.umbrae.post", "text": "umbrae", "createdAt": AT});
     let cid = check_version(&value, None).unwrap().cid.canonical();
     (value, cid)
 }
@@ -375,28 +375,28 @@ fn hidden_value() -> (serde_json::Value, String) {
 /// versions are `tools.umbrae.post`); a version of another type is a
 /// failed read.
 #[test]
-fn a_hidden_posts_answer_is_checked_against_tools_umbrae_post() {
-    let (value, cid) = hidden_value();
+fn an_umbrae_posts_answer_is_checked_against_tools_umbrae_post() {
+    let (value, cid) = umbrae_value();
     let body = json!({
-        "uri": HIDDEN,
+        "uri": UMBRAE,
         "versions": [{"cid": cid, "indexedAt": AT, "value": value}],
         "live": {"cid": cid, "at": AT},
         "degraded": false
     });
-    let IndexAnswer::Versions { versions, .. } = parse_versions(HIDDEN, &answer(200, &body)) else {
+    let IndexAnswer::Versions { versions, .. } = parse_versions(UMBRAE, &answer(200, &body)) else {
         panic!("an Umbrae post's answer parses");
     };
     assert_eq!(versions.len(), 1);
     let mut wrong = body.clone();
     wrong["versions"][0]["value"]["$type"] = "app.bsky.feed.post".into();
     assert!(matches!(
-        parse_versions(HIDDEN, &answer(200, &wrong)),
+        parse_versions(UMBRAE, &answer(200, &wrong)),
         IndexAnswer::Failed(_)
     ));
     let mut other = body;
     other["uri"] = URI.into();
     assert!(matches!(
-        parse_versions(HIDDEN, &answer(200, &other)),
+        parse_versions(UMBRAE, &answer(200, &other)),
         IndexAnswer::Failed(_)
     ));
 }
@@ -407,12 +407,12 @@ fn a_hidden_posts_answer_is_checked_against_tools_umbrae_post() {
 #[cfg(feature = "umbrae")]
 #[test]
 fn an_old_spelling_in_an_answer_is_the_same_post() {
-    let old = HIDDEN.replacen(
+    let old = UMBRAE.replacen(
         "at:space/did:plc:ownerzaaaaaaaaaaaaaaaaaa/",
         "at://did:plc:ownerzaaaaaaaaaaaaaaaaaa/space/",
         1,
     );
-    let (value, cid) = hidden_value();
+    let (value, cid) = umbrae_value();
     let body = json!({
         "uri": old,
         "versions": [{"cid": cid, "indexedAt": AT, "value": value}],
@@ -420,53 +420,53 @@ fn an_old_spelling_in_an_answer_is_the_same_post() {
         "degraded": false
     });
     assert!(matches!(
-        parse_versions(HIDDEN, &answer(200, &body)),
+        parse_versions(UMBRAE, &answer(200, &body)),
         IndexAnswer::Versions { .. }
     ));
     let page = json!({"posts": [item(&old, true)], "degraded": false});
     let ListAnswer::Page { posts, .. } =
-        parse_listing(&ListBy::ReplyParent(HIDDEN.into()), &answer(200, &page))
+        parse_listing(&ListBy::ReplyParent(UMBRAE.into()), &answer(200, &page))
     else {
         panic!("a page");
     };
-    assert_eq!(posts[0].uri, HIDDEN);
+    assert_eq!(posts[0].uri, UMBRAE);
 }
 
 /// An Umbrae post's versions go by `POST`, the URI in the body and never in
 /// the query string, and only once Umbrae-post reads are on.
 #[cfg(feature = "umbrae")]
 #[tokio::test]
-async fn a_hidden_posts_versions_go_by_post_only_while_reads_are_on() {
+async fn an_umbrae_posts_versions_go_by_post_only_while_reads_are_on() {
     let (stub, prism) = stub_prism().await;
-    let (value, cid) = hidden_value();
+    let (value, cid) = umbrae_value();
     stub.script(
         "POST",
         &format!("/xrpc/{VERSIONS_NSID}"),
         [Reply::json(
             200,
             &json!({
-                "uri": HIDDEN,
+                "uri": UMBRAE,
                 "versions": [{"cid": cid, "indexedAt": AT, "value": value}],
                 "live": {"cid": cid, "at": AT},
                 "degraded": false
             }),
         )],
     );
-    let uri = HiddenUri::parse(HIDDEN).unwrap();
+    let uri = UmbraeUri::parse(UMBRAE).unwrap();
     let off = E5Client::new(prism.clone(), CallClass::Interactive);
-    assert!(!off.hidden_reads());
+    assert!(!off.umbrae_reads());
     assert!(matches!(
-        off.get_hidden_versions(&uri).await,
+        off.get_umbrae_versions(&uri).await,
         IndexAnswer::Failed(_)
     ));
     assert!(
         stub.requests_to(&format!("/xrpc/{VERSIONS_NSID}"))
             .is_empty()
     );
-    let on = off.with_hidden_reads(true);
-    assert!(on.with_class(CallClass::Background).hidden_reads());
+    let on = off.with_umbrae_reads(true);
+    assert!(on.with_class(CallClass::Background).umbrae_reads());
     assert!(matches!(
-        on.get_hidden_versions(&uri).await,
+        on.get_umbrae_versions(&uri).await,
         IndexAnswer::Versions { .. }
     ));
     let calls = stub.requests_to(&format!("/xrpc/{VERSIONS_NSID}"));
@@ -474,7 +474,7 @@ async fn a_hidden_posts_versions_go_by_post_only_while_reads_are_on() {
     assert_eq!(calls[0].method, reqwest::Method::POST);
     assert_eq!(calls[0].query, None);
     let sent: serde_json::Value = serde_json::from_slice(&calls[0].body).unwrap();
-    assert_eq!(sent, json!({"uri": HIDDEN}));
+    assert_eq!(sent, json!({"uri": UMBRAE}));
 }
 
 /// A listing whose parameter is an Umbrae post's URI goes by `POST`, the URI
@@ -482,7 +482,7 @@ async fn a_hidden_posts_versions_go_by_post_only_while_reads_are_on() {
 /// reads are on; a malformed Umbrae URI is never sent at all.
 #[cfg(feature = "umbrae")]
 #[tokio::test]
-async fn a_listing_by_a_hidden_post_goes_by_post_only_while_reads_are_on() {
+async fn a_listing_by_an_umbrae_post_goes_by_post_only_while_reads_are_on() {
     const REPLY: &str = "at:space/did:plc:ownerzaaaaaaaaaaaaaaaaaa/tools.umbrae.space/3kgroupaaaaa2/did:plc:otherzaaaaaaaaaaaaaaaaaa/tools.umbrae.post/3kreplyaaaaa2";
     let (stub, prism) = stub_prism().await;
     let page = json!({"posts": [item(REPLY, true)], "cursor": "c2", "degraded": false});
@@ -494,19 +494,19 @@ async fn a_listing_by_a_hidden_post_goes_by_post_only_while_reads_are_on() {
     let path = format!("/xrpc/{LIST_NSID}");
     let off = E5Client::new(prism.clone(), CallClass::Interactive);
     for by in [
-        ListBy::ReplyParent(HIDDEN.into()),
-        ListBy::QuoteOf(HIDDEN.into()),
+        ListBy::ReplyParent(UMBRAE.into()),
+        ListBy::QuoteOf(UMBRAE.into()),
     ] {
         assert!(matches!(
-            off.list_private_posts(&by, 10, None).await,
+            off.list_kryphocron_posts(&by, 10, None).await,
             ListAnswer::Failed(_)
         ));
     }
     assert!(stub.requests_to(&path).is_empty(), "nothing while off");
-    let on = off.with_hidden_reads(true);
+    let on = off.with_umbrae_reads(true);
     let malformed = ListBy::ReplyParent("at:space/did:plc:ownerzaaaaaaaaaaaaaaaaaa/x".into());
     assert!(matches!(
-        on.list_private_posts(&malformed, 10, None).await,
+        on.list_kryphocron_posts(&malformed, 10, None).await,
         ListAnswer::Failed(_)
     ));
     assert!(
@@ -514,7 +514,7 @@ async fn a_listing_by_a_hidden_post_goes_by_post_only_while_reads_are_on() {
         "a malformed URI is never sent"
     );
     let ListAnswer::Page { posts, cursor, .. } = on
-        .list_private_posts(&ListBy::ReplyParent(HIDDEN.into()), 100, Some("c1"))
+        .list_kryphocron_posts(&ListBy::ReplyParent(UMBRAE.into()), 100, Some("c1"))
         .await
     else {
         panic!("a page");
@@ -522,7 +522,7 @@ async fn a_listing_by_a_hidden_post_goes_by_post_only_while_reads_are_on() {
     assert_eq!(posts.len(), 1);
     assert_eq!(posts[0].uri, REPLY);
     assert_eq!(cursor.as_deref(), Some("c2"));
-    on.list_private_posts(&ListBy::QuoteOf(HIDDEN.into()), 3, None)
+    on.list_kryphocron_posts(&ListBy::QuoteOf(UMBRAE.into()), 3, None)
         .await;
     let calls = stub.requests_to(&path);
     assert_eq!(calls.len(), 2);
@@ -533,8 +533,8 @@ async fn a_listing_by_a_hidden_post_goes_by_post_only_while_reads_are_on() {
     let sent: serde_json::Value = serde_json::from_slice(&calls[0].body).unwrap();
     assert_eq!(
         sent,
-        json!({"replyParent": HIDDEN, "limit": 25, "cursor": "c1"})
+        json!({"replyParent": UMBRAE, "limit": 25, "cursor": "c1"})
     );
     let sent: serde_json::Value = serde_json::from_slice(&calls[1].body).unwrap();
-    assert_eq!(sent, json!({"quoteOf": HIDDEN, "limit": 3}));
+    assert_eq!(sent, json!({"quoteOf": UMBRAE, "limit": 3}));
 }

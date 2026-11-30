@@ -84,7 +84,7 @@ async fn public_reads(e: &Env, inbox: [&Issuer; 2]) -> Vec<(String, (u16, String
     for host in [
         "mod.example",
         "elsewhere.example",
-        "labels-private.mod.example",
+        "labels-kryphocron.mod.example",
     ] {
         for path in [
             "/.well-known/did.json".to_owned(),
@@ -136,8 +136,8 @@ async fn record(pool: &PgPool, labeler: i64, collection: &str, rkey: &str, value
 /// the post (one restricted to the audience), label and mute events, and a
 /// member's report, closed and reopened through the report layer.
 async fn umbrae_work(pool: &PgPool) -> [i64; 2] {
-    let m = umbrae_labeler(pool, Kind::Moderation, "hidden", MODERATION).await;
-    let l = umbrae_labeler(pool, Kind::LabelsOnly, "hidden-tags", LABELS_ONLY).await;
+    let m = umbrae_labeler(pool, Kind::Moderation, "umbrae", MODERATION).await;
+    let l = umbrae_labeler(pool, Kind::LabelsOnly, "umbrae-tags", LABELS_ONLY).await;
     for (id, src) in [(m, MODERATION), (l, LABELS_ONLY)] {
         record(
             pool,

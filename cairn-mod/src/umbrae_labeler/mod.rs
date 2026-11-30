@@ -14,7 +14,7 @@
 //! under the chain-tip lock, and the settings saves (profile, audiences) in
 //! [`settings`]; what an Umbrae labeler refuses is in [`refuse`]. Umbrae's
 //! reading of the Umbrae posts and reposts cairn reads from prism is in
-//! [`hidden`]. A community labeler, serving one Umbrae community, is in
+//! [`posts`]. A community labeler, serving one Umbrae community, is in
 //! [`community`], and its labels' second home in the community's own
 //! Umbrae, written through the labeler account's kept session, in
 //! [`in_space`]. A moderation labeler's Umbrae twin, an Umbrae labeler whose
@@ -25,10 +25,10 @@
 
 pub mod check;
 pub mod community;
-pub mod hidden;
 pub mod in_space;
 pub mod labels;
 pub mod lex;
+pub mod posts;
 pub mod records;
 pub mod refuse;
 pub mod settings;

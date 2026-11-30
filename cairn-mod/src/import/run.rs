@@ -1050,7 +1050,7 @@ fn options_json(opts: &Options) -> serde_json::Value {
         "config_dir": s.map(|s| s.config_dir.display().to_string()),
         "key_dir": s.map(|s| s.key_dir.display().to_string()),
         "public_url": s.and_then(|s| s.public_url.clone()),
-        "private_host": s.and_then(|s| s.private_host.clone()),
+        "kryphocron_host": s.and_then(|s| s.kryphocron_host.clone()),
         "pds_url": s.and_then(|s| s.pds_url.as_ref().map(|u| u.as_str().to_owned())),
         "repo_key": s.and_then(|s| s.repo_key.clone()),
         "handle": s.and_then(|s| s.handle.clone()),
@@ -1130,7 +1130,7 @@ async fn write_steps(
             did_document_base: Some(&plan.document.base),
             older_keys: older,
         },
-        private: crate::model::labeler::import::TomlIdentity {
+        kryphocron: crate::model::labeler::import::TomlIdentity {
             did: &plan.twin.did,
             origin: &plan.twin.origin,
             pds_url: plan.twin.pds_url.as_ref(),

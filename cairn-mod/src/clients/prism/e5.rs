@@ -1,11 +1,11 @@
 //! E5: `tools.cairn.appview.getRecordVersions`
-//! (the [`IndexSource`]) and `tools.cairn.appview.listPrivatePosts`.
+//! (the [`IndexSource`]) and `tools.cairn.appview.listKryphocronPosts`.
 //!
 //! **Versions.** `?uri=…` only (cairn never sends `cid`); 16 MiB. An Umbrae
-//! post's versions ([`IndexSource::get_hidden_versions`]) and a listing
+//! post's versions ([`IndexSource::get_umbrae_versions`]) and a listing
 //! whose parameter is an Umbrae post's URI go as `POST` bodies, never in a
-//! query string, and only while `[prism] hidden_posts = "read"`
-//! ([`E5Client::with_hidden_reads`]).
+//! query string, and only while `[prism] umbrae_posts = "read"`
+//! ([`E5Client::with_umbrae_reads`]).
 //! Only these answers are parsed:
 //!
 //! - a `200` valid against the committed lexicon and about the URI asked:
@@ -43,15 +43,15 @@ use crate::clients::lexicon::Lexicons;
 use crate::clients::pds::xrpc_error_name;
 use crate::model::snapshot::chain::{IndexAnswer, IndexLive, IndexSource, IndexVersion, NO_TOKEN};
 use crate::model::subject::{
-    HiddenKind, HiddenUri, POST_PRIVATE, ReadTier, hidden_author_segment,
-    hidden_collection_segment, read_tier,
+    POST_PRIVATE, ReadTier, UmbraeKind, UmbraeUri, read_tier, umbrae_author_segment,
+    umbrae_collection_segment,
 };
 use crate::telemetry::Redacted;
 
 /// The versions method, also its `lxm`.
 pub const VERSIONS_NSID: &str = "tools.cairn.appview.getRecordVersions";
 /// The listing method, also its `lxm`.
-pub const LIST_NSID: &str = "tools.cairn.appview.listPrivatePosts";
+pub const LIST_NSID: &str = "tools.cairn.appview.listKryphocronPosts";
 /// A versions call's limits: 16 MiB, 30 s (the request budget cuts an
 /// interactive read sooner).
 pub const VERSIONS_LIMITS: Limits = Limits {
@@ -107,13 +107,13 @@ fn failed(reason: impl Into<String>) -> IndexAnswer {
 /// A stand-in AT-URI for an Umbrae post's URI in the lexicon check: the
 /// committed lexicon types `uri` as an `at-uri`, which an Umbrae post's URI
 /// is not. Only the check sees it; the answer is read as prism sent it.
-const HIDDEN_STAND_IN: &str = "at://did:plc:aaaaaaaaaaaaaaaaaaaaaaaa/tools.umbrae.post/hidden";
+const UMBRAE_STAND_IN: &str = "at://did:plc:aaaaaaaaaaaaaaaaaaaaaaaa/tools.umbrae.post/umbrae";
 
 /// `json` for the lexicon check: an answer about the Umbrae post `uri`
 /// with its `uri` field, when that is exactly `uri`, replaced by
-/// [`HIDDEN_STAND_IN`]. Any other answer is checked as sent.
+/// [`UMBRAE_STAND_IN`]. Any other answer is checked as sent.
 fn masked<'a>(json: &'a serde_json::Value, uri: &str) -> std::borrow::Cow<'a, serde_json::Value> {
-    if read_tier(uri) != ReadTier::Hidden
+    if read_tier(uri) != ReadTier::Umbrae
         || json
             .get("uri")
             .and_then(serde_json::Value::as_str)
@@ -124,22 +124,22 @@ fn masked<'a>(json: &'a serde_json::Value, uri: &str) -> std::borrow::Cow<'a, se
         return std::borrow::Cow::Borrowed(json);
     }
     let mut v = json.clone();
-    v["uri"] = HIDDEN_STAND_IN.into();
+    v["uri"] = UMBRAE_STAND_IN.into();
     std::borrow::Cow::Owned(v)
 }
 
 /// A listing for the lexicon check: each item URI that is an Umbrae post's
-/// replaced by [`HIDDEN_STAND_IN`] (the items are checked one by one after).
+/// replaced by [`UMBRAE_STAND_IN`] (the items are checked one by one after).
 fn masked_listing(json: &serde_json::Value) -> serde_json::Value {
     let mut v = json.clone();
     if let Some(posts) = v.get_mut("posts").and_then(serde_json::Value::as_array_mut) {
         for p in posts {
-            let hidden = p
+            let umbrae = p
                 .get("uri")
                 .and_then(serde_json::Value::as_str)
-                .is_some_and(|u| read_tier(u) == ReadTier::Hidden);
-            if hidden {
-                p["uri"] = HIDDEN_STAND_IN.into();
+                .is_some_and(|u| read_tier(u) == ReadTier::Umbrae);
+            if umbrae {
+                p["uri"] = UMBRAE_STAND_IN.into();
             }
         }
     }
@@ -183,10 +183,10 @@ pub fn parse_versions(uri: &str, answer: &Answer) -> IndexAnswer {
     // `tools.umbrae.post` or `tools.umbrae.repost` records, as its URI
     // names, and (in a build with Umbrae support) each must be a record
     // Umbrae's own rules accept as that kind.
-    let hidden = read_tier(uri) == ReadTier::Hidden;
-    let collection = if hidden {
-        hidden_collection_segment(uri)
-            .filter(|c| HiddenKind::of_collection(c).is_some())
+    let umbrae = read_tier(uri) == ReadTier::Umbrae;
+    let collection = if umbrae {
+        umbrae_collection_segment(uri)
+            .filter(|c| UmbraeKind::of_collection(c).is_some())
             .map(str::to_owned)
     } else {
         proto_blue::syntax::AtUri::new(uri)
@@ -201,7 +201,7 @@ pub fn parse_versions(uri: &str, answer: &Answer) -> IndexAnswer {
             return failed("the answer is about another record");
         }
         #[cfg(feature = "umbrae")]
-        if hidden && crate::private_labeler::hidden::classify(uri, &v.value).is_none() {
+        if umbrae && crate::umbrae_labeler::posts::classify(uri, &v.value).is_none() {
             return failed("a version is not an Umbrae record Umbrae's rules accept");
         }
         let Some(indexed_at) = time(&v.indexed_at) else {
@@ -317,13 +317,13 @@ pub fn parse_listing(by: &ListBy, answer: &Answer) -> ListAnswer {
         // An Umbrae post (a build with Umbrae support only): its author is
         // its `<author>` segment, never the group's owner. It is kept in its
         // new form, however the answer spells it.
-        if read_tier(&uri) == ReadTier::Hidden {
-            let Some(h) = HiddenUri::parse_post(&uri).filter(|_| cfg!(feature = "umbrae")) else {
+        if read_tier(&uri) == ReadTier::Umbrae {
+            let Some(h) = UmbraeUri::parse_post(&uri).filter(|_| cfg!(feature = "umbrae")) else {
                 return fail("an item is not a kryphocron post");
             };
             uri = h.as_bind().to_owned();
             if let ListBy::Author(did) = by
-                && hidden_author_segment(&uri) != Some(did.as_str())
+                && umbrae_author_segment(&uri) != Some(did.as_str())
             {
                 return fail("an item is by another author");
             }
@@ -369,25 +369,25 @@ pub fn parse_listing(by: &ListBy, answer: &Answer) -> ListAnswer {
 pub struct E5Client {
     prism: Arc<PrismClient>,
     class: CallClass,
-    hidden: bool,
+    umbrae: bool,
 }
 
 impl E5Client {
     /// An E5 client whose calls take `class` tokens. It reads no Umbrae
-    /// post until [`Self::with_hidden_reads`] turns them on.
+    /// post until [`Self::with_umbrae_reads`] turns them on.
     pub fn new(prism: Arc<PrismClient>, class: CallClass) -> Self {
         Self {
             prism,
             class,
-            hidden: false,
+            umbrae: false,
         }
     }
 
     /// The same client, reading Umbrae posts when `on` (`[prism]
-    /// hidden_posts = "read"`).
+    /// umbrae_posts = "read"`).
     #[must_use]
-    pub fn with_hidden_reads(mut self, on: bool) -> Self {
-        self.hidden = on;
+    pub fn with_umbrae_reads(mut self, on: bool) -> Self {
+        self.umbrae = on;
         self
     }
 
@@ -396,7 +396,7 @@ impl E5Client {
         Self {
             prism: self.prism.clone(),
             class,
-            hidden: self.hidden,
+            umbrae: self.umbrae,
         }
     }
 
@@ -406,7 +406,7 @@ impl E5Client {
     }
 
     /// One listing page (`limit` clamped to 1..=25).
-    pub async fn list_private_posts(
+    pub async fn list_kryphocron_posts(
         &self,
         by: &ListBy,
         limit: u8,
@@ -416,9 +416,9 @@ impl E5Client {
         let (key, value) = by.param();
         // An Umbrae post's URI goes only in a `POST` body, and only while
         // Umbrae-post reads are on.
-        let answer = if read_tier(value) == ReadTier::Hidden {
-            let Some(h) = HiddenUri::parse_post(value).filter(|_| self.hidden) else {
-                return ListAnswer::Failed(crate::model::snapshot::chain::HIDDEN_UNREAD.to_owned());
+        let answer = if read_tier(value) == ReadTier::Umbrae {
+            let Some(h) = UmbraeUri::parse_post(value).filter(|_| self.umbrae) else {
+                return ListAnswer::Failed(crate::model::snapshot::chain::UMBRAE_UNREAD.to_owned());
             };
             let mut body = serde_json::Map::new();
             // Always the new form.
@@ -448,11 +448,11 @@ impl E5Client {
     }
 }
 
-/// E5's listing (`listPrivatePosts`), as the UI's Kryphocron posts and Context
+/// E5's listing (`listKryphocronPosts`), as the UI's Kryphocron posts and Context
 /// sections call it. Display data only: nothing it returns is stored.
-pub trait PrivateListing: Send + Sync {
+pub trait KryphocronListing: Send + Sync {
     /// One page (`limit` 1 to 25).
-    fn list_private_posts(
+    fn list_kryphocron_posts(
         &self,
         by: &ListBy,
         limit: u8,
@@ -460,9 +460,14 @@ pub trait PrivateListing: Send + Sync {
     ) -> impl std::future::Future<Output = ListAnswer> + Send;
 }
 
-impl PrivateListing for E5Client {
-    async fn list_private_posts(&self, by: &ListBy, limit: u8, cursor: Option<&str>) -> ListAnswer {
-        E5Client::list_private_posts(self, by, limit, cursor).await
+impl KryphocronListing for E5Client {
+    async fn list_kryphocron_posts(
+        &self,
+        by: &ListBy,
+        limit: u8,
+        cursor: Option<&str>,
+    ) -> ListAnswer {
+        E5Client::list_kryphocron_posts(self, by, limit, cursor).await
     }
 }
 
@@ -480,13 +485,13 @@ impl IndexSource for E5Client {
         }
     }
 
-    fn hidden_reads(&self) -> bool {
-        self.hidden
+    fn umbrae_reads(&self) -> bool {
+        self.umbrae
     }
 
-    async fn get_hidden_versions(&self, uri: &HiddenUri) -> IndexAnswer {
-        if !self.hidden {
-            return IndexAnswer::Failed(crate::model::snapshot::chain::HIDDEN_UNREAD.to_owned());
+    async fn get_umbrae_versions(&self, uri: &UmbraeUri) -> IndexAnswer {
+        if !self.umbrae {
+            return IndexAnswer::Failed(crate::model::snapshot::chain::UMBRAE_UNREAD.to_owned());
         }
         let body = serde_json::json!({ "uri": uri });
         match self

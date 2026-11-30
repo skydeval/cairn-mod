@@ -197,9 +197,9 @@ fn toml_keys(loaded: &Loaded) -> TomlKeys {
             "service",
         )
         .map(std::sync::Arc::new),
-        private: super::serve::try_key_file(
-            loaded.config.private_labeler.signing_key_path.as_deref(),
-            "private_labeler",
+        kryphocron: super::serve::try_key_file(
+            loaded.config.kryphocron_labeler.signing_key_path.as_deref(),
+            "kryphocron_labeler",
         )
         .map(std::sync::Arc::new),
     }

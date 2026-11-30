@@ -234,7 +234,7 @@ fn pds<'a>(uri: &'a str, v: &'a serde_json::Value) -> NewVersion<'a> {
 /// whose CID E5 has not served flags it, on insert and on a later store,
 /// whatever the caller says; E5 serving the CID clears it for good.
 #[crate::testing::cairn_test]
-async fn an_author_pds_store_of_a_private_post_flags_it_until_e5_serves_it(pool: PgPool) {
+async fn an_author_pds_store_of_a_kryphocron_post_flags_it_until_e5_serves_it(pool: PgPool) {
     let mut c = pool.acquire().await.unwrap();
     let uri = priv_uri();
 
@@ -493,7 +493,7 @@ async fn the_state_at_rule(pool: PgPool) {
 }
 
 #[crate::testing::cairn_test]
-async fn a_pds_state_of_a_private_post_holds_off_a_disagreeing_e5(pool: PgPool) {
+async fn a_pds_state_of_a_kryphocron_post_holds_off_a_disagreeing_e5(pool: PgPool) {
     let mut c = pool.acquire().await.unwrap();
     let uri = priv_uri();
     apply_live(&mut c, &uri, DID, &LiveFact::Deleted, LiveSource::Pds, true)
@@ -881,14 +881,14 @@ impl Fixture {
         }
     }
 
-    fn input<'a>(&'a self, uri: &'a str, collection: &'a str, private: bool) -> ChainInput<'a> {
+    fn input<'a>(&'a self, uri: &'a str, collection: &'a str, kryphocron: bool) -> ChainInput<'a> {
         ChainInput {
             uri,
             did: DID,
             collection,
             rkey: uri.rsplit('/').next().unwrap(),
-            tier: if private {
-                crate::model::subject::ReadTier::Private
+            tier: if kryphocron {
+                crate::model::subject::ReadTier::Kryphocron
             } else {
                 crate::model::subject::ReadTier::Public
             },
@@ -927,7 +927,7 @@ impl Fixture {
 const PP: &str = "tools.kryphocron.feed.postPrivate";
 
 #[crate::testing::cairn_test]
-async fn private_post_from_e5_reads_no_pds(pool: PgPool) {
+async fn kryphocron_post_from_e5_reads_no_pds(pool: PgPool) {
     let f = Fixture::new();
     let uri = priv_uri();
     let v = value(PP, 1);
@@ -953,7 +953,7 @@ async fn private_post_from_e5_reads_no_pds(pool: PgPool) {
 }
 
 #[crate::testing::cairn_test]
-async fn private_post_e5_no_record_goes_to_the_pds(pool: PgPool) {
+async fn kryphocron_post_e5_no_record_goes_to_the_pds(pool: PgPool) {
     let f = Fixture::new();
     let uri = priv_uri();
     let v = value(PP, 2);
@@ -1201,7 +1201,7 @@ async fn a_record_cache_read_has_no_account_check(pool: PgPool) {
 }
 
 #[crate::testing::cairn_test]
-async fn private_post_e5_failed(pool: PgPool) {
+async fn kryphocron_post_e5_failed(pool: PgPool) {
     let f = Fixture::new();
     let uri = priv_uri();
     let v = value(PP, 3);

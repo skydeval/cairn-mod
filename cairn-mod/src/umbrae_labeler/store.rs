@@ -39,7 +39,7 @@ use crate::model::labeler::registry::Kind;
 use crate::model::labeler::umbrae_gate;
 use crate::model::labels::LabelError;
 use crate::model::reasons::ReasonList;
-use crate::model::subject::HiddenKind;
+use crate::model::subject::UmbraeKind;
 
 /// Why an Umbrae record was not written. Nothing was.
 #[derive(Debug, thiserror::Error)]
@@ -90,7 +90,7 @@ impl From<StoreError> for LabelError {
             StoreError::UnknownAudience => Self::Refused(umbrae_gate::unknown_audience()),
             StoreError::TakedownValue => Self::Refused(umbrae_gate::cannot_take_down()),
             StoreError::RepostNotHeld => Self::Refused(super::refuse::repost_not_held()),
-            StoreError::TwinSubject => Self::Refused(super::refuse::twin_hidden_only()),
+            StoreError::TwinSubject => Self::Refused(super::refuse::twin_umbrae_only()),
             StoreError::Policy(e) => {
                 tracing::debug!(event = "umbrae_policy_refused", error = %e);
                 Self::Refused(super::refuse::policy_refused())
@@ -216,7 +216,7 @@ pub async fn audience_live(
 /// A label on an Umbrae repost is shown only to people who may see the
 /// repost and the post it reposts, which the label doesn't carry: it is
 /// written only while cairn holds a version of the repost naming that post
-/// ([`super::hidden::reposted_post`]), so no label goes out that nobody
+/// ([`super::posts::reposted_post`]), so no label goes out that nobody
 /// could be shown. A negation always goes out.
 async fn label(
     conn: &mut PgConnection,
@@ -226,7 +226,7 @@ async fn label(
 ) -> Result<i64, StoreError> {
     // An Umbrae twin labels Umbrae posts and reposts only: never an account
     // or a public record, whoever asks.
-    if super::twin::of(&mut *conn, labeler_id).await?.is_some() && !super::twin::hidden_only(l.uri)
+    if super::twin::of(&mut *conn, labeler_id).await?.is_some() && !super::twin::umbrae_only(l.uri)
     {
         return Err(StoreError::TwinSubject);
     }
@@ -235,8 +235,8 @@ async fn label(
         return Err(StoreError::TakedownValue);
     }
     if !l.neg
-        && super::subject::hidden_kind(l.uri) == Some(HiddenKind::Repost)
-        && super::hidden::reposted_post(conn, l.uri).await?.is_none()
+        && super::subject::umbrae_kind(l.uri) == Some(UmbraeKind::Repost)
+        && super::posts::reposted_post(conn, l.uri).await?.is_none()
     {
         return Err(StoreError::RepostNotHeld);
     }
@@ -467,14 +467,14 @@ pub async fn rebuild_lists(
             reasons: Vec::new(),
         },
     };
-    let hidden_only = twin.is_some();
+    let umbrae_only = twin.is_some();
     put_singleton(
         conn,
         labeler_id,
         umbrae_id,
         Collection::Policies,
         now,
-        |c| records::policies(kind, hidden_only, &reasons, &definitions, c),
+        |c| records::policies(kind, umbrae_only, &reasons, &definitions, c),
     )
     .await?;
     put_singleton(conn, labeler_id, umbrae_id, Collection::Reasons, now, |c| {

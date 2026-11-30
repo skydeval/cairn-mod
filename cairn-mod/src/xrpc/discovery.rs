@@ -630,7 +630,7 @@ pub struct Expected {
 pub fn expected(
     labelers: &Labelers,
     public: &NormalizedUrl,
-    private: &NormalizedUrl,
+    kryphocron: &NormalizedUrl,
 ) -> [Expected; 2] {
     [
         Expected {
@@ -641,9 +641,9 @@ pub fn expected(
         },
         Expected {
             kind: LabelerKind::Kryphocron,
-            did: labelers.private.did.clone(),
-            origin: private.clone(),
-            key_multibase: labelers.private.key.public_multibase(),
+            did: labelers.kryphocron.did.clone(),
+            origin: kryphocron.clone(),
+            key_multibase: labelers.kryphocron.key.public_multibase(),
         },
     ]
 }
@@ -760,7 +760,7 @@ mod tests {
     fn a_document_is_served_only_for_its_own_origins_did_web() {
         let key = SigningKey::from_bytes([3; 32]);
         let mb = key.public_multibase();
-        let origin = url("https://labels-private.mod.example");
+        let origin = url("https://labels-kryphocron.mod.example");
         let p = |did| Published {
             did,
             origin: &origin,
@@ -769,7 +769,7 @@ mod tests {
             pds_url: None,
             handle: None,
         };
-        let doc = served_document(p("did:web:labels-private.mod.example")).unwrap();
+        let doc = served_document(p("did:web:labels-kryphocron.mod.example")).unwrap();
         assert_eq!(doc["service"][0]["serviceEndpoint"], origin.as_str());
         assert_eq!(
             doc["verificationMethod"][0]["publicKeyMultibase"],
@@ -1002,7 +1002,7 @@ mod tests {
             "did:plc:bbbbbbbbbbbbbbbbbbbbbbbb",
         );
         let pub_url = url("https://mod.example");
-        let priv_url = url("https://labels-private.mod.example");
+        let priv_url = url("https://labels-kryphocron.mod.example");
         let doc = |did: &str, origin: &NormalizedUrl, key: &SigningKey| {
             did_document(Published {
                 did,

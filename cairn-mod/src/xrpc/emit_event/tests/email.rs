@@ -434,7 +434,7 @@ fn opts<'a>(
 ) -> crate::intake::emit::EmitOptions<'a, Index> {
     crate::intake::emit::EmitOptions {
         outside: Default::default(),
-        hidden_evidence: None,
+        umbrae_evidence: None,
         labelers,
         deadline: tokio::time::Instant::now() + Duration::from_secs(10),
         interactive_first: 0,

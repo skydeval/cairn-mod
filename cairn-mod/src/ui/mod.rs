@@ -84,7 +84,7 @@
 //! `POST /ui/reindex-note/resolve`, `POST /ui/cdn/retry`, `GET /ui/configure`
 //! and the Link safety
 //! routes under `/ui/configure/safelink` ([`safelink`]), the media routes
-//! `GET /ui/media/private/<did>/<cid>` and `GET /ui/media/public/<did>/<cid>`
+//! `GET /ui/media/kryphocron/<did>/<cid>` and `GET /ui/media/public/<did>/<cid>`
 //! ([`crate::media::gate`]), the htmx script, the Link safety copy script,
 //! the stylesheet and the fonts. Every `/ui` answer is `Cache-Control:
 //! no-store`, except the two versioned scripts, the stylesheet and the
@@ -192,7 +192,7 @@ pub struct UiState {
     /// cairn's service DID (its member row is never changed).
     pub service_did: String,
     /// The kryphocron twin's DID: a label of its marks "kryphocron".
-    pub private_labeler_did: String,
+    pub kryphocron_labeler_did: String,
     /// `[snapshot] public_sources` (the re-read note's source test).
     pub public_sources: Arc<Vec<crate::config::PublicSource>>,
     /// The service layer with cairn's source clients (`None`: no reads, as
@@ -735,7 +735,10 @@ fn routes(state: UiState) -> Router {
         )
         .route(capture::CAPTURE_PATH, axum::routing::post(capture::capture))
         .route(context::CONTEXT_PATH, get(context::context_listing))
-        .route(context::PRIVATE_POSTS_PATH, get(context::private_posts))
+        .route(
+            context::KRYPHOCRON_POSTS_PATH,
+            get(context::kryphocron_posts),
+        )
         .route(labels::LABELS_PATH, get(labels::screen).post(labels::write))
         .route(outbox::OUTBOX_PATH, get(outbox::outbox))
         .route(outbox::RESOLVE_PATH, axum::routing::post(outbox::resolve))
@@ -777,16 +780,16 @@ fn routes(state: UiState) -> Router {
         .route(assets::css_href(), get(assets::css))
         .route("/ui/static/fonts/{name}", get(assets::font))
         .route(
-            "/ui/media/private/{did}/{cid}",
-            get(crate::media::gate::private_route).head(crate::media::gate::method_refused),
+            "/ui/media/kryphocron/{did}/{cid}",
+            get(crate::media::gate::kryphocron_route).head(crate::media::gate::method_refused),
         )
         .route(
             "/ui/media/public/{did}/{cid}",
             get(crate::media::gate::public_route).head(crate::media::gate::method_refused),
         )
         .route(
-            "/ui/media/hidden/{did}/{cid}",
-            get(crate::media::gate::hidden_route).head(crate::media::gate::method_refused),
+            "/ui/media/umbrae/{did}/{cid}",
+            get(crate::media::gate::umbrae_route).head(crate::media::gate::method_refused),
         )
         // Configure → Labelers, a labeler's pages and
         // the new-labeler wizard.
@@ -883,9 +886,9 @@ fn routes(state: UiState) -> Router {
         .layer(axum::middleware::from_fn(live::layer))
         // Every account shown by its handle, on whatever live editing sends.
         .layer(axum::middleware::from_fn({
-            let (pool, private) = (state.pool.clone(), state.private_labeler_did.clone());
+            let (pool, kryphocron) = (state.pool.clone(), state.kryphocron_labeler_did.clone());
             move |req: axum::extract::Request, next: axum::middleware::Next| {
-                handles::layer(pool.clone(), private.clone(), req, next)
+                handles::layer(pool.clone(), kryphocron.clone(), req, next)
             }
         }))
         .layer(axum::middleware::from_fn(nav::scope))
@@ -999,7 +1002,7 @@ mod proxy_template_tests {
 
     /// The kryphocron twin's routes: its DID document, the two
     /// `com.atproto.label.*` paths and its profile's two, nothing else.
-    const PRIVATE_PATHS: [&str; 5] = crate::xrpc::proxy::TWIN_PATHS;
+    const KRYPHOCRON_PATHS: [&str; 5] = crate::xrpc::proxy::TWIN_PATHS;
 
     /// The text of the block opened by `open` (which ends in `{`), to its
     /// matching `}`.
@@ -1023,26 +1026,26 @@ mod proxy_template_tests {
     }
 
     #[test]
-    fn caddy_serves_both_labeler_hosts_and_restricts_the_private_one() {
+    fn caddy_serves_both_labeler_hosts_and_restricts_the_kryphocron_one() {
         let c = read("Caddyfile");
-        let private = block(
+        let kryphocron = block(
             &c,
-            "{$CAIRN_PRIVATE_DOMAIN:http://kryphocron-twin.invalid} {",
+            "{$CAIRN_KRYPHOCRON_DOMAIN:http://kryphocron-twin.invalid} {",
         );
         let public = block(&c, "{$CAIRN_DOMAIN} {");
-        let matcher = private
+        let matcher = kryphocron
             .lines()
             .find(|l| l.trim_start().starts_with("@labels path"))
-            .expect("the private matcher");
+            .expect("the kryphocron matcher");
         let mut paths: Vec<&str> = matcher.split_whitespace().skip(2).collect();
         paths.sort_unstable();
-        assert_eq!(paths, PRIVATE_PATHS);
+        assert_eq!(paths, KRYPHOCRON_PATHS);
         // Only the matched paths are proxied; everything else is 404.
-        assert_eq!(private.matches("reverse_proxy").count(), 1);
-        assert!(private.contains("respond 404"));
+        assert_eq!(kryphocron.matches("reverse_proxy").count(), 1);
+        assert!(kryphocron.contains("respond 404"));
         // Host passes through as is, and no access log or credential
         // logging on either host.
-        for site in [private, public] {
+        for site in [kryphocron, public] {
             assert!(!site.contains("header_up Host"), "{site}");
             assert!(!site.contains("log_credentials"), "{site}");
         }
@@ -1053,32 +1056,32 @@ mod proxy_template_tests {
     }
 
     #[test]
-    fn nginx_serves_both_labeler_hosts_and_restricts_the_private_one() {
+    fn nginx_serves_both_labeler_hosts_and_restricts_the_kryphocron_one() {
         let n = read("nginx/cairn.conf");
         let at = n
             .find("server_name cairn-kry.example.com;")
-            .expect("the private server");
+            .expect("the kryphocron server");
         let start = n[..at].rfind("server {").unwrap();
-        let private = block(&n[start..], "server {");
+        let kryphocron = block(&n[start..], "server {");
         // Exactly the five proxied locations, then 404 for the rest.
-        let proxied: Vec<&str> = private
+        let proxied: Vec<&str> = kryphocron
             .lines()
             .map(str::trim)
             .filter_map(|l| l.strip_prefix("location = "))
             .map(|l| l.trim_end_matches(" {"))
             .collect();
-        assert_eq!(proxied, PRIVATE_PATHS);
-        assert_eq!(private.matches("proxy_pass http://cairn;").count(), 5);
-        let rest = block(private, "location / {");
+        assert_eq!(proxied, KRYPHOCRON_PATHS);
+        assert_eq!(kryphocron.matches("proxy_pass http://cairn;").count(), 5);
+        let rest = block(kryphocron, "location / {");
         assert!(rest.contains("return 404;") && !rest.contains("proxy_pass"));
         // The upgrade on the stream; Host passed through; no access log.
         let stream = block(
-            private,
+            kryphocron,
             "location = /xrpc/com.atproto.label.subscribeLabels {",
         );
         assert!(stream.contains("proxy_set_header Upgrade $http_upgrade;"));
         assert!(stream.contains("proxy_set_header Connection \"upgrade\";"));
-        assert!(private.contains("proxy_set_header Host $host;"));
+        assert!(kryphocron.contains("proxy_set_header Host $host;"));
         // A location with its own proxy_set_header inherits none from the
         // server: every such location repeats Host, or cairn routes the
         // stream by the upstream's name and serves the primary's labels.
@@ -1098,7 +1101,7 @@ mod proxy_template_tests {
                 );
             }
         }
-        assert!(private.contains("access_log off;"));
+        assert!(kryphocron.contains("access_log off;"));
         // The public server passes Host too, and no log format names the
         // Authorization header.
         assert!(n.matches("proxy_set_header Host $host;").count() >= 2);
@@ -1108,12 +1111,12 @@ mod proxy_template_tests {
 
     /// The media routes whose paths name a kryphocron or Umbrae post's blob.
     const UNLOGGED_MEDIA: [&str; 2] = [
-        crate::media::private::PRIVATE_PREFIX,
-        crate::media::hidden::HIDDEN_PREFIX,
+        crate::media::kryphocron::KRYPHOCRON_PREFIX,
+        crate::media::umbrae_blobs::UMBRAE_PREFIX,
     ];
 
     #[test]
-    fn caddy_keeps_private_and_hidden_media_out_of_the_access_log() {
+    fn caddy_keeps_kryphocron_and_umbrae_media_out_of_the_access_log() {
         let c = read("Caddyfile");
         let public = block(&c, "{$CAIRN_DOMAIN} {");
         for p in UNLOGGED_MEDIA {
@@ -1127,7 +1130,7 @@ mod proxy_template_tests {
     }
 
     #[test]
-    fn nginx_keeps_private_and_hidden_media_out_of_the_access_log() {
+    fn nginx_keeps_kryphocron_and_umbrae_media_out_of_the_access_log() {
         let n = read("nginx/cairn.conf");
         let media = block(&n, "location /ui/media/ {");
         for p in UNLOGGED_MEDIA {
@@ -1156,13 +1159,13 @@ mod context_tests;
 #[cfg(test)]
 mod inbox_tests;
 #[cfg(test)]
+mod kryphocron_tests;
+#[cfg(test)]
 mod layout_tests;
 #[cfg(test)]
 mod media_tests;
 #[cfg(test)]
 mod outbox_tests;
-#[cfg(test)]
-mod private_tests;
 #[cfg(test)]
 mod queues_tests;
 #[cfg(test)]

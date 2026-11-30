@@ -25,14 +25,14 @@ use crate::model::snapshot::chain::IndexAnswer;
 use crate::stubs::Ctl;
 use crate::testing::log_capture::Capture;
 use crate::testing::{
-    EventFixture, LabelFixture, OutboxFixture, Reply, StubServer, TEST_PRIVATE_LABELER,
+    EventFixture, LabelFixture, OutboxFixture, Reply, StubServer, TEST_KRYPHOCRON_LABELER,
     TEST_PUBLIC_LABELER, TestSubject,
 };
 
 const PRISM: &str = "did:plc:prismzaaaaaaaaaaaaaaaaaa";
 const E6: &str = "tools.cairn.appview.getRestoreStates";
 
-fn private_post() -> String {
+fn kryphocron_post() -> String {
     format!("at://{AUTHOR}/tools.kryphocron.feed.postPrivate/3kp")
 }
 
@@ -50,7 +50,7 @@ struct Prism {
 async fn prism() -> Prism {
     let mut state = crate::stubs::prism::initial();
     state["publicLabeler"] = json!(TEST_PUBLIC_LABELER);
-    state["privateLabeler"] = json!(TEST_PRIVATE_LABELER);
+    state["kryphocronLabeler"] = json!(TEST_KRYPHOCRON_LABELER);
     let ctl = Ctl::new(state);
     let (addr, _task) = crate::stubs::spawn(
         crate::stubs::prism::router(ctl.clone()),
@@ -72,7 +72,7 @@ async fn prism() -> Prism {
         allow_http: true,
         allow_private: true,
     });
-    let client = |did: &str, seed: u8, private: bool| {
+    let client = |did: &str, seed: u8, kryphocron: bool| {
         let resolver = DidResolver::with(
             http.clone(),
             Url::parse(&plc.url()).unwrap(),
@@ -83,8 +83,8 @@ async fn prism() -> Prism {
             Arc::new(SigningKey::from_bytes([seed; 32])),
             Arc::new(clock.clone()),
         );
-        let c = if private {
-            PrismClient::private_labeler(http.clone(), resolver, signer, PRISM, None)
+        let c = if kryphocron {
+            PrismClient::kryphocron_labeler(http.clone(), resolver, signer, PRISM, None)
         } else {
             PrismClient::new(http.clone(), resolver, signer, PRISM, None)
         };
@@ -92,7 +92,7 @@ async fn prism() -> Prism {
     };
     let restore = Restore::new(
         client(TEST_PUBLIC_LABELER, 0x42, false),
-        client(TEST_PRIVATE_LABELER, 0x43, true),
+        client(TEST_KRYPHOCRON_LABELER, 0x43, true),
     );
     Prism {
         ctl,
@@ -105,7 +105,7 @@ impl Prism {
     /// Script `subject`'s answer for the labeler that owns it.
     fn answer(&self, subject: &str, fields: Value) {
         let caller = if subject.contains("/tools.kryphocron.") {
-            TEST_PRIVATE_LABELER
+            TEST_KRYPHOCRON_LABELER
         } else {
             TEST_PUBLIC_LABELER
         };
@@ -280,7 +280,7 @@ async fn checks(pool: &PgPool) -> Vec<(String, Option<String>)> {
 async fn takedown_negations_open_one_row_per_subject_and_takedowns_delete_them(pool: PgPool) {
     let labels = [
         stored(1, AUTHOR, "!takedown", true),
-        stored(2, &private_post(), "!takedown", true),
+        stored(2, &kryphocron_post(), "!takedown", true),
         stored(3, &public_post(), "!takedown", true),
         stored(4, "did:plc:otherzaaaaaaaaaaaaaaaaaa", "!suspend", true),
         stored(5, "did:plc:otherzaaaaaaaaaaaaaaaaaa", "!takedown", false),
@@ -294,7 +294,7 @@ async fn takedown_negations_open_one_row_per_subject_and_takedowns_delete_them(p
         [
             (AUTHOR.to_owned(), None),
             (AUTHOR.to_owned(), Some(public_post())),
-            (AUTHOR.to_owned(), Some(private_post())),
+            (AUTHOR.to_owned(), Some(kryphocron_post())),
         ]
     );
     exec(&pool, "UPDATE prism_reindex_check SET ended_at = clock_timestamp(), ended_by = 'prism', outcome = 'restored'").await;
@@ -341,15 +341,15 @@ async fn each_labeler_asks_its_own_subjects_at_most_once_a_minute(pool: PgPool) 
     let h = h(&pool);
     pass(&h, Some(&p)).await;
     assert!(p.calls().is_empty(), "no call while no row is open");
-    for s in [AUTHOR.to_owned(), private_post(), public_post()] {
+    for s in [AUTHOR.to_owned(), kryphocron_post(), public_post()] {
         check(&pool, &s, TimeDelta::minutes(1)).await;
     }
     assert_eq!(pass(&h, Some(&p)).await.asked, 3);
     let calls = p.calls();
     assert_eq!(calls.len(), 2, "{calls:?}");
     for (caller, subjects) in &calls {
-        if caller == TEST_PRIVATE_LABELER {
-            assert_eq!(subjects, &[private_post()]);
+        if caller == TEST_KRYPHOCRON_LABELER {
+            assert_eq!(subjects, &[kryphocron_post()]);
         } else {
             assert_eq!(caller, TEST_PUBLIC_LABELER);
             assert_eq!(subjects, &[AUTHOR.to_owned(), public_post()]);
@@ -387,11 +387,11 @@ async fn prisms_conclusions_end_the_check(pool: PgPool) {
     let p = prism().await;
     let h = h(&pool);
     let now = at(TimeDelta::zero());
-    let found = check(&pool, &private_post(), TimeDelta::minutes(5)).await;
+    let found = check(&pool, &kryphocron_post(), TimeDelta::minutes(5)).await;
     let gone = check(&pool, AUTHOR, TimeDelta::minutes(5)).await;
     let abandoned = check(&pool, &public_post(), TimeDelta::minutes(5)).await;
     p.answer(
-        &private_post(),
+        &kryphocron_post(),
         json!({"state": "restored", "lastAnswer": "found", "changedAt": now}),
     );
     p.answer(
@@ -444,9 +444,9 @@ async fn prisms_conclusions_end_the_check(pool: PgPool) {
 async fn a_stale_terminal_answer_reads_as_not_yet(pool: PgPool) {
     let p = prism().await;
     let h = h(&pool);
-    let id = check(&pool, &private_post(), TimeDelta::minutes(5)).await;
+    let id = check(&pool, &kryphocron_post(), TimeDelta::minutes(5)).await;
     p.answer(
-        &private_post(),
+        &kryphocron_post(),
         json!({"state": "restored", "lastAnswer": "found", "changedAt": at(TimeDelta::minutes(6))}),
     );
     pass(&h, Some(&p)).await;
@@ -459,7 +459,7 @@ async fn a_stale_terminal_answer_reads_as_not_yet(pool: PgPool) {
     assert_eq!(r.outcome, None, "not ended");
     // Within the 30 s margin it counts.
     p.answer(
-        &private_post(),
+        &kryphocron_post(),
         json!({"state": "restored", "lastAnswer": "found",
                "changedAt": at(TimeDelta::minutes(5) + TimeDelta::seconds(20))}),
     );
@@ -476,13 +476,13 @@ async fn a_stale_terminal_answer_reads_as_not_yet(pool: PgPool) {
 async fn restored_not_found_runs_the_pds_step(pool: PgPool) {
     let p = prism().await;
     let h = h(&pool);
-    let served = check(&pool, &private_post(), TimeDelta::minutes(5)).await;
+    let served = check(&pool, &kryphocron_post(), TimeDelta::minutes(5)).await;
     p.answer(
-        &private_post(),
+        &kryphocron_post(),
         json!({"state": "restored", "lastAnswer": "notFound", "changedAt": at(TimeDelta::zero())}),
     );
     *h.pds.answer.lock().unwrap() = Some(pds_version(
-        &private_post(),
+        &kryphocron_post(),
         &value(crate::model::subject::POST_PRIVATE, 1),
     ));
     pass(&h, Some(&p)).await;
@@ -493,7 +493,7 @@ async fn restored_not_found_runs_the_pds_step(pool: PgPool) {
     assert_eq!(
         notes(&pool).await,
         [(
-            Some(private_post()),
+            Some(kryphocron_post()),
             "prism_not_reindexed".to_owned(),
             true,
             Some("notFound".to_owned())
@@ -526,8 +526,8 @@ async fn restored_not_found_runs_the_pds_step(pool: PgPool) {
 async fn the_pds_step_waits_for_cairns_own_row(pool: PgPool) {
     let p = prism().await;
     let h = h(&pool);
-    let id = check(&pool, &private_post(), TimeDelta::hours(1)).await;
-    let row_id = OutboxFixture::record(&TestSubject::private_post(AUTHOR, "3kp"), "bafyr")
+    let id = check(&pool, &kryphocron_post(), TimeDelta::hours(1)).await;
+    let row_id = OutboxFixture::record(&TestSubject::kryphocron_post(AUTHOR, "3kp"), "bafyr")
         .applied(false)
         .insert(&pool)
         .await;
@@ -537,11 +537,11 @@ async fn the_pds_step_waits_for_cairns_own_row(pool: PgPool) {
     )
     .await;
     p.answer(
-        &private_post(),
+        &kryphocron_post(),
         json!({"state": "restored", "lastAnswer": "notFound", "changedAt": at(TimeDelta::zero())}),
     );
     *h.pds.answer.lock().unwrap() = Some(pds_version(
-        &private_post(),
+        &kryphocron_post(),
         &value(crate::model::subject::POST_PRIVATE, 1),
     ));
     pass(&h, Some(&p)).await;
@@ -570,11 +570,11 @@ async fn the_pds_step_waits_for_cairns_own_row(pool: PgPool) {
 async fn none_ends_the_check_only_after_this_cycles_answer(pool: PgPool) {
     let p = prism().await;
     let h = h(&pool);
-    let cycle = check(&pool, &private_post(), TimeDelta::minutes(5)).await;
+    let cycle = check(&pool, &kryphocron_post(), TimeDelta::minutes(5)).await;
     let first = check(&pool, &public_post(), TimeDelta::minutes(5)).await;
     let stale = check(&pool, AUTHOR, TimeDelta::minutes(5)).await;
     p.answer(
-        &private_post(),
+        &kryphocron_post(),
         json!({"state": "restoring", "lastAnswer": "takedown", "changedAt": at(TimeDelta::zero())}),
     );
     p.answer(
@@ -582,7 +582,7 @@ async fn none_ends_the_check_only_after_this_cycles_answer(pool: PgPool) {
         json!({"state": "abandoned", "lastAnswer": "takedown", "changedAt": at(TimeDelta::days(3))}),
     );
     pass(&h, Some(&p)).await;
-    p.answer(&private_post(), json!({"state": "none"}));
+    p.answer(&kryphocron_post(), json!({"state": "none"}));
     p.answer(AUTHOR, json!({"state": "none"}));
     a_minute_later(&pool).await;
     pass(&h, Some(&p)).await;
@@ -604,9 +604,9 @@ async fn a_failing_restore_is_logged_once_after_an_hour(pool: PgPool) {
     let _g = cap.install();
     let p = prism().await;
     let h = h(&pool);
-    let id = check(&pool, &private_post(), TimeDelta::hours(2)).await;
+    let id = check(&pool, &kryphocron_post(), TimeDelta::hours(2)).await;
     p.answer(
-        &private_post(),
+        &kryphocron_post(),
         json!({"state": "restoring", "lastAnswer": "failed", "changedAt": at(TimeDelta::hours(2))}),
     );
     pass(&h, Some(&p)).await;
@@ -696,7 +696,7 @@ async fn asking_stops_at_seven_days(pool: PgPool) {
 #[crate::testing::cairn_test]
 async fn the_fallback_steps_read_e5_then_the_pds(pool: PgPool) {
     let h = h(&pool);
-    let early = check(&pool, &private_post(), TimeDelta::hours(1)).await;
+    let early = check(&pool, &kryphocron_post(), TimeDelta::hours(1)).await;
     pass(&h, None).await;
     assert_eq!(
         *h.index.calls.lock().unwrap(),
@@ -709,10 +709,10 @@ async fn the_fallback_steps_read_e5_then_the_pds(pool: PgPool) {
     )
     .await;
 
-    let id = check(&pool, &private_post(), TimeDelta::hours(26)).await;
+    let id = check(&pool, &kryphocron_post(), TimeDelta::hours(26)).await;
     *h.index.answer.lock().unwrap() = Some(IndexAnswer::NotFound { degraded: false });
     *h.pds.answer.lock().unwrap() = Some(pds_version(
-        &private_post(),
+        &kryphocron_post(),
         &value(crate::model::subject::POST_PRIVATE, 1),
     ));
     pass(&h, None).await;
@@ -724,7 +724,7 @@ async fn the_fallback_steps_read_e5_then_the_pds(pool: PgPool) {
     assert_eq!(
         notes(&pool).await,
         [(
-            Some(private_post()),
+            Some(kryphocron_post()),
             "prism_not_reindexed".to_owned(),
             true,
             None
@@ -732,7 +732,7 @@ async fn the_fallback_steps_read_e5_then_the_pds(pool: PgPool) {
     );
 
     exec(&pool, "DELETE FROM prism_reindex_check").await;
-    let back = check(&pool, &private_post(), TimeDelta::hours(26)).await;
+    let back = check(&pool, &kryphocron_post(), TimeDelta::hours(26)).await;
     *h.index.answer.lock().unwrap() =
         Some(e5_version(&value(crate::model::subject::POST_PRIVATE, 1)));
     pass(&h, None).await;
@@ -744,7 +744,7 @@ async fn the_fallback_steps_read_e5_then_the_pds(pool: PgPool) {
             &mut c,
             &crate::model::subject::Enforceable::from_enforcement_row(
                 AUTHOR,
-                Some(&private_post())
+                Some(&kryphocron_post())
             )
         )
         .await
@@ -760,7 +760,7 @@ async fn the_fallback_steps_read_e5_then_the_pds(pool: PgPool) {
 #[crate::testing::cairn_test]
 async fn the_fallback_steps_wait_and_retry(pool: PgPool) {
     let mut h = h(&pool);
-    let id = check(&pool, &private_post(), TimeDelta::hours(26)).await;
+    let id = check(&pool, &kryphocron_post(), TimeDelta::hours(26)).await;
     let account = OutboxFixture::account(AUTHOR).insert(&pool).await;
     pass(&h, None).await;
     assert_eq!(
@@ -841,7 +841,7 @@ async fn the_fallback_steps_wait_and_retry(pool: PgPool) {
 #[crate::testing::cairn_test]
 async fn an_exhausted_backoff_writes_the_unverified_note(pool: PgPool) {
     let h = h(&pool);
-    let id = check(&pool, &private_post(), TimeDelta::days(8)).await;
+    let id = check(&pool, &kryphocron_post(), TimeDelta::days(8)).await;
     let public = check(&pool, &public_post(), TimeDelta::hours(26)).await;
     exec(
         &pool,
@@ -854,7 +854,7 @@ async fn an_exhausted_backoff_writes_the_unverified_note(pool: PgPool) {
     assert_eq!(
         notes(&pool).await,
         [(
-            Some(private_post()),
+            Some(kryphocron_post()),
             "prism_not_reindexed".to_owned(),
             false,
             None
@@ -872,7 +872,7 @@ async fn an_exhausted_backoff_writes_the_unverified_note(pool: PgPool) {
 #[crate::testing::cairn_test]
 async fn a_fresh_answer_holds_the_fallback_back(pool: PgPool) {
     let h = h(&pool);
-    let id = check(&pool, &private_post(), TimeDelta::hours(26)).await;
+    let id = check(&pool, &kryphocron_post(), TimeDelta::hours(26)).await;
     exec(
         &pool,
         &format!(
@@ -914,10 +914,10 @@ async fn refused_follows_the_author_dids_check(pool: PgPool) {
     exec(&pool, "DELETE FROM prism_reindex_check").await;
 
     let post = check(&pool, &public_post(), TimeDelta::minutes(5)).await;
-    let private = check(&pool, &private_post(), TimeDelta::minutes(5)).await;
+    let kryphocron = check(&pool, &kryphocron_post(), TimeDelta::minutes(5)).await;
     let did = check(&pool, AUTHOR, TimeDelta::minutes(5)).await;
     p.answer(&public_post(), refused.clone());
-    p.answer(&private_post(), refused);
+    p.answer(&kryphocron_post(), refused);
     pass(&h, Some(&p)).await;
     assert!(row(&pool, post).await.follows_did);
     assert_eq!(
@@ -945,7 +945,7 @@ async fn refused_follows_the_author_dids_check(pool: PgPool) {
     .await;
     *h.index.answer.lock().unwrap() = Some(IndexAnswer::NotFound { degraded: false });
     *h.pds.answer.lock().unwrap() = Some(pds_version(
-        &private_post(),
+        &kryphocron_post(),
         &value(crate::model::subject::POST_PRIVATE, 1),
     ));
     pass(&h, Some(&p)).await;
@@ -953,7 +953,7 @@ async fn refused_follows_the_author_dids_check(pool: PgPool) {
         row(&pool, post).await.outcome.as_deref(),
         Some("held_by_account")
     );
-    let r = row(&pool, private).await;
+    let r = row(&pool, kryphocron).await;
     assert_eq!(
         (r.ended_by.as_deref(), r.outcome.as_deref()),
         (Some("fallback"), Some("note"))
@@ -1001,7 +1001,7 @@ async fn notes_are_hidden_resolved_and_skipped_for_a_purged_did(pool: PgPool) {
         write_note(
             &mut c,
             AUTHOR,
-            Some(&private_post()),
+            Some(&kryphocron_post()),
             NoteCause::PrismAbandoned,
             true,
             Some("takedown")
@@ -1014,7 +1014,7 @@ async fn notes_are_hidden_resolved_and_skipped_for_a_purged_did(pool: PgPool) {
             &mut c,
             &crate::model::subject::Enforceable::from_enforcement_row(
                 AUTHOR,
-                Some(&private_post())
+                Some(&kryphocron_post())
             )
         )
         .await
@@ -1024,7 +1024,7 @@ async fn notes_are_hidden_resolved_and_skipped_for_a_purged_did(pool: PgPool) {
     );
     EventFixture::new(
         "modEventTakedown",
-        &TestSubject::private_post(AUTHOR, "3kp"),
+        &TestSubject::kryphocron_post(AUTHOR, "3kp"),
     )
     .insert(&pool)
     .await;
@@ -1033,7 +1033,7 @@ async fn notes_are_hidden_resolved_and_skipped_for_a_purged_did(pool: PgPool) {
             &mut c,
             &crate::model::subject::Enforceable::from_enforcement_row(
                 AUTHOR,
-                Some(&private_post())
+                Some(&kryphocron_post())
             )
         )
         .await
@@ -1231,7 +1231,7 @@ async fn the_suspension_warning_reads_open_checks_within_the_grace(pool: PgPool)
     .await;
     assert!(!warns(168, true).await, "already restored");
     // A record's open check counts for its DID; past the grace it does not.
-    let post = check(&pool, &private_post(), TimeDelta::hours(1)).await;
+    let post = check(&pool, &kryphocron_post(), TimeDelta::hours(1)).await;
     assert!(warns(168, true).await, "a record's open check");
     exec(
         &pool,

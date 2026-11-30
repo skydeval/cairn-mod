@@ -24,7 +24,7 @@ fn at(s: &str) -> DateTime<Utc> {
     DateTime::parse_from_rfc3339(s).unwrap().with_timezone(&Utc)
 }
 
-fn hidden_post() -> String {
+fn umbrae_post() -> String {
     umbrae_core::uri::SpaceRef::new(AUTHOR, umbrae_lexicons::SPACE_TYPE, "3kgroupaaaaa2")
         .unwrap()
         .record(AUTHOR, umbrae_lexicons::POST, "3kpostaaaaaa2")
@@ -141,7 +141,7 @@ fn profile_audience_and_labels_pass() {
         size: 1234,
     };
     let full = Profile {
-        display_name: Some("Hidden"),
+        display_name: Some("Umbrae"),
         description: Some("Members only"),
         avatar: Some(image),
         banner: Some(image),
@@ -165,11 +165,11 @@ fn profile_audience_and_labels_pass() {
         LabelerRecord::Audience(_)
     ));
     let cts = at("2026-11-15T10:00:00.123456Z");
-    let hidden = hidden_post();
+    let umbrae = umbrae_post();
     for (uri, neg, audience) in [
         (POST, false, None),
         (AUTHOR, true, Some(aud_rkey.as_str())),
-        (hidden.as_str(), false, None),
+        (umbrae.as_str(), false, None),
     ] {
         let l = Label {
             src: ID,
@@ -235,7 +235,7 @@ fn a_bad_record_is_refused() {
         RecordError::Invalid(_)
     ));
     // A subject inside an Umbrae that is not an Umbrae post.
-    let like = hidden_post().replace(umbrae_lexicons::POST, umbrae_lexicons::LIKE);
+    let like = umbrae_post().replace(umbrae_lexicons::POST, umbrae_lexicons::LIKE);
     let v = records::label(&Label { uri: &like, ..good });
     assert!(matches!(
         refused(Collection::Label, &rkey, &v),
@@ -344,19 +344,19 @@ fn rkeys_are_tids() {
 /// Routing with Umbrae's subject rule: an Umbrae post routes nowhere; the
 /// kryphocron-post test still runs first, and public subjects stay public.
 #[test]
-fn hidden_posts_route_nowhere() {
-    let hidden = hidden_post();
-    assert!(subject::is_hidden_post(&hidden));
-    assert_eq!(kind_for_uri(&hidden), Err(RouteError::OutOfScope));
+fn umbrae_posts_route_nowhere() {
+    let umbrae = umbrae_post();
+    assert!(subject::is_umbrae_post(&umbrae));
+    assert_eq!(kind_for_uri(&umbrae), Err(RouteError::OutOfScope));
     // Anything else inside an Umbrae: refused by cairn's own test.
-    let like = hidden.replace(umbrae_lexicons::POST, umbrae_lexicons::LIKE);
-    assert!(!subject::is_hidden_post(&like));
+    let like = umbrae.replace(umbrae_lexicons::POST, umbrae_lexicons::LIKE);
+    assert!(!subject::is_umbrae_post(&like));
     assert_eq!(kind_for_uri(&like), Err(RouteError::OutOfScope));
-    let private = format!("at://{AUTHOR}/tools.kryphocron.feed.postPrivate/3kabcdefghij2");
-    assert!(!subject::is_hidden_post(&private));
-    assert_eq!(kind_for_uri(&private), Ok(LabelerKind::Kryphocron));
+    let kryphocron = format!("at://{AUTHOR}/tools.kryphocron.feed.postPrivate/3kabcdefghij2");
+    assert!(!subject::is_umbrae_post(&kryphocron));
+    assert_eq!(kind_for_uri(&kryphocron), Ok(LabelerKind::Kryphocron));
     for uri in [POST, AUTHOR] {
-        assert!(!subject::is_hidden_post(uri));
+        assert!(!subject::is_umbrae_post(uri));
         assert_eq!(kind_for_uri(uri), Ok(LabelerKind::Public));
     }
 }
@@ -364,7 +364,7 @@ fn hidden_posts_route_nowhere() {
 async fn umbrae_labeler(pool: &PgPool) -> i64 {
     sqlx::query_scalar(
         "INSERT INTO labeler (slug, display_name, kind, state, created_at, created_by, umbrae_id)
-         VALUES ('hidden', 'Hidden', 'labels_only', 'draft', clock_timestamp(), 'operator', $1)
+         VALUES ('umbrae', 'Umbrae', 'labels_only', 'draft', clock_timestamp(), 'operator', $1)
          RETURNING id",
     )
     .bind(ID)
@@ -481,12 +481,12 @@ async fn current_labels_follow_the_latest_record(pool: PgPool) {
     assert!(labels::current(&current(None).await, now_ms).is_empty());
 }
 
-/// A record of `collection` by [`AUTHOR`] in the group of [`hidden_post`].
-fn hidden_of(collection: &str, rkey: &str) -> String {
-    hidden_in("3kgroupaaaaa2", collection, rkey)
+/// A record of `collection` by [`AUTHOR`] in the group of [`umbrae_post`].
+fn umbrae_of(collection: &str, rkey: &str) -> String {
+    umbrae_in("3kgroupaaaaa2", collection, rkey)
 }
 
-fn hidden_in(skey: &str, collection: &str, rkey: &str) -> String {
+fn umbrae_in(skey: &str, collection: &str, rkey: &str) -> String {
     umbrae_core::uri::SpaceRef::new(AUTHOR, umbrae_lexicons::SPACE_TYPE, skey)
         .unwrap()
         .record(AUTHOR, collection, rkey)
@@ -502,8 +502,8 @@ fn hidden_in(skey: &str, collection: &str, rkey: &str) -> String {
 /// version. A label on a repost passes the record check and the Umbrae
 /// refusals, read as Umbrae's repost subject.
 #[test]
-fn only_posts_and_reposts_are_hidden_subjects() {
-    use crate::model::subject::{HiddenKind, ReadTier, Subject, SubjectError};
+fn only_posts_and_reposts_are_umbrae_subjects() {
+    use crate::model::subject::{ReadTier, Subject, SubjectError, UmbraeKind};
     for collection in [
         umbrae_lexicons::LIKE,
         umbrae_lexicons::GROUP,
@@ -526,34 +526,34 @@ fn only_posts_and_reposts_are_hidden_subjects() {
         umbrae_lexicons::BSKY_BLOCK,
         "tools.umbrae.somethingNew",
     ] {
-        let uri = hidden_of(collection, "3kpostaaaaaa3");
+        let uri = umbrae_of(collection, "3kpostaaaaaa3");
         assert_eq!(
-            Subject::hidden(&uri),
+            Subject::umbrae(&uri),
             Err(SubjectError::UnknownCollection),
             "{collection}"
         );
-        assert!(!subject::is_hidden_post(&uri), "{collection}");
+        assert!(!subject::is_umbrae_post(&uri), "{collection}");
         assert_eq!(kind_for_uri(&uri), Err(RouteError::OutOfScope));
         let value = json!({"$type": collection, "createdAt": "2026-11-15T10:00:00.000Z"});
-        assert_eq!(super::hidden::classify(&uri, &value), None, "{collection}");
+        assert_eq!(super::posts::classify(&uri, &value), None, "{collection}");
     }
-    let post = Subject::hidden(&hidden_post()).unwrap();
-    assert_eq!(post.hidden_uri().unwrap().kind(), Some(HiddenKind::Post));
-    let repost_uri = hidden_of(umbrae_lexicons::REPOST, "3krepostaaaa2");
-    let repost = Subject::hidden(&repost_uri).unwrap();
-    let h = repost.hidden_uri().unwrap();
-    assert_eq!(h.kind(), Some(HiddenKind::Repost));
+    let post = Subject::umbrae(&umbrae_post()).unwrap();
+    assert_eq!(post.umbrae_uri().unwrap().kind(), Some(UmbraeKind::Post));
+    let repost_uri = umbrae_of(umbrae_lexicons::REPOST, "3krepostaaaa2");
+    let repost = Subject::umbrae(&repost_uri).unwrap();
+    let h = repost.umbrae_uri().unwrap();
+    assert_eq!(h.kind(), Some(UmbraeKind::Repost));
     assert!(!h.is_post());
     assert_eq!(h.collection(), umbrae_lexicons::REPOST);
     assert_eq!(repost.did(), AUTHOR);
-    assert_eq!(repost.read_tier(), ReadTier::Hidden);
+    assert_eq!(repost.read_tier(), ReadTier::Umbrae);
     assert!(repost.enforceable().is_none());
     // Never a parent, a quote or a listing's item.
-    assert!(crate::model::subject::HiddenUri::parse_post(&repost_uri).is_none());
+    assert!(crate::model::subject::UmbraeUri::parse_post(&repost_uri).is_none());
     // Umbrae takes a label on it, as an Umbrae repost; it routes nowhere.
-    assert!(!subject::is_hidden_post(&repost_uri));
-    assert_eq!(subject::hidden_kind(&repost_uri), Some(HiddenKind::Repost));
-    assert_eq!(subject::hidden_kind(&hidden_post()), Some(HiddenKind::Post));
+    assert!(!subject::is_umbrae_post(&repost_uri));
+    assert_eq!(subject::umbrae_kind(&repost_uri), Some(UmbraeKind::Repost));
+    assert_eq!(subject::umbrae_kind(&umbrae_post()), Some(UmbraeKind::Post));
     assert_eq!(kind_for_uri(&repost_uri), Err(RouteError::OutOfScope));
     let label = Label {
         src: ID,
@@ -600,46 +600,46 @@ fn only_posts_and_reposts_are_hidden_subjects() {
 /// Umbrae post in another Umbrae, a repost of one, a version whose type is
 /// not its URI's collection, and a like are refused.
 #[test]
-fn hidden_versions_are_read_by_umbrae_rules() {
-    use super::hidden::{HiddenRecord, HiddenRef, classify};
-    let quoted = hidden_post();
-    let quoting = hidden_of(umbrae_lexicons::POST, "3kpostaaaaaa3");
-    let elsewhere = hidden_in("3kgroupbbbbb2", umbrae_lexicons::POST, "3kpostaaaaaa2");
+fn umbrae_versions_are_read_by_umbrae_rules() {
+    use super::posts::{UmbraeRecord, UmbraeRef, classify};
+    let quoted = umbrae_post();
+    let quoting = umbrae_of(umbrae_lexicons::POST, "3kpostaaaaaa3");
+    let elsewhere = umbrae_in("3kgroupbbbbb2", umbrae_lexicons::POST, "3kpostaaaaaa2");
     let at = "2026-11-15T10:00:00.000Z";
     let plain = json!({"$type": "tools.umbrae.post", "text": "hi", "createdAt": at});
     assert_eq!(
         classify(&quoting, &plain),
-        Some(HiddenRecord::Post { quote: None })
+        Some(UmbraeRecord::Post { quote: None })
     );
     let quote = |uri: &str| {
         json!({"$type": "tools.umbrae.post", "text": "look", "createdAt": at,
                "embed": {"$type": "app.bsky.embed.record", "record": {"uri": uri, "cid": CID}}})
     };
-    let named = HiddenRef {
+    let named = UmbraeRef {
         uri: quoted.clone(),
         cid: CID.to_owned(),
     };
     assert_eq!(
         classify(&quoting, &quote(&quoted)),
-        Some(HiddenRecord::Post {
+        Some(UmbraeRecord::Post {
             quote: Some(named.clone())
         })
     );
     // A quote of a public post names no Umbrae post.
     assert_eq!(
         classify(&quoting, &quote(POST)),
-        Some(HiddenRecord::Post { quote: None })
+        Some(UmbraeRecord::Post { quote: None })
     );
     assert_eq!(classify(&quoting, &quote(&elsewhere)), None);
-    let repost_uri = hidden_of(umbrae_lexicons::REPOST, "3krepostaaaa2");
+    let repost_uri = umbrae_of(umbrae_lexicons::REPOST, "3krepostaaaa2");
     let repost = |uri: &str| json!({"$type": "tools.umbrae.repost", "subject": {"uri": uri, "cid": CID}, "createdAt": at});
     assert_eq!(
         classify(&repost_uri, &repost(&quoted)),
-        Some(HiddenRecord::Repost { subject: named })
+        Some(UmbraeRecord::Repost { subject: named })
     );
     assert_eq!(classify(&repost_uri, &repost(&elsewhere)), None);
     assert_eq!(classify(&quoting, &repost(&quoted)), None);
-    let like_uri = hidden_of(umbrae_lexicons::LIKE, "3klikeaaaaaa2");
+    let like_uri = umbrae_of(umbrae_lexicons::LIKE, "3klikeaaaaaa2");
     let mut like = repost(&quoted);
     like["$type"] = json!(umbrae_lexicons::LIKE);
     assert_eq!(classify(&like_uri, &like), None);
@@ -649,17 +649,17 @@ fn hidden_versions_are_read_by_umbrae_rules() {
 /// post: a post carrying them is still a post, its text on the Post card;
 /// malformed ones refuse the version, as Umbrae's rules do.
 #[test]
-fn a_hidden_post_with_self_labels_is_read() {
-    use super::hidden::{HiddenRead, HiddenRecord, classify, read};
-    let uri = hidden_of(umbrae_lexicons::POST, "3kpostaaaaaa3");
+fn an_umbrae_post_with_self_labels_is_read() {
+    use super::posts::{UmbraeRead, UmbraeRecord, classify, read};
+    let uri = umbrae_of(umbrae_lexicons::POST, "3kpostaaaaaa3");
     let at = "2026-11-15T10:00:00.000Z";
     let labelled = json!({"$type": "tools.umbrae.post", "text": "hi", "createdAt": at,
         "labels": {"$type": "com.atproto.label.defs#selfLabels", "values": [{"val": "nudity"}]}});
     assert_eq!(
         classify(&uri, &labelled),
-        Some(HiddenRecord::Post { quote: None })
+        Some(UmbraeRecord::Post { quote: None })
     );
-    assert!(matches!(read(&uri, &labelled), HiddenRead::Post(p) if p.text == "hi"));
+    assert!(matches!(read(&uri, &labelled), UmbraeRead::Post(p) if p.text == "hi"));
     let eleven: Vec<_> = (0..11).map(|i| json!({"val": format!("v{i}")})).collect();
     let too_many = json!({"$type": "tools.umbrae.post", "text": "hi", "createdAt": at,
         "labels": {"$type": "com.atproto.label.defs#selfLabels", "values": eleven}});
@@ -717,26 +717,26 @@ fn can_view_label_is_unchanged_for_the_existing_kinds() {
             assert!(sees(viewer, uri, Some(&state)), "{uri}");
         }
     }
-    let hidden = hidden_post();
-    assert!(sees(Some(MEMBER), &hidden, Some(&state)));
-    assert!(sees(Some(AUTHOR), &hidden, Some(&state)));
-    assert!(!sees(Some(STRANGER), &hidden, Some(&state)));
-    assert!(!sees(None, &hidden, Some(&state)));
-    assert!(!sees(Some(MEMBER), &hidden, None));
-    let repost = hidden_of(umbrae_lexicons::REPOST, "3krepostaaaa2");
+    let umbrae = umbrae_post();
+    assert!(sees(Some(MEMBER), &umbrae, Some(&state)));
+    assert!(sees(Some(AUTHOR), &umbrae, Some(&state)));
+    assert!(!sees(Some(STRANGER), &umbrae, Some(&state)));
+    assert!(!sees(None, &umbrae, Some(&state)));
+    assert!(!sees(Some(MEMBER), &umbrae, None));
+    let repost = umbrae_of(umbrae_lexicons::REPOST, "3krepostaaaa2");
     assert!(!sees(Some(MEMBER), &repost, Some(&state)));
     assert!(!sees(Some(AUTHOR), &repost, Some(&state)));
 }
 
 /// A label on an Umbrae repost, read as its server must read it: the
 /// reposted post is the one a held version of the repost names (Umbrae's
-/// reading, [`super::hidden::classify`]), and `can_view_repost_label` shows
+/// reading, [`super::posts::classify`]), and `can_view_repost_label` shows
 /// the label only to people who may see the repost and that post, in the
 /// repost's own Umbrae. Without the post, `can_view_label` shows it to
 /// nobody, so a repost with no held version shows its label to nobody.
 #[test]
 fn repost_labels_follow_the_repost_and_its_post() {
-    use super::hidden::{HiddenRecord, classify};
+    use super::posts::{UmbraeRecord, classify};
     use umbrae::access::{SpaceState, Tri, ViewContext};
     use umbrae::labeler::{Audiences, can_view_label, can_view_repost_label};
     use umbrae_core::uri::SpaceRecordUri;
@@ -781,7 +781,7 @@ fn repost_labels_follow_the_repost_and_its_post() {
     let version = json!({"$type": "tools.umbrae.repost",
         "subject": {"uri": post.to_string(), "cid": CID},
         "createdAt": "2026-11-15T10:00:00.000Z"});
-    let Some(HiddenRecord::Repost { subject }) = classify(&repost.to_string(), &version) else {
+    let Some(UmbraeRecord::Repost { subject }) = classify(&repost.to_string(), &version) else {
         panic!("not read as a repost");
     };
     let reposted = SpaceRecordUri::parse(&subject.uri).unwrap();
@@ -861,7 +861,7 @@ fn community_record(
 /// subscription, are no subjects and no moderable records (fail closed).
 #[test]
 fn community_records_are_read_by_umbrae_rules() {
-    use super::hidden::{HiddenRead, HiddenRecord, HiddenRef, classify, read};
+    use super::posts::{UmbraeRead, UmbraeRecord, UmbraeRef, classify, read};
     use crate::model::subject::{ReadTier, Subject, SubjectError, read_tier};
     const BOB: &str = "did:plc:bobzaaaaaaaaaaaaaaaaaaaa";
     let at = "2026-11-27T10:00:00.000Z";
@@ -875,19 +875,19 @@ fn community_records_are_read_by_umbrae_rules() {
         json!({"$type": "tools.umbrae.post", "text": "look", "createdAt": at,
                "embed": {"$type": "app.bsky.embed.record", "record": sref(uri)}})
     };
-    let named = HiddenRef {
+    let named = UmbraeRef {
         uri: alices.clone(),
         cid: CID.to_owned(),
     };
     assert_eq!(
         classify(&repost, &reposting(&alices)),
-        Some(HiddenRecord::Repost {
+        Some(UmbraeRecord::Repost {
             subject: named.clone()
         })
     );
     assert_eq!(
         classify(&quoting, &quote(&alices)),
-        Some(HiddenRecord::Post { quote: Some(named) })
+        Some(UmbraeRecord::Post { quote: Some(named) })
     );
     // Another community's Umbrae (another key, or another app) is not this
     // one.
@@ -906,10 +906,10 @@ fn community_records_are_read_by_umbrae_rules() {
     let post = community_record(&art(), BOB, umbrae_lexicons::POST, "3kpostaaaaaa4");
     assert_eq!(
         classify(&post, &sent),
-        Some(HiddenRecord::Post { quote: None })
+        Some(UmbraeRecord::Post { quote: None })
     );
-    assert!(matches!(read(&post, &sent), HiddenRead::Post(p) if p.text == "to the feed"));
-    assert!(Subject::hidden(&post).is_ok());
+    assert!(matches!(read(&post, &sent), UmbraeRead::Post(p) if p.text == "to the feed"));
+    assert!(Subject::umbrae(&post).is_ok());
     // The feed and a list subscription: Umbrae records, never public,
     // never a subject, never moderable.
     let feed_value = json!({"$type": "tools.umbrae.feed", "name": "Art",
@@ -923,16 +923,16 @@ fn community_records_are_read_by_umbrae_rules() {
     let sub_value =
         json!({"$type": "tools.umbrae.listSubscription", "list": sref(&list), "createdAt": at});
     for (uri, value) in [(&feed, &feed_value), (&subscription, &sub_value)] {
-        assert_eq!(read_tier(uri), ReadTier::Hidden, "{uri}");
+        assert_eq!(read_tier(uri), ReadTier::Umbrae, "{uri}");
         assert_eq!(
-            Subject::hidden(uri),
+            Subject::umbrae(uri),
             Err(SubjectError::UnknownCollection),
             "{uri}"
         );
-        assert_eq!(subject::hidden_kind(uri), None, "{uri}");
+        assert_eq!(subject::umbrae_kind(uri), None, "{uri}");
         assert_eq!(kind_for_uri(uri), Err(RouteError::OutOfScope), "{uri}");
         assert_eq!(classify(uri, value), None, "{uri}");
-        assert_eq!(read(uri, value), HiddenRead::Refused, "{uri}");
+        assert_eq!(read(uri, value), UmbraeRead::Refused, "{uri}");
     }
 }
 
@@ -944,7 +944,7 @@ fn community_records_are_read_by_umbrae_rules() {
 /// both, nobody does.
 #[test]
 fn community_repost_labels_take_both_umbrae() {
-    use super::hidden::{HiddenRecord, classify};
+    use super::posts::{UmbraeRecord, classify};
     use umbrae::access::{SpaceState, Tri, ViewContext};
     use umbrae::labeler::{Audiences, can_view_repost_label};
     use umbrae_core::uri::SpaceRecordUri;
@@ -986,7 +986,7 @@ fn community_repost_labels_take_both_umbrae() {
     let repost = community_record(&art(), BOB, umbrae_lexicons::REPOST, "3krepostaaaa2");
     let version = json!({"$type": "tools.umbrae.repost",
         "subject": {"uri": post, "cid": CID}, "createdAt": "2026-11-27T10:00:00.000Z"});
-    let Some(HiddenRecord::Repost { subject }) = classify(&repost, &version) else {
+    let Some(UmbraeRecord::Repost { subject }) = classify(&repost, &version) else {
         panic!("not read as a repost");
     };
     let reposted = SpaceRecordUri::parse(&subject.uri).unwrap();
@@ -1031,7 +1031,7 @@ fn community_repost_labels_take_both_umbrae() {
 /// taken for one.
 #[test]
 fn profiles_and_their_copies_are_never_subjects() {
-    use crate::model::subject::{HiddenUri, ReadTier, Subject, SubjectError, read_tier};
+    use crate::model::subject::{ReadTier, Subject, SubjectError, UmbraeUri, read_tier};
     let in_space = |space: umbrae_core::uri::SpaceRef| {
         space
             .record(AUTHOR, umbrae_lexicons::PROFILE, umbrae_lexicons::SELF_RKEY)
@@ -1047,15 +1047,15 @@ fn profiles_and_their_copies_are_never_subjects() {
     let distinct: BTreeSet<&String> = copies.iter().collect();
     assert_eq!(distinct.len(), copies.len());
     for uri in &copies {
-        assert_eq!(read_tier(uri), ReadTier::Hidden, "{uri}");
+        assert_eq!(read_tier(uri), ReadTier::Umbrae, "{uri}");
         assert_eq!(
-            Subject::hidden(uri),
+            Subject::umbrae(uri),
             Err(SubjectError::UnknownCollection),
             "{uri}"
         );
-        assert!(HiddenUri::parse(uri).is_none(), "{uri}");
+        assert!(UmbraeUri::parse(uri).is_none(), "{uri}");
         assert_eq!(umbrae_lexicons::label_subject(uri), None, "{uri}");
-        assert_eq!(subject::hidden_kind(uri), None, "{uri}");
+        assert_eq!(subject::umbrae_kind(uri), None, "{uri}");
         assert_eq!(kind_for_uri(uri), Err(RouteError::OutOfScope), "{uri}");
     }
 }

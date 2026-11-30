@@ -179,7 +179,7 @@ The twin serves nothing until its host reaches cairn. When you want it
 in DNS and put it in a `.env` file beside the compose file:
 
 ```sh
-CAIRN_PRIVATE_DOMAIN=kryphocron.cairn.example.com
+CAIRN_KRYPHOCRON_DOMAIN=kryphocron.cairn.example.com
 ```
 
 Then `docker compose up -d`. Caddy gets its certificate and routes it.
@@ -211,7 +211,7 @@ runs.
 ```sh
 mkdir config
 openssl rand -hex 32 > config/label.key
-openssl rand -hex 32 > config/private-label.key
+openssl rand -hex 32 > config/kryphocron-label.key
 openssl rand -hex 32 > config/oauth.key
 chmod 600 config/*.key
 sudo chown 1000:1000 config/*.key
@@ -221,8 +221,7 @@ Each key is 32 random bytes written as 64 hex characters. The two label
 keys are secp256k1 keys and the OAuth key is a P-256 key; random bytes are
 a valid key for both. The container runs as user 1000, and cairn refuses a
 key file that isn't mode `0600` and owned by its own user.
-`private-label.key` is the kryphocron twin's key; for the file name
-see [Names you will see](labelers.md#names-you-will-see).
+`kryphocron-label.key` is the kryphocron twin's key.
 
 **2. Write `config/cairn.toml`** from the example:
 
@@ -239,10 +238,10 @@ did = "did:web:cairn.example.com"
 public_url = "https://cairn.example.com"
 signing_key_path = "/etc/cairn/label.key"
 
-[private_labeler]
+[kryphocron_labeler]
 did = "did:web:cairn-kry.example.com"
 public_url = "https://cairn-kry.example.com"
-signing_key_path = "/etc/cairn/private-label.key"
+signing_key_path = "/etc/cairn/kryphocron-label.key"
 
 [labelers]
 key_dir = "/var/lib/cairn/labeler-keys"
@@ -255,16 +254,16 @@ oauth_key_path = "/etc/cairn/oauth.key"
 ```
 
 `[service]` is the primary labeler's public identity and
-`[private_labeler]` is its kryphocron twin. The two must have different
+`[kryphocron_labeler]` is its kryphocron twin. The two must have different
 DIDs, hosts and keys. `key_dir` is the compose file's `cairn-keys` volume;
 leave it as it is. Every path in the file is a path inside the container,
 so a file the configuration names later (a password file, say) goes in
 `config/` and is named as `/etc/cairn/<file>`. Every other key is
 described under [Configuration](#configuration).
 
-`[private_labeler]` and `[prism]` may be left out. Without
-`[private_labeler]` the twin's host is `kryphocron.` before the
-`[service]` host, with the key file `private-label.key` beside
+`[kryphocron_labeler]` and `[prism]` may be left out. Without
+`[kryphocron_labeler]` the twin's host is `kryphocron.` before the
+`[service]` host, with the key file `kryphocron-label.key` beside
 `[service] signing_key_path`. Without `[prism]` cairn runs with no prism,
 and everything that depends on one waits until it is configured.
 
@@ -272,12 +271,12 @@ and everything that depends on one waits until it is configured.
 `[service] public_url`), and write `.env`:
 
 ```sh
-CAIRN_PRIVATE_DOMAIN=cairn-kry.example.com
+CAIRN_KRYPHOCRON_DOMAIN=cairn-kry.example.com
 CAIRN_OWNER=you.example.com
 ```
 
-- `CAIRN_PRIVATE_DOMAIN` is the twin's host: the host of
-  `[private_labeler] public_url`. Point it at this machine in DNS; Caddy
+- `CAIRN_KRYPHOCRON_DOMAIN` is the twin's host: the host of
+  `[kryphocron_labeler] public_url`. Point it at this machine in DNS; Caddy
   gets its certificate.
 - `CAIRN_OWNER` is your handle or DID. The first start, on an empty
   database, names this account the owner. Later starts don't read it.
@@ -423,8 +422,8 @@ own proxy, load balancer or CDN.
   `/.well-known/did.json`, `/xrpc/com.atproto.label.queryLabels`,
   `/xrpc/com.atproto.label.subscribeLabels` (a WebSocket), and the two
   routes prism reads the twin's profile from,
-  `/xrpc/tools.cairn.labeler.getPrivateProfile` and
-  `/xrpc/tools.cairn.labeler.getPrivateProfileBlob`. It answers 404 to
+  `/xrpc/tools.cairn.labeler.getKryphocronProfile` and
+  `/xrpc/tools.cairn.labeler.getKryphocronProfileBlob`. It answers 404 to
   everything else. Don't log its requests: prism's `Authorization` header
   goes to it. The shipped templates pass exactly these five.
 - **The setup wizard needs `X-Forwarded-Proto`.** cairn serves first-run
@@ -448,7 +447,7 @@ own proxy, load balancer or CDN.
   aborts a media response because the bytes don't match their content
   hash, the browser must see a broken response, not a complete one.
   nginx's default HTTP/1.0 hides the abort.
-- **Keep `/ui/media/private/` and `/ui/media/hidden/` out of access
+- **Keep `/ui/media/kryphocron/` and `/ui/media/umbrae/` out of access
   logs.** These paths serve kryphocron and Umbrae media: the path names
   the blob, and the response size is the blob's size. The shipped
   templates exclude both.
@@ -515,7 +514,7 @@ How cairn treats a bad value depends on the key:
 - **Stops the start (exit 78).** For keys where ignoring a bad value would
   be unsafe. The tables below mark these "strict".
 
-### `[service]` and `[private_labeler]`: the primary labeler
+### `[service]` and `[kryphocron_labeler]`: the primary labeler
 
 `[service]` is the primary labeler's public identity. Every key is strict.
 
@@ -531,12 +530,12 @@ How cairn treats a bad value depends on the key:
 | `horizon_url` | none | A fallback for the client that "Open in" links lead to: an https origin with no path. The client is normally set in the UI, and the value saved there wins. See [Integrations](integrations.md#choosing-the-client). |
 | `horizon_origins` | `[]` | Not used. A list of https origins is accepted, so older files load; any other value stops the start. |
 
-`[private_labeler]` is the primary's kryphocron twin. It takes `did`,
+`[kryphocron_labeler]` is the primary's kryphocron twin. It takes `did`,
 `public_url`, `signing_key_path`, and optionally `pds_url` and `repo_key`,
 with the same meanings. Its DID, host and key must all differ from the
 public identity's. The section may be left out: the twin is then the host
 `kryphocron.` before the `[service]` host, with that host's `did:web` and
-the key file `private-label.key` beside `[service] signing_key_path`. A
+the key file `kryphocron-label.key` beside `[service] signing_key_path`. A
 section that is present needs its `did` and `public_url`.
 
 Once cairn has started, these DIDs and hosts are fixed: a later start with
@@ -551,7 +550,7 @@ also a startup error, because keys must be files.
 | `[prism]` | `did` | none | prism's DID. Strict. Without it cairn runs with no prism: every call to prism fails as it does while prism is unreachable, and no caller is taken for prism. |
 | | `url` | from prism's DID document | If set, it must equal the `#bsky_appview` endpoint in that document, or every read from prism fails. Strict. |
 | | `restore_grace_hours` | 25 | Keep it one hour above prism's `restore_wait_hours`. See [Integrations](integrations.md#prism). |
-| | `hidden_posts` | `"off"` | `"read"` lets cairn read Umbrae posts from prism. Set it when your prism serves them to cairn. See [Integrations](integrations.md#umbrae). |
+| | `umbrae_posts` | `"off"` | `"read"` lets cairn read Umbrae posts from prism. Set it when your prism serves them to cairn. See [Integrations](integrations.md#umbrae). |
 | `[umbrae]` | `enabled` | `false` | Turns Umbrae on. Needs a build with [Umbrae support](#umbrae-support-in-the-build); `true` on a build without it exits 78. |
 | `[labelers]` | `key_dir` | none | The key directory. Without it, no labeler can be added. See [Labelers](labelers.md#the-key-directory). |
 | `[relays]` | `urls` | `wss://bsky.network`, `wss://relay.fire.hose.cam` | The relays cairn follows; `[]` turns the relay log off. See [Relays](#relays). |
@@ -607,10 +606,10 @@ did = "did:web:cairn.example.com"
 public_url = "https://cairn.example.com"
 signing_key_path = "/etc/cairn/label.key"
 
-[private_labeler]
+[kryphocron_labeler]
 did = "did:web:cairn-kry.example.com"
 public_url = "https://cairn-kry.example.com"
-signing_key_path = "/etc/cairn/private-label.key"
+signing_key_path = "/etc/cairn/kryphocron-label.key"
 
 [labelers]
 key_dir = "/var/lib/cairn/labeler-keys"
@@ -618,7 +617,7 @@ key_dir = "/var/lib/cairn/labeler-keys"
 [prism]
 did = "did:web:prism.example.com"
 restore_grace_hours = 25
-# hidden_posts = "read"
+# umbrae_posts = "read"
 
 # Needs a build with Umbrae support.
 # [umbrae]
@@ -697,7 +696,7 @@ example, show Umbrae labelers to the whole team.
 `cairn serve` exits 78, starting nothing, when:
 
 - an index is missing or unfinished: run `cairn migrate` again;
-- `[service]` or `[private_labeler]` names a DID or host other than the
+- `[service]` or `[kryphocron_labeler]` names a DID or host other than the
   one the database recorded;
 - the primary's signing key can't be loaded and no newer key for it is in
   the key directory (with one there, it starts unable to sign instead; see
@@ -1056,7 +1055,7 @@ cairn import ozone --env-file <path> --owner <did|handle> --prism-did <did>
                    [--config <path>] [--config-dir <dir>] [--key-dir <dir>]
                    [--source-db <url>] [--source-schema <name>]
                    [--rebase <from>=<to>]... [--public-url <https url>]
-                   [--private-host <host>]
+                   [--kryphocron-host <host>]
                    [--pds-url <https url> --repo-key <did:key>] [--handle <handle>]
                    [--allow-newer] [--quiet-window <secs>] [--dry-run]
 ```
@@ -1088,8 +1087,8 @@ What it does:
    never changed.
 2. **Works out the identity and configuration.** With no file at
    `--config`, it writes one from Ozone's environment: the labeler keeps
-   Ozone's DID and key, gets a kryphocron twin at `--private-host`
-   (default: the public host with `-private` before its first dot) with a
+   Ozone's DID and key, gets a kryphocron twin at `--kryphocron-host`
+   (default: the public host with `-kryphocron` before its first dot) with a
    new key, and each feature Ozone had configured (its PDS, appview push,
    chat, blob divert, verifier, CDN and video invalidation) is carried
    over with its secrets in `0600` files. A feature Ozone had only half

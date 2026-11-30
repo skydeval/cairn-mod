@@ -28,8 +28,8 @@ pub const TWIN_PATHS: [&str; 5] = [
     "/.well-known/did.json",
     "/xrpc/com.atproto.label.queryLabels",
     "/xrpc/com.atproto.label.subscribeLabels",
-    "/xrpc/tools.cairn.labeler.getPrivateProfile",
-    "/xrpc/tools.cairn.labeler.getPrivateProfileBlob",
+    "/xrpc/tools.cairn.labeler.getKryphocronProfile",
+    "/xrpc/tools.cairn.labeler.getKryphocronProfileBlob",
 ];
 
 /// The paths a labels-only labeler's host proxies.
@@ -227,7 +227,7 @@ mod tests {
 
     const EXAMPLES: [(HostKind, &str); 3] = [
         (HostKind::Moderation, "eu.cairn.example"),
-        (HostKind::KryphocronTwin, "eu-private.cairn.example"),
+        (HostKind::KryphocronTwin, "eu-kryphocron.cairn.example"),
         (HostKind::LabelsOnly, "pronouns.cairn.example"),
     ];
 
@@ -274,10 +274,13 @@ mod tests {
     /// its own five; a moderation host proxies everything.
     #[test]
     fn each_kind_proxies_only_its_paths() {
-        use crate::xrpc::labeler_profile::{GET_PRIVATE_PROFILE, GET_PRIVATE_PROFILE_BLOB};
-        assert_eq!(TWIN_PATHS[3], format!("/xrpc/{GET_PRIVATE_PROFILE}"));
-        assert_eq!(TWIN_PATHS[4], format!("/xrpc/{GET_PRIVATE_PROFILE_BLOB}"));
-        let twin = blocks(HostKind::KryphocronTwin, "eu-private.cairn.example");
+        use crate::xrpc::labeler_profile::{GET_KRYPHOCRON_PROFILE, GET_KRYPHOCRON_PROFILE_BLOB};
+        assert_eq!(TWIN_PATHS[3], format!("/xrpc/{GET_KRYPHOCRON_PROFILE}"));
+        assert_eq!(
+            TWIN_PATHS[4],
+            format!("/xrpc/{GET_KRYPHOCRON_PROFILE_BLOB}")
+        );
+        let twin = blocks(HostKind::KryphocronTwin, "eu-kryphocron.cairn.example");
         assert_eq!(proxied_caddy(&twin.caddy), TWIN_PATHS);
         assert_eq!(twin.caddy.matches("reverse_proxy").count(), 1);
         assert!(twin.caddy.contains("respond 404"));
@@ -322,12 +325,12 @@ mod tests {
 
     #[test]
     fn a_ported_host_listens_on_its_port_without_a_redirect() {
-        let b = blocks(HostKind::KryphocronTwin, "eu-private.cairn.example:8443");
-        assert!(b.caddy.starts_with("eu-private.cairn.example:8443 {"));
+        let b = blocks(HostKind::KryphocronTwin, "eu-kryphocron.cairn.example:8443");
+        assert!(b.caddy.starts_with("eu-kryphocron.cairn.example:8443 {"));
         assert!(b.nginx.contains("listen 8443 ssl;"));
-        assert!(b.nginx.contains("server_name eu-private.cairn.example;"));
+        assert!(b.nginx.contains("server_name eu-kryphocron.cairn.example;"));
         assert!(!b.nginx.contains("listen 80;"));
-        let b = blocks(HostKind::KryphocronTwin, "eu-private.cairn.example");
+        let b = blocks(HostKind::KryphocronTwin, "eu-kryphocron.cairn.example");
         assert!(b.nginx.contains("listen 443 ssl;"));
         assert!(b.nginx.contains("listen 80;"));
     }

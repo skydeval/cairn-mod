@@ -32,7 +32,7 @@ fn labelers() -> Labelers {
     Labelers::new(
         "did:web:mod.example",
         Arc::new(SigningKey::from_bytes([7; 32])),
-        "did:web:labels-private.mod.example",
+        "did:web:labels-kryphocron.mod.example",
         Arc::new(SigningKey::from_bytes([9; 32])),
     )
 }
@@ -48,7 +48,7 @@ async fn takedown_target_services_follow_the_target_match(pool: PgPool) {
     let labelers = labelers();
     let opts = EmitOptions {
         outside: Default::default(),
-        hidden_evidence: None,
+        umbrae_evidence: None,
         labelers: &labelers,
         deadline: Instant::now() + std::time::Duration::from_secs(10),
         interactive_first: 0,
@@ -127,7 +127,7 @@ async fn a_background_account_takedown(pool: PgPool) {
     let labelers = labelers();
     let opts = EmitOptions {
         outside: Default::default(),
-        hidden_evidence: None,
+        umbrae_evidence: None,
         labelers: &labelers,
         deadline: Instant::now() + std::time::Duration::from_secs(10),
         interactive_first: 0,
@@ -198,7 +198,7 @@ async fn a_background_account_takedown(pool: PgPool) {
 /// or lock, every event type, and writes nothing; a public post routes to
 /// its public identity.
 #[crate::testing::cairn_test]
-async fn a_labeler_without_a_twin_refuses_a_private_post(pool: PgPool) {
+async fn a_labeler_without_a_twin_refuses_a_kryphocron_post(pool: PgPool) {
     let h = intake(&pool, scoped(Mode::Community));
     let background = Index::default();
     let labelers = labelers().with_labeler(
@@ -210,12 +210,12 @@ async fn a_labeler_without_a_twin_refuses_a_private_post(pool: PgPool) {
         None,
     );
     let opts = moderator_opts(&labelers, &background);
-    let private = Subject::record(&format!(
+    let kryphocron = Subject::record(&format!(
         "at://{AUTHOR}/tools.kryphocron.feed.postPrivate/3kp"
     ))
     .unwrap();
     for kind in [EventType::Takedown, EventType::Label, EventType::Comment] {
-        let mut ev = Event::new(kind, private.clone(), "did:plc:moderatorzaaaaaaaaaaaaaa");
+        let mut ev = Event::new(kind, kryphocron.clone(), "did:plc:moderatorzaaaaaaaaaaaaaa");
         ev.labeler_id = 3;
         if kind == EventType::Label {
             ev.create_label_vals = vec!["spam".to_owned()];
@@ -254,7 +254,7 @@ async fn wait_for_lock(pool: &PgPool, like: &str) {
 fn moderator_opts<'a>(labelers: &'a Labelers, background: &'a Index) -> EmitOptions<'a, Index> {
     EmitOptions {
         outside: Default::default(),
-        hidden_evidence: None,
+        umbrae_evidence: None,
         labelers,
         deadline: Instant::now() + std::time::Duration::from_secs(10),
         interactive_first: 8,

@@ -406,7 +406,7 @@ fn server_refusal(c: &Case<'_>, o: &Offer) -> Option<String> {
         {
             return Some(format!("{} on a message", ev.kind.action()));
         }
-        if c.facts.umbrae_id.is_none() && !c.facts.twin && ev.subject.is_private_post() {
+        if c.facts.umbrae_id.is_none() && !c.facts.twin && ev.subject.is_kryphocron_post() {
             return Some("a kryphocron post of a labeler with no twin".into());
         }
         if ev.subject == *c.subject {
@@ -846,8 +846,8 @@ fn the_registry_offers_nothing_classic_or_the_server_would_refuse() {
 /// server admits; a labels-only or public labeler offers no label on it.
 #[cfg(feature = "umbrae")]
 #[test]
-fn a_hidden_repost_case_offers_label_on_an_umbrae_labeler() {
-    let repost = Subject::hidden(&format!(
+fn an_umbrae_repost_case_offers_label_on_an_umbrae_labeler() {
+    let repost = Subject::umbrae(&format!(
         "at:space/{AUTHOR}/tools.umbrae.space/3kgroupaaaaa2/{AUTHOR}/tools.umbrae.repost/3krepostaaaa2"
     ))
     .unwrap();
@@ -1301,9 +1301,9 @@ async fn written_decisions_go_on_to_the_next_case(pool: PgPool) {
 /// required confirmation. Without the service nothing is offered.
 #[test]
 fn the_divert_is_offered_behind_its_confirmation() {
-    use crate::ui::actions::{DIVERT_PRIVATE, divert_confirm};
+    use crate::ui::actions::{DIVERT_KRYPHOCRON, divert_confirm};
     let facts = labelers().remove(0).1;
-    for (name, private) in [("post", false), ("kryphocron post", true)] {
+    for (name, kryphocron) in [("post", false), ("kryphocron post", true)] {
         let subject = subjects().into_iter().find(|(n, _)| *n == name).unwrap().1;
         let role = Grants::built_in(Role::Moderator);
         let mut panel = ActionPanel::flags(role, CSRF, &subject, &facts);
@@ -1326,8 +1326,8 @@ fn the_divert_is_offered_behind_its_confirmation() {
         panel.divert_service = origin.to_owned();
         panel.divert_cids = vec!["bafkreia".into(), "bafkreib".into()];
         panel.divert_confirm = divert_confirm(origin, 2);
-        if private {
-            panel.divert_private = DIVERT_PRIVATE.replace("{origin}", origin);
+        if kryphocron {
+            panel.divert_kryphocron = DIVERT_KRYPHOCRON.replace("{origin}", origin);
         }
         let got = offers(&ctx, &panel, role, None);
         let d = got
@@ -1349,7 +1349,7 @@ fn the_divert_is_offered_behind_its_confirmation() {
                 .any(|(k, v)| k == "action" && v == "modEventDivert")
         );
         assert!(d.confirm[0].contains("2 blobs") && d.confirm[0].contains(origin));
-        assert_eq!(d.confirm.len(), if private { 2 } else { 1 }, "{name}");
+        assert_eq!(d.confirm.len(), if kryphocron { 2 } else { 1 }, "{name}");
         let html = crate::ui::work::ActionsTemplate {
             actions: &crate::ui::work::Actions::of(&got),
         }

@@ -92,7 +92,7 @@ impl Resolve for SafeDnsResolver {
 
 /// A `stubs` build's DNS step for a client with `[dev] stub_origins`: a
 /// configured stub host name (a container on the test run's network) is
-/// resolved without the filter, since its addresses are private by
+/// resolved without the filter, since its addresses are kryphocron by
 /// nature; every other name goes through [`SafeDnsResolver`]'s filter.
 #[cfg(feature = "stubs")]
 #[derive(Debug)]
@@ -854,9 +854,9 @@ mod tests {
 did = "did:web:mod.example"
 public_url = "https://mod.example"
 signing_key_path = "/k"
-[private_labeler]
-did = "did:web:labels-private.mod.example"
-public_url = "https://labels-private.mod.example"
+[kryphocron_labeler]
+did = "did:web:labels-kryphocron.mod.example"
+public_url = "https://labels-kryphocron.mod.example"
 signing_key_path = "/pk"
 [prism]
 did = "did:web:prism.example"

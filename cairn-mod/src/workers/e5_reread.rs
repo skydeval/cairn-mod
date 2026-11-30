@@ -294,7 +294,7 @@ where
         };
         // An Umbrae post's goes by `POST`, and not at all while Umbrae-post
         // reads are off.
-        let hidden = read_tier(uri) == ReadTier::Hidden;
+        let umbrae = read_tier(uri) == ReadTier::Umbrae;
         let e5 = chain::e5_versions(uri, index, Some(deadline), None).await;
         if chain::is_unread(&e5) {
             return Ok(false);
@@ -309,7 +309,7 @@ where
             live_state(&mut c, uri).await?
         };
         // An Umbrae post is never read from its author's PDS.
-        let disagrees = !hidden
+        let disagrees = !umbrae
             && !e5.is_degraded()
             && matches!(says, E5Says::Current { .. })
             && stored
@@ -560,7 +560,7 @@ where
     pub async fn manual_reread(&self, uri: &str, did: &str) -> Result<(), TxError> {
         // An Umbrae post's live state never comes from a PDS: no episode,
         // only the ordinary read (E5 alone).
-        if read_tier(uri) == ReadTier::Private {
+        if read_tier(uri) == ReadTier::Kryphocron {
             let mut tx = OrderedTx::begin(&self.pool).await?;
             tx.lock_uri(uri).await?;
             if crate::purge::marked(tx.conn(), did).await? {

@@ -26,7 +26,7 @@ stubs = []
 # published Ozone image, run only by tests/ozone-sandbox/run.sh. Never in a
 # release build.
 ozone-sandbox = ["stubs"]
-# Umbrae labelers (the `private_labeler` module; the `[private_labeler]`
+# Umbrae labelers (the `umbrae_labeler` module; the `[kryphocron_labeler]`
 # config table is the kryphocron twin, not this). Off by default: the default
 # build has no Umbrae support and needs no Umbrae crates. The Umbrae crates are not
 # listed here; a build that enables this feature adds them to the manifest

@@ -1,16 +1,16 @@
 //! The three media routes and their gates.
 //!
-//! - `GET /ui/media/private/<did>/<cid>`: a decoded kryphocron post's media.
+//! - `GET /ui/media/kryphocron/<did>/<cid>`: a decoded kryphocron post's media.
 //!   Served only to a member of the moderation team, for a CID that a stored
 //!   kryphocron-tier version of that DID references, held or decoded
-//!   ([`super::private::private_refs`]).
+//!   ([`super::kryphocron::kryphocron_refs`]).
 //! - `GET /ui/media/public/<did>/<cid>`: served only for a CID that a stored
 //!   version of an `app.bsky.*` record of that DID references anywhere in
 //!   its value ([`public_refs`]). A `postPrivate` ref never qualifies.
-//! - `GET /ui/media/hidden/<did>/<cid>`: an Umbrae post's media. Served only
+//! - `GET /ui/media/umbrae/<did>/<cid>`: an Umbrae post's media. Served only
 //!   to a member of the moderation team, for a CID that a stored version of
-//!   an Umbrae post by that DID references ([`hidden_refs`]), and fetched
-//!   from prism alone ([`hidden_route`]).
+//!   an Umbrae post by that DID references ([`umbrae_refs`]), and fetched
+//!   from prism alone ([`umbrae_route`]).
 //!
 //! Order, on each: an HTTP/1.0 request is `505` with no body (a media body is
 //! never close-delimited; a `stubs` build can switch this off for a
@@ -34,9 +34,9 @@ use axum::response::{IntoResponse, Response};
 use sqlx::PgPool;
 use tokio::time::Instant;
 
-use super::hidden::{HIDDEN_PREFIX, hidden_refs};
 use super::kind::{HEAD_BYTES, MediaType};
-use super::private::{PRIVATE_PREFIX, private_refs};
+use super::kryphocron::{KRYPHOCRON_PREFIX, kryphocron_refs};
+use super::umbrae_blobs::{UMBRAE_PREFIX, umbrae_refs};
 use super::{MediaRequest, PathKind};
 use crate::clients::hydration::MediaUrl;
 use crate::model::cid::BlobCid;
@@ -70,7 +70,7 @@ pub fn busy() -> Response {
 pub fn set_headers(h: &mut HeaderMap, ty: MediaType, path: PathKind, cid: &BlobCid) {
     let name = match path {
         PathKind::Public => format!("{}.{}", cid.canonical(), ty.ext()),
-        PathKind::Private | PathKind::Hidden => format!("media.{}", ty.ext()),
+        PathKind::Kryphocron | PathKind::Umbrae => format!("media.{}", ty.ext()),
     };
     h.insert(header::CONTENT_TYPE, HeaderValue::from_static(ty.mime()));
     h.insert(
@@ -166,9 +166,9 @@ pub fn rewrite(
 
 fn log_request(path: PathKind) {
     let prefix = match path {
-        PathKind::Private => PRIVATE_PREFIX,
+        PathKind::Kryphocron => KRYPHOCRON_PREFIX,
         PathKind::Public => PUBLIC_PREFIX,
-        PathKind::Hidden => HIDDEN_PREFIX,
+        PathKind::Umbrae => UMBRAE_PREFIX,
     };
     tracing::info!(event = "media_request", path = prefix);
 }
@@ -211,14 +211,14 @@ fn range_of(headers: &HeaderMap) -> Option<String> {
         .map(str::to_owned)
 }
 
-/// `GET /ui/media/private/<did>/<cid>`.
-pub async fn private_route(
+/// `GET /ui/media/kryphocron/<did>/<cid>`.
+pub async fn kryphocron_route(
     State(st): State<UiState>,
     Path((did, cid)): Path<(String, String)>,
     version: Version,
     headers: HeaderMap,
 ) -> Response {
-    log_request(PathKind::Private);
+    log_request(PathKind::Kryphocron);
     let s = match pre_gate(&st, version, &headers).await {
         Ok(s) => s,
         Err(r) => return r,
@@ -230,7 +230,7 @@ pub async fn private_route(
         if !crate::auth::roles::on_moderation_team(&st.pool, &s.did).await? {
             return Ok(None);
         }
-        Ok::<_, sqlx::Error>(private_refs(&st.pool, &did).await?.remove(&cid))
+        Ok::<_, sqlx::Error>(kryphocron_refs(&st.pool, &did).await?.remove(&cid))
     };
     let r = match gate.await {
         Ok(Some(r)) => r,
@@ -246,7 +246,7 @@ pub async fn private_route(
             did,
             cid,
             declared: r.declared,
-            path: PathKind::Private,
+            path: PathKind::Kryphocron,
             stored_value: r.stored_value,
             range: range_of(&headers),
             session: s.key(),
@@ -297,20 +297,20 @@ pub async fn public_route(
         .await
 }
 
-/// `GET /ui/media/hidden/<did>/<cid>`: an Umbrae post's media. The
+/// `GET /ui/media/umbrae/<did>/<cid>`: an Umbrae post's media. The
 /// kryphocron route's gate (a member of the moderation team), with the refs
-/// of the DID's stored Umbrae-post versions ([`hidden_refs`]); `404` while
-/// Umbrae-post reads are off. Its one fetch is prism's `getHiddenBlob`
+/// of the DID's stored Umbrae-post versions ([`umbrae_refs`]); `404` while
+/// Umbrae-post reads are off. Its one fetch is prism's `getUmbraeBlob`
 /// for a stored version that references the CID, the CID checked against
 /// the bytes and the type against the allowlist. A whole response: no
 /// range, and no other source.
-pub async fn hidden_route(
+pub async fn umbrae_route(
     State(st): State<UiState>,
     Path((did, cid)): Path<(String, String)>,
     version: Version,
     headers: HeaderMap,
 ) -> Response {
-    log_request(PathKind::Hidden);
+    log_request(PathKind::Umbrae);
     let s = match pre_gate(&st, version, &headers).await {
         Ok(s) => s,
         Err(r) => return r,
@@ -318,14 +318,14 @@ pub async fn hidden_route(
     let Ok(cid) = BlobCid::parse(&cid) else {
         return refusal(StatusCode::NOT_FOUND);
     };
-    if !st.media.hidden.reads() {
+    if !st.media.umbrae.reads() {
         return refusal(StatusCode::NOT_FOUND);
     }
     let gate = async {
         if !crate::auth::roles::on_moderation_team(&st.pool, &s.did).await? {
             return Ok(None);
         }
-        Ok::<_, sqlx::Error>(hidden_refs(&st.pool, &did).await?.remove(&cid))
+        Ok::<_, sqlx::Error>(umbrae_refs(&st.pool, &did).await?.remove(&cid))
     };
     let uri = match gate.await {
         Ok(Some(u)) => u,
@@ -336,22 +336,22 @@ pub async fn hidden_route(
         }
     };
     // prism serves the blobs of Umbrae posts only (a repost has none).
-    let Some(uri) = crate::model::subject::HiddenUri::parse_post(&uri) else {
+    let Some(uri) = crate::model::subject::UmbraeUri::parse_post(&uri) else {
         return refusal(StatusCode::NOT_FOUND);
     };
-    let Some(bytes) = st.media.hidden.get(&uri, &cid).await else {
+    let Some(bytes) = st.media.umbrae.get(&uri, &cid).await else {
         return busy();
     };
     let digest: [u8; 32] = <sha2::Sha256 as sha2::Digest>::digest(&bytes).into();
     if &digest != cid.digest() {
-        tracing::warn!(event = "blob_cid_mismatch", path = HIDDEN_PREFIX);
+        tracing::warn!(event = "blob_cid_mismatch", path = UMBRAE_PREFIX);
         return refusal(StatusCode::NOT_FOUND);
     }
     let Some(ty) = MediaType::detect(&bytes[..bytes.len().min(HEAD_BYTES)]) else {
         return refusal(StatusCode::NOT_FOUND);
     };
     let mut r = axum::body::Body::from(bytes).into_response();
-    set_headers(r.headers_mut(), ty, PathKind::Hidden, &cid);
+    set_headers(r.headers_mut(), ty, PathKind::Umbrae, &cid);
     r
 }
 

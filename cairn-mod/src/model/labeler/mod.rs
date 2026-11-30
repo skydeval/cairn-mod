@@ -13,7 +13,7 @@
 //!   primary's import source, and ignored afterwards
 //!   (`labeler_config_superseded`, [`store`]).
 //! - **The first start** after the migration imports labeler 1 from
-//!   `[service]` and `[private_labeler]`, then backfills the shared tables
+//!   `[service]` and `[kryphocron_labeler]`, then backfills the shared tables
 //!   ([`import`]).
 //! - **Keys**: the key directory, its sidecars, generation and the
 //!   operator's remedies ([`keys`]), and the key ring every label write

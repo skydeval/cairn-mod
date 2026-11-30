@@ -1,5 +1,5 @@
 //! A moderation labeler's Umbrae tab: its Umbrae layer (its Umbrae twin,
-//! [`crate::private_labeler::twin`]) turned on or off, its serving apps,
+//! [`crate::umbrae_labeler::twin`]) turned on or off, its serving apps,
 //! communities and audiences, and the sign-in for in-space writes (the
 //! twin's kept session, [`super::label_writer`], keyed by the twin's own
 //! id). The twin is a labeler row of its own, but no screen lists it as a
@@ -21,7 +21,7 @@ use super::labelers::{Perm, UmbraeLayerView, may};
 use super::{UiState, csrf_field, csrf_refusal, nav, no_store, page, see_other, signed_in};
 use crate::error::Error;
 use crate::model::labeler::setup::SetupError;
-use crate::private_labeler::twin::{self, Settings};
+use crate::umbrae_labeler::twin::{self, Settings};
 
 /// The card's one form.
 pub const PATH: &str = "/ui/labelers/{id}/umbrae-layer";
@@ -79,7 +79,7 @@ pub async fn view(pool: &PgPool, id: i64) -> Result<Option<UmbraeLayerView>, sql
             .join("\n");
         v.writer = super::label_writer::view(pool, t.id).await?;
         let mut conn = pool.acquire().await?;
-        v.audiences = crate::private_labeler::store::audiences(&mut conn, t.id)
+        v.audiences = crate::umbrae_labeler::store::audiences(&mut conn, t.id)
             .await?
             .into_iter()
             .map(|a| {

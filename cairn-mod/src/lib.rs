@@ -41,8 +41,6 @@ pub mod outbox;
 pub mod outside;
 #[cfg(all(test, feature = "ozone-sandbox"))]
 mod ozone_sandbox;
-#[cfg(feature = "umbrae")]
-pub mod private_labeler;
 pub mod process;
 pub mod proxy;
 pub mod purge;
@@ -55,6 +53,8 @@ pub mod telemetry;
 #[cfg(test)]
 pub mod testing;
 pub mod ui;
+#[cfg(feature = "umbrae")]
+pub mod umbrae_labeler;
 pub mod verification;
 pub mod workers;
 pub mod xrpc;

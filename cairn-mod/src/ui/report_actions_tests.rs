@@ -562,11 +562,11 @@ async fn notices_and_a_failed_step(pool: PgPool) {
 /// note-to-the-reporter inputs carry the reporter warning; on a public
 /// post's they do not.
 #[crate::testing::cairn_test]
-async fn the_reporter_note_warning_is_on_a_private_posts_report(pool: PgPool) {
-    use super::private_tests::{post, sign_in, stored};
-    let e = super::private_tests::env(&pool).await;
+async fn the_reporter_note_warning_is_on_a_kryphocron_posts_report(pool: PgPool) {
+    use super::kryphocron_tests::{post, sign_in, stored};
+    let e = super::kryphocron_tests::env(&pool).await;
     let (cid, block) = stored(&post("3kw1", json!({})));
-    let subject = TestSubject::private_post(AUTHOR, "3kw1");
+    let subject = TestSubject::kryphocron_post(AUTHOR, "3kw1");
     crate::testing::fixtures::VersionFixture::new(&subject, &cid)
         .value(block)
         .insert(&pool)

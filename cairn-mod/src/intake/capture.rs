@@ -10,7 +10,7 @@
 //!   The PDS read starts once DID resolution returns, concurrently with E5,
 //!   and each gets the rest of the budget (no E5 cap). Under `e5 =
 //!   "absent"` only the PDS is read;
-//! - an Umbrae post: E5 alone, by `POST` ([`chain::read_hidden`]),
+//! - an Umbrae post: E5 alone, by `POST` ([`chain::read_umbrae`]),
 //!   and nothing while Umbrae-post reads are off;
 //! - a public record: `public_sources` in order, as a capture read; when
 //!   `"prism"` answered with a version (or a `live` field) and `"pds"` is
@@ -385,7 +385,7 @@ where
             path.split_once('/').unwrap_or((path, ""))
         };
         let tier = crate::model::subject::read_tier(uri);
-        let private = tier == ReadTier::Private;
+        let kryphocron = tier == ReadTier::Kryphocron;
         let e5_absent = self.config.snapshot.e5_absent;
         let sources = &self.config.snapshot.public_sources;
         let record = RecordRef {
@@ -424,13 +424,13 @@ where
         };
         // An Umbrae post: E5 alone, by `POST`. The resolution and PDS
         // futures above are dropped unpolled, so nothing else is sent.
-        if tier == ReadTier::Hidden {
-            let mut o = chain::read_hidden(uri, index, e5_absent, Some(deadline), None).await;
+        if tier == ReadTier::Umbrae {
+            let mut o = chain::read_umbrae(uri, index, e5_absent, Some(deadline), None).await;
             o.e5_sent_at = e5_sent_at;
             reads.outcome = o;
             return reads;
         }
-        if private {
+        if kryphocron {
             let e5 = async {
                 if e5_absent {
                     None
@@ -559,7 +559,7 @@ where
              ORDER BY bool_or(coalesce(s.review_state IN ('open', 'escalated'), false)) DESC,
                       max(e.id) DESC",
             crate::model::subject::sql::event_status_join("s", "e"),
-            crate::model::subject::hidden_uri_sql("e.subject_uri"),
+            crate::model::subject::umbrae_uri_sql("e.subject_uri"),
         ))
         .bind(did)
         .bind(&profile)
@@ -893,7 +893,7 @@ pub async fn apply_capture_reads<O: OwnTakedownCheck>(
 
     // E5's outcome.
     let e5_capture = match e5 {
-        None if reads.tier == ReadTier::Private && pds.is_some() => Some(E5Capture::Absent),
+        None if reads.tier == ReadTier::Kryphocron && pds.is_some() => Some(E5Capture::Absent),
         None => None,
         Some(IndexAnswer::Versions { versions, live, .. })
             if !versions.is_empty() || live.is_some() =>

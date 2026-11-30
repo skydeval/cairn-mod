@@ -9,7 +9,7 @@
 //!
 //! - **Umbrae subjects only.** A twin labels Umbrae posts and reposts and
 //!   nothing else: never an account, never a public record
-//!   ([`hidden_only`], checked where its labels are stored and where its
+//!   ([`umbrae_only`], checked where its labels are stored and where its
 //!   events are admitted).
 //! - **Its policy** is a memberspace, not publicly readable or writable,
 //!   published, whose `allowedApps` are the serving apps' OAuth client IDs
@@ -101,7 +101,7 @@ pub fn check(did: &str, policy: &Value) -> Result<(), PolicyRefused> {
 /// Whether a twin may label `uri`: an Umbrae post or an Umbrae repost, by
 /// Umbrae's own subject rule, and nothing else (an account, a public
 /// record, any other Umbrae record, a kind a later Umbrae adds).
-pub fn hidden_only(uri: &str) -> bool {
+pub fn umbrae_only(uri: &str) -> bool {
     match label_subject(uri) {
         Some(LabelSubject::HiddenPost(_) | LabelSubject::HiddenRepost(_)) => true,
         Some(LabelSubject::Account(_) | LabelSubject::Record(_)) | None => false,

@@ -21,7 +21,7 @@ use super::lex::to_drisl;
 
 /// An Umbrae post another Umbrae record names: its URI and CID.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct HiddenRef {
+pub struct UmbraeRef {
     /// The post's URI.
     pub uri: String,
     /// The CID named.
@@ -30,24 +30,24 @@ pub struct HiddenRef {
 
 /// A moderable Umbrae record, as Umbrae's rules read it.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub enum HiddenRecord {
+pub enum UmbraeRecord {
     /// An Umbrae post, and the Umbrae post it quotes, if any (one in its own
     /// Umbrae, or in a community, in the same community: Umbrae refuses any
     /// other).
     Post {
         /// The quoted Umbrae post. A quote of a public record is `None`.
-        quote: Option<HiddenRef>,
+        quote: Option<UmbraeRef>,
     },
     /// An Umbrae repost, and the post it reposts (in its own Umbrae, or in a
     /// community, in the same community).
     Repost {
         /// The reposted post.
-        subject: HiddenRef,
+        subject: UmbraeRef,
     },
 }
 
-fn hidden_ref(r: &StrongRef) -> Option<HiddenRef> {
-    r.target.hidden().map(|u| HiddenRef {
+fn umbrae_ref(r: &StrongRef) -> Option<UmbraeRef> {
+    r.target.hidden().map(|u| UmbraeRef {
         uri: u.to_string(),
         cid: r.cid.to_string(),
     })
@@ -77,14 +77,14 @@ fn upgraded(
 /// The record `value` at the Umbrae URI `uri`, as Umbrae's rules read it:
 /// `None` for a URI or value they refuse, and for any record but a post or
 /// a repost. The URIs it names are in the new form.
-pub fn classify(uri: &str, value: &serde_json::Value) -> Option<HiddenRecord> {
+pub fn classify(uri: &str, value: &serde_json::Value) -> Option<UmbraeRecord> {
     let (uri, map) = upgraded(uri, value)?;
     match validate_record(&uri, &map) {
-        Ok(Some(Record::Post(p))) => Some(HiddenRecord::Post {
-            quote: p.quote.as_ref().and_then(hidden_ref),
+        Ok(Some(Record::Post(p))) => Some(UmbraeRecord::Post {
+            quote: p.quote.as_ref().and_then(umbrae_ref),
         }),
         Ok(Some(Record::Repost(r))) => {
-            hidden_ref(&r.subject).map(|subject| HiddenRecord::Repost { subject })
+            umbrae_ref(&r.subject).map(|subject| UmbraeRecord::Repost { subject })
         }
         // Not moderable here: a like, a group, a bookmark, a list or its
         // entry, an exemption, a profile, a follow, a gate, a community
@@ -125,7 +125,7 @@ pub fn classify(uri: &str, value: &serde_json::Value) -> Option<HiddenRecord> {
 /// card shows of it besides its facets and embed (which the same rules
 /// checked).
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct HiddenPost {
+pub struct UmbraePost {
     /// The text.
     pub text: String,
     /// `createdAt`.
@@ -136,9 +136,9 @@ pub struct HiddenPost {
 
 /// What one stored version of an Umbrae record is, for the Post card.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub enum HiddenRead {
+pub enum UmbraeRead {
     /// A post Umbrae's rules accept.
-    Post(HiddenPost),
+    Post(UmbraePost),
     /// A repost Umbrae's rules accept.
     Repost,
     /// Anything Umbrae's rules refuse, or no post or repost.
@@ -147,18 +147,18 @@ pub enum HiddenRead {
 
 /// The version `value` of the Umbrae record `uri`, as Umbrae's rules read
 /// it for the Post card.
-pub fn read(uri: &str, value: &serde_json::Value) -> HiddenRead {
+pub fn read(uri: &str, value: &serde_json::Value) -> UmbraeRead {
     let Some((parsed, map)) = upgraded(uri, value) else {
-        return HiddenRead::Refused;
+        return UmbraeRead::Refused;
     };
     match validate_record(&parsed, &map) {
-        Ok(Some(Record::Post(p))) => HiddenRead::Post(HiddenPost {
+        Ok(Some(Record::Post(p))) => UmbraeRead::Post(UmbraePost {
             text: p.text,
             created_at: p.created_at,
             langs: p.langs,
         }),
-        Ok(Some(Record::Repost(r))) if hidden_ref(&r.subject).is_some() => HiddenRead::Repost,
-        _ => HiddenRead::Refused,
+        Ok(Some(Record::Repost(r))) if umbrae_ref(&r.subject).is_some() => UmbraeRead::Repost,
+        _ => UmbraeRead::Refused,
     }
 }
 
@@ -186,7 +186,7 @@ pub async fn reposted_post(
             continue;
         };
         let json = crate::model::record::value_to_json(&value);
-        let Some(HiddenRecord::Repost { subject }) = classify(repost, &json) else {
+        let Some(UmbraeRecord::Repost { subject }) = classify(repost, &json) else {
             continue;
         };
         match &named {

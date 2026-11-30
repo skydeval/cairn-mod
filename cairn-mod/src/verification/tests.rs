@@ -586,7 +586,7 @@ fn the_section_takes_did_and_login_url_together() {
         let text = format!(
             "[service]\ndid = \"did:web:mod.example\"\npublic_url = \"https://mod.example\"\n{}\n\
              [prism]\ndid = \"did:web:prism.example\"\n[ui]\noauth_key_path = \"/k\"\n{section}\n",
-            crate::testing::PRIVATE_LABELER_TOML
+            crate::testing::KRYPHOCRON_LABELER_TOML
         );
         crate::config::load(&text, &|n| {
             (n == "CAIRN_DATABASE_URL").then(|| "postgres://u@h/d".to_owned())

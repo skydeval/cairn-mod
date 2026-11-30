@@ -15,7 +15,7 @@ use tokio::time::Instant;
 
 use super::Report;
 use super::tests::{AUTHOR, Index, REASON, REPORTER, cid_of, e5_version, intake, scoped};
-use crate::config::{HiddenPosts, Mode, PublicSource};
+use crate::config::{Mode, PublicSource, UmbraePosts};
 use crate::model::scope::Path;
 use crate::model::snapshot::chain::IndexAnswer;
 use crate::model::subject::Subject;
@@ -23,14 +23,14 @@ use crate::model::subject::Subject;
 const OWNER: &str = "did:plc:ownerzaaaaaaaaaaaaaaaaaa";
 const BLOB: &str = "bafkreidm3nz7peth3rjf7rjdon6fq7m7kxuoc2hmryiiofneyo2hjpofmi";
 
-fn hidden_uri() -> String {
+fn umbrae_uri() -> String {
     format!(
         "at:space/{OWNER}/tools.umbrae.space/3kgroupaaaaa2/{AUTHOR}/tools.umbrae.post/3kpostaaaaaa2"
     )
 }
 
 /// An Umbrae post's value, with an image.
-fn hidden_value() -> serde_json::Value {
+fn umbrae_value() -> serde_json::Value {
     json!({
         "$type": "tools.umbrae.post",
         "text": "an Umbrae post",
@@ -48,9 +48,9 @@ fn deadline() -> Instant {
 
 /// An intake over the fakes with every public source an Umbrae post must
 /// never reach (`prism`, the author's PDS, a record cache, an AppView), and
-/// `[prism] hidden_posts` set to `reads`; its E5 fake reads Umbrae posts
+/// `[prism] umbrae_posts` set to `reads`; its E5 fake reads Umbrae posts
 /// when `reads` is `Read`.
-fn hidden_intake(pool: &PgPool, reads: HiddenPosts) -> super::tests::FakeIntake {
+fn umbrae_intake(pool: &PgPool, reads: UmbraePosts) -> super::tests::FakeIntake {
     let mut h = intake(pool, scoped(Mode::Community));
     let mut config = (*h.config).clone();
     config.snapshot.public_sources = vec![
@@ -59,9 +59,9 @@ fn hidden_intake(pool: &PgPool, reads: HiddenPosts) -> super::tests::FakeIntake 
         PublicSource::parse("record_cache:https://cache.example").unwrap(),
         PublicSource::parse("appview:https://appview.example").unwrap(),
     ];
-    config.prism.hidden_posts = reads;
+    config.prism.umbrae_posts = reads;
     h.config = Arc::new(config);
-    *h.index.hidden.lock().unwrap() = reads == HiddenPosts::Read;
+    *h.index.umbrae.lock().unwrap() = reads == UmbraePosts::Read;
     h
 }
 
@@ -69,7 +69,7 @@ fn hidden_intake(pool: &PgPool, reads: HiddenPosts) -> super::tests::FakeIntake 
 /// record-cache `getRecord`, no AppView read. A record read of an Umbrae
 /// URI on a public path would name its `space` segment.
 fn only_posts(h: &super::tests::FakeIntake) {
-    let uri = hidden_uri();
+    let uri = umbrae_uri();
     assert!(
         !h.index
             .uris
@@ -108,7 +108,7 @@ fn report_on(subject: Subject) -> Report {
         subject,
         cid: None,
         reason_type: REASON.to_owned(),
-        reason: Some("hidden".to_owned()),
+        reason: Some("umbrae".to_owned()),
         created_by: REPORTER.to_owned(),
         path: Path::CreateReport { appeal: false },
         mod_tool: None,
@@ -126,18 +126,18 @@ fn report_on(subject: Subject) -> Report {
 /// nothing at all.
 #[cfg(feature = "umbrae")]
 #[crate::testing::cairn_test]
-async fn a_hidden_post_is_read_only_from_e5_by_post(pool: PgPool) {
-    let uri = hidden_uri();
-    let h = hidden_intake(&pool, HiddenPosts::Read);
-    let subject = Subject::hidden(&uri).unwrap();
+async fn an_umbrae_post_is_read_only_from_e5_by_post(pool: PgPool) {
+    let uri = umbrae_uri();
+    let h = umbrae_intake(&pool, UmbraePosts::Read);
+    let subject = Subject::umbrae(&uri).unwrap();
     // The capture read fails first, so the report snapshot is due again.
     *h.index.answer.lock().unwrap() = Some(IndexAnswer::Failed("down".into()));
     h.file_report(&report_on(subject.clone()), deadline())
         .await
         .unwrap();
-    assert_eq!(h.index.hidden_calls.lock().unwrap().len(), 1);
+    assert_eq!(h.index.umbrae_calls.lock().unwrap().len(), 1);
     // The snapshot's retry, now with the version.
-    *h.index.answer.lock().unwrap() = Some(e5_version(&hidden_value()));
+    *h.index.answer.lock().unwrap() = Some(e5_version(&umbrae_value()));
     sqlx::query(
         "UPDATE report_snapshot SET next_attempt_at = clock_timestamp() - interval '1 second'",
     )
@@ -146,23 +146,23 @@ async fn a_hidden_post_is_read_only_from_e5_by_post(pool: PgPool) {
     .unwrap();
     let pass = h.retry_pass(&*h.index).await.unwrap();
     assert_eq!(pass.attempted, 1);
-    assert_eq!(h.index.hidden_calls.lock().unwrap().len(), 2);
+    assert_eq!(h.index.umbrae_calls.lock().unwrap().len(), 2);
     let stored: i64 =
         sqlx::query_scalar("SELECT count(*) FROM subject_snapshot WHERE uri = $1 AND cid = $2")
             .bind(&uri)
-            .bind(cid_of(&hidden_value()))
+            .bind(cid_of(&umbrae_value()))
             .fetch_one(&pool)
             .await
             .unwrap();
     assert_eq!(stored, 1, "the version E5 served is stored");
     // A Reveal fetch.
     h.reveal_read(&uri, AUTHOR).await.unwrap();
-    assert_eq!(h.index.hidden_calls.lock().unwrap().len(), 3);
+    assert_eq!(h.index.umbrae_calls.lock().unwrap().len(), 3);
     // The stored version names a blob, yet no blob row is written, so the
     // blob check never fetches it; the Umbrae route serves it from the
     // stored versions alone.
     assert_eq!(blob_rows(&pool).await, 0);
-    let refs = crate::media::hidden::hidden_refs(&pool, AUTHOR)
+    let refs = crate::media::umbrae_blobs::umbrae_refs(&pool, AUTHOR)
         .await
         .unwrap();
     assert_eq!(refs.len(), 1);
@@ -175,8 +175,8 @@ async fn a_hidden_post_is_read_only_from_e5_by_post(pool: PgPool) {
     h.capture_account(AUTHOR, deadline(), 8, &background)
         .await
         .unwrap();
-    assert!(background.hidden_calls.lock().unwrap().is_empty());
-    assert_eq!(h.index.hidden_calls.lock().unwrap().len(), 3);
+    assert!(background.umbrae_calls.lock().unwrap().is_empty());
+    assert_eq!(h.index.umbrae_calls.lock().unwrap().len(), 3);
     // No takedown re-read is flagged for it.
     let mut c = pool.acquire().await.unwrap();
     crate::model::snapshot::takedown_reread::flag(&mut c, &uri, AUTHOR, false)
@@ -198,8 +198,8 @@ async fn a_hidden_post_is_read_only_from_e5_by_post(pool: PgPool) {
     only_posts(&h);
 
     // Umbrae-post reads off: the same reads ask nothing about it.
-    let off = hidden_intake(&pool, HiddenPosts::Off);
-    *off.index.answer.lock().unwrap() = Some(e5_version(&hidden_value()));
+    let off = umbrae_intake(&pool, UmbraePosts::Off);
+    *off.index.answer.lock().unwrap() = Some(e5_version(&umbrae_value()));
     off.read(&subject, None, deadline()).await.unwrap();
     sqlx::query(
         "UPDATE report_snapshot SET next_attempt_at = clock_timestamp() - interval '1 second'",
@@ -210,7 +210,7 @@ async fn a_hidden_post_is_read_only_from_e5_by_post(pool: PgPool) {
     off.retry_pass(&*off.index).await.unwrap();
     off.reveal_read(&uri, AUTHOR).await.unwrap();
     off.refresh(&subject, deadline()).await.unwrap();
-    assert!(off.index.hidden_calls.lock().unwrap().is_empty());
+    assert!(off.index.umbrae_calls.lock().unwrap().is_empty());
     assert_eq!(*off.index.calls.lock().unwrap(), 0);
     assert_eq!(*off.pds.get_calls.lock().unwrap(), 0);
     assert_eq!(*off.appview.calls.lock().unwrap(), 0);
@@ -221,17 +221,17 @@ async fn a_hidden_post_is_read_only_from_e5_by_post(pool: PgPool) {
 /// none.
 #[cfg(not(feature = "umbrae"))]
 #[crate::testing::cairn_test]
-async fn a_build_without_umbrae_support_reads_no_hidden_post(pool: PgPool) {
-    let uri = hidden_uri();
-    let h = hidden_intake(&pool, HiddenPosts::Read);
-    *h.index.answer.lock().unwrap() = Some(e5_version(&hidden_value()));
-    assert!(Subject::hidden(&uri).is_err());
-    let subject = Subject::hidden_screen(&uri).unwrap();
+async fn a_build_without_umbrae_support_reads_no_umbrae_post(pool: PgPool) {
+    let uri = umbrae_uri();
+    let h = umbrae_intake(&pool, UmbraePosts::Read);
+    *h.index.answer.lock().unwrap() = Some(e5_version(&umbrae_value()));
+    assert!(Subject::umbrae(&uri).is_err());
+    let subject = Subject::umbrae_screen(&uri).unwrap();
     let reads = h.read(&subject, None, deadline()).await.unwrap();
     assert!(!reads.outcome.completed);
     h.reveal_read(&uri, AUTHOR).await.unwrap();
     h.refresh(&subject, deadline()).await.unwrap();
-    assert!(h.index.hidden_calls.lock().unwrap().is_empty());
+    assert!(h.index.umbrae_calls.lock().unwrap().is_empty());
     assert_eq!(*h.index.calls.lock().unwrap(), 0);
     assert_eq!(*h.pds.get_calls.lock().unwrap(), 0);
     assert_eq!(*h.appview.calls.lock().unwrap(), 0);
@@ -242,7 +242,7 @@ fn labelers() -> crate::model::labels::Labelers {
     crate::model::labels::Labelers::new(
         "did:web:mod.example",
         Arc::new(crate::auth::key::SigningKey::from_bytes([7; 32])),
-        "did:web:labels-private.mod.example",
+        "did:web:labels-kryphocron.mod.example",
         Arc::new(crate::auth::key::SigningKey::from_bytes([9; 32])),
     )
 }
@@ -250,11 +250,11 @@ fn labelers() -> crate::model::labels::Labelers {
 fn opts<'a>(
     labelers: &'a crate::model::labels::Labelers,
     background: &'a Index,
-    evidence: Option<(crate::model::subject::HiddenUri, Option<String>)>,
+    evidence: Option<(crate::model::subject::UmbraeUri, Option<String>)>,
 ) -> super::emit::EmitOptions<'a, Index> {
     super::emit::EmitOptions {
         outside: Default::default(),
-        hidden_evidence: evidence,
+        umbrae_evidence: evidence,
         labelers,
         deadline: deadline(),
         interactive_first: 0,
@@ -293,16 +293,16 @@ async fn count(pool: &PgPool, table: &str) -> i64 {
 /// own rows name only the account.
 #[cfg(feature = "umbrae")]
 #[crate::testing::cairn_test]
-async fn a_public_account_takedown_leaves_a_hidden_post_out(pool: PgPool) {
+async fn a_public_account_takedown_leaves_an_umbrae_post_out(pool: PgPool) {
     use crate::model::events::{Event, EventType};
     const UMBRAE: &str = "did:web:mod.example:labeler:aaaaaaaaaaaaaaaaaaaaaaaaaa";
-    let uri = hidden_uri();
-    let h = hidden_intake(&pool, HiddenPosts::Read);
-    *h.index.answer.lock().unwrap() = Some(e5_version(&hidden_value()));
+    let uri = umbrae_uri();
+    let h = umbrae_intake(&pool, UmbraePosts::Read);
+    *h.index.answer.lock().unwrap() = Some(e5_version(&umbrae_value()));
     let u = crate::testing::labelers::umbrae_labeler(
         &pool,
         crate::model::labeler::registry::Kind::Moderation,
-        "hidden",
+        "umbrae",
         UMBRAE,
     )
     .await;
@@ -310,7 +310,7 @@ async fn a_public_account_takedown_leaves_a_hidden_post_out(pool: PgPool) {
     let background = Index::default();
     let mut ev = Event::new(
         EventType::Comment,
-        Subject::hidden(&uri).unwrap(),
+        Subject::umbrae(&uri).unwrap(),
         "did:plc:umbraemoderatorzaaaaaaaa",
     );
     ev.labeler_id = u;
@@ -324,7 +324,7 @@ async fn a_public_account_takedown_leaves_a_hidden_post_out(pool: PgPool) {
         .await
         .unwrap();
     assert_eq!(stored, 1, "the Umbrae event captured the post from E5");
-    let e5_calls = h.index.hidden_calls.lock().unwrap().len();
+    let e5_calls = h.index.umbrae_calls.lock().unwrap().len();
     assert!(e5_calls >= 1);
 
     // The public labeler's account takedown of the author.
@@ -338,8 +338,8 @@ async fn a_public_account_takedown_leaves_a_hidden_post_out(pool: PgPool) {
         .emit(&takedown, &opts(&labelers, &background, None))
         .await
         .unwrap();
-    assert_eq!(h.index.hidden_calls.lock().unwrap().len(), e5_calls);
-    assert!(background.hidden_calls.lock().unwrap().is_empty());
+    assert_eq!(h.index.umbrae_calls.lock().unwrap().len(), e5_calls);
+    assert!(background.umbrae_calls.lock().unwrap().is_empty());
     only_posts(&h);
     let (labeler, path, subject_uri): (i64, String, Option<String>) = sqlx::query_as(
         "SELECT labeler_id, subject_record_path, subject_uri FROM moderation_event WHERE id = $1",
@@ -378,24 +378,24 @@ async fn a_public_account_takedown_leaves_a_hidden_post_out(pool: PgPool) {
 /// the repost as evidence, the repost itself not read for it.
 #[cfg(feature = "umbrae")]
 #[crate::testing::cairn_test]
-async fn a_hidden_repost_is_read_only_from_e5_and_filed_on_the_account(pool: PgPool) {
-    let repost = hidden_uri().replace(
+async fn an_umbrae_repost_is_read_only_from_e5_and_filed_on_the_account(pool: PgPool) {
+    let repost = umbrae_uri().replace(
         "tools.umbrae.post/3kpostaaaaaa2",
         "tools.umbrae.repost/3krepostaaaa2",
     );
     let value = json!({
         "$type": "tools.umbrae.repost",
-        "subject": {"uri": hidden_uri(), "cid": cid_of(&hidden_value())},
+        "subject": {"uri": umbrae_uri(), "cid": cid_of(&umbrae_value())},
         "createdAt": "2026-01-01T00:00:00.000Z"
     });
-    let h = hidden_intake(&pool, HiddenPosts::Read);
-    let subject = Subject::hidden(&repost).unwrap();
+    let h = umbrae_intake(&pool, UmbraePosts::Read);
+    let subject = Subject::umbrae(&repost).unwrap();
     assert_eq!(subject.did(), AUTHOR);
     *h.index.answer.lock().unwrap() = Some(e5_version(&value));
     h.file_report(&report_on(subject), deadline())
         .await
         .unwrap();
-    assert_eq!(h.index.hidden_calls.lock().unwrap().len(), 1);
+    assert_eq!(h.index.umbrae_calls.lock().unwrap().len(), 1);
     let stored: i64 =
         sqlx::query_scalar("SELECT count(*) FROM subject_snapshot WHERE uri = $1 AND cid = $2")
             .bind(&repost)
@@ -412,17 +412,17 @@ async fn a_hidden_repost_is_read_only_from_e5_and_filed_on_the_account(pool: PgP
 
     // To a public labeler: the reposter's account, the repost attached.
     let (labelers, background) = (labelers(), Index::default());
-    let calls = h.index.hidden_calls.lock().unwrap().len();
-    let report = super::hidden::HiddenReport {
+    let calls = h.index.umbrae_calls.lock().unwrap().len();
+    let report = super::umbrae_report::UmbraeReport {
         labeler_id: crate::model::labeler::PRIMARY,
-        hidden: crate::model::subject::HiddenUri::parse(&repost).unwrap(),
+        umbrae: crate::model::subject::UmbraeUri::parse(&repost).unwrap(),
         cid: None,
         reporter: REPORTER.to_owned(),
         reason_type: REASON.to_owned(),
         reason: None,
     };
     let emitted = h
-        .file_hidden_account_report(&report, &labelers, &background, deadline())
+        .file_umbrae_account_report(&report, &labelers, &background, deadline())
         .await
         .unwrap();
     let (kind, did, path): (String, String, String) = sqlx::query_as(
@@ -437,25 +437,25 @@ async fn a_hidden_repost_is_read_only_from_e5_and_filed_on_the_account(pool: PgP
         ("account", AUTHOR, "")
     );
     let evidence: String =
-        sqlx::query_scalar("SELECT uri FROM hidden_evidence WHERE event_id = $1")
+        sqlx::query_scalar("SELECT uri FROM umbrae_evidence WHERE event_id = $1")
             .bind(emitted.event_id)
             .fetch_one(&pool)
             .await
             .unwrap();
     assert_eq!(evidence, repost);
-    assert_eq!(h.index.hidden_calls.lock().unwrap().len(), calls);
-    assert!(background.hidden_calls.lock().unwrap().is_empty());
+    assert_eq!(h.index.umbrae_calls.lock().unwrap().len(), calls);
+    assert!(background.umbrae_calls.lock().unwrap().is_empty());
 }
 
 /// While Umbrae-post reads are off, an event on an Umbrae post and a report
-/// carrying one as evidence are refused `HiddenPostsUnavailable` before
+/// carrying one as evidence are refused `UmbraePostsUnavailable` before
 /// anything is read or written; evidence on any other event type is a bug
 /// (`500`); and an Umbrae post this build cannot parse is never acted on.
 #[crate::testing::cairn_test]
-async fn hidden_writes_are_refused_before_any_write(pool: PgPool) {
-    let uri = hidden_uri();
-    let screen = Subject::hidden_screen(&uri).unwrap();
-    let h = hidden_intake(&pool, HiddenPosts::Off);
+async fn umbrae_writes_are_refused_before_any_write(pool: PgPool) {
+    let uri = umbrae_uri();
+    let screen = Subject::umbrae_screen(&uri).unwrap();
+    let h = umbrae_intake(&pool, UmbraePosts::Off);
     let (labelers, background) = (labelers(), Index::default());
     let refusal = |e: crate::error::XrpcError| e.body().error.to_string();
     let ev = crate::model::events::Event::new(
@@ -467,8 +467,8 @@ async fn hidden_writes_are_refused_before_any_write(pool: PgPool) {
         .emit(&ev, &opts(&labelers, &background, None))
         .await
         .unwrap_err();
-    assert_eq!(refusal(e), "HiddenPostsUnavailable");
-    let evidence = Some((screen.hidden_uri().unwrap().clone(), None));
+    assert_eq!(refusal(e), "UmbraePostsUnavailable");
+    let evidence = Some((screen.umbrae_uri().unwrap().clone(), None));
     let e = h
         .emit(
             &account_report(),
@@ -476,10 +476,10 @@ async fn hidden_writes_are_refused_before_any_write(pool: PgPool) {
         )
         .await
         .unwrap_err();
-    assert_eq!(refusal(e), "HiddenPostsUnavailable");
+    assert_eq!(refusal(e), "UmbraePostsUnavailable");
     let mut comment = account_report();
     comment.kind = crate::model::events::EventType::Comment;
-    let on = hidden_intake(&pool, HiddenPosts::Read);
+    let on = umbrae_intake(&pool, UmbraePosts::Read);
     let e = on
         .emit(&comment, &opts(&labelers, &background, evidence))
         .await
@@ -494,32 +494,32 @@ async fn hidden_writes_are_refused_before_any_write(pool: PgPool) {
         assert_eq!(refusal(e), "InvalidRequest");
     }
     assert_eq!(count(&pool, "moderation_event").await, 0);
-    assert_eq!(count(&pool, "hidden_evidence").await, 0);
-    assert!(h.index.hidden_calls.lock().unwrap().is_empty());
-    assert!(on.index.hidden_calls.lock().unwrap().is_empty());
+    assert_eq!(count(&pool, "umbrae_evidence").await, 0);
+    assert!(h.index.umbrae_calls.lock().unwrap().is_empty());
+    assert!(on.index.umbrae_calls.lock().unwrap().is_empty());
 }
 
 /// An Umbrae-post report to a public labeler: an ordinary report on the
-/// author's account, with the Umbrae post as a `hidden_evidence` row keyed
+/// author's account, with the Umbrae post as a `umbrae_evidence` row keyed
 /// by the report event's id, written in its transaction; the post itself
 /// is not read for it.
 #[cfg(feature = "umbrae")]
 #[crate::testing::cairn_test]
-async fn hidden_evidence_is_written_with_its_report_event(pool: PgPool) {
-    let uri = hidden_uri();
-    let h = hidden_intake(&pool, HiddenPosts::Read);
+async fn umbrae_evidence_is_written_with_its_report_event(pool: PgPool) {
+    let uri = umbrae_uri();
+    let h = umbrae_intake(&pool, UmbraePosts::Read);
     let (labelers, background) = (labelers(), Index::default());
-    let hidden = crate::model::subject::HiddenUri::parse(&uri).unwrap();
-    let report = super::hidden::HiddenReport {
+    let umbrae = crate::model::subject::UmbraeUri::parse(&uri).unwrap();
+    let report = super::umbrae_report::UmbraeReport {
         labeler_id: crate::model::labeler::PRIMARY,
-        hidden,
+        umbrae,
         cid: Some("bafycid".to_owned()),
         reporter: REPORTER.to_owned(),
         reason_type: REASON.to_owned(),
         reason: Some("look".to_owned()),
     };
     let emitted = h
-        .file_hidden_account_report(&report, &labelers, &background, deadline())
+        .file_umbrae_account_report(&report, &labelers, &background, deadline())
         .await
         .unwrap();
     let comment: Option<String> =
@@ -530,10 +530,10 @@ async fn hidden_evidence_is_written_with_its_report_event(pool: PgPool) {
             .unwrap();
     assert_eq!(
         comment.as_deref(),
-        Some(super::hidden::hidden_report_comment(Some("look")).as_str())
+        Some(super::umbrae_report::umbrae_report_comment(Some("look")).as_str())
     );
     let (event_id, stored, cid): (i64, String, Option<String>) =
-        sqlx::query_as("SELECT event_id, uri, cid FROM hidden_evidence")
+        sqlx::query_as("SELECT event_id, uri, cid FROM umbrae_evidence")
             .fetch_one(&pool)
             .await
             .unwrap();
@@ -551,5 +551,5 @@ async fn hidden_evidence_is_written_with_its_report_event(pool: PgPool) {
         (kind.as_str(), did.as_str(), path.as_str()),
         ("account", AUTHOR, "")
     );
-    assert!(h.index.hidden_calls.lock().unwrap().is_empty());
+    assert!(h.index.umbrae_calls.lock().unwrap().is_empty());
 }

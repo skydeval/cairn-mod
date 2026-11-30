@@ -271,7 +271,7 @@ fn existing(dir: &std::path::Path, service_key: Option<&str>, twin: &str) -> Loa
     };
     let text = format!(
         "[service]\ndid = \"{DID}\"\npublic_url = \"https://mod.example.com\"\n{}\
-         [private_labeler]\n{twin}\n[prism]\ndid = \"did:web:prism.example\"\n\
+         [kryphocron_labeler]\n{twin}\n[prism]\ndid = \"did:web:prism.example\"\n\
          [ui]\noauth_key_path = \"{}/oauth.key\"\n",
         key_line(service_key),
         dir.display()
@@ -292,10 +292,10 @@ fn an_existing_configs_identities_and_keys() {
     let k = key();
     let label = dir.join("label.key");
     let web_twin = format!(
-        "did = \"did:web:mod-private.example.com\"\npublic_url = \"https://mod-private.example.com\"\nsigning_key_path = \"{d}/twin.key\"\n"
+        "did = \"did:web:mod-kryphocron.example.com\"\npublic_url = \"https://mod-kryphocron.example.com\"\nsigning_key_path = \"{d}/twin.key\"\n"
     );
     let plc_twin = format!(
-        "did = \"did:plc:twinzaaaaaaaaaaaaaaaaaaa\"\npublic_url = \"https://mod-private.example.com\"\nsigning_key_path = \"{d}/twin.key\"\n"
+        "did = \"did:plc:twinzaaaaaaaaaaaaaaaaaaa\"\npublic_url = \"https://mod-kryphocron.example.com\"\nsigning_key_path = \"{d}/twin.key\"\n"
     );
     let loaded = existing(&dir, Some(&format!("{d}/label.key")), &web_twin);
     // No public file: the env's key is written there.
@@ -342,7 +342,7 @@ fn an_existing_configs_identities_and_keys() {
     assert!(matches!(&t.key, KryphocronTwinKey::Loaded(l) if l.same_key(&kryphocron_twin_key)));
     assert!(kryphocron_twin_key_refusal(&t, &[kryphocron_twin_key.did_key()]).is_some());
     assert!(kryphocron_twin_key_refusal(&t, &[k.did_key()]).is_none());
-    // --private-host naming another host.
+    // --kryphocron-host naming another host.
     let r = existing_kryphocron_twin(&loaded, &k, Some("other.example.com"), &[]).unwrap_err();
     assert!(matches!(r, Refusal::KryphocronTwinInvalid(_)), "{r}");
     // The twin's file holding the public key.
@@ -375,11 +375,11 @@ fn an_existing_configs_identities_and_keys() {
 fn the_generated_twin() {
     assert_eq!(
         default_kryphocron_twin_host("mod.example.com"),
-        "mod-private.example.com"
+        "mod-kryphocron.example.com"
     );
-    let t =
-        generated_kryphocron_twin(&public(), None, "/etc/cairn/private-label.key".into()).unwrap();
-    assert_eq!(t.did, "did:web:mod-private.example.com");
+    let t = generated_kryphocron_twin(&public(), None, "/etc/cairn/kryphocron-label.key".into())
+        .unwrap();
+    assert_eq!(t.did, "did:web:mod-kryphocron.example.com");
     assert_eq!(t.doc_mode, DocMode::CairnWeb);
     let t = generated_kryphocron_twin(&public(), Some("labels.example.net"), "/k".into()).unwrap();
     assert_eq!(t.origin.as_str(), "https://labels.example.net");
@@ -410,7 +410,7 @@ async fn the_owner_resolves_both_ways() {
         "/owner.example.com/.well-known/atproto-did",
         [Reply::status(200).body(owner_did)],
     );
-    let twin = "did:web:mod-private.example.com";
+    let twin = "did:web:mod-kryphocron.example.com";
     let a = owner(&Owner::Did(owner_did.into()), twin, &handles, &dids)
         .await
         .unwrap();

@@ -304,7 +304,7 @@ pub async fn run(ctx: &mut Ctx<'_>, out: &mut Out<'_>) -> Result<Found, Refusal>
                 items.push(DataItem::noted(
                     T,
                     &sid,
-                    "label_on_private_subject",
+                    "label_on_kryphocron_subject",
                     json!({}),
                 ));
             }

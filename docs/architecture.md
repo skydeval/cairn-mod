@@ -235,7 +235,7 @@ sqlx and HTML templates compiled into the binary.
 | `src/auth/` | service tokens, keys, roles and permissions |
 | `src/intake/` | taking a report or an event: capture, checks, the write |
 | `src/model/` | the domain: events, subjects, labels, reports, queues, strikes, labelers, the inbox |
-| `src/private_labeler/` | the Umbrae layer: Umbrae labelers, twins, community labels |
+| `src/umbrae_labeler/` | the Umbrae layer: Umbrae labelers, twins, community labels |
 | `src/outbox/` | pushing takedowns to PDSes |
 | `src/relay/` | the relay log and commit verification |
 | `src/workers/` | the background workers |
@@ -250,10 +250,8 @@ sqlx and HTML templates compiled into the binary.
 | `lexicons/` | the `tools.cairn.*` lexicons |
 | `deploy/` | the Dockerfile, compose file and proxy templates |
 
-Some module, table and wire names say "private" for the kryphocron layer
-and "hidden" for Umbrae. They are older names kept for compatibility; see
-[Names you will see](labelers.md#names-you-will-see). One exception: the
-module `src/private_labeler/` holds the Umbrae layer.
+The module `src/umbrae_labeler/` holds the Umbrae labelers; the
+`[kryphocron_labeler]` table configures the kryphocron twin.
 
 Cargo features: `umbrae` (the Umbrae layer; needs the Umbrae crates, see
 [Running cairn](running.md#umbrae-support-in-the-build)), and `stubs`,

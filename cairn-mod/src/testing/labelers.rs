@@ -26,14 +26,14 @@ pub fn kryphocron_twin_key() -> SigningKey {
 /// Import labeler 1 from `config` with the test keys and the default lists,
 /// as the first start does, and load the registry.
 pub async fn import_primary(pool: &PgPool, config: &Config) -> Registry {
-    let (public, private) = (primary_key(), kryphocron_twin_key());
+    let (public, kryphocron) = (primary_key(), kryphocron_twin_key());
     let definitions = LabelValues::default_set();
     let reasons = ReasonList::default_list();
     import::import(
         pool,
         &Sources::from_config(
             config,
-            (Some(&public), Some(&private)),
+            (Some(&public), Some(&kryphocron)),
             &definitions,
             &reasons,
         ),
@@ -80,7 +80,7 @@ pub async fn insert_labeler(
     .fetch_one(&mut *tx)
     .await
     .unwrap();
-    for (side, i) in std::iter::once(("public", public)).chain(twin.map(|t| ("private", t))) {
+    for (side, i) in std::iter::once(("public", public)).chain(twin.map(|t| ("kryphocron", t))) {
         let origin = NormalizedUrl::parse(i.origin).unwrap();
         let (identity, uuid): (i64, String) = sqlx::query_as(
             "INSERT INTO labeler_identity (uuid, labeler_id, side, did, origin, host, doc_mode,
@@ -137,7 +137,7 @@ pub async fn same_roles_everywhere(pool: &PgPool) {
 /// The second test moderation labeler's public DID.
 pub const L2_DID: &str = "did:web:eu.mod.example";
 /// Its twin's DID.
-pub const L2_KRYPHOCRON_TWIN_DID: &str = "did:web:eu-private.mod.example";
+pub const L2_KRYPHOCRON_TWIN_DID: &str = "did:web:eu-kryphocron.mod.example";
 
 /// Labeler 2's public key.
 pub fn l2_key() -> SigningKey {
@@ -177,7 +177,7 @@ pub async fn second_moderation_labeler(pool: &PgPool) -> i64 {
         },
         Some(NewIdentity {
             did: L2_KRYPHOCRON_TWIN_DID,
-            origin: "https://eu-private.mod.example",
+            origin: "https://eu-kryphocron.mod.example",
             key: Some(&l2_kryphocron_twin_key()),
         }),
     )

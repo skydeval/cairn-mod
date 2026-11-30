@@ -199,7 +199,7 @@ pub fn link(client: Option<&Client>, subject: &Subject) -> String {
     match subject.kind() {
         SubjectKind::Account => format!("{}/profile/{did}", c.url),
         SubjectKind::Record(path) => {
-            let segment = if compat::is_private_collection(path.collection()) {
+            let segment = if compat::is_kryphocron_collection(path.collection()) {
                 if !c.layers {
                     return String::new();
                 }
@@ -212,7 +212,7 @@ pub fn link(client: Option<&Client>, subject: &Subject) -> String {
             format!("{}/profile/{did}/{segment}/{}", c.url, path.rkey())
         }
         // An Umbrae post and a chat subject have no page cairn links to.
-        SubjectKind::Hidden(_) | SubjectKind::Message { .. } | SubjectKind::Convo { .. } => {
+        SubjectKind::Umbrae(_) | SubjectKind::Message { .. } | SubjectKind::Convo { .. } => {
             String::new()
         }
     }

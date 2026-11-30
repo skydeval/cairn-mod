@@ -20,18 +20,18 @@ use crate::error::XrpcError;
 use crate::model::events::Event;
 use crate::telemetry::Redacted;
 use crate::testing::fixtures::{ReportFixture, TestSubject, VersionFixture};
-use crate::ui::private_tests::stored;
+use crate::ui::kryphocron_tests::stored;
 use crate::ui::reports_tests::{MODERATOR, env, signed_in_as, unescape};
 
 const AUTHOR: &str = "did:plc:threadauthorzaaaaaaaaaaa";
 const REPLIER: &str = "did:plc:threadreplierzaaaaaaaaaa";
-const OTHER: &str = "did:plc:threadprivatezaaaaaaaaaa";
+const OTHER: &str = "did:plc:threadkryphocronzaaaaaaa";
 
 fn post(did: &str, rkey: &str) -> String {
     format!("at://{did}/app.bsky.feed.post/{rkey}")
 }
 
-fn private(did: &str, rkey: &str) -> String {
+fn kryphocron(did: &str, rkey: &str) -> String {
     format!("at://{did}/tools.kryphocron.feed.postPrivate/{rkey}")
 }
 
@@ -212,9 +212,9 @@ fn listed(uri: &str, value: Value) -> ListedPost {
 /// A kryphocron post's conversation and its author's kryphocron replies come from
 /// E5 only, under the reveal basis; a public post's from the appview only.
 #[crate::testing::cairn_test]
-async fn a_private_anchor_goes_to_e5_only(pool: PgPool) {
-    let anchor_uri = private(AUTHOR, "1");
-    let reply = private(REPLIER, "2");
+async fn a_kryphocron_anchor_goes_to_e5_only(pool: PgPool) {
+    let anchor_uri = kryphocron(AUTHOR, "1");
+    let reply = kryphocron(REPLIER, "2");
     let svc = Recording {
         listed: vec![
             listed(&reply, json!({"reply": {"parent": {"uri": anchor_uri}}})),
@@ -237,7 +237,7 @@ async fn a_private_anchor_goes_to_e5_only(pool: PgPool) {
     assert!(svc.appview.lock().unwrap().is_empty());
 
     // With a report on it: E5 replyParent, never the appview.
-    ReportFixture::new(&TestSubject::private_post(AUTHOR, "1"))
+    ReportFixture::new(&TestSubject::kryphocron_post(AUTHOR, "1"))
         .insert(&pool)
         .await;
     let f = read_conversation(Some(dynsvc), &mut conn, &anchor)
@@ -408,13 +408,13 @@ async fn the_lazy_partials_never_load_on_first_paint(pool: PgPool) {
 
     // A kryphocron post's case: the quotes partial is only its trigger on
     // first paint, and with no service it lists nothing.
-    let private_uri = private(AUTHOR, "q");
-    ReportFixture::new(&TestSubject::private_post(AUTHOR, "q"))
+    let kryphocron_uri = kryphocron(AUTHOR, "q");
+    ReportFixture::new(&TestSubject::kryphocron_post(AUTHOR, "q"))
         .insert(&pool)
         .await;
-    let (s, html) = e.get(&case_link(&format!("r:{private_uri}")), &m).await;
+    let (s, html) = e.get(&case_link(&format!("r:{kryphocron_uri}")), &m).await;
     assert_eq!(s, 200, "{html}");
-    let quotes = link(QUOTES_PATH, &[("uri", &private_uri)]);
+    let quotes = link(QUOTES_PATH, &[("uri", &kryphocron_uri)]);
     assert!(
         html.contains(&format!(
             "hx-get=\"{quotes}\" hx-trigger=\"load\" hx-target=\"this\""
@@ -458,8 +458,8 @@ async fn the_lazy_partials_never_load_on_first_paint(pool: PgPool) {
 /// read and no row is listed. A public post's quotes read nothing at all.
 #[crate::testing::cairn_test]
 async fn quotes_come_from_e5_quote_of_under_the_basis(pool: PgPool) {
-    let anchor_uri = private(AUTHOR, "1");
-    let quoting = private(REPLIER, "2");
+    let anchor_uri = kryphocron(AUTHOR, "1");
+    let quoting = kryphocron(REPLIER, "2");
     let svc = Recording {
         listed: vec![
             listed(&quoting, json!({})),
@@ -492,7 +492,7 @@ async fn quotes_come_from_e5_quote_of_under_the_basis(pool: PgPool) {
     assert!(svc.appview.lock().unwrap().is_empty(), "never the appview");
 
     // With a report on it: E5 quoteOf with its URI, never the appview.
-    ReportFixture::new(&TestSubject::private_post(AUTHOR, "1"))
+    ReportFixture::new(&TestSubject::kryphocron_post(AUTHOR, "1"))
         .insert(&pool)
         .await;
     let f = read_quotes(Some(dynsvc), &mut conn, &anchor, Some("c1".to_owned()))
@@ -518,7 +518,7 @@ async fn quotes_come_from_e5_quote_of_under_the_basis(pool: PgPool) {
 /// message row's offers.
 #[cfg(feature = "umbrae")]
 #[crate::testing::cairn_test]
-async fn a_hidden_posts_quotes_are_its_own_umbrae_s_posts(pool: PgPool) {
+async fn an_umbrae_posts_quotes_are_its_own_umbrae_s_posts(pool: PgPool) {
     use crate::model::record::{check_version, encode_block, value_from_json};
     use crate::testing::fixtures::EventFixture;
 
@@ -557,13 +557,13 @@ async fn a_hidden_posts_quotes_are_its_own_umbrae_s_posts(pool: PgPool) {
             listed(&quoting, json!({})),
             // Another Umbrae's post and a kryphocron post are dropped.
             listed(&elsewhere, json!({})),
-            listed(&private(REPLIER, "5"), json!({})),
+            listed(&kryphocron(REPLIER, "5"), json!({})),
         ],
         ..Recording::default()
     };
     let dynsvc: &dyn UiService = &svc;
     let mut conn = pool.acquire().await.unwrap();
-    let anchor = Subject::hidden(&anchor_uri).unwrap();
+    let anchor = Subject::umbrae(&anchor_uri).unwrap();
     assert!(has_quotes(&anchor));
 
     // No basis: refused before any upstream read.

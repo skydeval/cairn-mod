@@ -5,14 +5,14 @@
 //! public route serves it. prism decides who sees it; prism converts this
 //! answer to its own shape.
 //!
-//! - `GET /xrpc/tools.cairn.labeler.getPrivateProfile` → `{did,
+//! - `GET /xrpc/tools.cairn.labeler.getKryphocronProfile` → `{did,
 //!   displayName?, description?, avatar?: {cid, mimeType, size}, banner?,
 //!   policies: {labelValues, labelValueDefinitions}, indexedAt}`.
 //!   `policies` is what cairn would publish in the twin's service record
 //!   (its labeler's definitions), so prism can explain the twin's labels.
 //!   `indexedAt` changes only when the rest of the answer does; the answer
 //!   carries an `ETag`, and `If-None-Match` with it is `304`.
-//! - `GET /xrpc/tools.cairn.labeler.getPrivateProfileBlob?cid=` → the image's
+//! - `GET /xrpc/tools.cairn.labeler.getKryphocronProfileBlob?cid=` → the image's
 //!   bytes, its type, `no-store`; `404` for a CID the profile does not name.
 
 use std::sync::Arc;
@@ -28,15 +28,15 @@ use sha2::{Digest, Sha256};
 use sqlx::PgPool;
 
 use crate::auth::service::ServiceAuth;
-use crate::cli::publish_service_record::private_service_record;
+use crate::cli::publish_service_record::kryphocron_service_record;
 use crate::error::XrpcError;
 use crate::model::labeler::Registry;
 use crate::model::labeler::profile::{self, Which};
 
 /// The profile's NSID.
-pub const GET_PRIVATE_PROFILE: &str = "tools.cairn.labeler.getPrivateProfile";
+pub const GET_KRYPHOCRON_PROFILE: &str = "tools.cairn.labeler.getKryphocronProfile";
 /// The image's NSID.
-pub const GET_PRIVATE_PROFILE_BLOB: &str = "tools.cairn.labeler.getPrivateProfileBlob";
+pub const GET_KRYPHOCRON_PROFILE_BLOB: &str = "tools.cairn.labeler.getKryphocronProfileBlob";
 
 /// One twin's profile routes.
 #[derive(Clone)]
@@ -81,7 +81,7 @@ fn answer(t: &KryphocronTwin) -> Option<Value> {
             );
         }
     }
-    let record = private_service_record(&entry.definitions.get(), "");
+    let record = kryphocron_service_record(&entry.definitions.get(), "");
     o.insert("policies".into(), record["policies"].clone());
     Some(Value::Object(o))
 }
@@ -107,7 +107,7 @@ async fn indexed_at(pool: &PgPool, identity: i64, etag: &str) -> Result<String, 
 }
 
 async fn get_profile(State(t): State<KryphocronTwin>, headers: HeaderMap) -> Response {
-    if let Some(r) = super::label::refused(Some(&t.auth), &headers, GET_PRIVATE_PROFILE).await {
+    if let Some(r) = super::label::refused(Some(&t.auth), &headers, GET_KRYPHOCRON_PROFILE).await {
         return r;
     }
     let Some(mut body) = answer(&t) else {
@@ -150,7 +150,8 @@ async fn get_blob(
     headers: HeaderMap,
     Query(q): Query<BlobQuery>,
 ) -> Response {
-    if let Some(r) = super::label::refused(Some(&t.auth), &headers, GET_PRIVATE_PROFILE_BLOB).await
+    if let Some(r) =
+        super::label::refused(Some(&t.auth), &headers, GET_KRYPHOCRON_PROFILE_BLOB).await
     {
         return r;
     }
@@ -209,8 +210,11 @@ pub fn routes(
     auth: Arc<ServiceAuth>,
 ) -> Router {
     Router::new()
-        .route(&format!("/xrpc/{GET_PRIVATE_PROFILE}"), get(get_profile))
-        .route(&format!("/xrpc/{GET_PRIVATE_PROFILE_BLOB}"), get(get_blob))
+        .route(&format!("/xrpc/{GET_KRYPHOCRON_PROFILE}"), get(get_profile))
+        .route(
+            &format!("/xrpc/{GET_KRYPHOCRON_PROFILE_BLOB}"),
+            get(get_blob),
+        )
         .with_state(KryphocronTwin {
             pool: pool.clone(),
             registry: registry.clone(),

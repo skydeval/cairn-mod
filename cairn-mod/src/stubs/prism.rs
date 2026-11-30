@@ -14,7 +14,7 @@
 //!  "delayMs": {"tools.cairn.appview.getRecordVersions": 4000},
 //!  "uriDelayMs": {"at://…": 40000},
 //!  "publicLabeler": "did:web:mod.example",
-//!  "privateLabeler": "did:web:private.mod.example",
+//!  "kryphocronLabeler": "did:web:kryphocron.mod.example",
 //!  "restoreStates": {"<caller DID>": {"<subject>": {"state": "restoring",
 //!                    "lastAnswer": "takedown", "changedAt": "…", …}}}}
 //! ```
@@ -30,7 +30,7 @@
 //!   the others answer at once. A URI in `uriDelayMs` stalls E5's answer
 //!   for that URI alone (the longer of the two stalls applies).
 //! - The caller is the token's `iss` without its fragment. The kryphocron
-//!   twin (`privateLabeler`) may call E6 only: `401 InvalidToken` on every
+//!   twin (`kryphocronLabeler`) may call E6 only: `401 InvalidToken` on every
 //!   other method. E6 admits it and the public labeler (`publicLabeler`; any
 //!   other caller while that is null).
 //! - E6: above 100 subjects is `400 InvalidRequest`; each distinct subject
@@ -58,8 +58,8 @@
 //!   sent; one that fails is `500 StubAnswerInvalid`.
 //!
 //! **prism's labeler lists.** `labelers` (`{"did:web:l2.example": "public", "did:web:l2-twin…":
-//! "private"}`) lists more identities beside `publicLabeler` and
-//! `privateLabeler`, each in its role: a listed `private` one is treated as
+//! "kryphocron"}`) lists more identities beside `publicLabeler` and
+//! `kryphocronLabeler`, each in its role: a listed `kryphocron` one is treated as
 //! the kryphocron twin is (E6 only, `tools.kryphocron.*` subjects), a
 //! listed `public` one as the public labeler. Once `publicLabeler` or
 //! `labelers` is set, E6 refuses every unlisted caller with `401
@@ -86,7 +86,7 @@ use crate::clients::lexicon::Lexicons;
 
 const E1: &str = "tools.cairn.appview.getMemberships";
 const E5: &str = "tools.cairn.appview.getRecordVersions";
-const LIST: &str = "tools.cairn.appview.listPrivatePosts";
+const LIST: &str = "tools.cairn.appview.listKryphocronPosts";
 const E6: &str = "tools.cairn.appview.getRestoreStates";
 const COMMUNITY: &str = "tools.cairn.appview.checkCommunityMembership";
 const GATED: [&str; 4] = ["text", "facets", "embed", "encodedContent"];
@@ -150,7 +150,7 @@ async fn xrpc(
     let caller = caller_of(&headers).unwrap_or_default();
     // The kryphocron twin may call getRestoreStates only; only the
     // two labelers may call it.
-    if is_private(&st, &caller) && nsid != E6 {
+    if is_kryphocron(&st, &caller) && nsid != E6 {
         return xrpc_error(401, "InvalidToken");
     }
     if nsid == E6 && !e6_admits(&st, &caller) {
@@ -202,7 +202,7 @@ async fn xrpc_post(
     }
     let st = c.state();
     let caller = caller_of(&headers).unwrap_or_default();
-    if is_private(&st, &caller) {
+    if is_kryphocron(&st, &caller) {
         return xrpc_error(401, "InvalidToken");
     }
     if let Some(status) = st["fail"].get(&nsid).and_then(Value::as_u64) {
@@ -236,11 +236,11 @@ fn caller_of(headers: &HeaderMap) -> Option<String> {
     Some(iss.split('#').next().unwrap_or_default().to_owned())
 }
 
-/// Whether `caller` is in the kryphocron twin's role (`privateLabeler`, or
-/// listed `private` in `labelers`).
-fn is_private(st: &Value, caller: &str) -> bool {
-    st["privateLabeler"].as_str() == Some(caller)
-        || st["labelers"][caller].as_str() == Some("private")
+/// Whether `caller` is in the kryphocron twin's role (`kryphocronLabeler`, or
+/// listed `kryphocron` in `labelers`).
+fn is_kryphocron(st: &Value, caller: &str) -> bool {
+    st["kryphocronLabeler"].as_str() == Some(caller)
+        || st["labelers"][caller].as_str() == Some("kryphocron")
 }
 
 /// Whether E6 answers `caller`: a labeler prism lists, or anyone while no
@@ -248,9 +248,11 @@ fn is_private(st: &Value, caller: &str) -> bool {
 fn e6_admits(st: &Value, caller: &str) -> bool {
     let listed = st["labelers"].as_object().is_some_and(|m| !m.is_empty());
     let Some(public) = st["publicLabeler"].as_str() else {
-        return !listed || is_private(st, caller) || st["labelers"].get(caller).is_some();
+        return !listed || is_kryphocron(st, caller) || st["labelers"].get(caller).is_some();
     };
-    public == caller || is_private(st, caller) || st["labelers"][caller].as_str() == Some("public")
+    public == caller
+        || is_kryphocron(st, caller)
+        || st["labelers"][caller].as_str() == Some("public")
 }
 
 async fn edit_labelers(State(c): State<Ctl>, axum::Json(v): axum::Json<Value>) -> StatusCode {
@@ -273,7 +275,7 @@ async fn edit_labelers(State(c): State<Ctl>, axum::Json(v): axum::Json<Value>) -
 }
 
 /// A `tools.kryphocron.*` record: the kryphocron twin's role at E6.
-fn private_subject(subject: &str) -> bool {
+fn kryphocron_subject(subject: &str) -> bool {
     subject
         .strip_prefix("at://")
         .and_then(|r| r.split('/').nth(1))
@@ -289,7 +291,7 @@ fn restore_states(st: &Value, caller: &str, p: &[(String, String)]) -> Response 
     if asked.len() > 100 {
         return xrpc_error(400, "InvalidRequest");
     }
-    let private = is_private(st, caller);
+    let kryphocron = is_kryphocron(st, caller);
     let mut seen = Vec::new();
     let mut states = Vec::new();
     for s in asked {
@@ -298,7 +300,7 @@ fn restore_states(st: &Value, caller: &str, p: &[(String, String)]) -> Response 
         }
         seen.push(s);
         // Only the caller's own subjects, of its own role; `none` otherwise.
-        let scripted = (private_subject(s) == private)
+        let scripted = (kryphocron_subject(s) == kryphocron)
             .then(|| st["restoreStates"][caller].get(s))
             .flatten()
             .and_then(Value::as_object);
@@ -522,6 +524,6 @@ pub fn router(ctl: Ctl) -> Router {
 /// A starting state: community scope, nothing held.
 pub fn initial() -> Value {
     json!({"publicScope": "community", "members": {}, "communityMembers": {}, "records": {}, "degraded": false, "fail": {},
-           "delayMs": {}, "uriDelayMs": {}, "publicLabeler": null, "privateLabeler": null, "restoreStates": {},
+           "delayMs": {}, "uriDelayMs": {}, "publicLabeler": null, "kryphocronLabeler": null, "restoreStates": {},
            "labelers": {}})
 }

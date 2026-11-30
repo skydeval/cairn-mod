@@ -14,7 +14,7 @@
 //!    `chat.bsky.convo.defs#messageRef` or `#convoRef` subject (a chat
 //!    subject answers `503 ContractPending` until the contract step has
 //!    run; a subject naming an Umbrae post is `400
-//!    HiddenPostReportDirect`, since those go to cairn directly,
+//!    UmbraePostReportDirect`, since those go to cairn directly,
 //!    [`super::direct_report`]), and an optional `modTool` (kept losslessly by
 //!    [`crate::model::events::mod_tool::parse_wire`], stored on the event);
 //! 3. for an appeal reason, the reporter is the subject's DID (`403
@@ -293,8 +293,8 @@ where
     let input: Input = read_json(body, DEFAULT_JSON_LIMIT)?;
     // An Umbrae post is reported only directly to cairn, never through a
     // PDS.
-    if super::direct_report::names_hidden_post(&input.subject) {
-        return Err(super::direct_report::hidden_post_report_direct());
+    if super::direct_report::names_umbrae_post(&input.subject) {
+        return Err(super::direct_report::umbrae_post_report_direct());
     }
     let (subject, cid) = parse_subject(&input.subject)?;
     st.app.chat_gate.check(&subject)?;

@@ -9,17 +9,17 @@
 //! 2. on the target, a `modEventReport` with `created_by` the moderator, the
 //!    reason type, the moderator's comment and nothing else: served as any
 //!    team member's report, with no marker. An Umbrae post is reported as its
-//!    author's account, with the post as its `hidden_evidence` and the
-//!    comment ending with [`super::hidden::HIDDEN_ATTACHED`];
+//!    author's account, with the post as its `umbrae_evidence` and the
+//!    comment ending with [`super::umbrae_report::UMBRAE_ATTACHED`];
 //! 3. when asked (and the caller checked the moderator's `cases.triage` on
 //!    the target), a `modEventEscalate` on the target's case;
 //! 4. the `umbrae_flag` row joining the escalation and the report, the only
 //!    link between them.
 //!
 //! Every refusal comes before any read or write: the comment naming an Umbrae
-//! post (`400 HiddenPostUriInText`, since the target's moderators read it
+//! post (`400 UmbraePostUriInText`, since the target's moderators read it
 //! through their PDS), an Umbrae post while Umbrae-post reads are off (`400
-//! HiddenPostsUnavailable`), the Umbrae labeler's own refusals (a kryphocron
+//! UmbraePostsUnavailable`), the Umbrae labeler's own refusals (a kryphocron
 //! post or a chat subject), the target's identity for the subject, and the
 //! scope rule for each event.
 //!
@@ -30,8 +30,8 @@
 
 use tokio::time::Instant;
 
-use super::emit::{EmitOptions, check_hidden, public_texts, write_hidden_evidence};
-use super::hidden::hidden_report_comment;
+use super::emit::{EmitOptions, check_umbrae, public_texts, write_umbrae_evidence};
+use super::umbrae_report::umbrae_report_comment;
 use super::{AuthorResolver, Intake, db_error, event_error, is_tracked, record_uri, tx_error};
 use crate::clients::pds::RecordSource;
 use crate::error::XrpcError;
@@ -40,7 +40,7 @@ use crate::model::labeler::umbrae_gate;
 use crate::model::labels::Labelers;
 use crate::model::scope::{self, MembershipSource};
 use crate::model::snapshot::chain::{self, AppviewSource, IndexSource};
-use crate::model::subject::{HiddenUri, Subject};
+use crate::model::subject::{Subject, UmbraeUri};
 use crate::outbox::rows::TargetResolver;
 
 /// What a flag files.
@@ -89,13 +89,13 @@ impl Flag {
     /// The three events, unwritten: the Umbrae escalation, the target's
     /// report (on the author's account for an Umbrae post), and the target's
     /// escalation when asked; and the Umbrae post carried as evidence.
-    fn events(&self) -> Result<(Event, Event, Option<Event>, Option<HiddenUri>), XrpcError> {
+    fn events(&self) -> Result<(Event, Event, Option<Event>, Option<UmbraeUri>), XrpcError> {
         let mut esc = Event::new(EventType::Escalate, self.subject.clone(), &self.moderator);
         esc.labeler_id = self.labeler_id;
         esc.subject_cid.clone_from(&self.cid);
         esc.comment = Some(flagged_comment(&self.target_name));
-        let hidden = self.subject.hidden_uri().cloned();
-        let (subject, comment, cid) = match &hidden {
+        let umbrae = self.subject.umbrae_uri().cloned();
+        let (subject, comment, cid) = match &umbrae {
             Some(h) => {
                 let author = h.author().ok_or_else(|| {
                     XrpcError::invalid_request("this Umbrae post cannot be acted on here")
@@ -103,7 +103,7 @@ impl Flag {
                 let account = Subject::account(author).map_err(XrpcError::from)?;
                 (
                     account,
-                    Some(hidden_report_comment(self.comment.as_deref())),
+                    Some(umbrae_report_comment(self.comment.as_deref())),
                     None,
                 )
             }
@@ -120,7 +120,7 @@ impl Flag {
             e.subject_cid = cid;
             e
         });
-        Ok((esc, report, target_esc, hidden))
+        Ok((esc, report, target_esc, umbrae))
     }
 }
 
@@ -151,10 +151,10 @@ where
         if let Some(c) = &flag.comment {
             umbrae_gate::check_public_text([c.as_str()])?;
         }
-        let (esc, report, target_esc, hidden) = flag.events()?;
-        let evidence = hidden.map(|h| (h, flag.cid.clone()));
-        check_hidden(&esc, None, self.config.prism.hidden_posts)?;
-        check_hidden(&report, evidence.as_ref(), self.config.prism.hidden_posts)?;
+        let (esc, report, target_esc, umbrae) = flag.events()?;
+        let evidence = umbrae.map(|h| (h, flag.cid.clone()));
+        check_umbrae(&esc, None, self.config.prism.umbrae_posts)?;
+        check_umbrae(&report, evidence.as_ref(), self.config.prism.umbrae_posts)?;
         // Each event's first checks: the Umbrae labeler's refusals; the target's
         // identity for the subject, and its text.
         if labelers.umbrae_id(flag.labeler_id).is_none() {
@@ -218,7 +218,7 @@ where
             scheduled: None,
             mailer: None,
             audience: None,
-            hidden_evidence: None,
+            umbrae_evidence: None,
         };
         let (reads, esc, report, target_esc, evidence) = (
             reads.as_ref(),
@@ -245,7 +245,7 @@ where
                         .write_report_event(&mut tx, report, None, false, &None)
                         .await?;
                     if let Some(e) = evidence {
-                        write_hidden_evidence(&mut tx, filed.event_id, e).await?;
+                        write_umbrae_evidence(&mut tx, filed.event_id, e).await?;
                     }
                     let target_escalated = match target_esc {
                         Some(e) => {

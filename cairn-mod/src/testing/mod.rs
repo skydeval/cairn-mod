@@ -41,7 +41,7 @@ pub use self::stub::{Recorded, Reply, StubServer};
 /// The public labeler DID of [`own_takedown_rule`].
 pub const TEST_PUBLIC_LABELER: &str = "did:web:labeler.test";
 /// The kryphocron twin DID of [`own_takedown_rule`].
-pub const TEST_PRIVATE_LABELER: &str = "did:web:private-labeler.test";
+pub const TEST_KRYPHOCRON_LABELER: &str = "did:web:kryphocron-labeler.test";
 
 /// The own-takedown rule with no `[[enforcement.pds]]` target, the default
 /// settle margin (120 s) and restore grace (25 h), and the test labelers.
@@ -51,7 +51,7 @@ pub fn own_takedown_rule() -> crate::outbox::own_takedown::OwnTakedownRule {
         Vec::new(),
         120,
         TEST_PUBLIC_LABELER,
-        TEST_PRIVATE_LABELER,
+        TEST_KRYPHOCRON_LABELER,
         25,
     )
 }
@@ -124,20 +124,20 @@ pub const PRIVATE_KEY_HEX: &str =
 
 /// Write the test kryphocron twin's key file (mode 0600) and return its
 /// path.
-pub fn private_key_file() -> std::path::PathBuf {
+pub fn kryphocron_key_file() -> std::path::PathBuf {
     use std::os::unix::fs::PermissionsExt;
-    let path = temp_path("private-label.key");
+    let path = temp_path("kryphocron-label.key");
     std::fs::write(&path, format!("{PRIVATE_KEY_HEX}\n")).expect("write key file");
     std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600)).expect("chmod");
     path
 }
 
-/// The test configs' `[private_labeler]` section.
-pub const PRIVATE_LABELER_TOML: &str = r#"
-[private_labeler]
-did = "did:web:labels-private.mod.example"
-public_url = "https://labels-private.mod.example"
-signing_key_path = "/etc/cairn/private-label.key"
+/// The test configs' `[kryphocron_labeler]` section.
+pub const KRYPHOCRON_LABELER_TOML: &str = r#"
+[kryphocron_labeler]
+did = "did:web:labels-kryphocron.mod.example"
+public_url = "https://labels-kryphocron.mod.example"
+signing_key_path = "/etc/cairn/kryphocron-label.key"
 "#;
 
 /// The URL of the test's own database (the one `pool` connects to), for code
@@ -172,7 +172,7 @@ pub fn config_with_oauth(
 did = "did:web:mod.example"
 public_url = "https://mod.example"
 signing_key_path = "{key_path}"
-{PRIVATE_LABELER_TOML}
+{KRYPHOCRON_LABELER_TOML}
 [prism]
 did = "did:web:prism.example"
 [ui]

@@ -102,7 +102,7 @@ async fn record(pool: &PgPool, twin: i64, c: Collection) -> Option<Value> {
 /// labeler rule accepts; no app, a managed policy and a public one are
 /// refused.
 #[test]
-fn the_twin_policy_is_a_private_memberspace() {
+fn the_twin_policy_is_a_kryphocron_memberspace() {
     let p = twin::policy_for(&[APPS.to_owned()]);
     assert_eq!(p["$type"], "com.atproto.memberspace.policy");
     assert_eq!(p["publicRead"], false);
@@ -134,9 +134,9 @@ fn the_twin_policy_is_a_private_memberspace() {
 /// Only an Umbrae post or repost is a twin's subject: never an account, a
 /// public record, another Umbrae record or an Umbrae URI Umbrae can't read.
 #[test]
-fn a_twin_labels_hidden_posts_and_reposts_only() {
-    assert!(twin::hidden_only(&group_post()));
-    assert!(twin::hidden_only(
+fn a_twin_labels_umbrae_posts_and_reposts_only() {
+    assert!(twin::umbrae_only(&group_post()));
+    assert!(twin::umbrae_only(
         &group_post().replace(umbrae_lexicons::POST, umbrae_lexicons::REPOST)
     ));
     for no in [
@@ -148,7 +148,7 @@ fn a_twin_labels_hidden_posts_and_reposts_only() {
         group_post().replace(umbrae_lexicons::POST, umbrae_lexicons::FEED_GENERATOR),
         "at:space/nonsense".to_owned(),
     ] {
-        assert!(!twin::hidden_only(&no), "{no}");
+        assert!(!twin::umbrae_only(&no), "{no}");
     }
     // The event rule says the same, before any read or lock.
     let account = Subject::account(AUTHOR).unwrap();
@@ -168,7 +168,7 @@ fn a_twin_labels_hidden_posts_and_reposts_only() {
     };
     assert!(super::refuse::event_as(&ev, &[], true).is_err());
     let ev = Event {
-        subject: Subject::hidden(&group_post()).unwrap(),
+        subject: Subject::umbrae(&group_post()).unwrap(),
         ..ev
     };
     assert!(super::refuse::event_as(&ev, &[], true).is_ok());
@@ -247,7 +247,7 @@ async fn turning_the_twin_on_writes_its_records_from_the_parent(pool: PgPool) {
 /// record with `src` the public DID, and no `label` row exists (nothing for
 /// subscribeLabels).
 #[crate::testing::cairn_test]
-async fn a_twins_labels_are_hidden_only_and_never_public(pool: PgPool) {
+async fn a_twins_labels_are_umbrae_only_and_never_public(pool: PgPool) {
     let (_, id) = with_twin(&pool, Vec::new()).await;
     for uri in [
         AUTHOR.to_owned(),
@@ -363,7 +363,7 @@ fn followers_post() -> String {
 /// off, nothing carries an Umbrae subject out; any other subject of the
 /// layer's is its labeler's.
 #[crate::testing::cairn_test]
-async fn a_labeler_hands_a_hidden_post_to_its_umbrae_layer(pool: PgPool) {
+async fn a_labeler_hands_an_umbrae_post_to_its_umbrae_layer(pool: PgPool) {
     use std::sync::Arc;
 
     use crate::auth::key::SigningKey;
@@ -401,15 +401,15 @@ async fn a_labeler_hands_a_hidden_post_to_its_umbrae_layer(pool: PgPool) {
 
     let mut h = intake(&pool, scoped(Mode::Community));
     let mut config = (*h.config).clone();
-    config.prism.hidden_posts = crate::config::HiddenPosts::Read;
+    config.prism.umbrae_posts = crate::config::UmbraePosts::Read;
     h.config = Arc::new(config);
-    *h.index.hidden.lock().unwrap() = true;
+    *h.index.umbrae.lock().unwrap() = true;
     let background = Index::default();
     let labelers = crate::testing::labelers::with_second(
         Labelers::new(
             "did:web:mod.example",
             Arc::new(SigningKey::from_bytes([7; 32])),
-            "did:web:labels-private.mod.example",
+            "did:web:labels-kryphocron.mod.example",
             Arc::new(SigningKey::from_bytes([9; 32])),
         ),
         parent,
@@ -417,7 +417,7 @@ async fn a_labeler_hands_a_hidden_post_to_its_umbrae_layer(pool: PgPool) {
     .with_umbrae(id, L2_DID);
     let opts = EmitOptions {
         outside: Default::default(),
-        hidden_evidence: None,
+        umbrae_evidence: None,
         labelers: &labelers,
         deadline: tokio::time::Instant::now() + std::time::Duration::from_secs(10),
         interactive_first: 8,
@@ -429,7 +429,7 @@ async fn a_labeler_hands_a_hidden_post_to_its_umbrae_layer(pool: PgPool) {
         audience: None,
     };
     let uri = followers_post();
-    let mut ev = Event::new(EventType::Label, Subject::hidden(&uri).unwrap(), MODERATOR);
+    let mut ev = Event::new(EventType::Label, Subject::umbrae(&uri).unwrap(), MODERATOR);
     ev.create_label_vals = vec!["misogyny".to_owned()];
 
     // As the labeler itself the event is refused.
@@ -520,12 +520,12 @@ async fn a_labeler_hands_a_hidden_post_to_its_umbrae_layer(pool: PgPool) {
     assert_eq!(Acting::NoLayer.id(parent), None);
 }
 
-/// The rename changed no stored or wire spelling.
+/// The twin's stored names.
 #[test]
 fn the_kryphocron_twin_keeps_its_stored_names() {
     use crate::model::labeler::registry::Side;
     use crate::model::labels::identity::LabelerKind;
-    assert_eq!(Side::Kryphocron.as_str(), "private");
-    assert_eq!(Side::parse("private"), Some(Side::Kryphocron));
-    assert_eq!(LabelerKind::Kryphocron.as_str(), "private");
+    assert_eq!(Side::Kryphocron.as_str(), "kryphocron");
+    assert_eq!(Side::parse("kryphocron"), Some(Side::Kryphocron));
+    assert_eq!(LabelerKind::Kryphocron.as_str(), "kryphocron");
 }

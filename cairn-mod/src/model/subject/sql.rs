@@ -232,7 +232,7 @@ impl Rows {
         if let Some(only) = self.kryphocron {
             let not = if only { "" } else { "NOT " };
             qb.push(format!(" AND {not}starts_with({a}record_path, "))
-                .push_bind(crate::model::labels::identity::PRIVATE_COLLECTION_PREFIX)
+                .push_bind(crate::model::labels::identity::KRYPHOCRON_COLLECTION_PREFIX)
                 .push(")");
         }
     }
@@ -303,7 +303,7 @@ pub fn events_by_param_sql(alias: &str, subject: &Subject) -> Pred {
             .and(Pred::sql(pre_empty(&format!("{a}subject_record_path"), 64)))
             .and(Pred::sql(format!("{a}subject_convo_id = ")).and_text(convo_id)),
         // Either spelling: an event keeps the text it was written with.
-        SubjectKind::Hidden(_) => did
+        SubjectKind::Umbrae(_) => did
             .and(Pred::sql(record_event_sql(alias)))
             .and(subject.event_key().path_pred(alias)),
     }
@@ -329,7 +329,7 @@ pub fn statuses_by_param_sql(alias: &str, subject: &Subject) -> Pred {
         SubjectKind::Convo { convo_id } => did
             .and(Pred::sql(pre_empty(&format!("{a}record_path"), 64)))
             .and(Pred::prefixed(&format!("{a}convo_id"), 64, convo_id)),
-        SubjectKind::Hidden(h) => {
+        SubjectKind::Umbrae(h) => {
             did.and(Pred::prefixed(&format!("{a}record_path"), 64, h.as_bind()))
         }
     }
@@ -369,7 +369,7 @@ pub fn status_ignore_subjects_sql(
             SubjectKind::Record(_)
             | SubjectKind::Message { .. }
             | SubjectKind::Convo { .. }
-            | SubjectKind::Hidden(_) => {
+            | SubjectKind::Umbrae(_) => {
                 // A conversation's synthetic URI names the path Ozone
                 // compares, `chat.bsky.convo/<c>`, which no status has.
                 let path = match subject.kind() {
@@ -379,7 +379,7 @@ pub fn status_ignore_subjects_sql(
                     SubjectKind::Account
                     | SubjectKind::Record(_)
                     | SubjectKind::Message { .. }
-                    | SubjectKind::Hidden(_) => subject.storage().record_path,
+                    | SubjectKind::Umbrae(_) => subject.storage().record_path,
                 };
                 qb.push(format!(" AND NOT ({a}did = "))
                     .push_bind(subject.did().to_owned())
@@ -450,7 +450,7 @@ pub fn batch_id_sql(alias: &str, batch_id: &str) -> Pred {
 pub fn record_collection(subject: &Subject) -> Option<&str> {
     match subject.kind() {
         SubjectKind::Record(r) => Some(r.collection()),
-        SubjectKind::Hidden(h) => Some(h.collection()),
+        SubjectKind::Umbrae(h) => Some(h.collection()),
         SubjectKind::Account | SubjectKind::Message { .. } | SubjectKind::Convo { .. } => None,
     }
 }

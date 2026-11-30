@@ -69,7 +69,7 @@ CREATE TABLE labeler_identity (
     -- Its key files are `<uuid>-<n>.key`, its sidecar `<uuid>.identity`.
     uuid                 uuid NOT NULL UNIQUE,
     labeler_id           bigint NOT NULL REFERENCES labeler (id),
-    side                 text NOT NULL CHECK (side IN ('public', 'private')),
+    side                 text NOT NULL CHECK (side IN ('public', 'kryphocron')),
     did                  text NOT NULL UNIQUE,
     origin               text NOT NULL,
     host                 text NOT NULL UNIQUE,
@@ -284,7 +284,7 @@ CREATE TABLE labeler_publish (
 
 -- ---------------------------------------------------------------------------
 -- The audit chain's two new link types, in the one chain with
--- moderation_event and private_view
+-- moderation_event and kryphocron_view
 -- ---------------------------------------------------------------------------
 
 CREATE TABLE config_change (

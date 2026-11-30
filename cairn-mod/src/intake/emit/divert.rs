@@ -133,7 +133,7 @@ where
         };
         let did = ev.subject.did();
         let mut td = follow_up(ev);
-        check_hidden(&td, None, self.config.prism.hidden_posts)?;
+        check_umbrae(&td, None, self.config.prism.umbrae_posts)?;
 
         // 1. The follow-up's prelude, without the taken-down check, and the
         // divert event's own prechecks.

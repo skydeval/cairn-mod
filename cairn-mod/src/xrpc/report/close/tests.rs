@@ -42,7 +42,7 @@ async fn scope_and_eligibility(pool: PgPool) {
         .member("did:plc:triagezaaaaaaaaaaaaaaaaa", Role::Triage)
         .await;
     let acct = TestSubject::account("did:plc:azaaaaaaaaaaaaaaaaaaaaaa");
-    let post = TestSubject::private_post("did:plc:azaaaaaaaaaaaaaaaaaaaaaa", "1");
+    let post = TestSubject::kryphocron_post("did:plc:azaaaaaaaaaaaaaaaaaaaaaa", "1");
     let other = TestSubject::account("did:plc:bzaaaaaaaaaaaaaaaaaaaaaa");
     let (open, _) = ReportFixture::new(&acct).insert(&pool).await;
     let (queued, _) = ReportFixture::new(&acct)

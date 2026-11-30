@@ -39,7 +39,7 @@ use crate::config::{
 /// The public label key's file, in the config directory.
 pub const LABEL_KEY: &str = "label.key";
 /// The generated twin's key file.
-pub const TWIN_KEY: &str = "private-label.key";
+pub const TWIN_KEY: &str = "kryphocron-label.key";
 /// The UI's OAuth client key file.
 pub const OAUTH_KEY: &str = "oauth.key";
 /// The PDS target's headers file.
@@ -1068,7 +1068,7 @@ pub fn render(plan: &EnvPlan, r: &Render<'_>) -> String {
     if let Some(k) = r.repo_key {
         let _ = writeln!(s, "repo_key = {}", quote(k));
     }
-    s.push_str("\n[private_labeler]\n");
+    s.push_str("\n[kryphocron_labeler]\n");
     let _ = writeln!(s, "did = {}", quote(r.kryphocron_twin_did));
     let _ = writeln!(s, "public_url = {}", quote(r.kryphocron_twin_origin));
     let _ = writeln!(s, "signing_key_path = {}", path_text(&dir.join(TWIN_KEY)));
@@ -1298,7 +1298,7 @@ pub fn variable_of(key: &str) -> &'static str {
             "service.repo_key",
             "the DID document's #atproto (or --repo-key)",
         ),
-        ("private_labeler", "--private-host"),
+        ("kryphocron_labeler", "--kryphocron-host"),
         ("prism", "--prism-did"),
         ("hydration.appview_url", "OZONE_APPVIEW_URL"),
         (

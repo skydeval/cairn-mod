@@ -70,7 +70,7 @@ fn scoped(m: Mode) -> ModeView {
     }
 }
 
-fn private(did: &str) -> Subject {
+fn kryphocron(did: &str) -> Subject {
     Subject::record(&format!("at://{did}/tools.kryphocron.feed.postPrivate/3k")).unwrap()
 }
 
@@ -220,7 +220,7 @@ async fn prism_may_hold_follows_what_prism_indexes() {
     // kryphocron_only holds no public record; accounts and kryphocron posts.
     assert!(!prism_may_hold(&ko, &public(MEMBER), &*e1).await);
     assert!(prism_may_hold(&ko, &account(MEMBER), &*e1).await);
-    assert!(prism_may_hold(&ko, &private(OUTSIDER), &*e1).await);
+    assert!(prism_may_hold(&ko, &kryphocron(OUTSIDER), &*e1).await);
     // community: the author's membership.
     assert!(prism_may_hold(&co, &public(MEMBER), &*e1).await);
     assert!(prism_may_hold(&co, &public(REINDEXING), &*e1).await);
@@ -254,25 +254,28 @@ async fn in_scope_paths() {
                 continue;
             }
             for mode in [&ko, &co] {
-                assert_eq!(err(mode, path, &private(MEMBER), tracked, &e1).await, None);
                 assert_eq!(
-                    err(mode, path, &private(OUTSIDER), tracked, &e1).await,
+                    err(mode, path, &kryphocron(MEMBER), tracked, &e1).await,
+                    None
+                );
+                assert_eq!(
+                    err(mode, path, &kryphocron(OUTSIDER), tracked, &e1).await,
                     oos()
                 );
                 // reindexing is a member, indexing is not.
                 assert_eq!(
-                    err(mode, path, &private(REINDEXING), tracked, &e1).await,
+                    err(mode, path, &kryphocron(REINDEXING), tracked, &e1).await,
                     None
                 );
                 assert_eq!(
-                    err(mode, path, &private(INDEXING), tracked, &e1).await,
+                    err(mode, path, &kryphocron(INDEXING), tracked, &e1).await,
                     oos()
                 );
             }
             // full: anyone, no E1 call.
             let before = e1.calls.load(Ordering::SeqCst);
             assert_eq!(
-                err(&full, path, &private(OUTSIDER), tracked, &e1).await,
+                err(&full, path, &kryphocron(OUTSIDER), tracked, &e1).await,
                 None
             );
             assert_eq!(e1.calls.load(Ordering::SeqCst), before);
@@ -280,7 +283,7 @@ async fn in_scope_paths() {
     }
     e1.set(None);
     assert_eq!(
-        err(&co, Path::Punitive, &private(MEMBER), false, &e1).await,
+        err(&co, Path::Punitive, &kryphocron(MEMBER), false, &e1).await,
         e1_down()
     );
     // E1 down blocks no public subject.
@@ -297,7 +300,7 @@ async fn tracked_appeals_and_restorative_events_need_no_membership() {
     let e1 = FakeE1::new(None); // E1 down
     for mode in [Mode::KryphocronOnly, Mode::Community, Mode::Full] {
         for path in [Path::CreateReport { appeal: true }, Path::Restorative] {
-            for s in [public(OUTSIDER), private(OUTSIDER), account(OUTSIDER)] {
+            for s in [public(OUTSIDER), kryphocron(OUTSIDER), account(OUTSIDER)] {
                 assert_eq!(err(&scoped(mode), path, &s, true, &e1).await, None);
             }
         }
@@ -320,14 +323,14 @@ async fn punitive_on_a_tracked_subject() {
         None
     );
     assert_eq!(
-        err(&ko, Path::Punitive, &private(OUTSIDER), true, &e1).await,
+        err(&ko, Path::Punitive, &kryphocron(OUTSIDER), true, &e1).await,
         oos()
     );
     assert_eq!(
         err(
             &scoped(Mode::Full),
             Path::Punitive,
-            &private(OUTSIDER),
+            &kryphocron(OUTSIDER),
             true,
             &e1
         )
@@ -336,7 +339,7 @@ async fn punitive_on_a_tracked_subject() {
     );
     e1.set(None);
     assert_eq!(
-        err(&ko, Path::Punitive, &private(MEMBER), true, &e1).await,
+        err(&ko, Path::Punitive, &kryphocron(MEMBER), true, &e1).await,
         e1_down()
     );
 }
@@ -350,7 +353,7 @@ async fn a_slow_e1_is_membership_unavailable_after_5_s() {
         err(
             &scoped(Mode::Community),
             Path::CreateReport { appeal: false },
-            &private(MEMBER),
+            &kryphocron(MEMBER),
             false,
             &e1
         )
@@ -362,7 +365,7 @@ async fn a_slow_e1_is_membership_unavailable_after_5_s() {
 
 /// Unscoped admits no new kryphocron post (public subjects: above).
 #[tokio::test]
-async fn unscoped_admits_no_new_private_post() {
+async fn unscoped_admits_no_new_kryphocron_post() {
     let e1 = FakeE1::new(Some(Mode::Full));
     let u = ModeView::Unscoped;
     let unavailable = Some((503, "ScopeUnavailable".to_owned()));
@@ -374,20 +377,20 @@ async fn unscoped_admits_no_new_private_post() {
         Path::Restorative,
     ] {
         assert_eq!(
-            err(&u, path, &private(MEMBER), false, &e1).await,
+            err(&u, path, &kryphocron(MEMBER), false, &e1).await,
             unavailable
         );
     }
     // Tracked: restorative and appeals allowed; punitive 503.
     assert_eq!(
-        err(&u, Path::Restorative, &private(MEMBER), true, &e1).await,
+        err(&u, Path::Restorative, &kryphocron(MEMBER), true, &e1).await,
         None
     );
     assert_eq!(
         err(
             &u,
             Path::CreateReport { appeal: true },
-            &private(MEMBER),
+            &kryphocron(MEMBER),
             true,
             &e1
         )
@@ -395,7 +398,7 @@ async fn unscoped_admits_no_new_private_post() {
         None
     );
     assert_eq!(
-        err(&u, Path::Punitive, &private(MEMBER), true, &e1).await,
+        err(&u, Path::Punitive, &kryphocron(MEMBER), true, &e1).await,
         e1_down()
     );
     assert_eq!(e1.calls.load(Ordering::SeqCst), 0);
@@ -534,7 +537,7 @@ async fn only_the_watcher_changes_the_mode(pool: PgPool) {
     e1.set(Some(Mode::Full));
     let view = h.current().mode;
     assert_eq!(
-        err(&view, Path::Punitive, &private(OUTSIDER), false, &e1).await,
+        err(&view, Path::Punitive, &kryphocron(OUTSIDER), false, &e1).await,
         oos(),
         "the request uses the mode it read"
     );
@@ -617,7 +620,7 @@ async fn drift_is_the_read_back_diff_per_labeler(pool: PgPool) {
     assert_eq!(h2.current().mode, ModeView::Unscoped);
     let drift = h2.current().drift;
     assert_eq!(drift.len(), 1, "{drift:?}");
-    assert_eq!(drift[0].did, "did:web:labels-private.mod.example");
+    assert_eq!(drift[0].did, "did:web:labels-kryphocron.mod.example");
     assert_eq!(drift[0].state, "missing");
 }
 

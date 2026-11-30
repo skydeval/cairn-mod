@@ -281,7 +281,7 @@ mod tests {
                 Kind::Moderation,
                 vec![
                     identity(1, Side::Public, "mod.example"),
-                    identity(2, Side::Kryphocron, "labels-private.mod.example"),
+                    identity(2, Side::Kryphocron, "labels-kryphocron.mod.example"),
                 ],
             ),
             labeler(
@@ -289,7 +289,7 @@ mod tests {
                 Kind::Moderation,
                 vec![
                     identity(3, Side::Public, "eu.mod.example"),
-                    identity(4, Side::Kryphocron, "eu-private.mod.example:8443"),
+                    identity(4, Side::Kryphocron, "eu-kryphocron.mod.example:8443"),
                 ],
             ),
             labeler(
@@ -307,9 +307,9 @@ mod tests {
         for (host, want) in [
             ("mod.example", (1, 1)),
             ("MOD.example:443", (1, 1)),
-            ("labels-private.mod.example", (1, 2)),
+            ("labels-kryphocron.mod.example", (1, 2)),
             ("eu.mod.example", (2, 3)),
-            ("eu-private.mod.example:8443", (2, 4)),
+            ("eu-kryphocron.mod.example:8443", (2, 4)),
             ("pronouns.example", (3, 5)),
         ] {
             assert_eq!(
@@ -322,7 +322,7 @@ mod tests {
             );
         }
         for host in [
-            "eu-private.mod.example",
+            "eu-kryphocron.mod.example",
             "eu.mod.example:8443",
             "eu.mod.example.evil",
             "elsewhere.example",

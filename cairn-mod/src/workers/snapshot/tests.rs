@@ -288,7 +288,7 @@ async fn the_ancestors_of_a_reported_post_are_captured(pool: PgPool) {
     reported["reply"] = serde_json::json!({"parent": strong(&parent), "root": strong(&parent)});
     let block = check_version_block(&reported);
     VersionFixture::new(
-        &TestSubject::private_post(author, "3kp"),
+        &TestSubject::kryphocron_post(author, "3kp"),
         &cid_of(&reported),
     )
     .value(block)

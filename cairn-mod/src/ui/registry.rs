@@ -608,7 +608,7 @@ impl Build<'_> {
     /// only an Umbrae labeler acts on an Umbrae post or repost.
     fn emits(&self, kind: EventType, subject: &Subject, create: &[&str]) -> bool {
         if !self.panel.umbrae {
-            return subject.hidden_uri().is_none();
+            return subject.umbrae_uri().is_none();
         }
         let mut ev = Event::new(kind, subject.clone(), self.c.me);
         ev.create_label_vals = create.iter().map(|v| (*v).to_owned()).collect();
@@ -1043,8 +1043,8 @@ pub fn offers(
         if let Some(o) = b.out.last_mut() {
             o.confirm_check = DIVERT_CHECK;
             o.confirm.push(panel.divert_confirm.clone());
-            if !panel.divert_private.is_empty() {
-                o.confirm.push(panel.divert_private.clone());
+            if !panel.divert_kryphocron.is_empty() {
+                o.confirm.push(panel.divert_kryphocron.clone());
             }
         }
     }

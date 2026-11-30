@@ -1,13 +1,13 @@
 //! The prism clients: the shared base every E1, E5 and E6
 //! call goes through. The methods themselves build on [`PrismClient::query`]:
 //! [`e1`] (`getMemberships`, the scope and membership source), [`e5`]
-//! (`getRecordVersions`, the index source, and `listPrivatePosts`) and [`e6`]
+//! (`getRecordVersions`, the index source, and `listKryphocronPosts`) and [`e6`]
 //! (`getRestoreStates`, the restore signal), each answer checked against the
 //! committed `tools.cairn.appview.*` lexicons ([`crate::clients::lexicon`]).
 //!
 //! **Two labelers.** Every call is the public labeler's, with
 //! one exception: `getRestoreStates` for `tools.kryphocron.*` subjects goes
-//! through the kryphocron twin's client ([`PrismClient::private_labeler`]),
+//! through the kryphocron twin's client ([`PrismClient::kryphocron_labeler`]),
 //! signed as the kryphocron twin and drawing on its own bucket, which may
 //! call no other method.
 //!
@@ -245,7 +245,7 @@ impl PrismClient {
     /// bucket of the same size and rules, and it may call
     /// `getRestoreStates` only; any other method is refused before anything
     /// is sent.
-    pub fn private_labeler(
+    pub fn kryphocron_labeler(
         http: HttpClient,
         resolver: DidResolver,
         signer: ServiceSigner,
@@ -425,7 +425,7 @@ pub(crate) mod test_support {
     pub const PRISM: &str = "did:plc:prismzaaaaaaaaaaaaaaaaaa";
 
     /// The kryphocron twin's DID in the tests.
-    pub const PRIVATE: &str = "did:web:private.mod.example";
+    pub const KRYPHOCRON: &str = "did:web:kryphocron.mod.example";
 
     /// [`stub_prism`] plus the kryphocron twin's client for the same stub
     /// (its own key and bucket, `getRestoreStates` only).
@@ -442,12 +442,12 @@ pub(crate) mod test_support {
             Arc::new(clock.clone()),
         );
         let signer = ServiceSigner::new(
-            PRIVATE,
+            KRYPHOCRON,
             Arc::new(SigningKey::from_bytes([0x43; 32])),
             Arc::new(clock),
         );
-        let private = PrismClient::private_labeler(http, resolver, signer, PRISM, None);
-        (stub, public, Arc::new(private))
+        let kryphocron = PrismClient::kryphocron_labeler(http, resolver, signer, PRISM, None);
+        (stub, public, Arc::new(kryphocron))
     }
 
     /// A stub serving prism's DID document (endpoint: the stub) and a

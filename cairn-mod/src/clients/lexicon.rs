@@ -29,7 +29,7 @@ pub const APPVIEW_DOCS: [&str; 6] = [
     include_str!("../../lexicons/tools/cairn/appview/defs.json"),
     include_str!("../../lexicons/tools/cairn/appview/getMemberships.json"),
     include_str!("../../lexicons/tools/cairn/appview/getRecordVersions.json"),
-    include_str!("../../lexicons/tools/cairn/appview/listPrivatePosts.json"),
+    include_str!("../../lexicons/tools/cairn/appview/listKryphocronPosts.json"),
     include_str!("../../lexicons/tools/cairn/appview/getRestoreStates.json"),
     include_str!("../../lexicons/tools/cairn/appview/checkCommunityMembership.json"),
 ];
@@ -375,7 +375,7 @@ mod tests {
     const CID: &str = "bafyreie5737gdxlw5i64vzichcalba3z2v5n6icifvx5xytvske7mr3hpm";
     const E1: &str = "tools.cairn.appview.getMemberships";
     const E5: &str = "tools.cairn.appview.getRecordVersions";
-    const LIST: &str = "tools.cairn.appview.listPrivatePosts";
+    const LIST: &str = "tools.cairn.appview.listKryphocronPosts";
 
     fn set() -> &'static Lexicons {
         Lexicons::appview()

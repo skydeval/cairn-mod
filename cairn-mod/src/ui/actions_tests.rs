@@ -1,7 +1,7 @@
 //! The action panels: a panel's event goes through `emitEvent`'s
 //! checks and [`crate::intake::Intake::emit`] (labels, outbox rows and
 //! refusals as the XRPC method's); the comment warning follows the
-//! moderator's `private_view` rows; a record takedown lists only
+//! moderator's `kryphocron_view` rows; a record takedown lists only
 //! clear-field CIDs and the shared-blob records, with the gated-field
 //! warning when it may write outbox rows; the account takedown's
 //! suspension warning reads stored check rows and writes nothing.
@@ -121,7 +121,7 @@ async fn env_with(
         },
         reasons: ReasonList::default_list().into(),
         service_did: loaded.config.service.did.as_str().to_owned(),
-        private_labeler_did: loaded.config.private_labeler.did.as_str().to_owned(),
+        kryphocron_labeler_did: loaded.config.kryphocron_labeler.did.as_str().to_owned(),
         public_sources: Arc::new(loaded.config.snapshot.public_sources.clone()),
         service: Some(route.clone()),
         refresh_gate: Arc::default(),
@@ -401,26 +401,26 @@ async fn panel_refusals_write_nothing(pool: PgPool) {
     }
 }
 
-/// A `private_view` row recorded before decode on capture: its screen
+/// A `kryphocron_view` row recorded before decode on capture: its screen
 /// shows it in the reveal history and carries no comment warning.
 #[crate::testing::cairn_test]
 async fn a_historical_reveal_row_is_listed_and_warns_nothing(pool: PgPool) {
     let e = env(&pool, PanelConfig::default()).await;
-    let p1 = TestSubject::private_post(AUTHOR, "3kpanelp1")
+    let p1 = TestSubject::kryphocron_post(AUTHOR, "3kpanelp1")
         .uri()
         .unwrap();
     let (m, _) = sign_in(&pool, MODERATOR, Role::Moderator).await;
     let page = e.screen(&m, &p1).await;
     assert!(!page.contains("Reveal history"), "no rows, no section");
     sqlx::query(
-        "INSERT INTO private_view
+        "INSERT INTO kryphocron_view
              (moderator_did, subject_uri, cid, basis, anchor_uri, relation, rationale,
               created_at, chain_seq, prev_hash, hash)
          VALUES ($1, $2, 'bafyreie5737gdxlw5i64vzichcalba3z2v5n6icifvx5xytvske7mr3hpm', 'record',
                  NULL, NULL, 'checking', clock_timestamp(),
                  (SELECT 1 + greatest(
                       (SELECT coalesce(max(chain_seq), 0) FROM moderation_event),
-                      (SELECT coalesce(max(chain_seq), 0) FROM private_view))),
+                      (SELECT coalesce(max(chain_seq), 0) FROM kryphocron_view))),
                  decode(repeat('00', 32), 'hex'), decode(repeat('00', 32), 'hex'))",
     )
     .bind(MODERATOR)
@@ -478,11 +478,11 @@ async fn store_doc(pool: &PgPool, pds: &str) {
 /// may write outbox rows. Label and mute offer the clear-field CIDs and,
 /// since the post shows decoded, its gated-field ones marked gated.
 #[crate::testing::cairn_test]
-async fn a_private_takedown_panel_shows_clear_media_only(pool: PgPool) {
+async fn a_kryphocron_takedown_panel_shows_clear_media_only(pool: PgPool) {
     let e = env(&pool, with_targets()).await;
     let (m, _) = sign_in(&pool, MODERATOR, Role::Moderator).await;
     let (clear, gated) = (blob(1), blob(2));
-    let post = TestSubject::private_post(AUTHOR, "3kpanelmedia");
+    let post = TestSubject::kryphocron_post(AUTHOR, "3kpanelmedia");
     let p = post.uri().unwrap();
     version(
         &post,
@@ -518,7 +518,7 @@ async fn a_private_takedown_panel_shows_clear_media_only(pool: PgPool) {
         &pool,
     )
     .await;
-    let s = TestSubject::private_post(AUTHOR, "3kpanels");
+    let s = TestSubject::kryphocron_post(AUTHOR, "3kpanels");
     version(
         &s,
         "bafyreie5737gdxlw5i64vzichcalba3z2v5n6icifvx5xytvske7mr3hpm",
@@ -664,9 +664,9 @@ async fn the_own_takedown_line_lists_covering_records_and_the_window(pool: PgPoo
         &pool,
     )
     .await;
-    let private = TestSubject::private_post(AUTHOR, "3kownpriv");
+    let kryphocron = TestSubject::kryphocron_post(AUTHOR, "3kownpriv");
     version(
-        &private,
+        &kryphocron,
         "bafyreie5737gdxlw5i64vzichcalba3z2v5n6icifvx5xytvske7mr3hpm",
         &json!({"$type": "tools.kryphocron.feed.postPrivate", "embed": images(&cid),
                 "createdAt": "2026-01-01T00:00:00Z"}),
@@ -696,7 +696,7 @@ async fn the_own_takedown_line_lists_covering_records_and_the_window(pool: PgPoo
         .bind(both)
         .bind(vec![
             format!("1 {}", public.uri().unwrap()),
-            format!("1 {}", private.uri().unwrap()),
+            format!("1 {}", kryphocron.uri().unwrap()),
         ])
         .execute(&pool)
         .await
@@ -710,7 +710,7 @@ async fn the_own_takedown_line_lists_covering_records_and_the_window(pool: PgPoo
         )),
         "{line}"
     );
-    assert!(!line.contains(&private.uri().unwrap()), "{line}");
+    assert!(!line.contains(&kryphocron.uri().unwrap()), "{line}");
     // Reversed and confirmed: no longer may be applied; the window again.
     sqlx::query(
         "UPDATE enforcement_outbox SET applied = false, pushed_applied = false,
@@ -772,7 +772,7 @@ async fn the_manual_reread_restarts_a_stopped_reread(pool: PgPool) {
     let e = env(&pool, PanelConfig::default()).await;
     let (m, m_csrf) = sign_in(&pool, MODERATOR, Role::Moderator).await;
     let (t, t_csrf) = sign_in(&pool, TRIAGE, Role::Triage).await;
-    let post = TestSubject::private_post(AUTHOR, "3kmanual22222");
+    let post = TestSubject::kryphocron_post(AUTHOR, "3kmanual22222");
     let uri = post.uri().unwrap();
     sqlx::query(
         "INSERT INTO subject_record_state

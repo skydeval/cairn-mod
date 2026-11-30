@@ -4,7 +4,7 @@
 //!
 //! **Redaction (the privacy invariant).** [`compat_value`] is the only way
 //! a stored record value reaches a compat answer. For a kryphocron-tier
-//! collection (`Tier::from_nsid` says `Private`), and for any value that
+//! collection (`Tier::from_nsid` says `Kryphocron`), and for any value that
 //! carries `encodedContent` whatever its collection, it removes the gated
 //! fields (`text`, `facets`, `embed`, `encodedContent`) and puts one
 //! `tools.cairn.moderation.defs#redacted` object, naming the removed
@@ -45,7 +45,7 @@ pub const DEFS: &str = "tools.ozone.moderation.defs";
 pub const INVALID_HANDLE: &str = "handle.invalid";
 
 /// Whether `collection` is a kryphocron-tier collection.
-pub fn is_private_collection(collection: &str) -> bool {
+pub fn is_kryphocron_collection(collection: &str) -> bool {
     Nsid::new(collection)
         .ok()
         .is_some_and(|n| matches!(Tier::from_nsid(&n), Ok(Tier::Private)))
@@ -54,8 +54,8 @@ pub fn is_private_collection(collection: &str) -> bool {
 /// The one serializer step: `value` (a record of `collection`) as a compat
 /// answer may carry it.
 pub fn compat_value(collection: &str, mut value: Value) -> Value {
-    let private = is_private_collection(collection) || value.get(ENCODED_CONTENT).is_some();
-    if !private {
+    let kryphocron = is_kryphocron_collection(collection) || value.get(ENCODED_CONTENT).is_some();
+    if !kryphocron {
         return value;
     }
     let Some(map) = value.as_object_mut() else {
@@ -107,7 +107,7 @@ pub fn subject_lex(subject: &Subject, cid: Option<&str>) -> Value {
         // No `tools.ozone.*` answer carries an Umbrae post's URI: such a
         // subject, should one ever reach a wire view, shows as its author's
         // account.
-        SubjectKind::Account | SubjectKind::Hidden(_) => {
+        SubjectKind::Account | SubjectKind::Umbrae(_) => {
             json!({"$type": "com.atproto.admin.defs#repoRef", "did": subject.did()})
         }
         SubjectKind::Record(r) => json!({
@@ -623,7 +623,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn a_private_value_loses_every_gated_field_and_gets_the_marker() {
+    fn a_kryphocron_value_loses_every_gated_field_and_gets_the_marker() {
         let v = json!({
             "$type": "tools.kryphocron.feed.postPrivate",
             "text": "secret words",
@@ -649,7 +649,7 @@ mod tests {
     }
 
     #[test]
-    fn a_text_form_private_value_names_only_what_it_carried() {
+    fn a_text_form_kryphocron_value_names_only_what_it_carried() {
         let out = compat_value(
             "tools.kryphocron.feed.postPrivate",
             json!({"text": "plain but private", "createdAt": "x"}),
@@ -667,9 +667,11 @@ mod tests {
             json!({"text": "t", "encodedContent": {"$bytes": "AA"}}),
         );
         assert!(odd.get("text").is_none() && odd.get(ENCODED_CONTENT).is_none());
-        assert!(is_private_collection("tools.kryphocron.feed.postPrivate"));
-        assert!(!is_private_collection("app.bsky.feed.post"));
-        assert!(!is_private_collection("not an nsid"));
+        assert!(is_kryphocron_collection(
+            "tools.kryphocron.feed.postPrivate"
+        ));
+        assert!(!is_kryphocron_collection("app.bsky.feed.post"));
+        assert!(!is_kryphocron_collection("not an nsid"));
     }
 
     #[test]

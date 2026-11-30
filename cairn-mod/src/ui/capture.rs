@@ -71,10 +71,10 @@ pub async fn own_basis(
     conn: &mut PgConnection,
     subject: &Subject,
 ) -> Result<Option<Basis>, sqlx::Error> {
-    let hidden = subject
-        .hidden_uri()
-        .is_some_and(crate::model::subject::HiddenUri::is_open);
-    if !subject.is_private_post() && !hidden {
+    let umbrae = subject
+        .umbrae_uri()
+        .is_some_and(crate::model::subject::UmbraeUri::is_open);
+    if !subject.is_kryphocron_post() && !umbrae {
         return Ok(None);
     }
     let key = subject.event_key();
@@ -135,7 +135,7 @@ impl CaptureRequest {
             .collect();
         let subject = Subject::record(get(&fields, "uri"))
             .ok()
-            .filter(Subject::is_private_post)
+            .filter(Subject::is_kryphocron_post)
             .ok_or_else(not_revealable)?;
         let uri = subject.to_param();
         let anchor = match (
@@ -145,7 +145,7 @@ impl CaptureRequest {
             (Some(a), Some(relation)) => Some(
                 Subject::record(a)
                     .ok()
-                    .filter(Subject::is_private_post)
+                    .filter(Subject::is_kryphocron_post)
                     .map(|s| {
                         let u = s.to_param();
                         (s, u, relation)

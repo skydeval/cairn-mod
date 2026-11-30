@@ -254,9 +254,9 @@ pub fn prism_upstreams_with(
         loaded.config.prism.did.as_str(),
         loaded.config.prism.url.clone(),
     ));
-    // Umbrae posts are read only under `[prism] hidden_posts = "read"`.
-    let hidden = loaded.config.prism.hidden_posts == crate::config::HiddenPosts::Read;
-    let e5 = |class| Arc::new(E5Client::new(prism.clone(), class).with_hidden_reads(hidden));
+    // Umbrae posts are read only under `[prism] umbrae_posts = "read"`.
+    let umbrae = loaded.config.prism.umbrae_posts == crate::config::UmbraePosts::Read;
+    let e5 = |class| Arc::new(E5Client::new(prism.clone(), class).with_umbrae_reads(umbrae));
     Upstreams {
         e1: Arc::new(E1Client::new(prism.clone())),
         e5_probe: e5(CallClass::Exempt),
@@ -314,24 +314,19 @@ pub fn load_signing_key(loaded: &Loaded) -> Result<SigningKey, ExitCode> {
 }
 
 fn key_setting(labeler: &'static str) -> &'static str {
-    if labeler == "private_labeler" {
-        "[private_labeler] signing_key_path"
+    if labeler == "kryphocron_labeler" {
+        "[kryphocron_labeler] signing_key_path"
     } else {
         "[service] signing_key_path"
     }
 }
 
-/// The word the CLI prints for a stored side name: the twin's side is
-/// stored as `private` and printed as `kryphocron`.
+/// The word the CLI prints for a stored side name: the name itself.
 pub(crate) fn side_word(stored: &str) -> &str {
-    if stored == "private" {
-        "kryphocron"
-    } else {
-        stored
-    }
+    stored
 }
 
-/// Load a TOML key file (`labeler`: `service` or `private_labeler`), or
+/// Load a TOML key file (`labeler`: `service` or `kryphocron_labeler`), or
 /// why not; no path set is [`KeyFileError::NotConfigured`].
 pub(crate) fn try_key_file(
     path: Option<&Path>,
@@ -359,11 +354,11 @@ fn key_refused(labeler: &str, e: &dyn std::fmt::Display) -> ExitCode {
 /// either file refused, or the two files holding the same key.
 pub fn load_labelers(loaded: &Loaded) -> Result<Labelers, ExitCode> {
     let public = load_signing_key(loaded)?;
-    let private = load_key_file(
-        loaded.config.private_labeler.signing_key_path.as_deref(),
-        "private_labeler",
+    let kryphocron = load_key_file(
+        loaded.config.kryphocron_labeler.signing_key_path.as_deref(),
+        "kryphocron_labeler",
     )?;
-    labelers_from(loaded, public, private)
+    labelers_from(loaded, public, kryphocron)
 }
 
 /// The keys `cairn serve` starts with: the TOML
@@ -419,26 +414,26 @@ pub fn load_pds_headers(
 /// needed. Two files holding the same key are still exit 78.
 pub fn load_toml_keys(loaded: &Loaded) -> Result<StartKeys, ExitCode> {
     let public = try_key_file(loaded.config.service.signing_key_path.as_deref(), "service");
-    let private = try_key_file(
-        loaded.config.private_labeler.signing_key_path.as_deref(),
-        "private_labeler",
+    let kryphocron = try_key_file(
+        loaded.config.kryphocron_labeler.signing_key_path.as_deref(),
+        "kryphocron_labeler",
     );
-    if let (Ok(p), Ok(q)) = (&public, &private)
+    if let (Ok(p), Ok(q)) = (&public, &kryphocron)
         && p.same_key(q)
     {
         tracing::error!(
             event = "signing_key_refused",
-            labeler = "private_labeler",
+            labeler = "kryphocron_labeler",
             error = "the same key as [service] signing_key_path"
         );
         eprintln!(
-            "cairn serve: [private_labeler] signing_key_path holds the same key as [service] signing_key_path; each labeler needs its own key"
+            "cairn serve: [kryphocron_labeler] signing_key_path holds the same key as [service] signing_key_path; each labeler needs its own key"
         );
         return Err(ExitCode::from(exit::CONFIG));
     }
     Ok(StartKeys::new(TomlKeys {
         public: public.map(Arc::new),
-        private: private.map(Arc::new),
+        kryphocron: kryphocron.map(Arc::new),
     }))
 }
 
@@ -447,24 +442,24 @@ pub fn load_toml_keys(loaded: &Loaded) -> Result<StartKeys, ExitCode> {
 pub fn labelers_from(
     loaded: &Loaded,
     public: SigningKey,
-    private: SigningKey,
+    kryphocron: SigningKey,
 ) -> Result<Labelers, ExitCode> {
-    if public.same_key(&private) {
+    if public.same_key(&kryphocron) {
         tracing::error!(
             event = "signing_key_refused",
-            labeler = "private_labeler",
+            labeler = "kryphocron_labeler",
             error = "the same key as [service] signing_key_path"
         );
         eprintln!(
-            "cairn serve: [private_labeler] signing_key_path holds the same key as [service] signing_key_path; each labeler needs its own key"
+            "cairn serve: [kryphocron_labeler] signing_key_path holds the same key as [service] signing_key_path; each labeler needs its own key"
         );
         return Err(ExitCode::from(exit::CONFIG));
     }
     Ok(Labelers::new(
         loaded.config.service.did.as_str(),
         Arc::new(public),
-        loaded.config.private_labeler.did.as_str(),
-        Arc::new(private),
+        loaded.config.kryphocron_labeler.did.as_str(),
+        Arc::new(kryphocron),
     ))
 }
 
@@ -548,10 +543,10 @@ pub async fn labeler_start(
             })
         };
         let public_plan = plan(config.service.did.as_str(), &toml.public, "service")?;
-        let private_plan = plan(
-            config.private_labeler.did.as_str(),
-            &toml.private,
-            "private_labeler",
+        let kryphocron_plan = plan(
+            config.kryphocron_labeler.did.as_str(),
+            &toml.kryphocron,
+            "kryphocron_labeler",
         )?;
         fn key_of<'k>(
             k: &'k Result<Arc<SigningKey>, KeyFileError>,
@@ -563,14 +558,14 @@ pub async fn labeler_start(
             config,
             (
                 key_of(&toml.public, &public_plan),
-                key_of(&toml.private, &private_plan),
+                key_of(&toml.kryphocron, &kryphocron_plan),
             ),
             &definitions,
             &reasons,
         );
         sources.public.uuid = public_plan.uuid.as_deref();
-        sources.private.uuid = private_plan.uuid.as_deref();
-        for (side, p) in [("public", &public_plan), ("private", &private_plan)] {
+        sources.kryphocron.uuid = kryphocron_plan.uuid.as_deref();
+        for (side, p) in [("public", &public_plan), ("kryphocron", &kryphocron_plan)] {
             if !p.write_key {
                 tracing::warn!(
                     event = "labeler_imported_without_key",
@@ -714,7 +709,7 @@ pub async fn serve_with<M, I>(
 ) -> ExitCode
 where
     M: MembershipSource + 'static,
-    I: IndexSource + crate::clients::prism::e5::PrivateListing + 'static,
+    I: IndexSource + crate::clients::prism::e5::KryphocronListing + 'static,
 {
     let keys: StartKeys = keys.into();
     // The UI's OAuth client key: the same file rules as the signing key;
@@ -812,7 +807,7 @@ async fn serve_held<M, I>(
 ) -> ExitCode
 where
     M: MembershipSource + 'static,
-    I: IndexSource + crate::clients::prism::e5::PrivateListing + 'static,
+    I: IndexSource + crate::clients::prism::e5::KryphocronListing + 'static,
 {
     let url = &loaded.config.database.url.0;
     let mut tasks = AbortAll::default();
@@ -829,22 +824,22 @@ where
 
     // The labeler DIDs are fixed once used: recorded on the first
     // start, compared on every later one.
-    let (public_did, private_did) = (
+    let (public_did, kryphocron_did) = (
         loaded.config.service.did.as_str(),
-        loaded.config.private_labeler.did.as_str(),
+        loaded.config.kryphocron_labeler.did.as_str(),
     );
-    match check_recorded_dids(&pool, public_did, private_did).await {
+    match check_recorded_dids(&pool, public_did, kryphocron_did).await {
         Ok(RecordedDids::Recorded | RecordedDids::Match) => {}
-        Ok(RecordedDids::Changed { public, private }) => {
+        Ok(RecordedDids::Changed { public, kryphocron }) => {
             tracing::error!(
                 event = "labeler_dids_changed",
                 recorded_public = %public,
-                recorded_private = %private,
+                recorded_kryphocron = %kryphocron,
                 configured_public = %public_did,
-                configured_private = %private_did,
+                configured_kryphocron = %kryphocron_did,
             );
             eprintln!(
-                "cairn serve: the labeler DIDs differ from those recorded at the first start (public {public}, kryphocron twin {private}); a labeler's DID cannot change once cairn has run"
+                "cairn serve: the labeler DIDs differ from those recorded at the first start (public {public}, kryphocron twin {kryphocron}); a labeler's DID cannot change once cairn has run"
             );
             return ExitCode::from(exit::CONFIG);
         }
@@ -985,7 +980,7 @@ where
     // The Umbrae labels in force on the old spelling of an Umbrae URI, issued
     // again in the new form, once (a single read once done).
     #[cfg(feature = "umbrae")]
-    match crate::private_labeler::store::reissue_legacy_labels(&pool).await {
+    match crate::umbrae_labeler::store::reissue_legacy_labels(&pool).await {
         Ok(0) => {}
         Ok(n) => tracing::info!(event = "umbrae_labels_reissued", count = n),
         Err(e) => {
@@ -1010,7 +1005,7 @@ where
         keys.toml.clone(),
         [
             loaded.config.service.signing_key_path.is_some(),
-            loaded.config.private_labeler.signing_key_path.is_some(),
+            loaded.config.kryphocron_labeler.signing_key_path.is_some(),
         ],
     )
     .await
@@ -1039,7 +1034,7 @@ where
         }
     };
     registry.on_reload(ring.hook());
-    let labelers = ring.primary_labelers(public_did, private_did);
+    let labelers = ring.primary_labelers(public_did, kryphocron_did);
     // Every outbound service JWT is signed with the primary's active key
     // (a fresh in-memory key while it has none: its calls then fail at
     // their receivers).
@@ -1189,8 +1184,8 @@ where
             Arc::new(SystemClock),
         )),
         // The kryphocron label endpoints answer prism alone.
-        private_auth: Arc::new(ServiceAuth::private_labels(
-            loaded.config.private_labeler.did.as_str(),
+        kryphocron_auth: Arc::new(ServiceAuth::kryphocron_labels(
+            loaded.config.kryphocron_labeler.did.as_str(),
             loaded.config.prism.did.as_str(),
             upstream_resolver(loaded, upstream_http(loaded)),
             Arc::new(SystemClock),
@@ -1245,7 +1240,7 @@ where
         event = "serving",
         addr = %addr,
         label_key = %key.did_key(),
-        private_label_key = %labelers.private.key.did_key()
+        kryphocron_label_key = %labelers.kryphocron.key.did_key()
     );
 
     // E6 for the re-index check: the public labeler shares the
@@ -1255,11 +1250,11 @@ where
         let http = upstream_http(loaded);
         let resolver = upstream_resolver(loaded, http.clone());
         let signer = ServiceSigner::new(
-            loaded.config.private_labeler.did.as_str(),
-            labelers.private.key.clone(),
+            loaded.config.kryphocron_labeler.did.as_str(),
+            labelers.kryphocron.key.clone(),
             Arc::new(SystemClock),
         );
-        let private = PrismClient::private_labeler(
+        let kryphocron = PrismClient::kryphocron_labeler(
             http,
             resolver,
             signer,
@@ -1276,7 +1271,7 @@ where
                 let key = ring.active_key(&i.did)?;
                 let http = upstream_http(loaded);
                 let resolver = upstream_resolver(loaded, http.clone());
-                let client = PrismClient::private_labeler(
+                let client = PrismClient::kryphocron_labeler(
                     http,
                     resolver,
                     ServiceSigner::new(&i.did, key, Arc::new(SystemClock)),
@@ -1287,7 +1282,7 @@ where
             })
             .collect();
         let restore = others.iter().fold(
-            Restore::new(E6Client::new(public), E6Client::new(Arc::new(private))),
+            Restore::new(E6Client::new(public), E6Client::new(Arc::new(kryphocron))),
             |r, (did, client)| r.with_identity(did, client.clone()),
         );
         (Arc::new(restore), others)
@@ -1450,7 +1445,7 @@ where
         ));
         w.load().await;
         if loaded.config.umbrae.enabled {
-            let session: Arc<dyn crate::private_labeler::in_space::Session> = w.clone();
+            let session: Arc<dyn crate::umbrae_labeler::in_space::Session> = w.clone();
             verifier_tasks.push(tokio::spawn(w.worker().run(
                 session,
                 std::time::Duration::from_secs(15),
@@ -1459,11 +1454,11 @@ where
         }
         w
     };
-    // An Umbrae post's media: prism's `getHiddenBlob` alone, only while
+    // An Umbrae post's media: prism's `getUmbraeBlob` alone, only while
     // Umbrae-post reads are on.
-    let hidden_blobs = Arc::new(crate::media::hidden::PrismHiddenBlobs::new(
+    let umbrae_blobs = Arc::new(crate::media::umbrae_blobs::PrismUmbraeBlobs::new(
         upstreams.prism.clone(),
-        loaded.config.prism.hidden_posts == crate::config::HiddenPosts::Read,
+        loaded.config.prism.umbrae_posts == crate::config::UmbraePosts::Read,
     ));
     let mut ui_state = UiState {
         pool: pool.clone(),
@@ -1478,14 +1473,14 @@ where
         },
         reasons: reasons.clone(),
         service_did: loaded.config.service.did.as_str().to_owned(),
-        private_labeler_did: loaded.config.private_labeler.did.as_str().to_owned(),
+        kryphocron_labeler_did: loaded.config.kryphocron_labeler.did.as_str().to_owned(),
         public_sources: Arc::new(loaded.config.snapshot.public_sources.clone()),
         service: None,
         refresh_gate: Arc::default(),
         panel: Arc::new(ui::actions::PanelConfig::from_config(&loaded.config)),
         // Media: the author's PDS and `[media] sources`, through
         // the SSRF client rebuilt HTTP/1.1-only.
-        media: ui_media(loaded, Arc::new(media_fetcher.clone())).with_hidden(hidden_blobs),
+        media: ui_media(loaded, Arc::new(media_fetcher.clone())).with_umbrae(umbrae_blobs),
     };
     // Report intake: its own E5 class, the author's PDS, the public
     // record sources and DID resolution, under the shared own-takedown rule.
@@ -1660,7 +1655,7 @@ where
     let prism_probe_task = restore.as_ref().map(|r| {
         let mut probed = vec![
             (labelers.public.did.clone(), r.public.clone()),
-            (labelers.private.did.clone(), r.private.clone()),
+            (labelers.kryphocron.did.clone(), r.kryphocron.clone()),
         ];
         probed.extend(other_e6.iter().cloned());
         tokio::spawn(crate::reindex::probe::run(pool.clone(), probed))
@@ -1891,7 +1886,7 @@ where
         Arc::new(move |aud: &str, iss: Option<&str>| match iss {
             None => ServiceAuth::new(aud, resolver.clone(), Arc::new(SystemClock)),
             Some(prism) => {
-                ServiceAuth::private_labels(aud, prism, resolver.clone(), Arc::new(SystemClock))
+                ServiceAuth::kryphocron_labels(aud, prism, resolver.clone(), Arc::new(SystemClock))
             }
         })
     };
@@ -1914,7 +1909,7 @@ where
         discovery::expected(
             &labelers,
             &loaded.config.service.public_url,
-            &loaded.config.private_labeler.public_url,
+            &loaded.config.kryphocron_labeler.public_url,
         ),
         doc_check,
         Some(ring),
@@ -2059,7 +2054,7 @@ mod tests {
         Labelers::new(
             "did:web:mod.example",
             test_key(),
-            "did:web:labels-private.mod.example",
+            "did:web:labels-kryphocron.mod.example",
             Arc::new(SigningKey::from_bytes([0x43; 32])),
         )
     }
@@ -2091,8 +2086,8 @@ mod tests {
         }
     }
 
-    impl crate::clients::prism::e5::PrivateListing for NoIndex {
-        async fn list_private_posts(
+    impl crate::clients::prism::e5::KryphocronListing for NoIndex {
+        async fn list_kryphocron_posts(
             &self,
             _by: &crate::clients::prism::e5::ListBy,
             _limit: u8,
@@ -2257,17 +2252,17 @@ mod tests {
                 .unwrap_or(false)
         };
         assert!(verifies(&labelers.public.key));
-        assert!(!verifies(&labelers.private.key));
-        assert!(!signer.iss().contains(&labelers.private.did));
+        assert!(!verifies(&labelers.kryphocron.key));
+        assert!(!signer.iss().contains(&labelers.kryphocron.did));
     }
 
-    fn two_key_config(url: &str, public: &str, private: &str, oauth: &str) -> Loaded {
+    fn two_key_config(url: &str, public: &str, kryphocron: &str, oauth: &str) -> Loaded {
         let text = format!(
             "[service]\ndid = \"did:web:mod.example\"\npublic_url = \"https://mod.example\"\n\
-             signing_key_path = \"{public}\"\n[private_labeler]\n\
-             did = \"did:web:labels-private.mod.example\"\n\
-             public_url = \"https://labels-private.mod.example\"\n\
-             signing_key_path = \"{private}\"\n[prism]\ndid = \"did:web:prism.example\"\n\
+             signing_key_path = \"{public}\"\n[kryphocron_labeler]\n\
+             did = \"did:web:labels-kryphocron.mod.example\"\n\
+             public_url = \"https://labels-kryphocron.mod.example\"\n\
+             signing_key_path = \"{kryphocron}\"\n[prism]\ndid = \"did:web:prism.example\"\n\
              [ui]\noauth_key_path = \"{oauth}\"\n{NO_RELAYS}\n"
         );
         let url = url.to_owned();
@@ -2278,17 +2273,17 @@ mod tests {
     fn both_keys_load_and_one_key_for_both_labelers_is_refused() {
         use std::os::unix::fs::PermissionsExt;
         let public = crate::testing::key_file();
-        let private = crate::testing::private_key_file();
+        let kryphocron = crate::testing::kryphocron_key_file();
         let loaded = two_key_config(
             "postgres://u@h/d",
             public.to_str().unwrap(),
-            private.to_str().unwrap(),
+            kryphocron.to_str().unwrap(),
             "/o",
         );
         let l = load_labelers(&loaded).expect("two different 0600 key files load");
         assert_eq!(l.public.did, "did:web:mod.example");
-        assert_eq!(l.private.did, "did:web:labels-private.mod.example");
-        assert_ne!(l.public.key.did_key(), l.private.key.did_key());
+        assert_eq!(l.kryphocron.did, "did:web:labels-kryphocron.mod.example");
+        assert_ne!(l.public.key.did_key(), l.kryphocron.key.did_key());
 
         // A second file holding the same key bytes.
         let copy = crate::testing::key_file();
@@ -2301,7 +2296,7 @@ mod tests {
         assert_eq!(load_labelers(&same).unwrap_err(), ExitCode::from(78));
 
         // The kryphocron twin's key file under the same rules as the public one.
-        std::fs::set_permissions(&private, std::fs::Permissions::from_mode(0o640)).unwrap();
+        std::fs::set_permissions(&kryphocron, std::fs::Permissions::from_mode(0o640)).unwrap();
         assert_eq!(load_labelers(&loaded).unwrap_err(), ExitCode::from(78));
     }
 
@@ -2317,8 +2312,8 @@ mod tests {
              VALUES ('labeler_dids', $1, clock_timestamp())",
         )
         .bind(serde_json::json!({
-            "public": "did:web:labels-private.mod.example",
-            "private": "did:web:mod.example"
+            "public": "did:web:labels-kryphocron.mod.example",
+            "kryphocron": "did:web:mod.example"
         }))
         .execute(&pool)
         .await
@@ -2501,7 +2496,7 @@ mod tests {
         db::indexes::build(&pool).await.unwrap();
         let labelers = test_labelers();
         let public_url = NormalizedUrl::parse("https://mod.example").unwrap();
-        let private_url = NormalizedUrl::parse("https://labels-private.mod.example").unwrap();
+        let kryphocron_url = NormalizedUrl::parse("https://labels-kryphocron.mod.example").unwrap();
         // What a start before the import serves: built from the configuration.
         let before = |did: &str, origin: &NormalizedUrl, key: &SigningKey| {
             serde_json::to_vec(
@@ -2518,13 +2513,17 @@ mod tests {
             .unwrap()
         };
         let public_before = before(&labelers.public.did, &public_url, &labelers.public.key);
-        let private_before = before(&labelers.private.did, &private_url, &labelers.private.key);
+        let kryphocron_before = before(
+            &labelers.kryphocron.did,
+            &kryphocron_url,
+            &labelers.kryphocron.key,
+        );
 
         let (addr, stop_tx, task) = start(&pool, "").await.unwrap();
         assert_eq!(did_json(addr, "mod.example").await, public_before);
         assert_eq!(
-            did_json(addr, "labels-private.mod.example").await,
-            private_before
+            did_json(addr, "labels-kryphocron.mod.example").await,
+            kryphocron_before
         );
         stop(stop_tx, task).await;
 
@@ -2533,7 +2532,11 @@ mod tests {
         let primary = registry.primary().unwrap().labeler.get();
         for (side, key, want) in [
             (Side::Public, &labelers.public.key, &public_before),
-            (Side::Kryphocron, &labelers.private.key, &private_before),
+            (
+                Side::Kryphocron,
+                &labelers.kryphocron.key,
+                &kryphocron_before,
+            ),
         ] {
             let i = primary.identity(side).unwrap();
             assert_eq!(i.active_key.as_deref(), Some(key.did_key().as_str()));
@@ -2801,7 +2804,7 @@ mod tests {
             public: Err(KeyFileError::NotConfigured {
                 setting: "[service] signing_key_path",
             }),
-            private: Ok(Arc::new(SigningKey::from_bytes([0x43; 32]))),
+            kryphocron: Ok(Arc::new(SigningKey::from_bytes([0x43; 32]))),
         });
         let extra = key_dir_toml(&dir);
         for start_n in 0..2 {

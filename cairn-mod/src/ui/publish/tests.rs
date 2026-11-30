@@ -165,7 +165,7 @@ async fn env_with(pool: &PgPool, kind: Kind, trust: Option<TrustLink>) -> Env {
         },
         reasons: crate::model::reasons::ReasonList::default_list().into(),
         service_did: loaded.config.service.did.as_str().to_owned(),
-        private_labeler_did: loaded.config.private_labeler.did.as_str().to_owned(),
+        kryphocron_labeler_did: loaded.config.kryphocron_labeler.did.as_str().to_owned(),
         public_sources: Arc::new(loaded.config.snapshot.public_sources.clone()),
         service: None,
         refresh_gate: Arc::default(),
@@ -1512,7 +1512,7 @@ async fn a_managed_account_publishes_its_profile_and_unpublish_restores_the_orig
 // ---------------------------------------------------------------------------
 
 const CAIRN: &str = "did:web:mod.example";
-const TWIN: &str = "did:web:labels-private.mod.example";
+const TWIN: &str = "did:web:labels-kryphocron.mod.example";
 
 /// The trust link, unpinned (the label key's `#atproto_labeler` form).
 fn trust() -> TrustLink {
@@ -1861,7 +1861,7 @@ async fn a_deleted_account_offers_recreate_and_a_taken_down_one_does_not(pool: P
     assert_eq!(r.status(), 303);
     // Deleted at the Locus by mistake.
     e.pds.update(|s| {
-        s["accounts"].as_object_mut().unwrap().remove;
+        s["accounts"].as_object_mut().unwrap().remove(L2);
         s["repos"][L2] = json!({"deleted": true});
     });
     assert_eq!(e.post_to(l, "/refresh", &[]).await.status(), 303);

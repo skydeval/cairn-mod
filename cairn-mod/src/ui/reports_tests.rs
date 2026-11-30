@@ -142,7 +142,7 @@ async fn env_with(pool: &PgPool, emit: bool, mode: Option<Mode>) -> Env {
         },
         reasons: ReasonList::default_list().into(),
         service_did: loaded.config.service.did.as_str().to_owned(),
-        private_labeler_did: loaded.config.private_labeler.did.as_str().to_owned(),
+        kryphocron_labeler_did: loaded.config.kryphocron_labeler.did.as_str().to_owned(),
         public_sources: Arc::new(loaded.config.snapshot.public_sources.clone()),
         service,
         refresh_gate: Arc::default(),
@@ -306,7 +306,7 @@ async fn each_filter_and_tab_lists_what_it_should(pool: PgPool) {
     let base = Utc::now().trunc_subsecs(0) - Duration::hours(10);
     let at = |h: i64| Some(base + Duration::hours(h));
     let post = TestSubject::public_post("did:plc:azaaaaaaaaaaaaaaaaaaaaaa", "1");
-    let private = TestSubject::private_post("did:plc:bzaaaaaaaaaaaaaaaaaaaaaa", "2");
+    let kryphocron = TestSubject::kryphocron_post("did:plc:bzaaaaaaaaaaaaaaaaaaaaaa", "2");
     let acct = TestSubject::account("did:plc:czaaaaaaaaaaaaaaaaaaaaaa");
     let (p1, _) = ReportFixture {
         created_at: at(0),
@@ -316,7 +316,7 @@ async fn each_filter_and_tab_lists_what_it_should(pool: PgPool) {
     .await;
     let (p2, _) = ReportFixture {
         created_at: at(1),
-        ..ReportFixture::new(&private).reason(RUDE)
+        ..ReportFixture::new(&kryphocron).reason(RUDE)
     }
     .insert(&pool)
     .await;
@@ -362,7 +362,7 @@ async fn each_filter_and_tab_lists_what_it_should(pool: PgPool) {
     .await;
     let (escalated, _) = ReportFixture {
         created_at: at(8),
-        ..ReportFixture::new(&private).status("escalated")
+        ..ReportFixture::new(&kryphocron).status("escalated")
     }
     .insert(&pool)
     .await;
@@ -552,9 +552,9 @@ async fn the_list_and_detail_show_the_selected_labelers_reports(pool: PgPool) {
 async fn no_gated_field_reaches_the_list(pool: PgPool) {
     let e = env(&pool, false).await;
     let t = signed_in_as(&pool, TRIAGE, Role::Triage).await;
-    let private = TestSubject::private_post("did:plc:authorzaaaaaaaaaaaaaaaaa", "3kpriv");
+    let kryphocron = TestSubject::kryphocron_post("did:plc:authorzaaaaaaaaaaaaaaaaa", "3kpriv");
     let public = TestSubject::public_post("did:plc:authorzaaaaaaaaaaaaaaaaa", "3kpub");
-    VersionFixture::new(&private, CID_A)
+    VersionFixture::new(&kryphocron, CID_A)
         .value(cbor(json!({
             "$type": "tools.kryphocron.feed.postPrivate",
             "text": SECRET_TEXT,
@@ -572,7 +572,7 @@ async fn no_gated_field_reaches_the_list(pool: PgPool) {
         })))
         .insert(&pool)
         .await;
-    ReportFixture::new(&private).insert(&pool).await;
+    ReportFixture::new(&kryphocron).insert(&pool).await;
     ReportFixture::new(&public).insert(&pool).await;
     for path in ["/ui/reports", "/ui/reports?subject_type=record"] {
         for (status, html) in [e.get(path, &t).await, e.swap(path, &t).await] {
@@ -583,7 +583,7 @@ async fn no_gated_field_reaches_the_list(pool: PgPool) {
             assert!(html.contains("2026-01-02T00:00:00Z"), "the clear createdAt");
             // Its mark: the layer's, where the labeler has more than one.
             assert_eq!(
-                html.matches("class=\"private\">kryphocron<").count()
+                html.matches("class=\"kryphocron\">kryphocron<").count()
                     + html.matches("layer\">Kryphocron<").count(),
                 1
             );
@@ -639,7 +639,7 @@ async fn every_layers_reports_are_in_one_list_with_menu_links_per_layer(pool: Pg
     let mut made = Vec::new();
     for (subject, on) in [
         (TestSubject::account(author), l2),
-        (TestSubject::private_post(author, "3klayer"), l2),
+        (TestSubject::kryphocron_post(author, "3klayer"), l2),
         (
             TestSubject::account("did:plc:layerumbraezaaaaaaaaaaaa"),
             twin,
@@ -758,7 +758,7 @@ async fn every_layers_reports_are_in_one_list_with_menu_links_per_layer(pool: Pg
     assert_eq!(layer::Layer::parse("nonsense"), layer::Layer::All);
 }
 
-/// No template says "private post" or "hidden post" (or the like) for the
+/// No template says "kryphocron post" or "hidden post" (or the like) for the
 /// kryphocron and Umbrae layers.
 #[test]
 fn no_template_uses_the_old_layer_words() {

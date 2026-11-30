@@ -346,8 +346,8 @@ pub fn label_of(to: impl AsRef<str>) -> &'static str {
 #[must_use]
 pub fn account_of(subject: impl AsRef<str>) -> String {
     let subject = subject.as_ref();
-    if crate::model::subject::is_hidden_uri(subject) {
-        return crate::model::subject::hidden_author_segment(subject)
+    if crate::model::subject::is_umbrae_uri(subject) {
+        return crate::model::subject::umbrae_author_segment(subject)
             .unwrap_or_default()
             .to_owned();
     }

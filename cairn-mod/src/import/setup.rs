@@ -48,8 +48,8 @@ pub struct Inputs {
     pub prism_did: Did,
     /// `--public-url`.
     pub public_url: Option<String>,
-    /// `--private-host`.
-    pub private_host: Option<String>,
+    /// `--kryphocron-host`.
+    pub kryphocron_host: Option<String>,
     /// `--pds-url`.
     pub pds_url: Option<NormalizedUrl>,
     /// `--repo-key` (a `did:key`).
@@ -197,7 +197,7 @@ pub fn prepare(
             let twin = identity::existing_kryphocron_twin(
                 loaded,
                 &plan.key,
-                inputs.private_host.as_deref(),
+                inputs.kryphocron_host.as_deref(),
                 &absent,
             )?;
             (Some(public), twin)
@@ -205,7 +205,7 @@ pub fn prepare(
         None => {
             let twin = identity::generated_kryphocron_twin(
                 &plan.public_url,
-                inputs.private_host.as_deref(),
+                inputs.kryphocron_host.as_deref(),
                 inputs.config_dir.join(generate::TWIN_KEY),
             )?;
             (None, twin)

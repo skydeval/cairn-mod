@@ -62,7 +62,7 @@ use crate::error::Error;
 use crate::model::labeler::umbrae_gate;
 use crate::model::queues::QueueAccess;
 use crate::model::reports::is_appeal;
-use crate::model::subject::{HiddenUri, Subject, SubjectKind, is_hidden_uri};
+use crate::model::subject::{Subject, SubjectKind, UmbraeUri, is_umbrae_uri};
 use crate::ui::actions::ActionPanel;
 use crate::ui::capture::{account_basis, not_revealable, own_basis};
 use crate::ui::case::{Case, CaseFilter, CaseKey, CaseTab, Viewer};
@@ -190,11 +190,11 @@ fn link(path: &str, pairs: &[(&str, &str)]) -> String {
 #[must_use]
 pub fn is_post(subject: &Subject) -> bool {
     match subject.kind() {
-        SubjectKind::Record(r) => r.collection() == FEED_POST || subject.is_private_post(),
+        SubjectKind::Record(r) => r.collection() == FEED_POST || subject.is_kryphocron_post(),
         SubjectKind::Account
         | SubjectKind::Message { .. }
         | SubjectKind::Convo { .. }
-        | SubjectKind::Hidden(_) => false,
+        | SubjectKind::Umbrae(_) => false,
     }
 }
 
@@ -203,11 +203,11 @@ pub fn is_post(subject: &Subject) -> bool {
 /// quotes are not listed.
 #[must_use]
 pub fn has_quotes(subject: &Subject) -> bool {
-    subject.is_private_post() || subject.hidden_uri().is_some_and(open_hidden_post)
+    subject.is_kryphocron_post() || subject.umbrae_uri().is_some_and(open_umbrae_post)
 }
 
 /// Whether `h` is an Umbrae post this build parsed (not a repost).
-fn open_hidden_post(h: &HiddenUri) -> bool {
+fn open_umbrae_post(h: &UmbraeUri) -> bool {
     h.is_open() && h.is_post()
 }
 
@@ -342,7 +342,7 @@ async fn screen(st: &UiState, s: &Session, q: &ThreadQuery) -> Result<Response, 
                 .filter(|x| is_post(x))
                 .map(|x| link(CONVERSATION_PATH, &[("uri", &x.to_param())]))
                 .unwrap_or_default();
-            let umbrae = subject.as_ref().is_some_and(Subject::is_private_post);
+            let umbrae = subject.as_ref().is_some_and(Subject::is_kryphocron_post);
             let did = c.summary.account_did.as_str();
             let author = if umbrae {
                 link(AUTHOR_PATH, &[("did", did), ("source", "umbrae")])
@@ -400,8 +400,8 @@ pub struct Fetched {
 }
 
 /// Whether `uri` is a kryphocron post's URI.
-fn private_uri(uri: &str) -> bool {
-    Subject::record(uri).is_ok_and(|s| s.is_private_post())
+fn kryphocron_uri(uri: &str) -> bool {
+    Subject::record(uri).is_ok_and(|s| s.is_kryphocron_post())
 }
 
 /// The reported post alone, at depth 0.
@@ -427,7 +427,7 @@ pub async fn read_conversation(
     anchor: &Subject,
 ) -> Result<Fetched, Error> {
     let a = anchor.to_param();
-    if anchor.is_private_post() {
+    if anchor.is_kryphocron_post() {
         if own_basis(&mut *conn, anchor).await?.is_none() {
             return Err(not_revealable().into());
         }
@@ -459,7 +459,7 @@ pub async fn read_conversation(
                     items.extend(
                         posts
                             .into_iter()
-                            .filter(|p| private_uri(&p.uri) && p.uri != a)
+                            .filter(|p| kryphocron_uri(&p.uri) && p.uri != a)
                             .map(|p| ThreadItem {
                                 author: nav::account_of(&p.uri),
                                 created_at: p.created_at.to_rfc3339(),
@@ -534,7 +534,7 @@ pub async fn read_author(
                 ListAnswer::Page { posts, cursor, .. } => Fetched {
                     items: posts
                         .into_iter()
-                        .filter(|p| private_uri(&p.uri) && nav::account_of(&p.uri) == did)
+                        .filter(|p| kryphocron_uri(&p.uri) && nav::account_of(&p.uri) == did)
                         .filter_map(|p| {
                             let parent = p
                                 .value
@@ -649,7 +649,7 @@ pub async fn read_quotes(
         });
     };
     let a = anchor.to_param();
-    let hidden = anchor.hidden_uri().is_some();
+    let umbrae = anchor.umbrae_uri().is_some();
     let home = umbrae_of(&a);
     Ok(
         match svc.list_e5(ListBy::QuoteOf(a.clone()), cursor).await {
@@ -658,11 +658,11 @@ pub async fn read_quotes(
                     .into_iter()
                     .filter(|p| p.uri != a)
                     .filter(|p| {
-                        if hidden {
-                            HiddenUri::parse_post(&p.uri).is_some()
+                        if umbrae {
+                            UmbraeUri::parse_post(&p.uri).is_some()
                                 && same_umbrae(home, umbrae_of(&p.uri))
                         } else {
-                            private_uri(&p.uri)
+                            kryphocron_uri(&p.uri)
                         }
                     })
                     .map(|p| ThreadItem {
@@ -811,7 +811,7 @@ async fn stored_text(
 ) -> Result<(String, String, String), sqlx::Error> {
     let t = preview::compact(conn, uri, viewing).await?;
     Ok(match t.post {
-        None if is_hidden_uri(uri) => (String::new(), preview::NO_COPY.to_owned(), String::new()),
+        None if is_umbrae_uri(uri) => (String::new(), preview::NO_COPY.to_owned(), String::new()),
         None => (
             String::new(),
             "cairn holds no copy of this post. Open it to capture it.".to_owned(),
@@ -834,9 +834,9 @@ async fn stored_text(
 /// The subject a message row acts on: a post, or an Umbrae post this build
 /// parsed (a closed one, or an Umbrae repost, gets no actions).
 fn row_subject(uri: &str) -> Option<Subject> {
-    if is_hidden_uri(uri) {
-        return Subject::hidden_screen(uri)
-            .filter(|s| s.hidden_uri().is_some_and(open_hidden_post));
+    if is_umbrae_uri(uri) {
+        return Subject::umbrae_screen(uri)
+            .filter(|s| s.umbrae_uri().is_some_and(open_umbrae_post));
     }
     Subject::record(uri).ok().filter(is_post)
 }
@@ -870,8 +870,8 @@ async fn rows_of(
         if !item.gone.is_empty() {
             m.note = format!("This post is {}.", item.gone);
         } else if f.stored
-            || is_hidden_uri(&item.uri)
-            || subject.as_ref().is_some_and(Subject::is_private_post)
+            || is_umbrae_uri(&item.uri)
+            || subject.as_ref().is_some_and(Subject::is_kryphocron_post)
         {
             // A kryphocron or Umbrae post's text only ever comes from cairn's
             // own copy.
@@ -1070,8 +1070,8 @@ pub async fn quotes(
             _ => {}
         }
     }
-    let anchor = if is_hidden_uri(&uri) {
-        Subject::hidden_screen(&uri)
+    let anchor = if is_umbrae_uri(&uri) {
+        Subject::umbrae_screen(&uri)
     } else {
         Subject::record(&uri).ok().filter(is_post)
     };

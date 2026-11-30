@@ -15,7 +15,7 @@
 //! - [`timeline`]: the days `getAccountTimeline` serves.
 //!
 //! Nothing here reads a snapshot, a record value, a comment, a note,
-//! `mod_tool`, an email's text or a `private_view` row, or decodes. No
+//! `mod_tool`, an email's text or a `kryphocron_view` row, or decodes. No
 //! value served is free text.
 
 pub mod compute;

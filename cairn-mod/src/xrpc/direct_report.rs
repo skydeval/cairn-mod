@@ -7,22 +7,22 @@
 //!   reasonType, reason?}`. `labeler` is an Umbrae id or a public labeler's
 //!   DID; `subject` a `com.atproto.admin.defs#repoRef`, a
 //!   `com.atproto.repo.strongRef` or a
-//!   `tools.cairn.moderation.defs#hiddenPostRef`. To an active Umbrae
+//!   `tools.cairn.moderation.defs#umbraePostRef`. To an active Umbrae
 //!   moderation labeler: a report on its own case space (a
 //!   `tools.kryphocron.*` subject is `400 SubjectOutOfScope`). To an active
 //!   public moderation labeler: an Umbrae post only, filed on its author's
 //!   account with the post as evidence
-//!   ([`crate::intake::Intake::file_hidden_account_report`]); any other
+//!   ([`crate::intake::Intake::file_umbrae_account_report`]); any other
 //!   subject is `400 InvalidRequest` (it goes through the PDS), and a
-//!   `reason` naming an Umbrae post is `400 HiddenPostUriInText`. An unknown
+//!   `reason` naming an Umbrae post is `400 UmbraePostUriInText`. An unknown
 //!   id, a labels-only, draft or retired labeler all get one answer, `400
-//!   InvalidRequest` "labeler not available". A `hiddenPostRef` while
-//!   Umbrae-post reads are off is `400 HiddenPostsUnavailable`.
+//!   InvalidRequest` "labeler not available". A `umbraePostRef` while
+//!   Umbrae-post reads are off is `400 UmbraePostsUnavailable`.
 //! - **`POST tools.cairn.report.getMyDirectReports`** `{cursor?, limit?}`
 //!   (`limit` 1–100, default 50): the caller's own reports (the
 //!   `modEventReport`s they created) on Umbrae labelers, and on public
 //!   labelers where the report carries an Umbrae post, newest first. Each
-//!   has `labeler`, `subject` (an Umbrae post's `hiddenPostRef`, never its
+//!   has `labeler`, `subject` (an Umbrae post's `umbraePostRef`, never its
 //!   author's account), `state` (`open` until its report is closed) and
 //!   `updatedAt`. With Umbrae labelers off, Umbrae entries are left out.
 //!
@@ -80,10 +80,10 @@ use super::input::{DEFAULT_JSON_LIMIT, route_body_limit};
 use super::labeler_team::{authorization, no_store};
 use crate::auth::service::AudForm;
 use crate::clients::pds::RecordSource;
-use crate::config::{Config, HiddenPosts};
+use crate::config::{Config, UmbraePosts};
 use crate::error::{Error, XrpcError};
-use crate::intake::emit::{EmitOptions, hidden_posts_unavailable};
-use crate::intake::hidden::HiddenReport;
+use crate::intake::emit::{EmitOptions, umbrae_posts_unavailable};
+use crate::intake::umbrae_report::UmbraeReport;
 use crate::intake::{AuthorResolver, Intake};
 use crate::model::cid::RecordCid;
 use crate::model::events::{APPEAL_REASONS, Event, EventType};
@@ -94,7 +94,7 @@ use crate::model::scope::{E1Caller, MEMBERSHIP_BUDGET, MembershipSource};
 use crate::model::snapshot::chain::{AppviewSource, IndexSource};
 use crate::model::snapshot::e5::RequestBudget;
 use crate::model::subject::keys::event_key_columns;
-use crate::model::subject::{EventKey, HiddenUri, Subject, is_hidden_uri};
+use crate::model::subject::{EventKey, Subject, UmbraeUri, is_umbrae_uri};
 use crate::outbox::rows::TargetResolver;
 
 /// `tools.cairn.report.createDirectReport`.
@@ -102,7 +102,7 @@ pub const CREATE_DIRECT_REPORT: &str = "tools.cairn.report.createDirectReport";
 /// `tools.cairn.report.getMyDirectReports`.
 pub const GET_MY_DIRECT_REPORTS: &str = "tools.cairn.report.getMyDirectReports";
 /// An Umbrae post's subject reference.
-pub const HIDDEN_POST_REF: &str = "tools.cairn.moderation.defs#hiddenPostRef";
+pub const UMBRAE_POST_REF: &str = "tools.cairn.moderation.defs#umbraePostRef";
 
 /// `getMyDirectReports`' default page.
 pub const DEFAULT_MINE: i64 = 50;
@@ -290,22 +290,22 @@ pub(crate) fn membership_unavailable() -> XrpcError {
     )
 }
 
-/// `400 HiddenPostReportDirect`: a PDS-proxied report naming an Umbrae post.
-pub fn hidden_post_report_direct() -> XrpcError {
+/// `400 UmbraePostReportDirect`: a PDS-proxied report naming an Umbrae post.
+pub fn umbrae_post_report_direct() -> XrpcError {
     XrpcError::bad_request(
-        "HiddenPostReportDirect",
+        "UmbraePostReportDirect",
         "an Umbrae post is reported to this service directly, not through a PDS",
     )
 }
 
 /// Whether a report's `subject` names an Umbrae post: a
-/// `hiddenPostRef`, or any reference whose `uri` is in the Umbrae family.
-pub fn names_hidden_post(subject: &Value) -> bool {
-    subject.get("$type").and_then(Value::as_str) == Some(HIDDEN_POST_REF)
+/// `umbraePostRef`, or any reference whose `uri` is in the Umbrae family.
+pub fn names_umbrae_post(subject: &Value) -> bool {
+    subject.get("$type").and_then(Value::as_str) == Some(UMBRAE_POST_REF)
         || subject
             .get("uri")
             .and_then(Value::as_str)
-            .is_some_and(is_hidden_uri)
+            .is_some_and(is_umbrae_uri)
 }
 
 // --- createDirectReport -----------------------------------------------------
@@ -326,14 +326,14 @@ pub(crate) enum DirectSubject {
     /// An account or a public record (with its CID).
     Plain(Subject, Option<String>),
     /// An Umbrae post (with the CID the member named): its subject too.
-    Hidden(HiddenUri, Option<String>, Subject),
+    Umbrae(UmbraeUri, Option<String>, Subject),
 }
 
 impl DirectSubject {
     /// The subject and the CID named.
     pub(crate) fn subject(&self) -> (&Subject, Option<&str>) {
         match self {
-            Self::Plain(s, c) | Self::Hidden(_, c, s) => (s, c.as_deref()),
+            Self::Plain(s, c) | Self::Umbrae(_, c, s) => (s, c.as_deref()),
         }
     }
 
@@ -341,14 +341,14 @@ impl DirectSubject {
     pub(crate) fn to_json(&self) -> Value {
         match self {
             Self::Plain(s, c) => subject_json(s, c.as_deref()),
-            Self::Hidden(h, c, _) => hidden_ref(h, c.as_deref()),
+            Self::Umbrae(h, c, _) => umbrae_ref(h, c.as_deref()),
         }
     }
 }
 
-/// A `hiddenPostRef`: the URI (its canonical text) and, when known, the CID.
-fn hidden_ref(uri: impl serde::Serialize, cid: Option<&str>) -> Value {
-    let mut v = json!({"$type": HIDDEN_POST_REF, "uri": uri});
+/// A `umbraePostRef`: the URI (its canonical text) and, when known, the CID.
+fn umbrae_ref(uri: impl serde::Serialize, cid: Option<&str>) -> Value {
+    let mut v = json!({"$type": UMBRAE_POST_REF, "uri": uri});
     if let Some(c) = cid {
         v["cid"] = Value::String(c.to_owned());
     }
@@ -356,13 +356,13 @@ fn hidden_ref(uri: impl serde::Serialize, cid: Option<&str>) -> Value {
 }
 
 /// The subject: one of the three references, each with the live bounds. A
-/// `hiddenPostRef` while Umbrae-post reads are off is refused first.
-pub(crate) fn parse_subject(v: &Value, reads: HiddenPosts) -> Result<DirectSubject, XrpcError> {
+/// `umbraePostRef` while Umbrae-post reads are off is refused first.
+pub(crate) fn parse_subject(v: &Value, reads: UmbraePosts) -> Result<DirectSubject, XrpcError> {
     let field = |k: &str| v.get(k).and_then(Value::as_str);
     match field("$type") {
-        Some(HIDDEN_POST_REF) => {
-            if reads == HiddenPosts::Off {
-                return Err(hidden_posts_unavailable());
+        Some(UMBRAE_POST_REF) => {
+            if reads == UmbraePosts::Off {
+                return Err(umbrae_posts_unavailable());
             }
             let uri = field("uri")
                 .ok_or_else(|| XrpcError::invalid_request("subject.uri is required"))?;
@@ -373,24 +373,24 @@ pub(crate) fn parse_subject(v: &Value, reads: HiddenPosts) -> Result<DirectSubje
                         .map_err(|_| XrpcError::invalid_request("subject.cid is not a record CID"))
                 })
                 .transpose()?;
-            let subject = Subject::hidden(uri).map_err(XrpcError::from)?;
-            let hidden = subject
-                .hidden_uri()
+            let subject = Subject::umbrae(uri).map_err(XrpcError::from)?;
+            let umbrae = subject
+                .umbrae_uri()
                 .cloned()
                 .ok_or_else(XrpcError::internal)?;
-            Ok(DirectSubject::Hidden(hidden, cid, subject))
+            Ok(DirectSubject::Umbrae(umbrae, cid, subject))
         }
         Some(STRONG_REF | REPO_REF) => {
-            if names_hidden_post(v) {
+            if names_umbrae_post(v) {
                 return Err(XrpcError::invalid_request(
-                    "an Umbrae post is reported as a hiddenPostRef",
+                    "an Umbrae post is reported as an umbraePostRef",
                 ));
             }
             let (s, c) = super::create_report::parse_subject(v)?;
             Ok(DirectSubject::Plain(s, c))
         }
         _ => Err(XrpcError::invalid_request(
-            "subject must be a repoRef, a strongRef or a hiddenPostRef",
+            "subject must be a repoRef, a strongRef or an umbraePostRef",
         )),
     }
 }
@@ -399,9 +399,9 @@ pub(crate) fn parse_subject(v: &Value, reads: HiddenPosts) -> Result<DirectSubje
 /// moderation labeler by its Umbrae id (while Umbrae labelers are on), or
 /// an active public moderation labeler by its public DID. A moderation
 /// labeler's Umbrae twin has the labeler's public DID as its Umbrae id: a
-/// report on an Umbrae post (`hidden`) naming that DID goes to the twin when
+/// report on an Umbrae post (`umbrae_post`) naming that DID goes to the twin when
 /// it is on, and any other report to the public labeler.
-fn reportable(st: &AppState, labeler: &str, hidden: bool) -> Option<Entry> {
+fn reportable(st: &AppState, labeler: &str, umbrae_post: bool) -> Option<Entry> {
     let on = umbrae_on(st);
     let named: Vec<std::sync::Arc<crate::model::labeler::registry::Labeler>> = st
         .registry
@@ -420,7 +420,7 @@ fn reportable(st: &AppState, labeler: &str, hidden: bool) -> Option<Entry> {
     let pick = match (umbrae, public) {
         // The same DID twice: the public labeler and its twin.
         (Some(t), Some(p)) => {
-            if hidden {
+            if umbrae_post {
                 t
             } else {
                 p
@@ -460,9 +460,9 @@ where
         }
         check_no_nul("reason", r)?;
     }
-    let subject = parse_subject(&input.subject, st.config.prism.hidden_posts)?;
-    let hidden = matches!(subject, DirectSubject::Hidden(..));
-    let entry = reportable(st, &input.labeler, hidden).ok_or_else(not_available)?;
+    let subject = parse_subject(&input.subject, st.config.prism.umbrae_posts)?;
+    let umbrae = matches!(subject, DirectSubject::Umbrae(..));
+    let entry = reportable(st, &input.labeler, umbrae).ok_or_else(not_available)?;
     let labeler = entry.labeler.get();
     // A community labeler takes reports from its community's members alone,
     // by prism's answer, asked before anything else about the report. An
@@ -499,11 +499,11 @@ where
             scheduled: None,
             mailer: None,
             audience: None,
-            hidden_evidence: None,
+            umbrae_evidence: None,
         };
         route.intake.emit(&ev, &opts).await?
     } else {
-        let DirectSubject::Hidden(hidden, cid, _) = &subject else {
+        let DirectSubject::Umbrae(umbrae, cid, _) = &subject else {
             return Err(XrpcError::invalid_request(
                 "only an Umbrae post is reported to this labeler directly; report anything \
                  else through your PDS",
@@ -519,9 +519,9 @@ where
         {
             return Err(account_takedown());
         }
-        let report = HiddenReport {
+        let report = UmbraeReport {
             labeler_id: labeler.id,
-            hidden: hidden.clone(),
+            umbrae: umbrae.clone(),
             cid: cid.clone(),
             reporter: reporter.clone(),
             reason_type: input.reason_type.clone(),
@@ -529,7 +529,7 @@ where
         };
         route
             .intake
-            .file_hidden_account_report(
+            .file_umbrae_account_report(
                 &report,
                 &st.labelers,
                 &*route.background,
@@ -593,8 +593,8 @@ struct MineRow {
     created_at: DateTime<Utc>,
     status: Option<String>,
     updated_at: Option<DateTime<Utc>>,
-    hidden_uri: Option<String>,
-    hidden_cid: Option<String>,
+    umbrae_uri: Option<String>,
+    umbrae_cid: Option<String>,
     #[sqlx(flatten)]
     key: EventKey,
     meta: Value,
@@ -603,12 +603,12 @@ struct MineRow {
 
 impl MineRow {
     fn subject(&self) -> Value {
-        if let Some(uri) = &self.hidden_uri {
-            return hidden_ref(uri, self.hidden_cid.as_deref());
+        if let Some(uri) = &self.umbrae_uri {
+            return umbrae_ref(uri, self.umbrae_cid.as_deref());
         }
         let s = self.key.view_subject(&self.meta);
-        match s.hidden_uri() {
-            Some(h) => hidden_ref(h, self.subject_cid.as_deref()),
+        match s.umbrae_uri() {
+            Some(h) => umbrae_ref(h, self.subject_cid.as_deref()),
             None => subject_lex(&s, self.subject_cid.as_deref()),
         }
     }
@@ -651,11 +651,11 @@ async fn my_reports(
                 (SELECT i.did FROM labeler_identity i
                  WHERE i.labeler_id = l.id AND i.side = 'public') AS public_did,
                 e.report_type, e.created_at, r.status, r.updated_at,
-                h.uri AS hidden_uri, h.cid AS hidden_cid, {}, e.meta, e.subject_cid
+                h.uri AS umbrae_uri, h.cid AS umbrae_cid, {}, e.meta, e.subject_cid
          FROM moderation_event e
          JOIN labeler l ON l.id = e.labeler_id
          LEFT JOIN report r ON r.event_id = e.id
-         LEFT JOIN hidden_evidence h ON h.event_id = e.id
+         LEFT JOIN umbrae_evidence h ON h.event_id = e.id
          WHERE e.action = 'modEventReport' AND e.created_by = $1
            AND l.state <> 'deleted' AND NOT {}
            AND ((l.umbrae_id IS NOT NULL AND $2) OR (l.umbrae_id IS NULL AND h.event_id IS NOT NULL))

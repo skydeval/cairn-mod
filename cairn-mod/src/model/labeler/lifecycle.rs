@@ -245,7 +245,7 @@ async fn plan_on(conn: &mut PgConnection, id: i64) -> Result<Option<DeletePlan>,
     };
     let identities: Vec<(String, Option<String>)> = sqlx::query_as(
         "SELECT did, pds_url FROM labeler_identity WHERE labeler_id = $1
-         ORDER BY side = 'private', id",
+         ORDER BY side = 'kryphocron', id",
     )
     .bind(id)
     .fetch_all(&mut *conn)
@@ -483,7 +483,7 @@ pub async fn delete(
     // escalate event stays, and loses its "Flagged to" link); its records
     // and images.
     for sql in [
-        "DELETE FROM hidden_evidence
+        "DELETE FROM umbrae_evidence
          WHERE event_id IN (SELECT id FROM moderation_event WHERE labeler_id = $1)",
         "DELETE FROM umbrae_flag
          WHERE labeler_id = $1 OR target_id = $1

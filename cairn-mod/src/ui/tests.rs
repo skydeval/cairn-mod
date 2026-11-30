@@ -224,7 +224,7 @@ async fn the_header_reads_the_holds_and_connections_from_service_state(pool: PgP
            ('labels_held_after_restore', 'true', clock_timestamp()),
            ('timed_reversals_held_after_restore', 'true', clock_timestamp()),
            ('subscribe_connections_since_restore',
-            '[{\"labeler\": \"private\", \"cursor\": \"7\", \"futureCursor\": true, \"at\": \"2026-11-02T00:00:00Z\"}]', clock_timestamp())",
+            '[{\"labeler\": \"kryphocron\", \"cursor\": \"7\", \"futureCursor\": true, \"at\": \"2026-11-02T00:00:00Z\"}]', clock_timestamp())",
     )
     .execute(&pool)
     .await
@@ -365,7 +365,7 @@ async fn env(pool: &PgPool) -> Env {
         },
         reasons: crate::model::reasons::ReasonList::default_list().into(),
         service_did: loaded.config.service.did.as_str().to_owned(),
-        private_labeler_did: loaded.config.private_labeler.did.as_str().to_owned(),
+        kryphocron_labeler_did: loaded.config.kryphocron_labeler.did.as_str().to_owned(),
         public_sources: Arc::new(loaded.config.snapshot.public_sources.clone()),
         service: None,
         refresh_gate: Arc::default(),

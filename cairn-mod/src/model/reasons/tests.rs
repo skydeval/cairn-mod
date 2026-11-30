@@ -229,7 +229,7 @@ fn every_committed_lexicon_parses() {
         "tools.cairn.appview.defs",
         "tools.cairn.appview.getMemberships",
         "tools.cairn.appview.getRecordVersions",
-        "tools.cairn.appview.listPrivatePosts",
+        "tools.cairn.appview.listKryphocronPosts",
     ] {
         assert!(lex.get(id).is_some(), "{id}");
     }

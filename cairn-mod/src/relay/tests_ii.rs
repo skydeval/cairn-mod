@@ -129,7 +129,7 @@ async fn per_relay_chains_remember_a_skipped_rev_and_raise_it_once(pool: PgPool)
              to_jsonb(clock_timestamp() - interval '61 seconds'))
          WHERE relay = $1",
     )
-    .bind
+    .bind(R2)
     .execute(&pool)
     .await
     .unwrap();
@@ -253,7 +253,7 @@ async fn bounds_on_versions_ops_and_blocks_hold_per_relay(pool: PgPool) {
         "UPDATE relay_chain SET ops_day = (clock_timestamp() AT TIME ZONE 'UTC')::date,
              ops_count = 9999 WHERE relay = $1",
     )
-    .bind
+    .bind(R1)
     .execute(&pool)
     .await
     .unwrap();
@@ -441,7 +441,7 @@ fn cid_of(v: &serde_json::Value) -> String {
 }
 
 async fn track_priv(pool: &PgPool, rkey: &str) -> i64 {
-    let id = EventFixture::new("modEventReport", &TestSubject::private_post(DID, rkey))
+    let id = EventFixture::new("modEventReport", &TestSubject::kryphocron_post(DID, rkey))
         .insert(pool)
         .await;
     sqlx::query("INSERT INTO tracked_account (did) VALUES ($1) ON CONFLICT DO NOTHING")

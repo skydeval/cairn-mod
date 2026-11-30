@@ -356,7 +356,7 @@ async fn the_prism_stub_answers_e6_only_for_the_labelers_it_lists() {
     let ctl = Ctl::new(prism::initial());
     ctl.update(|s| {
         s["publicLabeler"] = json!("did:web:mod.example");
-        s["privateLabeler"] = json!("did:web:private.mod.example");
+        s["kryphocronLabeler"] = json!("did:web:kryphocron.mod.example");
     });
     let base = up(prism::router(ctl.clone())).await;
     let call = |iss: &str| {
@@ -375,14 +375,14 @@ async fn the_prism_stub_answers_e6_only_for_the_labelers_it_lists() {
         }
     };
     let l2 = "did:web:l2.example";
-    let twin = "did:web:l2-private.example";
+    let twin = "did:web:l2-kryphocron.example";
     assert_eq!(call("did:web:mod.example").await.0, 200);
     assert_eq!(call(l2).await.0, 401, "not listed yet");
     assert_eq!(call(twin).await.0, 401);
 
     let edit = format!("{base}/_stub/labelers");
     assert_eq!(
-        post(&edit, &json!({"list": {l2: "public", twin: "private"}})).await,
+        post(&edit, &json!({"list": {l2: "public", twin: "kryphocron"}})).await,
         204
     );
     let (s, b) = call(l2).await;

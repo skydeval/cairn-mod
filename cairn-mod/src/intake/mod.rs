@@ -42,14 +42,14 @@
 pub mod capture;
 pub mod emit;
 pub mod flag;
-pub mod hidden;
 pub mod reveal_fetch;
+pub mod umbrae_report;
 pub mod wording;
 
 #[cfg(test)]
-mod hidden_tests;
-#[cfg(test)]
 pub(crate) mod tests;
+#[cfg(test)]
+mod umbrae_report_tests;
 
 use std::future::Future;
 use std::sync::Arc;
@@ -237,7 +237,7 @@ fn event_error(e: EventError) -> XrpcError {
 pub(crate) fn record_uri(subject: &Subject) -> Option<String> {
     match subject.kind() {
         SubjectKind::Record(r) => Some(format!("at://{}/{}", subject.did(), r.path())),
-        SubjectKind::Hidden(h) => Some(h.as_bind().to_owned()),
+        SubjectKind::Umbrae(h) => Some(h.as_bind().to_owned()),
         SubjectKind::Account | SubjectKind::Message { .. } | SubjectKind::Convo { .. } => None,
     }
 }
@@ -246,7 +246,7 @@ pub(crate) fn record_uri(subject: &Subject) -> Option<String> {
 pub(crate) fn is_chat(subject: &Subject) -> bool {
     match subject.kind() {
         SubjectKind::Message { .. } | SubjectKind::Convo { .. } => true,
-        SubjectKind::Account | SubjectKind::Record(_) | SubjectKind::Hidden(_) => false,
+        SubjectKind::Account | SubjectKind::Record(_) | SubjectKind::Umbrae(_) => false,
     }
 }
 
@@ -340,7 +340,7 @@ where
         let feed_subject = match subject.kind() {
             SubjectKind::Account => true,
             SubjectKind::Record(_) => record_uri(subject) == Some(profile_uri(subject.did())),
-            SubjectKind::Message { .. } | SubjectKind::Convo { .. } | SubjectKind::Hidden(_) => {
+            SubjectKind::Message { .. } | SubjectKind::Convo { .. } | SubjectKind::Umbrae(_) => {
                 false
             }
         };
@@ -548,7 +548,7 @@ where
             .iter()
             .any(|s| matches!(s, PublicSource::Pds));
         // An Umbrae post is never read from a PDS.
-        if input.tier == ReadTier::Hidden || (input.tier == ReadTier::Public && !pds_listed) {
+        if input.tier == ReadTier::Umbrae || (input.tier == ReadTier::Public && !pds_listed) {
             return;
         }
         let Some(host) = outcome.pds_host.clone() else {

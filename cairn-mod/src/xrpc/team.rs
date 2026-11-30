@@ -374,8 +374,8 @@ async fn member_view(st: &AppState, did: &str) -> Response {
 /// and nothing else. This checks the configured twin's DID; the roster
 /// rule of [`crate::model::team::identity_refusal`] covers every twin
 /// recorded in the database.
-fn not_private_labeler(st: &AppState, did: &str) -> Result<(), XrpcError> {
-    if did == st.config.private_labeler.did.as_str() {
+fn not_kryphocron_labeler(st: &AppState, did: &str) -> Result<(), XrpcError> {
+    if did == st.config.kryphocron_labeler.did.as_str() {
         Err(XrpcError::invalid_request(
             "the kryphocron twin's DID cannot be a member",
         ))
@@ -430,7 +430,7 @@ pub async fn add_member(State(st): State<AppState>, headers: HeaderMap, body: By
     };
     let r = async {
         did_ok(&inp.did)?;
-        not_private_labeler(&st, &inp.did)?;
+        not_kryphocron_labeler(&st, &inp.did)?;
         let role = wire_role(&st, role_of(&inp.role)?).await?;
         let has_role: bool = sqlx::query_scalar(
             "SELECT EXISTS (SELECT 1 FROM member_role
@@ -482,7 +482,7 @@ pub async fn update_member(
     };
     let r = async {
         did_ok(&inp.did)?;
-        not_private_labeler(&st, &inp.did)?;
+        not_kryphocron_labeler(&st, &inp.did)?;
         let token = inp.role.as_deref().map(role_of).transpose()?;
         let role = match token {
             Some(t) => Some(wire_role(&st, t).await?),
@@ -547,7 +547,7 @@ pub async fn delete_member(
     };
     let r = async {
         did_ok(&inp.did)?;
-        not_private_labeler(&st, &inp.did)?;
+        not_kryphocron_labeler(&st, &inp.did)?;
         if inp.did == by {
             return Err(XrpcError::bad_request(
                 "CannotDeleteSelf",

@@ -33,9 +33,9 @@ use crate::stubs::Ctl;
 use crate::testing::{LabelFixture, Reply, StubServer};
 
 const P_PUB: &str = "did:web:mod.example";
-const P_PRIV: &str = "did:web:labels-private.mod.example";
+const P_PRIV: &str = "did:web:labels-kryphocron.mod.example";
 const L2_PUB: &str = "did:web:eu.mod.example";
-const L2_PRIV: &str = "did:web:eu-private.mod.example";
+const L2_PRIV: &str = "did:web:eu-kryphocron.mod.example";
 const L3_PUB: &str = "did:web:notwin.mod.example";
 const AUTHOR: &str = "did:plc:authorzaaaaaaaaaaaaaaaaa";
 const MOD: &str = "did:plc:moderatorzaaaaaaaaaaaaaa";
@@ -58,7 +58,7 @@ fn post() -> Subject {
     Subject::record(&format!("at://{AUTHOR}/app.bsky.feed.post/3kpost")).unwrap()
 }
 
-fn private_post() -> Subject {
+fn kryphocron_post() -> Subject {
     Subject::record(&format!(
         "at://{AUTHOR}/tools.kryphocron.feed.postPrivate/3kpriv"
     ))
@@ -93,9 +93,9 @@ async fn setup(pool: &PgPool) {
     }
     for (labeler, side, did) in [
         (P, "public", P_PUB),
-        (P, "private", P_PRIV),
+        (P, "kryphocron", P_PRIV),
         (L2, "public", L2_PUB),
-        (L2, "private", L2_PRIV),
+        (L2, "kryphocron", L2_PRIV),
         (3, "public", L3_PUB),
     ] {
         let host = did.trim_start_matches("did:web:");
@@ -282,7 +282,7 @@ async fn each_labeler_signs_with_its_own_identity(pool: PgPool) {
     takedown(
         &pool,
         L2,
-        &private_post(),
+        &kryphocron_post(),
         &TargetMatch::NoTargets,
         None,
         &CoveredSet::default(),
@@ -291,7 +291,7 @@ async fn each_labeler_signs_with_its_own_identity(pool: PgPool) {
     takedown(
         &pool,
         P,
-        &private_post(),
+        &kryphocron_post(),
         &TargetMatch::NoTargets,
         None,
         &CoveredSet::default(),
@@ -306,7 +306,7 @@ async fn each_labeler_signs_with_its_own_identity(pool: PgPool) {
         &CoveredSet::default(),
     )
     .await;
-    let pp = private_post().label_uri();
+    let pp = kryphocron_post().label_uri();
     assert_eq!(active(&pool, L2_PRIV, &pp).await, ["!takedown"]);
     assert_eq!(active(&pool, P_PRIV, &pp).await, ["!takedown"]);
     assert_eq!(
@@ -333,8 +333,10 @@ async fn each_labeler_signs_with_its_own_identity(pool: PgPool) {
     assert_eq!(events, [L2, P, L2]);
     // Labeler 3 has no twin: its label store refuses a kryphocron post.
     let mut tx = OrderedTx::begin(&pool).await.unwrap();
-    tx.lock_uri(&private_post().uri().unwrap()).await.unwrap();
-    let mut ev = Event::new(EventType::Label, private_post(), MOD);
+    tx.lock_uri(&kryphocron_post().uri().unwrap())
+        .await
+        .unwrap();
+    let mut ev = Event::new(EventType::Label, kryphocron_post(), MOD);
     ev.labeler_id = 3;
     ev.create_label_vals = vec!["spam".into()];
     let w = write_event(&mut tx, &ev).await.unwrap();
@@ -387,7 +389,7 @@ async fn compat_views_list_only_the_labelers_own_labels(pool: PgPool) {
         .unwrap();
     assert_eq!(vals(l2), [("rude".to_owned(), L2_PUB.to_owned())]);
     // A twin's label is its labeler's, under the public DID.
-    let pp = private_post().label_uri();
+    let pp = kryphocron_post().label_uri();
     LabelFixture::new(L2_PRIV, &pp, "!hide", now)
         .insert(&pool)
         .await;
@@ -557,7 +559,7 @@ async fn label_only_takedowns_overlap_and_the_last_negation_opens_the_check(pool
     setup(&pool).await;
     confirm(&pool, &[P_PRIV, L2_PRIV]).await;
     let none = CoveredSet::default();
-    let pp = private_post();
+    let pp = kryphocron_post();
     takedown(&pool, L2, &pp, &TargetMatch::NoTargets, None, &none).await;
     takedown(&pool, P, &pp, &TargetMatch::NoTargets, None, &none).await;
     let r = reverse(&pool, P, &pp).await;
@@ -584,7 +586,7 @@ async fn an_unconfirmed_identitys_negation_opens_a_check(pool: PgPool) {
     setup(&pool).await;
     confirm(&pool, &[L2_PRIV]).await;
     let none = CoveredSet::default();
-    let pp = private_post();
+    let pp = kryphocron_post();
     takedown(&pool, L2, &pp, &TargetMatch::NoTargets, None, &none).await;
     takedown(&pool, P, &pp, &TargetMatch::NoTargets, None, &none).await;
     reverse(&pool, P, &pp).await;
@@ -703,7 +705,7 @@ struct Prism {
 async fn prism() -> Prism {
     let mut state = crate::stubs::prism::initial();
     state["publicLabeler"] = json!(P_PUB);
-    state["privateLabeler"] = json!(P_PRIV);
+    state["kryphocronLabeler"] = json!(P_PRIV);
     let ctl = Ctl::new(state);
     let (addr, _task) = crate::stubs::spawn(
         crate::stubs::prism::router(ctl.clone()),
@@ -737,7 +739,7 @@ impl Prism {
             Arc::new(clock.clone()),
         );
         let signer = ServiceSigner::new(did, key(seed), Arc::new(clock));
-        E6Client::new(Arc::new(PrismClient::private_labeler(
+        E6Client::new(Arc::new(PrismClient::kryphocron_labeler(
             http, resolver, signer, PRISM, None,
         )))
     }

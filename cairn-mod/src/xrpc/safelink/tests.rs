@@ -4,7 +4,7 @@ use sqlx::PgPool;
 use super::*;
 use crate::auth::roles::Role;
 use crate::auth::service::tests::Issuer;
-use crate::xrpc::tests::{Env, PRIVATE_DID, env};
+use crate::xrpc::tests::{Env, KRYPHOCRON_DID, env};
 
 const PUBLIC_DID: &str = "did:web:mod.example";
 const MARKER: &str = "MARKERq7z";
@@ -197,8 +197,8 @@ async fn the_public_labelers_did_is_the_audience(pool: PgPool) {
         assert_eq!(s, 200, "{aud}");
     }
     for aud in [
-        PRIVATE_DID.to_owned(),
-        format!("{PRIVATE_DID}#atproto_labeler"),
+        KRYPHOCRON_DID.to_owned(),
+        format!("{KRYPHOCRON_DID}#atproto_labeler"),
     ] {
         let (s, _) = raw(&e, QUERY_EVENTS, b"{}".to_vec(), &triage, &aud).await;
         assert_eq!(s, 401, "{aud}");

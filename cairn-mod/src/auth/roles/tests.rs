@@ -172,12 +172,12 @@ fn horizon_reveal_is_the_owners_alone_by_default() {
     assert!(CALL_SITES.iter().all(|c| c.permission != p));
 }
 
-/// `horizon.hidden_posts` is per labeler, held by every built-in but
+/// `horizon.umbrae_posts` is per labeler, held by every built-in but
 /// `verifier` and ticked for a new role, and gates nothing in cairn.
 #[test]
-fn horizon_hidden_posts_is_every_moderation_roles_by_default() {
-    let p = Permission::HorizonHiddenPosts;
-    assert_eq!(p.id(), "horizon.hidden_posts");
+fn horizon_umbrae_posts_is_every_moderation_roles_by_default() {
+    let p = Permission::HorizonUmbraePosts;
+    assert_eq!(p.id(), "horizon.umbrae_posts");
     assert_eq!(p.scope(), Scope::Labeler);
     assert!(OWNER_PERMS.has(p));
     for r in ROLES {

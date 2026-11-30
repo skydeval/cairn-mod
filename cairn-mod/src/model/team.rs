@@ -410,7 +410,7 @@ pub async fn identity_refusal(
         .map(|(side, kind)| {
             if kind == "labels_only" {
                 "a labels-only labeler's DID cannot be a member"
-            } else if side == "private" {
+            } else if side == "kryphocron" {
                 "a kryphocron twin's DID cannot be a member"
             } else {
                 ""
@@ -1537,10 +1537,10 @@ pub(crate) async fn test_import_identities(pool: &PgPool) {
             "mod.example",
         ),
         (
-            "private",
-            "did:web:labels-private.mod.example",
-            "https://labels-private.mod.example",
-            "labels-private.mod.example",
+            "kryphocron",
+            "did:web:labels-kryphocron.mod.example",
+            "https://labels-kryphocron.mod.example",
+            "labels-kryphocron.mod.example",
         ),
     ] {
         sqlx::query(

@@ -101,7 +101,7 @@ pub async fn flag(
     did: &str,
     version_answer: bool,
 ) -> Result<(), sqlx::Error> {
-    if crate::model::subject::read_tier(uri) == crate::model::subject::ReadTier::Hidden {
+    if crate::model::subject::read_tier(uri) == crate::model::subject::ReadTier::Umbrae {
         return Ok(());
     }
     ensure_row(conn, uri, did).await?;
@@ -701,8 +701,8 @@ pub async fn note(
         let pds_can = !pushed(conn, uri, did).await?;
         // A takedown re-read reads no E5; an Umbrae post has no other source.
         let any = match crate::model::subject::read_tier(uri) {
-            crate::model::subject::ReadTier::Hidden => false,
-            crate::model::subject::ReadTier::Private => pds_can,
+            crate::model::subject::ReadTier::Umbrae => false,
+            crate::model::subject::ReadTier::Kryphocron => pds_can,
             crate::model::subject::ReadTier::Public => public_sources.iter().any(|s| match s {
                 PublicSource::Prism => false,
                 PublicSource::Pds => pds_can,

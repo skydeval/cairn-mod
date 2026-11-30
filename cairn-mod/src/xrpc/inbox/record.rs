@@ -1,6 +1,6 @@
 //! The inbox's `record` field, shared by `getActionedSubject` and `getReport`.
 //!
-//! - **Kryphocron tier** (a collection `is_private_collection` takes, such
+//! - **Kryphocron tier** (a collection `is_kryphocron_collection` takes, such
 //!   as `postPrivate`): never served, for any viewer, redacted or not.
 //! - **Public records**: the stored `subject_snapshot` value for the given
 //!   CID, only while that CID is the URI's current version
@@ -13,7 +13,7 @@ use serde_json::Value;
 use sqlx::PgPool;
 
 use crate::model::record::{ENCODED_CONTENT, decode_block, value_to_json};
-use crate::xrpc::compat::{is_private_collection, split_uri};
+use crate::xrpc::compat::{is_kryphocron_collection, split_uri};
 
 /// The `record` for `uri` at `cid`, or `None` when it is not served.
 ///
@@ -31,7 +31,7 @@ pub async fn record(
     let Some(cid) = cid.filter(|c| !c.is_empty()) else {
         return Ok(None);
     };
-    if is_private_collection(collection) {
+    if is_kryphocron_collection(collection) {
         return Ok(None);
     }
     let block: Option<Vec<u8>> = sqlx::query_scalar(

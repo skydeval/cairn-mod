@@ -10,7 +10,7 @@
 //!    is never accepted);
 //! 3. no U+0000 in `internalNote` or `publicNote`, and a bounded `meta`,
 //!    before any transaction; on a public labeler, no Umbrae post named in
-//!    either note (`400 HiddenPostUriInText`);
+//!    either note (`400 UmbraePostUriInText`);
 //! 4. one report-layer transaction: for an escalation, assignment or reopen
 //!    (the activities that can make a ticket a purge hold), the
 //!    lock-free `report.did` read (`400 ReportNotFound`, before any write)
@@ -180,7 +180,7 @@ pub async fn create_activity_as(
             .await
             .map_err(|e| Error::from(e).to_xrpc())?;
         if umbrae.is_none() {
-            return Err(umbrae_gate::hidden_uri_in_text());
+            return Err(umbrae_gate::umbrae_uri_in_text());
         }
     }
     let mut tx = OrderedTx::begin(pool)

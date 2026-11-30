@@ -22,17 +22,17 @@
 //! does, one cursor per labeler:
 //!
 //! - `cairn`: the public labeler's stream, no auth;
-//! - `cairnPrivate` (with `privateHost`, the `Host` to send, since the stub
+//! - `cairnKryphocron` (with `kryphocronHost`, the `Host` to send, since the stub
 //!   reaches cairn's loopback address): the kryphocron twin's stream, with
 //!   `Authorization: Bearer <token>` shaped as prism sends it: `iss` =
 //!   `prismDid` (bare), ES256K low-S with the stub's own `#atproto` key
 //!   (`prismKey`, the multikey to publish in prism's DID document at the
-//!   PLC stub), `aud` = `privateDid` (bare), `lxm` =
+//!   PLC stub), `aud` = `kryphocronDid` (bare), `lxm` =
 //!   `com.atproto.label.subscribeLabels`, `exp = iat + 60 s`, a random
 //!   `jti`, fresh for every connect; never in the query string. A refused
 //!   connect (`401`) counts in `authRefused` and is retried after 1 s with
 //!   a new token.
-//! - **Source binding**, with `publicDid` and `privateDid`: a public-DID
+//! - **Source binding**, with `publicDid` and `kryphocronDid`: a public-DID
 //!   label on a `tools.kryphocron.*` URI, a kryphocron-twin-DID label on any
 //!   other URI and any kryphocron-twin-DID account label are dropped and
 //!   counted in `dropped`.
@@ -50,7 +50,7 @@
 //!   after `FutureCursor`) starts a **generation** in `generations`
 //!   (`{stream, startedAt, endedAt, lastSeq, labels, verified, badSig,
 //!   unverifiable, dropped}`). It ends at cairn's tip: when a frame reaches
-//!   `tipSeq.public` / `tipSeq.private` (set them to the identity's
+//!   `tipSeq.public` / `tipSeq.kryphocron` (set them to the identity's
 //!   `max(seq)`), or else once no frame has come for `tipIdleMs` (default
 //!   2000). As prism does, a subject this stream had labeled that the new
 //!   generation did not re-issue is then dropped (no longer hidden),
@@ -84,12 +84,12 @@ pub fn initial() -> Value {
     json!({"cairn": null, "pds": null, "removeOnTakedown": false, "restoreRetryMs": 1000,
            "restoreWaitMs": 86_400_000u64, "notFoundWaitMs": 3_600_000u64,
            "subjects": {}, "received": 0,
-           "cairnPrivate": null, "privateHost": null,
-           "publicDid": null, "privateDid": null,
+           "cairnKryphocron": null, "kryphocronHost": null,
+           "publicDid": null, "kryphocronDid": null,
            "prismDid": "did:plc:prismstubzaaaaaaaaaaaaaa", "prismKeyHex": key_hex, "prismKey": multikey,
            "dropped": 0, "authRefused": 0,
            "labelKeys": {}, "verified": 0, "badSig": 0, "unverifiable": 0, "badSigs": [],
-           "endAtTip": false, "tipIdleMs": 2000, "tipSeq": {"public": null, "private": null},
+           "endAtTip": false, "tipIdleMs": 2000, "tipSeq": {"public": null, "kryphocron": null},
            "generations": [], "droppedAtTip": 0})
 }
 
@@ -101,13 +101,13 @@ fn prism_key(hex_key: &str) -> Option<SigningKey> {
 }
 
 /// The kryphocron stream's subscribe token, shaped as prism sends it:
-/// `None` while `prismDid`, `privateDid` or the key is missing.
+/// `None` while `prismDid`, `kryphocronDid` or the key is missing.
 pub fn prism_token(state: &Value) -> Option<String> {
     let key = prism_key(state["prismKeyHex"].as_str()?)?;
     let now = chrono::Utc::now().timestamp();
     let claims = Claims {
         iss: state["prismDid"].as_str()?.to_owned(),
-        aud: state["privateDid"].as_str()?.to_owned(),
+        aud: state["kryphocronDid"].as_str()?.to_owned(),
         exp: now + 60,
         iat: now,
         jti: hex::encode(proto_blue::crypto::random_bytes(16)),
@@ -124,14 +124,14 @@ pub fn prism_token(state: &Value) -> Option<String> {
 /// label on a `tools.kryphocron.*` URI, or a kryphocron-twin-DID label on
 /// anything else (an account included), or either DID's label on a URI no identity
 /// serves. A label from neither DID is not judged.
-pub fn misrouted(src: &str, uri: &str, public_did: &str, private_did: &str) -> bool {
+pub fn misrouted(src: &str, uri: &str, public_did: &str, kryphocron_did: &str) -> bool {
     if src.is_empty() {
         return false;
     }
     match kind_for_uri(uri) {
         Ok(LabelerKind::Kryphocron) => src == public_did,
-        Ok(LabelerKind::Public) => src == private_did,
-        Err(_) => src == public_did || src == private_did,
+        Ok(LabelerKind::Public) => src == kryphocron_did,
+        Err(_) => src == public_did || src == kryphocron_did,
     }
 }
 
@@ -342,17 +342,17 @@ pub fn take_frame(c: &Ctl, b: &[u8]) {
     let _ = take_frame_from(c, b, "public");
 }
 
-/// [`take_frame`], from `stream` (`public` or `private`): each label's
+/// [`take_frame`], from `stream` (`public` or `kryphocron`): each label's
 /// fate. A label whose signature fails against `labelKeys` is not applied.
 pub fn take_frame_from(c: &Ctl, b: &[u8], stream: &str) -> Vec<Taken> {
     let st = c.state();
     let public = st["publicDid"].as_str().unwrap_or_default().to_owned();
-    let private = st["privateDid"].as_str().unwrap_or_default().to_owned();
+    let kryphocron = st["kryphocronDid"].as_str().unwrap_or_default().to_owned();
     let (seq, labels) = full_labels_of(b);
     let mut out = Vec::new();
     for l in labels {
         bump(c, "received");
-        if misrouted(&l.src, &l.uri, &public, &private) {
+        if misrouted(&l.src, &l.uri, &public, &kryphocron) {
             bump(c, "dropped");
             out.push(Taken {
                 uri: l.uri,
@@ -466,25 +466,30 @@ pub fn future_cursor(body: &LexValue) -> bool {
 }
 
 /// The connect request of one stream: the public one as is; the kryphocron one
-/// with prism's Bearer token and, when set, `privateHost` as `Host`.
+/// with prism's Bearer token and, when set, `kryphocronHost` as `Host`.
 fn request(
     st: &Value,
-    private: bool,
+    kryphocron: bool,
     cursor: i64,
 ) -> Option<tokio_tungstenite::tungstenite::handshake::client::Request> {
     use tokio_tungstenite::tungstenite::client::IntoClientRequest;
-    let base = st[if private { "cairnPrivate" } else { "cairn" }].as_str()?;
+    let base = st[if kryphocron {
+        "cairnKryphocron"
+    } else {
+        "cairn"
+    }]
+    .as_str()?;
     let mut req = format!("{base}?cursor={cursor}")
         .into_client_request()
         .ok()?;
-    if private {
+    if kryphocron {
         let token = prism_token(st)?;
         let h = req.headers_mut();
         h.insert(
             axum::http::header::AUTHORIZATION,
             format!("Bearer {token}").parse().ok()?,
         );
-        if let Some(host) = st["privateHost"].as_str() {
+        if let Some(host) = st["kryphocronHost"].as_str() {
             h.insert(axum::http::header::HOST, host.parse().ok()?);
         }
     }
@@ -497,14 +502,14 @@ fn request(
 /// (counted in `futureCursor`), as prism replays a restored labeler. prism
 /// also drops what the new generation does not re-issue: with `endAtTip`
 /// the stub does too; without it the stub keeps each subject's last state.
-async fn consume(c: Ctl, private: bool) {
+async fn consume(c: Ctl, kryphocron: bool) {
     let mut cursor = 0i64;
-    let stream = if private { "private" } else { "public" };
+    let stream = if kryphocron { "kryphocron" } else { "public" };
     // What this stream has labeled, and the generation being replayed.
     let mut held: HashSet<String> = HashSet::new();
     let mut generation: Option<Generation> = None;
     loop {
-        let Some(req) = request(&c.state(), private, cursor) else {
+        let Some(req) = request(&c.state(), kryphocron, cursor) else {
             tokio::time::sleep(Duration::from_secs(1)).await;
             continue;
         };

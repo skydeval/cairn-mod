@@ -686,7 +686,7 @@ fn rows_refuse_only_on_proved_facts() {
 }
 
 #[test]
-fn a_private_posts_gated_embed_is_not_a_clear_field() {
+fn a_kryphocron_posts_gated_embed_is_not_a_clear_field() {
     let a = cid_of(b"clear");
     let b = cid_of(b"gated");
     let bref = |c: &BlobCid| json!({"$type": "blob", "ref": {"$link": c.canonical()}, "mimeType": "image/png", "size": 1});
@@ -695,11 +695,11 @@ fn a_private_posts_gated_embed_is_not_a_clear_field() {
         "embed": {"$type": "app.bsky.embed.images", "images": [{"alt": "", "image": bref(&b)}]}
     }))
     .unwrap();
-    let private = clear_refs(
+    let kryphocron = clear_refs(
         "at://did:plc:xzaaaaaaaaaaaaaaaaaaaaaa/tools.kryphocron.feed.postPrivate/1",
         &value,
     );
-    assert!(private.contains_key(&a) && !private.contains_key(&b));
+    assert!(kryphocron.contains_key(&a) && !kryphocron.contains_key(&b));
     let public = clear_refs(
         "at://did:plc:xzaaaaaaaaaaaaaaaaaaaaaa/app.bsky.feed.post/1",
         &value,

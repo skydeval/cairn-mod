@@ -35,10 +35,10 @@ async fn get(url: &str, lxm: Option<&str>) -> (u16, Value) {
 
 const E1: &str = "tools.cairn.appview.getMemberships";
 const E5: &str = "tools.cairn.appview.getRecordVersions";
-const LIST: &str = "tools.cairn.appview.listPrivatePosts";
+const LIST: &str = "tools.cairn.appview.listKryphocronPosts";
 const PRIV: &str = "at://did:plc:azaaaaaaaaaaaaaaaaaaaaaa/tools.kryphocron.feed.postPrivate/3k1";
 
-fn private_value(n: i64) -> Value {
+fn kryphocron_value(n: i64) -> Value {
     json!({"$type": "tools.kryphocron.feed.postPrivate", "encodedContent": {"$bytes": "AAE"},
            "createdAt": format!("2026-11-0{n}T00:00:00Z"), "langs": ["en"],
            "reply": {"parent": {"uri": "at://did:plc:zzaaaaaaaaaaaaaaaaaaaaaa/tools.kryphocron.feed.postPrivate/p", "cid": "x"}}})
@@ -47,7 +47,7 @@ fn private_value(n: i64) -> Value {
 #[tokio::test]
 async fn the_prism_stub_answers_e1_and_e5_as_prisms_spec_says() {
     let ctl = Ctl::new(prism::initial());
-    let v = private_value(1);
+    let v = kryphocron_value(1);
     let cid = check_version(&v, None).unwrap().cid.canonical();
     ctl.update(|s| {
         s["members"]["did:plc:azaaaaaaaaaaaaaaaaaaaaaa"] = json!("member");
@@ -230,7 +230,7 @@ async fn the_prism_and_plc_stubs_stall_a_method_on_demand() {
 #[tokio::test]
 async fn one_uri_stalls_and_a_record_can_be_answered_at_another_uri() {
     let other = "at://did:plc:azaaaaaaaaaaaaaaaaaaaaaa/tools.kryphocron.feed.postPrivate/3k2";
-    let v = private_value(1);
+    let v = kryphocron_value(1);
     let cid = check_version(&v, None).unwrap().cid.canonical();
     let ctl = Ctl::new(prism::initial());
     ctl.update(|s| {
@@ -287,7 +287,7 @@ async fn one_uri_stalls_and_a_record_can_be_answered_at_another_uri() {
 
 const E6: &str = "tools.cairn.appview.getRestoreStates";
 const PUBLIC_LABELER: &str = "did:web:mod.example";
-const PRIVATE_LABELER: &str = "did:web:private.mod.example";
+const KRYPHOCRON_LABELER: &str = "did:web:kryphocron.mod.example";
 
 /// A GET of `url` with a token of `iss` (the labeler form) bound to `lxm`.
 async fn get_as(url: &str, lxm: &str, iss: &str) -> (u16, Value) {
@@ -325,18 +325,18 @@ async fn the_prism_stub_answers_e6_for_both_labelers() {
     let ctl = Ctl::new(prism::initial());
     ctl.update(|s| {
         s["publicLabeler"] = json!(PUBLIC_LABELER);
-        s["privateLabeler"] = json!(PRIVATE_LABELER);
+        s["kryphocronLabeler"] = json!(KRYPHOCRON_LABELER);
         s["restoreStates"][PUBLIC_LABELER][POST] = json!({"state": "restoring",
             "lastAnswer": "takedown", "changedAt": "2026-11-03T00:00:00.123Z",
             "updatedAt": "2026-11-03T00:02:00Z", "waitingSince": "2026-11-03T00:01:00Z",
             "nextAttemptAt": "2026-11-03T00:10:00Z"});
         s["restoreStates"][PUBLIC_LABELER]["did:plc:azaaaaaaaaaaaaaaaaaaaaaa"] = json!({"state": "active",
             "changedAt": "2026-11-03T00:00:00Z", "updatedAt": "2026-11-03T00:00:00Z"});
-        s["restoreStates"][PRIVATE_LABELER][PRIV] = json!({"state": "restored",
+        s["restoreStates"][KRYPHOCRON_LABELER][PRIV] = json!({"state": "restored",
             "lastAnswer": "found", "changedAt": "2026-11-03T01:00:00Z",
             "updatedAt": "2026-11-03T01:00:00Z"});
         // Scripted under the wrong role: never answered.
-        s["restoreStates"][PRIVATE_LABELER][POST] = json!({"state": "active"});
+        s["restoreStates"][KRYPHOCRON_LABELER][POST] = json!({"state": "active"});
         s["restoreStates"][PUBLIC_LABELER][PRIV] = json!({"state": "active"});
     });
     let base = up(prism::router(ctl.clone())).await;
@@ -383,7 +383,7 @@ async fn the_prism_stub_answers_e6_for_both_labelers() {
     );
 
     // The kryphocron twin: only its own kryphocron records.
-    let (s, b) = get_as(&e6_url(&base, &[PRIV, POST]), E6, PRIVATE_LABELER).await;
+    let (s, b) = get_as(&e6_url(&base, &[PRIV, POST]), E6, KRYPHOCRON_LABELER).await;
     assert_eq!(s, 200, "{b}");
     assert_eq!(b["states"][0]["state"], "restored");
     assert_eq!(b["states"][0]["lastAnswer"], "found");
@@ -397,7 +397,7 @@ async fn the_prism_stub_answers_e6_for_both_labelers() {
         401
     );
     for nsid in [E1, E5, LIST] {
-        let (s, b) = get_as(&format!("{base}/xrpc/{nsid}"), nsid, PRIVATE_LABELER).await;
+        let (s, b) = get_as(&format!("{base}/xrpc/{nsid}"), nsid, KRYPHOCRON_LABELER).await;
         assert_eq!(
             (s, b["error"].as_str()),
             (401, Some("InvalidToken")),
@@ -423,7 +423,9 @@ async fn the_prism_stub_answers_e6_for_both_labelers() {
     for status in [414u16, 429, 500, 501] {
         ctl.update(|s| s["fail"][E6] = json!(status));
         assert_eq!(
-            get_as(&e6_url(&base, &[POST]), E6, PRIVATE_LABELER).await.0,
+            get_as(&e6_url(&base, &[POST]), E6, KRYPHOCRON_LABELER)
+                .await
+                .0,
             status
         );
     }
@@ -1384,22 +1386,22 @@ fn the_relay_stubs_signed_mode_sends_no_since_bad_cid_forms_and_keyless_bad_sigs
 }
 
 const PUB_DID: &str = "did:web:mod.example";
-const PRIV_DID: &str = "did:web:labels-private.mod.example";
+const PRIV_DID: &str = "did:web:labels-kryphocron.mod.example";
 
 /// prism's source binding, as the stub applies it.
 #[test]
 fn the_source_binding_drops_misrouted_labels() {
     let post = "at://did:plc:azaaaaaaaaaaaaaaaaaaaaaa/app.bsky.feed.post/1";
-    let private = "at://did:plc:azaaaaaaaaaaaaaaaaaaaaaa/tools.kryphocron.feed.postPrivate/1";
+    let kryphocron = "at://did:plc:azaaaaaaaaaaaaaaaaaaaaaa/tools.kryphocron.feed.postPrivate/1";
     let cases = [
         (PUB_DID, post, false),
         (PUB_DID, "did:plc:azaaaaaaaaaaaaaaaaaaaaaa", false),
-        (PUB_DID, private, true),
-        (PRIV_DID, private, false),
+        (PUB_DID, kryphocron, true),
+        (PRIV_DID, kryphocron, false),
         (PRIV_DID, post, true),
         (PRIV_DID, "did:plc:azaaaaaaaaaaaaaaaaaaaaaa", true),
-        ("did:web:else.example", private, false),
-        ("", private, false),
+        ("did:web:else.example", kryphocron, false),
+        ("", kryphocron, false),
     ];
     for (src, uri, want) in cases {
         assert_eq!(
@@ -1411,7 +1413,7 @@ fn the_source_binding_drops_misrouted_labels() {
     let c = Ctl::new(labels::initial());
     c.update(|s| {
         s["publicDid"] = json!(PUB_DID);
-        s["privateDid"] = json!(PRIV_DID);
+        s["kryphocronDid"] = json!(PRIV_DID);
     });
     let frame = encode_frame(
         "#labels",
@@ -1421,7 +1423,7 @@ fn the_source_binding_drops_misrouted_labels() {
                 "labels".to_owned(),
                 LexValue::Array(vec![LexValue::Map(BTreeMap::from([
                     ("src".to_owned(), LexValue::String(PUB_DID.into())),
-                    ("uri".to_owned(), LexValue::String(private.into())),
+                    ("uri".to_owned(), LexValue::String(kryphocron.into())),
                     ("val".to_owned(), LexValue::String("!takedown".into())),
                 ]))]),
             ),
@@ -1433,7 +1435,7 @@ fn the_source_binding_drops_misrouted_labels() {
         (st["received"].clone(), st["dropped"].clone()),
         (json!(1), json!(1))
     );
-    assert!(st["subjects"].get(private).is_none(), "not applied");
+    assert!(st["subjects"].get(kryphocron).is_none(), "not applied");
 }
 
 /// The consumer replays a labeler from 0 on cairn's `FutureCursor` error
@@ -1458,9 +1460,9 @@ fn the_label_consumer_replays_from_zero_on_future_cursor() {
 /// The kryphocron subscribe token is shaped as prism sends it, and cairn's
 /// kryphocron verifier accepts it.
 #[tokio::test]
-async fn the_stubs_private_token_passes_cairns_private_verifier() {
+async fn the_stubs_kryphocron_token_passes_cairns_kryphocron_verifier() {
     let c = Ctl::new(labels::initial());
-    c.update(|s| s["privateDid"] = json!(PRIV_DID));
+    c.update(|s| s["kryphocronDid"] = json!(PRIV_DID));
     let token = labels::prism_token(&c.state()).unwrap();
     let parsed = crate::auth::jwt::parse(&token).unwrap();
     assert_eq!(parsed.header.alg, "ES256K");
@@ -1521,7 +1523,7 @@ async fn the_consumer_reads_both_labelers(pool: sqlx::PgPool) {
         url::Url::parse(&plc.url()).unwrap(),
         Arc::new(crate::clock::SystemClock),
     );
-    let auth = Arc::new(ServiceAuth::private_labels(
+    let auth = Arc::new(ServiceAuth::kryphocron_labels(
         PRIV_DID,
         "did:plc:prismstubzaaaaaaaaaaaaaa",
         resolver,
@@ -1551,7 +1553,7 @@ async fn the_consumer_reads_both_labelers(pool: sqlx::PgPool) {
         }
     };
     let public_url = serve(PUB_DID, LabelerKind::Public, None).await;
-    let private_url = serve(PRIV_DID, LabelerKind::Kryphocron, Some(auth)).await;
+    let kryphocron_url = serve(PRIV_DID, LabelerKind::Kryphocron, Some(auth)).await;
 
     // One label on each labeler.
     let labelers = Labelers::new(
@@ -1560,10 +1562,11 @@ async fn the_consumer_reads_both_labelers(pool: sqlx::PgPool) {
         PRIV_DID,
         Arc::new(crate::auth::key::SigningKey::from_bytes([9; 32])),
     );
-    let private_post = "at://did:plc:azaaaaaaaaaaaaaaaaaaaaaa/tools.kryphocron.feed.postPrivate/3k";
+    let kryphocron_post =
+        "at://did:plc:azaaaaaaaaaaaaaaaaaaaaaa/tools.kryphocron.feed.postPrivate/3k";
     for subject in [
         crate::model::subject::Subject::account("did:plc:azaaaaaaaaaaaaaaaaaaaaaa").unwrap(),
-        crate::model::subject::Subject::record(private_post).unwrap(),
+        crate::model::subject::Subject::record(kryphocron_post).unwrap(),
     ] {
         let mut ev = crate::model::events::Event::new(
             crate::model::events::EventType::Takedown,
@@ -1584,15 +1587,15 @@ async fn the_consumer_reads_both_labelers(pool: sqlx::PgPool) {
 
     c.update(|s| {
         s["cairn"] = json!(public_url);
-        s["cairnPrivate"] = json!(private_url);
+        s["cairnKryphocron"] = json!(kryphocron_url);
         s["publicDid"] = json!(PUB_DID);
-        s["privateDid"] = json!(PRIV_DID);
+        s["kryphocronDid"] = json!(PRIV_DID);
     });
     let task = tokio::spawn(labels::run(c.clone()));
     let mut done = false;
     for _ in 0..100 {
         let st = c.state();
-        if st["subjects"].get(private_post).is_some()
+        if st["subjects"].get(kryphocron_post).is_some()
             && st["subjects"]
                 .get("did:plc:azaaaaaaaaaaaaaaaaaaaaaa")
                 .is_some()
@@ -1605,7 +1608,7 @@ async fn the_consumer_reads_both_labelers(pool: sqlx::PgPool) {
     task.abort();
     let st = c.state();
     assert!(done, "both labels arrived: {st}");
-    assert_eq!(st["subjects"][private_post]["hidden"], true);
+    assert_eq!(st["subjects"][kryphocron_post]["hidden"], true);
     assert_eq!(
         st["subjects"]["did:plc:azaaaaaaaaaaaaaaaaaaaaaa"]["hidden"],
         true
@@ -1624,24 +1627,24 @@ async fn the_consumer_reads_both_labelers(pool: sqlx::PgPool) {
 #[tokio::test]
 async fn the_test_labeler_feeds_misrouted_labels_that_the_consumer_drops() {
     let post = "at://did:plc:azaaaaaaaaaaaaaaaaaaaaaa/app.bsky.feed.post/1";
-    let private = "at://did:plc:azaaaaaaaaaaaaaaaaaaaaaa/tools.kryphocron.feed.postPrivate/1";
+    let kryphocron = "at://did:plc:azaaaaaaaaaaaaaaaaaaaaaa/tools.kryphocron.feed.postPrivate/1";
     let post2 = "at://did:plc:azaaaaaaaaaaaaaaaaaaaaaa/app.bsky.feed.post/2";
-    let private2 = "at://did:plc:azaaaaaaaaaaaaaaaaaaaaaa/tools.kryphocron.feed.postPrivate/2";
+    let kryphocron2 = "at://did:plc:azaaaaaaaaaaaaaaaaaaaaaa/tools.kryphocron.feed.postPrivate/2";
     let lab = Ctl::new(labeler::initial());
     lab.update(|s| {
         s["publicDid"] = json!(PUB_DID);
-        s["privateDid"] = json!(PRIV_DID);
+        s["kryphocronDid"] = json!(PRIV_DID);
         s["labels"] = json!([
-            {"stream": "public", "src": "public", "uri": private, "val": "!hide"},
-            {"stream": "private", "src": "private", "uri": post, "val": "!hide"},
-            {"stream": "private", "src": "private", "uri": "did:plc:azaaaaaaaaaaaaaaaaaaaaaa", "val": "!hide"},
+            {"stream": "public", "src": "public", "uri": kryphocron, "val": "!hide"},
+            {"stream": "kryphocron", "src": "kryphocron", "uri": post, "val": "!hide"},
+            {"stream": "kryphocron", "src": "kryphocron", "uri": "did:plc:azaaaaaaaaaaaaaaaaaaaaaa", "val": "!hide"},
             {"stream": "public", "src": "public", "uri": post2, "val": "!hide"},
-            {"stream": "private", "src": "private", "uri": private2, "val": "!hide"},
+            {"stream": "kryphocron", "src": "kryphocron", "uri": kryphocron2, "val": "!hide"},
         ]);
     });
     // Each frame verifies against its labeler's key.
     let st = lab.state();
-    for (stream, n) in [("public", 2), ("private", 3)] {
+    for (stream, n) in [("public", 2), ("kryphocron", 3)] {
         let frames = labeler::frames(&st, stream);
         assert_eq!(frames.len(), n);
         for (_, b) in &frames {
@@ -1672,11 +1675,11 @@ async fn the_test_labeler_feeds_misrouted_labels_that_the_consumer_drops() {
     let c = Ctl::new(labels::initial());
     c.update(|s| {
         s["cairn"] = json!(format!("{ws}/xrpc/com.atproto.label.subscribeLabels"));
-        s["cairnPrivate"] = json!(format!(
-            "{ws}/private/xrpc/com.atproto.label.subscribeLabels"
+        s["cairnKryphocron"] = json!(format!(
+            "{ws}/kryphocron/xrpc/com.atproto.label.subscribeLabels"
         ));
         s["publicDid"] = json!(PUB_DID);
-        s["privateDid"] = json!(PRIV_DID);
+        s["kryphocronDid"] = json!(PRIV_DID);
     });
     let task = tokio::spawn(labels::run(c.clone()));
     for _ in 0..100 {
@@ -1692,22 +1695,22 @@ async fn the_test_labeler_feeds_misrouted_labels_that_the_consumer_drops() {
         (json!(5), json!(3)),
         "{st}"
     );
-    for u in [private, post, "did:plc:azaaaaaaaaaaaaaaaaaaaaaa"] {
+    for u in [kryphocron, post, "did:plc:azaaaaaaaaaaaaaaaaaaaaaa"] {
         assert!(st["subjects"].get(u).is_none(), "{u} dropped, not applied");
     }
     assert_eq!(st["subjects"][post2]["hidden"], true);
-    assert_eq!(st["subjects"][private2]["hidden"], true);
+    assert_eq!(st["subjects"][kryphocron2]["hidden"], true);
     // The kryphocron stream was asked with prism's token.
-    let private_connect = lab
+    let kryphocron_connect = lab
         .log()
         .into_iter()
         .find(|e| {
             e["path"]
                 .as_str()
-                .is_some_and(|p| p.starts_with("/private/"))
+                .is_some_and(|p| p.starts_with("/kryphocron/"))
         })
         .unwrap();
-    assert_eq!(private_connect["claims"]["aud"], PRIV_DID);
+    assert_eq!(kryphocron_connect["claims"]["aud"], PRIV_DID);
 }
 
 fn labels_frame(labels: &[(&str, &str, bool)]) -> Vec<u8> {

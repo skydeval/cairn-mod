@@ -135,7 +135,7 @@ pub struct SubjectRow {
     /// Its subject screen.
     pub link: String,
     /// A kryphocron post.
-    pub private: bool,
+    pub kryphocron: bool,
     /// A kryphocron post's clear fields from its newest stored snapshot.
     pub clear: Vec<FieldLine>,
     /// The latest action's type.
@@ -406,7 +406,7 @@ async fn inbox_labeler(st: &UiState, labeler_id: i64) -> Result<InboxLabeler, sq
         return Ok(InboxLabeler {
             id: labeler_id,
             public: st.service_did.clone(),
-            private: Some(st.private_labeler_did.clone()),
+            kryphocron: Some(st.kryphocron_labeler_did.clone()),
             reason_listed: st.reasons.get().accepts(INBOX_APPEAL_REASON),
         });
     }
@@ -427,7 +427,7 @@ async fn inbox_labeler(st: &UiState, labeler_id: i64) -> Result<InboxLabeler, sq
     Ok(InboxLabeler {
         id: labeler_id,
         public: did_of("public").unwrap_or_default(),
-        private: did_of("private"),
+        kryphocron: did_of("kryphocron"),
         reason_listed,
     })
 }
@@ -505,8 +505,8 @@ impl InboxView {
             .await?;
             let (enforcement, labels) = enforcement_words(&d["enforcement"]);
             let parsed = super::subject::parse_subject(&subject);
-            let private = parsed.as_ref().is_some_and(Subject::is_private_post);
-            let clear = if private {
+            let kryphocron = parsed.as_ref().is_some_and(Subject::is_kryphocron_post);
+            let clear = if kryphocron {
                 clear_fields(&mut conn, &subject).await?
             } else {
                 Vec::new()
@@ -521,7 +521,7 @@ impl InboxView {
             let r = &d["reports"];
             v.subjects.push(SubjectRow {
                 link: link_of(&subject),
-                private,
+                kryphocron,
                 clear,
                 latest: text(&item["latestAction"]["type"]),
                 enforcement,

@@ -19,7 +19,7 @@ use crate::model::label_values::TAKEDOWN;
 use crate::model::snapshot::takedown_reread::{self as tr, Note};
 use crate::model::subject::POST_PRIVATE;
 use crate::testing::{
-    LabelFixture, OutboxFixture, TEST_PRIVATE_LABELER, TEST_PUBLIC_LABELER, TestSubject,
+    LabelFixture, OutboxFixture, TEST_KRYPHOCRON_LABELER, TEST_PUBLIC_LABELER, TestSubject,
 };
 
 const COLL: &str = "app.bsky.feed.post";
@@ -136,7 +136,7 @@ async fn a_failed_capture_flags_the_uri_and_the_pds_under_cairns_takedown_never_
 ) {
     let h = intake(&pool, scoped(Mode::Community));
     let uri = priv_uri();
-    OutboxFixture::record(&TestSubject::private_post(AUTHOR, "3kp"), "bafyrecord")
+    OutboxFixture::record(&TestSubject::kryphocron_post(AUTHOR, "3kp"), "bafyrecord")
         .insert(&pool)
         .await;
     flag(&pool, &uri, false).await;
@@ -190,7 +190,7 @@ async fn a_label_only_takedown_is_re_read_from_the_pds_until_its_label_ends(pool
     let h = intake(&pool, scoped(Mode::Community));
     let uri = priv_uri();
     let t0 = Utc::now() - TimeDelta::minutes(10);
-    LabelFixture::new(TEST_PRIVATE_LABELER, &uri, TAKEDOWN, t0)
+    LabelFixture::new(TEST_KRYPHOCRON_LABELER, &uri, TAKEDOWN, t0)
         .insert(&pool)
         .await;
     flag(&pool, &uri, false).await;
@@ -228,7 +228,7 @@ async fn a_label_only_takedown_is_re_read_from_the_pds_until_its_label_ends(pool
     assert_eq!((provenance.as_str(), flagged), ("author_pds", true));
     assert_eq!(note(&h, &uri, false).await, None, "no note once re-read");
 
-    LabelFixture::new(TEST_PRIVATE_LABELER, &uri, TAKEDOWN, Utc::now())
+    LabelFixture::new(TEST_KRYPHOCRON_LABELER, &uri, TAKEDOWN, Utc::now())
         .negation()
         .insert(&pool)
         .await;
@@ -381,11 +381,11 @@ async fn the_row_governs_where_one_was_written_else_the_label(pool: PgPool) {
     };
     let t0 = Utc::now() - TimeDelta::minutes(10);
     assert!(!runs(uri.clone()).await, "nothing governs it");
-    LabelFixture::new(TEST_PRIVATE_LABELER, &uri, TAKEDOWN, t0)
+    LabelFixture::new(TEST_KRYPHOCRON_LABELER, &uri, TAKEDOWN, t0)
         .insert(&pool)
         .await;
     assert!(runs(uri.clone()).await, "label-only: the label");
-    let row = OutboxFixture::record(&TestSubject::private_post(AUTHOR, "3kp"), "bafyrecord")
+    let row = OutboxFixture::record(&TestSubject::kryphocron_post(AUTHOR, "3kp"), "bafyrecord")
         .insert(&pool)
         .await;
     assert!(runs(uri.clone()).await, "the row is applied");

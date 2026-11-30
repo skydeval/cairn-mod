@@ -11,7 +11,7 @@
 # - An upstream abort must reach the browser as a broken response; it does
 #   on Caddy 2.8.4 (the compose file's pin, and the minimum release), with
 #   and without a source Content-Length, over HTTP/1.1 and HTTP/2.
-# - /ui/media/private/* and /ui/media/hidden/* are never written to an
+# - /ui/media/kryphocron/* and /ui/media/umbrae/* are never written to an
 #   access log (log_skip, Caddy 2.8+): each path names a kryphocron or
 #   Umbrae post's blob and a response's size is that blob's size.
 # - subscribeLabels' WebSocket upgrade passes through reverse_proxy as is.
@@ -25,7 +25,7 @@
 #   refresh form and /ui/workspace/run/* the workspace's chunks.
 # - The primary labeler's two identities: {$CAIRN_DOMAIN} is its public
 #   identity and cairn's service identity ([service] public_url);
-#   {$CAIRN_PRIVATE_DOMAIN} is its kryphocron twin ([private_labeler]
+#   {$CAIRN_KRYPHOCRON_DOMAIN} is its kryphocron twin ([kryphocron_labeler]
 #   public_url), a different host.
 #   Both reach the one cairn serve, which tells them apart by Host; Caddy
 #   passes Host through as is (never set header_up Host). The kryphocron
@@ -39,7 +39,7 @@
 #   what cairn says about Cloudflare's proxy, and reloads Caddy when that
 #   changes. CAIRN_TLS names one of the three snippets below. Run without
 #   the script, the Caddyfile behaves as `tls_public` with no trusted proxy.
-# - Until the twin has a host (CAIRN_PRIVATE_DOMAIN), its site is a plain
+# - Until the twin has a host (CAIRN_KRYPHOCRON_DOMAIN), its site is a plain
 #   HTTP site for a name that never resolves, so it asks for no certificate
 #   and serves no one.
 
@@ -66,11 +66,11 @@
 	tls /etc/cairn-proxy/cloudflare-origin.pem /etc/cairn-proxy/cloudflare-origin.key
 }
 
-{$CAIRN_PRIVATE_DOMAIN:http://kryphocron-twin.invalid} {
+{$CAIRN_KRYPHOCRON_DOMAIN:http://kryphocron-twin.invalid} {
 	{$CAIRN_TWIN_TLS}
 	header Strict-Transport-Security "max-age=31536000; includeSubDomains"
 
-	@labels path /.well-known/did.json /xrpc/com.atproto.label.queryLabels /xrpc/com.atproto.label.subscribeLabels /xrpc/tools.cairn.labeler.getPrivateProfile /xrpc/tools.cairn.labeler.getPrivateProfileBlob
+	@labels path /.well-known/did.json /xrpc/com.atproto.label.queryLabels /xrpc/com.atproto.label.subscribeLabels /xrpc/tools.cairn.labeler.getKryphocronProfile /xrpc/tools.cairn.labeler.getKryphocronProfileBlob
 	handle @labels {
 		reverse_proxy cairn:8080
 	}
@@ -84,8 +84,8 @@
 	import tls_{$CAIRN_TLS:public}
 	header Strict-Transport-Security "max-age=31536000; includeSubDomains"
 
-	log_skip /ui/media/private/*
-	log_skip /ui/media/hidden/*
+	log_skip /ui/media/kryphocron/*
+	log_skip /ui/media/umbrae/*
 
 	@long path /xrpc/tools.ozone.moderation.emitEvent /xrpc/tools.ozone.report.refreshStats /ui/email/* /ui/analytics/refresh /ui/workspace/run/*
 	handle @long {
@@ -137,10 +137,10 @@
 # twin's two profile routes only, with no access log (prism's
 # Authorization header is never logged):
 #
-# eu-private.cairn.example {
+# eu-kryphocron.cairn.example {
 #	header Strict-Transport-Security "max-age=31536000; includeSubDomains"
 #
-#	@labels path /.well-known/did.json /xrpc/com.atproto.label.queryLabels /xrpc/com.atproto.label.subscribeLabels /xrpc/tools.cairn.labeler.getPrivateProfile /xrpc/tools.cairn.labeler.getPrivateProfileBlob
+#	@labels path /.well-known/did.json /xrpc/com.atproto.label.queryLabels /xrpc/com.atproto.label.subscribeLabels /xrpc/tools.cairn.labeler.getKryphocronProfile /xrpc/tools.cairn.labeler.getKryphocronProfileBlob
 #	handle @labels {
 #		reverse_proxy cairn:8080
 #	}

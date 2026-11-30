@@ -16,9 +16,9 @@
 //!   ignored with an item when they equal its value, and refuse when they
 //!   differ, each compared as cairn stores it.
 //! - **The twin** ([`generated_kryphocron_twin`], [`existing_kryphocron_twin`]). Generated with no
-//!   `--config`: `did:web:<host>` with the host `--private-host`, or the
-//!   public host with `-private` inserted before its first dot, and a new
-//!   key. From an existing config: its `[private_labeler]`, its key file
+//!   `--config`: `did:web:<host>` with the host `--kryphocron-host`, or the
+//!   public host with `-kryphocron` inserted before its first dot, and a new
+//!   key. From an existing config: its `[kryphocron_labeler]`, its key file
 //!   loaded where it exists, and a key generated only for a twin whose
 //!   document cairn serves.
 //! - **The owner** ([`owner`]): a DID resolved, or a handle resolved and
@@ -41,12 +41,12 @@ use crate::model::labeler::import::doc_mode_of;
 use crate::model::labeler::registry::DocMode;
 use crate::xrpc::discovery::{did_web_of, method_did_key, multibase_of, owned_values};
 
-/// The twin's host by default: the public host with `-private` inserted
-/// before its first dot (`mod.example.com` → `mod-private.example.com`).
+/// The twin's host by default: the public host with `-kryphocron` inserted
+/// before its first dot (`mod.example.com` → `mod-kryphocron.example.com`).
 pub fn default_kryphocron_twin_host(public_host: &str) -> String {
     match public_host.split_once('.') {
-        Some((first, rest)) => format!("{first}-private.{rest}"),
-        None => format!("{public_host}-private"),
+        Some((first, rest)) => format!("{first}-kryphocron.{rest}"),
+        None => format!("{public_host}-kryphocron"),
     }
 }
 
@@ -95,14 +95,14 @@ fn kryphocron_twin_invalid(msg: impl Into<String>) -> Refusal {
 ///
 /// # Errors
 ///
-/// `ImportBadArgument`: `--private-host` is not a host. `ImportTwinInvalid`:
+/// `ImportBadArgument`: `--kryphocron-host` is not a host. `ImportTwinInvalid`:
 /// its host is the public host.
 pub fn generated_kryphocron_twin(
     public: &NormalizedUrl,
-    private_host: Option<&str>,
+    kryphocron_host: Option<&str>,
     key_path: PathBuf,
 ) -> Result<KryphocronTwin, Refusal> {
-    let host = private_host.map_or_else(
+    let host = kryphocron_host.map_or_else(
         || default_kryphocron_twin_host(public.host()),
         str::to_owned,
     );
@@ -118,10 +118,10 @@ pub fn generated_kryphocron_twin(
     let origin = NormalizedUrl::https(&text)
         .ok()
         .filter(NormalizedUrl::is_origin)
-        .ok_or_else(|| Refusal::BadArgument("--private-host is not a host name".into()))?;
+        .ok_or_else(|| Refusal::BadArgument("--kryphocron-host is not a host name".into()))?;
     if origin.host() == public.host() {
         return Err(kryphocron_twin_invalid(format!(
-            "the kryphocron twin's host {} is the public host: it needs its own; name another with --private-host",
+            "the kryphocron twin's host {} is the public host: it needs its own; name another with --kryphocron-host",
             origin.host()
         )));
     }
@@ -227,21 +227,21 @@ pub fn existing_public(
 pub fn existing_kryphocron_twin(
     loaded: &Loaded,
     public_key: &SigningKey,
-    private_host: Option<&str>,
+    kryphocron_host: Option<&str>,
     absent: &[PathBuf],
 ) -> Result<KryphocronTwin, Refusal> {
-    let p = &loaded.config.private_labeler;
-    if let Some(h) = private_host
+    let p = &loaded.config.kryphocron_labeler;
+    if let Some(h) = kryphocron_host
         && !p
             .public_url
             .host()
             .eq_ignore_ascii_case(h.split(':').next().unwrap_or(h))
     {
         return Err(kryphocron_twin_invalid(
-            "--private-host names another host than the config's [private_labeler] public_url; the import takes the twin from the config",
+            "--kryphocron-host names another host than the config's [kryphocron_labeler] public_url; the import takes the twin from the config",
         ));
     }
-    let key_path = key_path_of("private_labeler", p.signing_key_path.as_deref())?;
+    let key_path = key_path_of("kryphocron_labeler", p.signing_key_path.as_deref())?;
     let doc_mode = doc_mode_of(p.did.as_str(), &p.public_url);
     let key = match load_key(&key_path, absent)? {
         Some(k) if k.same_key(public_key) => {
@@ -283,7 +283,7 @@ pub fn kryphocron_twin_member_refusal<'a>(
         .find(|(_, d)| d.trim() == kryphocron_twin_did)
         .map(|(source, d)| {
             kryphocron_twin_invalid(format!(
-                "{source} names {}, the kryphocron twin's DID, and cairn never lets a twin be a member: name another twin host with --private-host, or another twin in the config",
+                "{source} names {}, the kryphocron twin's DID, and cairn never lets a twin be a member: name another twin host with --kryphocron-host, or another twin in the config",
                 d.trim()
             ))
         })

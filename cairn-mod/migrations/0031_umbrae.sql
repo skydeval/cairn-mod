@@ -68,7 +68,7 @@ CREATE TABLE umbrae_flag (
 -- public labeler, keyed by the `modEventReport` event and written in the
 -- filing transaction. Readers join `report.event_id`. Never read by a
 -- `tools.ozone.*` method.
-CREATE TABLE hidden_evidence (
+CREATE TABLE umbrae_evidence (
     event_id bigint PRIMARY KEY REFERENCES moderation_event (id),
     uri      text NOT NULL CHECK (octet_length(uri) <= 2048),
     cid      text
@@ -82,13 +82,13 @@ UPDATE member_role SET created_at = granted_at;
 ALTER TABLE member_role ALTER COLUMN created_at SET DEFAULT clock_timestamp(),
                         ALTER COLUMN created_at SET NOT NULL;
 
--- `horizon.hidden_posts`: read Umbrae posts in Horizon. The built-in
+-- `horizon.umbrae_posts`: read Umbrae posts in Horizon. The built-in
 -- moderation roles hold it by default. As 0030 does, it is added only where
 -- the built-in still holds every permission it was left with after 0030, so
 -- an operator's edits stand. Operator-made roles and `verifier` are left
 -- alone.
-UPDATE role SET permissions = permissions || ARRAY['horizon.hidden_posts']
-WHERE NOT ('horizon.hidden_posts' = ANY (permissions))
+UPDATE role SET permissions = permissions || ARRAY['horizon.umbrae_posts']
+WHERE NOT ('horizon.umbrae_posts' = ANY (permissions))
   AND ((built_in = 'owner' AND permissions @> ARRAY[
             'instance.labelers', 'instance.roles', 'instance.members', 'instance.audit',
             'cases.view', 'cases.triage', 'reports.manage', 'reports.admin',

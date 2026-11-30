@@ -13,7 +13,7 @@ use crate::model::subject::Subject;
 use crate::testing::skew;
 
 const SRC: &str = "did:web:mod.example";
-const PRIV: &str = "did:web:labels-private.mod.example";
+const PRIV: &str = "did:web:labels-kryphocron.mod.example";
 const DID: &str = "did:plc:authorzaaaaaaaaaaaaaaaaa";
 const MOD: &str = "did:plc:moderatorzaaaaaaaaaaaaaa";
 
@@ -38,7 +38,7 @@ fn post() -> Subject {
     Subject::record(&format!("at://{DID}/app.bsky.feed.post/3kpost")).unwrap()
 }
 
-fn private_post() -> Subject {
+fn kryphocron_post() -> Subject {
     Subject::record(&format!(
         "at://{DID}/tools.kryphocron.feed.postPrivate/3kpriv"
     ))
@@ -245,11 +245,11 @@ async fn each_labeler_has_its_own_gap_free_seq(pool: PgPool) {
     };
     for (subject, commit) in [
         (account(), true),
-        (private_post(), true),
+        (kryphocron_post(), true),
         (post(), false), // rolled back
         (post(), true),
-        (private_post(), true),
-        (private_post(), true),
+        (kryphocron_post(), true),
+        (kryphocron_post(), true),
     ] {
         write(subject, commit).await;
     }
@@ -275,7 +275,7 @@ async fn each_labeler_has_its_own_gap_free_seq(pool: PgPool) {
 async fn labels_route_to_the_subjects_labeler(pool: PgPool) {
     let (_, l) = act(
         &pool,
-        &on(EventType::Takedown, private_post(), Some("bafypriv")),
+        &on(EventType::Takedown, kryphocron_post(), Some("bafypriv")),
     )
     .await;
     assert_eq!((l[0].label.src.as_str(), l[0].seq), (PRIV, 1));
@@ -286,7 +286,7 @@ async fn labels_route_to_the_subjects_labeler(pool: PgPool) {
     assert_eq!((l[0].label.src.as_str(), l[0].seq), (SRC, 1));
     verify(&l[0]);
 
-    for (subject, want) in [(private_post(), PRIV), (post(), SRC)] {
+    for (subject, want) in [(kryphocron_post(), PRIV), (post(), SRC)] {
         let mut ev = on(EventType::Label, subject, Some("bafyv1"));
         ev.create_label_vals = vec!["!hide".into()];
         let (_, l) = act(&pool, &ev).await;
@@ -296,7 +296,11 @@ async fn labels_route_to_the_subjects_labeler(pool: PgPool) {
     // A reversal finds and negates the kryphocron rows on the kryphocron twin.
     let (_, l) = act(
         &pool,
-        &on(EventType::ReverseTakedown, private_post(), Some("bafynew")),
+        &on(
+            EventType::ReverseTakedown,
+            kryphocron_post(),
+            Some("bafynew"),
+        ),
     )
     .await;
     assert_eq!(l.len(), 1);
@@ -306,7 +310,7 @@ async fn labels_route_to_the_subjects_labeler(pool: PgPool) {
         (PRIV, Some("bafypriv"))
     );
     // So does the release path's entry point, routed by the URI.
-    let uri = private_post().uri().unwrap();
+    let uri = kryphocron_post().uri().unwrap();
     let mut tx = OrderedTx::begin(&pool).await.unwrap();
     tx.lock_uri(&uri).await.unwrap();
     tx.lock_chain_tip().await.unwrap();
@@ -498,8 +502,8 @@ async fn query_labels_never_crosses_labelers(pool: PgPool) {
         [(SRC.into(), 1), (SRC.into(), 2), (SRC.into(), 3)],
         "the public labeler's rows only, in seq order"
     );
-    let private = q_on(&pool, PRIV, "uriPatterns=*").await.unwrap();
-    assert_eq!(srcs(&private), [(PRIV.into(), 1), (PRIV.into(), 2)]);
+    let kryphocron = q_on(&pool, PRIV, "uriPatterns=*").await.unwrap();
+    assert_eq!(srcs(&kryphocron), [(PRIV.into(), 1), (PRIV.into(), 2)]);
 
     // The public origin, asked for the kryphocron twin's rows.
     for query in [

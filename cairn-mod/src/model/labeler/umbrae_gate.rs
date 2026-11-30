@@ -1,6 +1,6 @@
 //! The questions shared code asks about Umbrae labelers, in every build.
 //!
-//! Umbrae labelers are the `umbrae` cargo feature (`crate::private_labeler`,
+//! Umbrae labelers are the `umbrae` cargo feature (`crate::umbrae_labeler`,
 //! which exists only with it). The schema and the config keys are the same
 //! in every build, so a build without the feature can meet a database that
 //! a build with it wrote, Umbrae labelers included. Such a build fails
@@ -10,7 +10,7 @@
 //! true` at config load (exit 78).
 //!
 //! Code shared by both builds asks here and never names the feature
-//! itself. Each function that reaches `crate::private_labeler` does so only
+//! itself. Each function that reaches `crate::umbrae_labeler` does so only
 //! in a build with the feature; without it, the Umbrae branch it stands for
 //! cannot be reached (no Umbrae labeler loads, so
 //! [`crate::model::labels::Labelers::umbrae_id`] is always `None`), and it
@@ -96,7 +96,7 @@ pub fn umbrae_shaped(did: &str) -> bool {
 /// The policy of a new community labeler whose Umbrae id is `umbrae_id`,
 /// serving the Umbrae community `{app, key}`: a managedspace policy naming
 /// `app`, as its policy object, checked by Umbrae's rules
-/// (`private_labeler::community::check`) before it is returned.
+/// (`umbrae_labeler::community::check`) before it is returned.
 ///
 /// # Errors
 ///
@@ -110,7 +110,7 @@ pub fn community_policy(
 ) -> Result<serde_json::Value, String> {
     #[cfg(feature = "umbrae")]
     {
-        use crate::private_labeler::community::{self, Community};
+        use crate::umbrae_labeler::community::{self, Community};
         community::community_ref(app, key).map_err(|e| e.to_string())?;
         let policy = community::policy_for(app);
         let c = Community {
@@ -300,10 +300,10 @@ pub fn audience_not_umbrae() -> XrpcError {
     XrpcError::invalid_request("an audience applies only to an Umbrae labeler's labels")
 }
 
-/// `400 HiddenPostUriInText`.
-pub fn hidden_uri_in_text() -> XrpcError {
+/// `400 UmbraePostUriInText`.
+pub fn umbrae_uri_in_text() -> XrpcError {
     XrpcError::bad_request(
-        "HiddenPostUriInText",
+        "UmbraePostUriInText",
         "the text names an Umbrae post, which a public labeler's text must not",
     )
 }
@@ -311,7 +311,7 @@ pub fn hidden_uri_in_text() -> XrpcError {
 /// Whether `text` names an Umbrae post anywhere in it (Umbrae's own
 /// test, which errs towards yes). A build without Umbrae support knows of no
 /// Umbrae post and finds none.
-pub fn contains_hidden_uri(text: &str) -> bool {
+pub fn contains_umbrae_uri(text: &str) -> bool {
     #[cfg(feature = "umbrae")]
     {
         umbrae_core::uri::contains_space_uri(text)
@@ -330,10 +330,10 @@ pub fn contains_hidden_uri(text: &str) -> bool {
 ///
 /// # Errors
 ///
-/// `400 HiddenPostUriInText` when any of `texts` names an Umbrae post.
+/// `400 UmbraePostUriInText` when any of `texts` names an Umbrae post.
 pub fn check_public_text<'a>(texts: impl IntoIterator<Item = &'a str>) -> Result<(), XrpcError> {
-    if texts.into_iter().any(contains_hidden_uri) {
-        Err(hidden_uri_in_text())
+    if texts.into_iter().any(contains_umbrae_uri) {
+        Err(umbrae_uri_in_text())
     } else {
         Ok(())
     }
@@ -363,7 +363,7 @@ pub fn refuse_verification(acting: &Labeler) -> Result<(), XrpcError> {
 pub fn admit_event(ev: &Event) -> Result<(), XrpcError> {
     #[cfg(feature = "umbrae")]
     {
-        crate::private_labeler::refuse::event(ev)
+        crate::umbrae_labeler::refuse::event(ev)
     }
     #[cfg(not(feature = "umbrae"))]
     {
@@ -456,7 +456,7 @@ impl Acting {
 }
 
 /// The labeler row that carries out labeler `labeler_id`'s work on a subject,
-/// a record inside an Umbrae (`hidden`) or not. One labeler has three
+/// a record inside an Umbrae (`umbrae_post`) or not. One labeler has three
 /// layers and its member never picks between them:
 ///
 /// - a moderation labeler hands an Umbrae subject to its Umbrae layer while
@@ -476,7 +476,7 @@ impl Acting {
 pub async fn acting_for(
     conn: &mut PgConnection,
     labeler_id: i64,
-    hidden: bool,
+    umbrae_post: bool,
 ) -> Result<Acting, sqlx::Error> {
     if !SUPPORTED {
         return Ok(Acting::Same);
@@ -495,7 +495,7 @@ pub async fn acting_for(
     let Some((kind, umbrae, twin_of, layer, parent_active)) = row else {
         return Ok(Acting::Same);
     };
-    Ok(match (hidden, umbrae, twin_of) {
+    Ok(match (umbrae_post, umbrae, twin_of) {
         (true, false, _) if kind == "moderation" => layer.map_or(Acting::NoLayer, Acting::Other),
         (false, true, Some(parent)) if parent_active == Some(true) => Acting::Other(parent),
         _ => Acting::Same,
@@ -522,7 +522,7 @@ pub async fn lists_of(conn: &mut PgConnection, labeler_id: i64) -> Result<i64, s
 /// [`admit_event`] for an Umbrae labeler with its [`Layer`]: a permanent
 /// takedown (and reversal) of a post in one of its communities' Umbrae is
 /// taken, and a twin acts on Umbrae posts and reposts only
-/// (`private_labeler::refuse::event_as`).
+/// (`umbrae_labeler::refuse::event_as`).
 ///
 /// # Errors
 ///
@@ -530,15 +530,15 @@ pub async fn lists_of(conn: &mut PgConnection, labeler_id: i64) -> Result<i64, s
 pub fn admit_event_as(ev: &Event, layer: &Layer) -> Result<(), XrpcError> {
     #[cfg(feature = "umbrae")]
     {
-        let cs: Vec<crate::private_labeler::community::Community> = layer
+        let cs: Vec<crate::umbrae_labeler::community::Community> = layer
             .communities
             .iter()
-            .map(|(app, key)| crate::private_labeler::community::Community {
+            .map(|(app, key)| crate::umbrae_labeler::community::Community {
                 app: app.clone(),
                 key: key.clone(),
             })
             .collect();
-        crate::private_labeler::refuse::event_as(ev, &cs, layer.twin)
+        crate::umbrae_labeler::refuse::event_as(ev, &cs, layer.twin)
     }
     #[cfg(not(feature = "umbrae"))]
     {
@@ -563,9 +563,9 @@ pub fn layer_takedown(ev: &Event, layer: &Layer) -> bool {
 pub fn community_takedown(ev: &Event, app: &str, key: &str) -> bool {
     #[cfg(feature = "umbrae")]
     {
-        crate::private_labeler::refuse::community_takedown(
+        crate::umbrae_labeler::refuse::community_takedown(
             ev,
-            &crate::private_labeler::community::Community {
+            &crate::umbrae_labeler::community::Community {
                 app: app.to_owned(),
                 key: key.to_owned(),
             },
@@ -579,7 +579,7 @@ pub fn community_takedown(ev: &Event, app: &str, key: &str) -> bool {
 }
 
 /// The labels of the Umbrae labeler `umbrae_id`'s event `ev`, just written
-/// in the same transaction (`private_labeler::store::emit_for_event`).
+/// in the same transaction (`umbrae_labeler::store::emit_for_event`).
 ///
 /// # Errors
 ///
@@ -593,7 +593,7 @@ pub async fn emit_labels(
 ) -> Result<(), LabelError> {
     #[cfg(feature = "umbrae")]
     {
-        crate::private_labeler::store::emit_for_event(tx, umbrae_id, ev, written, audience)
+        crate::umbrae_labeler::store::emit_for_event(tx, umbrae_id, ev, written, audience)
             .await
             .map_err(LabelError::from)
     }
@@ -605,7 +605,7 @@ pub async fn emit_labels(
 }
 
 /// One labels-only label of an Umbrae labeler; its record's `seq`
-/// (`private_labeler::store::write_label`).
+/// (`umbrae_labeler::store::write_label`).
 ///
 /// # Errors
 ///
@@ -623,7 +623,7 @@ pub async fn write_label(
 ) -> Result<i64, LabelError> {
     #[cfg(feature = "umbrae")]
     {
-        crate::private_labeler::store::write_label(
+        crate::umbrae_labeler::store::write_label(
             tx, labeler_id, umbrae_id, uri, val, neg, now, audience,
         )
         .await
@@ -649,7 +649,7 @@ pub async fn audience_live(
 ) -> Result<bool, sqlx::Error> {
     #[cfg(feature = "umbrae")]
     {
-        crate::private_labeler::store::audience_live(conn, labeler_id, audience).await
+        crate::umbrae_labeler::store::audience_live(conn, labeler_id, audience).await
     }
     #[cfg(not(feature = "umbrae"))]
     {
@@ -670,7 +670,7 @@ pub async fn audience_choices(
 ) -> Result<Vec<(String, String)>, sqlx::Error> {
     #[cfg(feature = "umbrae")]
     {
-        Ok(crate::private_labeler::store::audiences(conn, labeler_id)
+        Ok(crate::umbrae_labeler::store::audiences(conn, labeler_id)
             .await?
             .into_iter()
             .map(|a| {
@@ -709,7 +709,7 @@ pub async fn audience_rows(
 ) -> Result<Vec<AudienceRow>, sqlx::Error> {
     #[cfg(feature = "umbrae")]
     {
-        Ok(crate::private_labeler::store::audiences(conn, labeler_id)
+        Ok(crate::umbrae_labeler::store::audiences(conn, labeler_id)
             .await?
             .into_iter()
             .map(|a| AudienceRow {
@@ -739,8 +739,8 @@ pub async fn reasons_record(
 ) -> Result<Option<serde_json::Value>, sqlx::Error> {
     #[cfg(feature = "umbrae")]
     {
-        use crate::private_labeler::records::Collection;
-        crate::private_labeler::store::live(conn, labeler_id, Collection::Reasons, "self").await
+        use crate::umbrae_labeler::records::Collection;
+        crate::umbrae_labeler::store::live(conn, labeler_id, Collection::Reasons, "self").await
     }
     #[cfg(not(feature = "umbrae"))]
     {
@@ -777,7 +777,7 @@ pub async fn current_labels(
 ) -> Result<Vec<CurrentLabel>, sqlx::Error> {
     #[cfg(feature = "umbrae")]
     {
-        use crate::private_labeler::labels;
+        use crate::umbrae_labeler::labels;
         let rows = labels::stored(conn, labeler_id, umbrae_id, Some(uri)).await?;
         Ok(labels::current(&rows, Utc::now().timestamp_millis())
             .into_iter()
@@ -810,7 +810,7 @@ pub async fn values_in_force(
 ) -> Result<Vec<String>, sqlx::Error> {
     #[cfg(feature = "umbrae")]
     {
-        crate::private_labeler::store::values_in_force(conn, labeler_id, umbrae_id, uri).await
+        crate::umbrae_labeler::store::values_in_force(conn, labeler_id, umbrae_id, uri).await
     }
     #[cfg(not(feature = "umbrae"))]
     {
@@ -849,8 +849,8 @@ pub async fn rebuild_lists(
     {
         use super::registry::Kind;
         use crate::db::txn::TxError;
-        use crate::private_labeler::store::{self, StoreError};
-        use crate::private_labeler::twin;
+        use crate::umbrae_labeler::store::{self, StoreError};
+        use crate::umbrae_labeler::twin;
         let map = |e: StoreError| match e {
             StoreError::Db(e) => RebuildError::Tx(TxError::Db(e)),
             StoreError::Order(e) => RebuildError::Tx(TxError::Order(e)),
@@ -910,8 +910,8 @@ pub async fn profile(
     #[cfg(feature = "umbrae")]
     {
         use super::profile::{Image, Profile};
-        let p = crate::private_labeler::store::profile(conn, labeler_id).await?;
-        let image = |i: Option<crate::private_labeler::store::StoredImage>| {
+        let p = crate::umbrae_labeler::store::profile(conn, labeler_id).await?;
+        let image = |i: Option<crate::umbrae_labeler::store::StoredImage>| {
             i.map(|i| Image {
                 cid: i.cid,
                 mime: i.mime,
@@ -947,7 +947,7 @@ pub async fn profile_image(
     let p = profile(conn, labeler_id).await?;
     match p.image(which) {
         #[cfg(feature = "umbrae")]
-        Some(i) => crate::private_labeler::store::image(conn, labeler_id, &i.cid).await,
+        Some(i) => crate::umbrae_labeler::store::image(conn, labeler_id, &i.cid).await,
         #[cfg(not(feature = "umbrae"))]
         Some(_) => Ok(None),
         None => Ok(None),
@@ -971,7 +971,7 @@ pub async fn create_profile(
 ) -> Result<(), super::setup::SetupError> {
     #[cfg(feature = "umbrae")]
     {
-        use crate::private_labeler::store::{self, ProfileEdit, StoreError};
+        use crate::umbrae_labeler::store::{self, ProfileEdit, StoreError};
         let display_name =
             super::profile::checked("display name", name, super::profile::MAX_DISPLAY_NAME)
                 .ok()
@@ -1004,7 +1004,7 @@ pub async fn create_profile(
 ///
 /// # Errors
 ///
-/// As `private_labeler::settings::save_profile_text`; in a build without
+/// As `umbrae_labeler::settings::save_profile_text`; in a build without
 /// Umbrae support, always refused.
 pub async fn save_profile_text(
     pool: &sqlx::PgPool,
@@ -1015,7 +1015,7 @@ pub async fn save_profile_text(
 ) -> Result<(), super::setup::SetupError> {
     #[cfg(feature = "umbrae")]
     {
-        crate::private_labeler::settings::save_profile_text(
+        crate::umbrae_labeler::settings::save_profile_text(
             pool,
             actor,
             labeler_id,
@@ -1035,7 +1035,7 @@ pub async fn save_profile_text(
 ///
 /// # Errors
 ///
-/// As `private_labeler::settings::save_profile_image`; in a build without
+/// As `umbrae_labeler::settings::save_profile_image`; in a build without
 /// Umbrae support, always refused.
 pub async fn save_profile_image(
     pool: &sqlx::PgPool,
@@ -1046,7 +1046,7 @@ pub async fn save_profile_image(
 ) -> Result<(), super::setup::SetupError> {
     #[cfg(feature = "umbrae")]
     {
-        crate::private_labeler::settings::save_profile_image(pool, actor, labeler_id, which, bytes)
+        crate::umbrae_labeler::settings::save_profile_image(pool, actor, labeler_id, which, bytes)
             .await
     }
     #[cfg(not(feature = "umbrae"))]
@@ -1112,7 +1112,7 @@ mod tests {
         let id: i64 = sqlx::query_scalar(
             "INSERT INTO labeler (slug, display_name, kind, state, created_at, created_by,
                                   activated_at, umbrae_id)
-             VALUES ('hidden', 'Hidden', 'labels_only', 'active', clock_timestamp(),
+             VALUES ('umbrae', 'Umbrae', 'labels_only', 'active', clock_timestamp(),
                      'operator', clock_timestamp(), $1)
              RETURNING id",
         )
@@ -1154,7 +1154,7 @@ mod tests {
             umbrae_id_of(&mut conn, id).await.unwrap().as_deref(),
             Some(ID)
         );
-        assert!(!contains_hidden_uri(
+        assert!(!contains_umbrae_uri(
             "at://did:plc:abc/space/tools.umbrae.space/x"
         ));
     }

@@ -83,11 +83,11 @@ pub enum Command {
         password_file: std::path::PathBuf,
         /// The kryphocron twin account's app password, in a file with mode
         /// 0600.
-        #[arg(long, default_value = publish_service_record::DEFAULT_PRIVATE_PASSWORD_FILE)]
-        private_password_file: std::path::PathBuf,
-        /// Which labelers' records to write: public, private or both (the
-        /// primary pair; `private` is the stored name of the kryphocron twin,
-        /// here and in --private-password-file; with both, the kryphocron
+        #[arg(long, default_value = publish_service_record::DEFAULT_KRYPHOCRON_PASSWORD_FILE)]
+        kryphocron_password_file: std::path::PathBuf,
+        /// Which labelers' records to write: public, kryphocron or both (the
+        /// primary pair; `kryphocron` is the kryphocron twin,
+        /// here and in --kryphocron-password-file; with both, the kryphocron
         /// one first), or any identity's DID (signed in with --password-file).
         #[arg(long, default_value = "both", value_parser = publish_service_record::Which::parse)]
         labeler: publish_service_record::Which,
@@ -142,13 +142,13 @@ pub fn run(mut cli: Cli) -> ExitCode {
         Command::Import { command } => import::run(command, &cli.config),
         Command::PublishServiceRecord {
             password_file,
-            private_password_file,
+            kryphocron_password_file,
             labeler,
         } => publish_service_record::run(
             &cli.config,
             publish_service_record::PasswordFiles {
                 public: &password_file,
-                private: &private_password_file,
+                kryphocron: &kryphocron_password_file,
             },
             &labeler,
         ),
@@ -388,9 +388,9 @@ async fn migrate_loaded(loaded: &config::Loaded, owner: Option<&str>) -> ExitCod
             eprintln!("cairn migrate: --owner {did:?} is not a did:plc: or did:web: DID");
             return ExitCode::from(admin::BAD_ARGUMENT);
         }
-        if did == loaded.config.private_labeler.did.as_str() {
+        if did == loaded.config.kryphocron_labeler.did.as_str() {
             eprintln!(
-                "cairn migrate: --owner cannot be the [private_labeler] did: a twin is never a member"
+                "cairn migrate: --owner cannot be the [kryphocron_labeler] did: a twin is never a member"
             );
             return ExitCode::from(admin::BAD_ARGUMENT);
         }
@@ -692,10 +692,10 @@ mod tests {
 did = "did:web:mod.example"
 public_url = "https://mod.example"
 signing_key_path = "/etc/cairn/label.key"
-[private_labeler]
-did = "did:web:labels-private.mod.example"
-public_url = "https://labels-private.mod.example"
-signing_key_path = "/etc/cairn/private-label.key"
+[kryphocron_labeler]
+did = "did:web:labels-kryphocron.mod.example"
+public_url = "https://labels-kryphocron.mod.example"
+signing_key_path = "/etc/cairn/kryphocron-label.key"
 [prism]
 did = "did:web:prism.example"
 [ui]
@@ -728,7 +728,7 @@ oauth_key_path = "/etc/cairn/oauth.key"
             Some("not-a-did"),
             Some("did:key:z6Mkx"),
             Some("did:plc:"),
-            Some("did:web:labels-private.mod.example"),
+            Some("did:web:labels-kryphocron.mod.example"),
         ] {
             assert_eq!(
                 migrate_loaded(&loaded, owner).await,
@@ -842,7 +842,7 @@ oauth_key_path = "/etc/cairn/oauth.key"
         for i in 0..120 {
             last = EventFixture::new(
                 "modEventReport",
-                &TestSubject::private_post("did:plc:azaaaaaaaaaaaaaaaaaaaaaa", &i.to_string()),
+                &TestSubject::kryphocron_post("did:plc:azaaaaaaaaaaaaaaaaaaaaaa", &i.to_string()),
             )
             .report_type("tools.ozone.report.defs#reasonMisleadingSpam")
             .insert(&pool)
@@ -887,9 +887,9 @@ oauth_key_path = "/etc/cairn/oauth.key"
 did = "did:web:mod.example"
 public_url = "https://mod.example"
 signing_key_path = "/k"
-[private_labeler]
-did = "did:web:labels-private.mod.example"
-public_url = "https://labels-private.mod.example"
+[kryphocron_labeler]
+did = "did:web:labels-kryphocron.mod.example"
+public_url = "https://labels-kryphocron.mod.example"
 signing_key_path = "/pk"
 [prism]
 did = "did:web:prism.example"

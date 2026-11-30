@@ -18,7 +18,7 @@ use crate::xrpc::report::reads::GET_REPORT;
 use crate::xrpc::scheduled::LIST_SCHEDULED_ACTIONS;
 use crate::xrpc::tests::{Env, env};
 
-const BODY: &str = "<p>PRIVATE-BODY-MARK-83</p>";
+const BODY: &str = "<p>KRYPHOCRON-BODY-MARK-83</p>";
 const SCHEDULED_BODY: &str = "SCHEDULED-BODY-MARK-91";
 const SUBJECT_LINE: &str = "Notice";
 const WRITER: &str = "did:plc:privwriterzaaaaaaaaaaaaa";
@@ -166,7 +166,7 @@ fn without(shown: &Seen) -> Seen {
 
 fn carries_a_body(s: &Seen) -> bool {
     let text = serde_json::to_string(&json!([s.query, s.get, s.report, s.scheduled])).unwrap();
-    text.contains("PRIVATE-BODY-MARK") || text.contains("SCHEDULED-BODY-MARK")
+    text.contains("KRYPHOCRON-BODY-MARK") || text.contains("SCHEDULED-BODY-MARK")
 }
 
 /// Every built-in role and two custom roles read the four views. The

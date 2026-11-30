@@ -7,10 +7,10 @@ did = "did:web:mod.example"
 public_url = "https://mod.example"
 signing_key_path = "/etc/cairn/label.key"
 
-[private_labeler]
-did = "did:web:labels-private.mod.example"
-public_url = "https://labels-private.mod.example"
-signing_key_path = "/etc/cairn/private-label.key"
+[kryphocron_labeler]
+did = "did:web:labels-kryphocron.mod.example"
+public_url = "https://labels-kryphocron.mod.example"
+signing_key_path = "/etc/cairn/kryphocron-label.key"
 
 [prism]
 did = "did:web:prism.example"
@@ -19,11 +19,11 @@ did = "did:web:prism.example"
 oauth_key_path = "/etc/cairn/oauth.key"
 "#;
 
-/// The `[private_labeler]` section of `MINIMAL`.
-const PRIVATE: &str = r#"[private_labeler]
-did = "did:web:labels-private.mod.example"
-public_url = "https://labels-private.mod.example"
-signing_key_path = "/etc/cairn/private-label.key"
+/// The `[kryphocron_labeler]` section of `MINIMAL`.
+const KRYPHOCRON: &str = r#"[kryphocron_labeler]
+did = "did:web:labels-kryphocron.mod.example"
+public_url = "https://labels-kryphocron.mod.example"
+signing_key_path = "/etc/cairn/kryphocron-label.key"
 "#;
 
 fn env_with_db(name: &str) -> Option<String> {
@@ -68,16 +68,16 @@ fn defaults_round_trip() {
     assert_eq!(c.service.did.as_str(), "did:web:mod.example");
     assert_eq!(c.service.public_url.as_str(), "https://mod.example");
     assert_eq!(
-        c.private_labeler.did.as_str(),
-        "did:web:labels-private.mod.example"
+        c.kryphocron_labeler.did.as_str(),
+        "did:web:labels-kryphocron.mod.example"
     );
     assert_eq!(
-        c.private_labeler.public_url.as_str(),
-        "https://labels-private.mod.example"
+        c.kryphocron_labeler.public_url.as_str(),
+        "https://labels-kryphocron.mod.example"
     );
     assert_eq!(
-        c.private_labeler.signing_key_path,
-        Some(std::path::PathBuf::from("/etc/cairn/private-label.key"))
+        c.kryphocron_labeler.signing_key_path,
+        Some(std::path::PathBuf::from("/etc/cairn/kryphocron-label.key"))
     );
     assert_eq!(c.labelers.key_dir, None);
     assert_eq!(
@@ -90,8 +90,8 @@ fn defaults_round_trip() {
         .key_dir,
         Some(std::path::PathBuf::from("/var/lib/cairn/labeler-keys"))
     );
-    assert_eq!(c.private_labeler.pds_url, None);
-    assert_eq!(c.private_labeler.repo_key, None);
+    assert_eq!(c.kryphocron_labeler.pds_url, None);
+    assert_eq!(c.kryphocron_labeler.repo_key, None);
     assert_eq!(c.database.url_env, "CAIRN_DATABASE_URL");
     assert_eq!(c.database.url.0, "postgres://u:secretpw@db/cairn");
     assert_eq!(c.prism.url, None);
@@ -153,10 +153,10 @@ signing_key_path = "/etc/cairn/label.key"
 pds_url = "https://pds.example"
 repo_key = "did:key:zQ3shwPCvpBTKrDwtwYtJfrBD1nCBHbwwp4PRtyhDGA98s3oN"
 
-[private_labeler]
-did = "did:web:labels-private.mod.example"
-public_url = "https://labels-private.mod.example"
-signing_key_path = "/etc/cairn/private-label.key"
+[kryphocron_labeler]
+did = "did:web:labels-kryphocron.mod.example"
+public_url = "https://labels-kryphocron.mod.example"
+signing_key_path = "/etc/cairn/kryphocron-label.key"
 pds_url = "https://pds.example"
 repo_key = "did:key:zQ3shwPCvpBTKrDwtwYtJfrBD1nCBHbwwp4PRtyhDGA98s3oN"
 
@@ -405,46 +405,49 @@ fn exit_78_cases() {
         ),
         // The two labelers.
         (
-            "missing private_labeler.did",
-            MINIMAL.replace("did = \"did:web:labels-private.mod.example\"\n", ""),
-            |e| *e == ConfigError::Missing("private_labeler.did".into()),
+            "missing kryphocron_labeler.did",
+            MINIMAL.replace("did = \"did:web:labels-kryphocron.mod.example\"\n", ""),
+            |e| *e == ConfigError::Missing("kryphocron_labeler.did".into()),
         ),
         (
-            "missing private_labeler.public_url",
-            MINIMAL.replace("public_url = \"https://labels-private.mod.example\"\n", ""),
-            |e| *e == ConfigError::Missing("private_labeler.public_url".into()),
-        ),
-        (
-            "private_labeler.did not a DID",
+            "missing kryphocron_labeler.public_url",
             MINIMAL.replace(
-                "did = \"did:web:labels-private.mod.example\"",
-                "did = \"labels-private.mod.example\"",
+                "public_url = \"https://labels-kryphocron.mod.example\"\n",
+                "",
             ),
-            |e| matches!(e, ConfigError::Invalid { key, .. } if key == "private_labeler.did"),
+            |e| *e == ConfigError::Missing("kryphocron_labeler.public_url".into()),
         ),
         (
-            "private_labeler.public_url not https",
+            "kryphocron_labeler.did not a DID",
             MINIMAL.replace(
-                "https://labels-private.mod.example",
-                "http://labels-private.mod.example",
+                "did = \"did:web:labels-kryphocron.mod.example\"",
+                "did = \"labels-kryphocron.mod.example\"",
             ),
-            |e| matches!(e, ConfigError::Invalid { key, .. } if key == "private_labeler.public_url"),
+            |e| matches!(e, ConfigError::Invalid { key, .. } if key == "kryphocron_labeler.did"),
         ),
         (
-            "private_labeler.public_url with a path",
+            "kryphocron_labeler.public_url not https",
             MINIMAL.replace(
-                "https://labels-private.mod.example\"",
-                "https://labels-private.mod.example/labels\"",
+                "https://labels-kryphocron.mod.example",
+                "http://labels-kryphocron.mod.example",
             ),
-            |e| matches!(e, ConfigError::Invalid { key, .. } if key == "private_labeler.public_url"),
+            |e| matches!(e, ConfigError::Invalid { key, .. } if key == "kryphocron_labeler.public_url"),
         ),
         (
-            "private_labeler.public_url with a query",
+            "kryphocron_labeler.public_url with a path",
             MINIMAL.replace(
-                "https://labels-private.mod.example\"",
-                "https://labels-private.mod.example?x=1\"",
+                "https://labels-kryphocron.mod.example\"",
+                "https://labels-kryphocron.mod.example/labels\"",
             ),
-            |e| matches!(e, ConfigError::Invalid { key, .. } if key == "private_labeler.public_url"),
+            |e| matches!(e, ConfigError::Invalid { key, .. } if key == "kryphocron_labeler.public_url"),
+        ),
+        (
+            "kryphocron_labeler.public_url with a query",
+            MINIMAL.replace(
+                "https://labels-kryphocron.mod.example\"",
+                "https://labels-kryphocron.mod.example?x=1\"",
+            ),
+            |e| matches!(e, ConfigError::Invalid { key, .. } if key == "kryphocron_labeler.public_url"),
         ),
         (
             "service.public_url with a path",
@@ -452,43 +455,43 @@ fn exit_78_cases() {
             |e| matches!(e, ConfigError::Invalid { key, .. } if key == "service.public_url"),
         ),
         (
-            "bad private_labeler.pds_url",
-            set("private_labeler", "pds_url = \"http://pds.example\""),
-            |e| matches!(e, ConfigError::Invalid { key, .. } if key == "private_labeler.pds_url"),
+            "bad kryphocron_labeler.pds_url",
+            set("kryphocron_labeler", "pds_url = \"http://pds.example\""),
+            |e| matches!(e, ConfigError::Invalid { key, .. } if key == "kryphocron_labeler.pds_url"),
         ),
         (
-            "bad private_labeler.repo_key",
-            set("private_labeler", "repo_key = \"not-a-key\""),
-            |e| matches!(e, ConfigError::Invalid { key, .. } if key == "private_labeler.repo_key"),
+            "bad kryphocron_labeler.repo_key",
+            set("kryphocron_labeler", "repo_key = \"not-a-key\""),
+            |e| matches!(e, ConfigError::Invalid { key, .. } if key == "kryphocron_labeler.repo_key"),
         ),
         (
             "the labelers share a DID",
             MINIMAL.replace(
-                "did = \"did:web:labels-private.mod.example\"",
+                "did = \"did:web:labels-kryphocron.mod.example\"",
                 "did = \"did:web:mod.example\"",
             ),
-            |e| matches!(e, ConfigError::Invalid { key, .. } if key == "private_labeler.did"),
+            |e| matches!(e, ConfigError::Invalid { key, .. } if key == "kryphocron_labeler.did"),
         ),
         (
             "the labelers share a host (case and default port aside)",
             MINIMAL.replace(
-                "https://labels-private.mod.example\"",
+                "https://labels-kryphocron.mod.example\"",
                 "HTTPS://MOD.example:443\"",
             ),
-            |e| matches!(e, ConfigError::Invalid { key, .. } if key == "private_labeler.public_url"),
+            |e| matches!(e, ConfigError::Invalid { key, .. } if key == "kryphocron_labeler.public_url"),
         ),
         (
             "the labelers share a host on another port",
             MINIMAL.replace(
-                "https://labels-private.mod.example\"",
+                "https://labels-kryphocron.mod.example\"",
                 "https://mod.example:8443\"",
             ),
-            |e| matches!(e, ConfigError::Invalid { key, .. } if key == "private_labeler.public_url"),
+            |e| matches!(e, ConfigError::Invalid { key, .. } if key == "kryphocron_labeler.public_url"),
         ),
         (
             "the labelers share a key path",
-            MINIMAL.replace("/etc/cairn/private-label.key", "/etc/cairn/label.key"),
-            |e| matches!(e, ConfigError::Invalid { key, .. } if key == "private_labeler.signing_key_path"),
+            MINIMAL.replace("/etc/cairn/kryphocron-label.key", "/etc/cairn/label.key"),
+            |e| matches!(e, ConfigError::Invalid { key, .. } if key == "kryphocron_labeler.signing_key_path"),
         ),
     ];
     for (name, text, check) in cases {
@@ -505,31 +508,34 @@ fn exit_78_cases() {
 fn a_missing_signing_key_path_is_checked_at_the_start_not_here() {
     let none = MINIMAL
         .replace("signing_key_path = \"/etc/cairn/label.key\"\n", "")
-        .replace("signing_key_path = \"/etc/cairn/private-label.key\"\n", "");
+        .replace(
+            "signing_key_path = \"/etc/cairn/kryphocron-label.key\"\n",
+            "",
+        );
     let c = ok(&none).config;
     assert_eq!(c.service.signing_key_path, None);
-    assert_eq!(c.private_labeler.signing_key_path, None);
+    assert_eq!(c.kryphocron_labeler.signing_key_path, None);
 }
 
-/// No `[private_labeler]`: the twin is derived from `[service]`. No
+/// No `[kryphocron_labeler]`: the twin is derived from `[service]`. No
 /// `[prism]`: no prism is named.
 #[test]
 fn the_twin_and_prism_sections_are_optional() {
     let c = ok(&MINIMAL
-        .replace(PRIVATE, "")
+        .replace(KRYPHOCRON, "")
         .replace("[prism]\ndid = \"did:web:prism.example\"\n", ""))
     .config;
     assert_eq!(
-        c.private_labeler.did.as_str(),
+        c.kryphocron_labeler.did.as_str(),
         "did:web:kryphocron.mod.example"
     );
     assert_eq!(
-        c.private_labeler.public_url.as_str(),
+        c.kryphocron_labeler.public_url.as_str(),
         "https://kryphocron.mod.example"
     );
     assert_eq!(
-        c.private_labeler.signing_key_path.as_deref(),
-        Some(std::path::Path::new("/etc/cairn/private-label.key"))
+        c.kryphocron_labeler.signing_key_path.as_deref(),
+        Some(std::path::Path::new("/etc/cairn/kryphocron-label.key"))
     );
     assert!(!c.prism.is_set());
     assert_eq!(c.prism.did.as_str(), NO_PRISM_DID);
@@ -626,13 +632,13 @@ fn strikes_tags_and_inbox_policy_keys() {
     }
 }
 
-/// `[umbrae] enabled` and `[prism] hidden_posts`: both off by default, on
+/// `[umbrae] enabled` and `[prism] umbrae_posts`: both off by default, on
 /// as written, and a bad value set aside for off.
 #[test]
-fn umbrae_and_hidden_post_keys() {
+fn umbrae_and_umbrae_post_keys() {
     let c = ok(MINIMAL).config;
     assert!(!c.umbrae.enabled);
-    assert_eq!(c.prism.hidden_posts, HiddenPosts::Off);
+    assert_eq!(c.prism.umbrae_posts, UmbraePosts::Off);
     #[cfg(feature = "umbrae")]
     {
         let l = ok(&set("umbrae", "enabled = true"));
@@ -651,23 +657,23 @@ fn umbrae_and_hidden_post_keys() {
         );
     }
     assert!(!ok(&set("umbrae", "enabled = false")).config.umbrae.enabled);
-    for (v, want) in [("off", HiddenPosts::Off), ("read", HiddenPosts::Read)] {
-        let l = ok(&set("prism", &format!("hidden_posts = \"{v}\"")));
+    for (v, want) in [("off", UmbraePosts::Off), ("read", UmbraePosts::Read)] {
+        let l = ok(&set("prism", &format!("umbrae_posts = \"{v}\"")));
         assert!(l.set_aside.is_empty(), "{:?}", l.set_aside);
-        assert_eq!(l.config.prism.hidden_posts, want);
+        assert_eq!(l.config.prism.umbrae_posts, want);
         assert_eq!(want.as_str(), v);
     }
     for (section, line, key) in [
         ("umbrae", r#"enabled = "true""#, "umbrae.enabled"),
         ("umbrae", "enabled = 1", "umbrae.enabled"),
         ("umbrae", "other = true", "umbrae.other"),
-        ("prism", r#"hidden_posts = "on""#, "prism.hidden_posts"),
-        ("prism", "hidden_posts = true", "prism.hidden_posts"),
+        ("prism", r#"umbrae_posts = "on""#, "prism.umbrae_posts"),
+        ("prism", "umbrae_posts = true", "prism.umbrae_posts"),
     ] {
         let l = ok(&set(section, line));
         assert_eq!(set_aside_keys(&l), [key], "{line}");
         assert!(!l.config.umbrae.enabled, "{line}");
-        assert_eq!(l.config.prism.hidden_posts, HiddenPosts::Off, "{line}");
+        assert_eq!(l.config.prism.umbrae_posts, UmbraePosts::Off, "{line}");
     }
 }
 
@@ -1235,9 +1241,9 @@ fn origins_hosts_and_authorities() {
 }
 
 #[test]
-fn an_unknown_private_labeler_key_is_set_aside() {
-    let l = ok(&set("private_labeler", "colour = \"blue\""));
-    assert_eq!(set_aside_keys(&l), ["private_labeler.colour"]);
+fn an_unknown_kryphocron_labeler_key_is_set_aside() {
+    let l = ok(&set("kryphocron_labeler", "colour = \"blue\""));
+    assert_eq!(set_aside_keys(&l), ["kryphocron_labeler.colour"]);
 }
 
 /// `[blob_divert]`: absent is no divert; `url` and `password_file` come

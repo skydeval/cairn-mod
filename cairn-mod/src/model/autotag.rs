@@ -231,7 +231,7 @@ fn record_of(ev: &Event) -> Option<&RecordPath> {
         SubjectKind::Account
         | SubjectKind::Message { .. }
         | SubjectKind::Convo { .. }
-        | SubjectKind::Hidden(_) => None,
+        | SubjectKind::Umbrae(_) => None,
     }
 }
 
@@ -241,7 +241,7 @@ pub fn feed_subject(ev: &Event) -> bool {
     match ev.subject.kind() {
         SubjectKind::Account => true,
         SubjectKind::Record(r) => r.collection() == "app.bsky.actor.profile" && r.rkey() == "self",
-        SubjectKind::Message { .. } | SubjectKind::Convo { .. } | SubjectKind::Hidden(_) => false,
+        SubjectKind::Message { .. } | SubjectKind::Convo { .. } | SubjectKind::Umbrae(_) => false,
     }
 }
 
@@ -433,14 +433,14 @@ mod tests {
             "no text, no detection"
         );
         // A redacted kryphocron post has no text or embed: nothing to read.
-        let private = compat_value(
+        let kryphocron = compat_value(
             "tools.kryphocron.feed.postPrivate",
             json!({"$type": "tools.kryphocron.feed.postPrivate", "text": "secret words here",
                    "embed": {"$type": "app.bsky.embed.images"}, "langs": ["ja"]}),
         );
-        assert!(private.get("text").is_none() && private.get("embed").is_none());
-        assert_eq!(record_langs(&private), ["ja"]);
-        assert!(embed_tags(&private).is_empty());
+        assert!(kryphocron.get("text").is_none() && kryphocron.get("embed").is_none());
+        assert_eq!(record_langs(&kryphocron), ["ja"]);
+        assert!(embed_tags(&kryphocron).is_empty());
         let bare = compat_value(
             "tools.kryphocron.feed.postPrivate",
             json!({"$type": "tools.kryphocron.feed.postPrivate", "text": "words words words"}),

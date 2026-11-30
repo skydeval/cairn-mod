@@ -147,7 +147,7 @@ where
         let (uri, did) = (row.uri.as_str(), row.did.as_str());
         let (collection, rkey) = split(uri);
         let tier = read_tier(uri);
-        let private = tier == ReadTier::Private;
+        let kryphocron = tier == ReadTier::Kryphocron;
         let stands = {
             let mut c = self.pool.acquire().await?;
             deletion_stands(&mut c, uri).await?
@@ -156,7 +156,7 @@ where
         // as absent, so `"prism"` is skipped; a kryphocron post is read from
         // the author's PDS as an ordinary reading.
         let pds_only = [PublicSource::Pds];
-        let sources: &[PublicSource] = if private {
+        let sources: &[PublicSource] = if kryphocron {
             &pds_only
         } else {
             &self.config.snapshot.public_sources
@@ -165,7 +165,7 @@ where
         // A kryphocron post is read as an ordinary public reading of its
         // author's PDS; an Umbrae post keeps its tier, which with E5 absent
         // reads nothing at all.
-        if private {
+        if kryphocron {
             read.tier = ReadTier::Public;
         }
         read.e5_absent = true;

@@ -156,13 +156,13 @@ pub async fn followup<R: RecordSource, O: OwnTakedownCheck>(
             let crate::model::subject::SubjectKind::Record(rp) = s.kind() else {
                 unreachable!("Subject::record gives a record")
             };
-            let private = s.is_private_post();
+            let kryphocron = s.is_kryphocron_post();
             let input = ChainInput {
                 pds_host: host.as_ref(),
                 ..ChainInput::new(uri, s.did(), rp.collection(), rp.rkey(), &[])
             };
             let outcome = ReadOutcome {
-                answers: vec![Answer::Pds(read, private.then_some(PdsReason::NoRecord))],
+                answers: vec![Answer::Pds(read, kryphocron.then_some(PdsReason::NoRecord))],
                 completed: true,
                 degraded: false,
                 pds_host: host.clone(),
@@ -267,8 +267,8 @@ pub async fn tracked_uris_of(pool: &PgPool, did: &str) -> Result<Vec<String>, sq
          UNION
          SELECT uri FROM report_snapshot WHERE uri LIKE 'at://' || $1 || '/%' AND NOT {}
          ORDER BY 1",
-        crate::model::subject::hidden_uri_sql("subject_uri"),
-        crate::model::subject::HIDDEN_URI_SQL,
+        crate::model::subject::umbrae_uri_sql("subject_uri"),
+        crate::model::subject::UMBRAE_URI_SQL,
     ))
     .bind(did)
     .fetch_all(pool)

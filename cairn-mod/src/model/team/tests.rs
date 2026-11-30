@@ -681,7 +681,7 @@ async fn identity_dids_are_refused_as_members(pool: PgPool) {
         }
     };
     assert_eq!(
-        error_of(add("did:web:labels-private.mod.example").await),
+        error_of(add("did:web:labels-kryphocron.mod.example").await),
         "InvalidRequest"
     );
     add("did:web:mod.example").await.unwrap();
@@ -692,7 +692,7 @@ async fn identity_dids_are_refused_as_members(pool: PgPool) {
             .unwrap()
     );
     assert!(
-        !is_service_owner(&mut conn, "did:web:labels-private.mod.example")
+        !is_service_owner(&mut conn, "did:web:labels-kryphocron.mod.example")
             .await
             .unwrap()
     );

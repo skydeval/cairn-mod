@@ -701,10 +701,10 @@ form.filters legend { float: left; font-size: 0.88rem; color: var(--muted); font
 .layout main dt:last-of-type, .layout main dd:last-of-type { border-bottom: none; }
 
 /* cairn's state marks draw as pills. */
-.badge, span.private, span.former, span.disabled, span.strict, span.ticket-status, span.queue-id { display: inline-block; padding: 0.1rem 0.6rem; border-radius: 999px; background: var(--pill); color: var(--muted); font-size: 0.8rem; font-weight: 600; }
+.badge, span.kryphocron, span.former, span.disabled, span.strict, span.ticket-status, span.queue-id { display: inline-block; padding: 0.1rem 0.6rem; border-radius: 999px; background: var(--pill); color: var(--muted); font-size: 0.8rem; font-weight: 600; }
 .badge.status, .badge.queue, span.ticket-status { background: var(--accent-subtle); color: var(--accent); }
 .badge.muted, span.disabled, span.former { background: var(--warn-bg); color: var(--warn); }
-span.private, span.strict { background: var(--bad-bg); color: var(--bad); }
+span.kryphocron, span.strict { background: var(--bad-bg); color: var(--bad); }
 h2 span.queue-id, h2 span.disabled, h2 span.strict { vertical-align: middle; margin-left: 0.25rem; }
 p.badges { display: flex; flex-wrap: wrap; gap: 0.35rem; }
 

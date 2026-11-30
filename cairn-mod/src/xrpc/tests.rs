@@ -11,7 +11,7 @@ use crate::clock::ManualClock;
 use crate::testing::{EventFixture, StubServer, TestSubject, config_with};
 
 /// The test kryphocron twin's DID (as in the test config).
-pub(crate) const PRIVATE_DID: &str = "did:web:labels-private.mod.example";
+pub(crate) const KRYPHOCRON_DID: &str = "did:web:labels-kryphocron.mod.example";
 
 /// A running router with a PLC stub for the issuers' DID documents.
 pub(crate) struct Env {
@@ -33,8 +33,8 @@ pub(crate) async fn env_of(pool: &PgPool, config: crate::config::Config) -> Env 
     let clock = ManualClock::at(Utc::now());
     let (plc, auth) = verifier(clock.clone()).await;
     let registry = crate::testing::labelers::import_primary(pool, &config).await;
-    let private_auth = ServiceAuth::private_labels(
-        config.private_labeler.did.as_str(),
+    let kryphocron_auth = ServiceAuth::kryphocron_labels(
+        config.kryphocron_labeler.did.as_str(),
         config.prism.did.as_str(),
         auth.resolver().clone(),
         Arc::new(clock.clone()),
@@ -44,7 +44,7 @@ pub(crate) async fn env_of(pool: &PgPool, config: crate::config::Config) -> Env 
         Arc::new(move |aud: &str, iss: Option<&str>| match iss {
             None => ServiceAuth::new(aud, resolver.clone(), Arc::new(clock.clone())),
             Some(p) => {
-                ServiceAuth::private_labels(aud, p, resolver.clone(), Arc::new(clock.clone()))
+                ServiceAuth::kryphocron_labels(aud, p, resolver.clone(), Arc::new(clock.clone()))
             }
         })
     };
@@ -54,13 +54,13 @@ pub(crate) async fn env_of(pool: &PgPool, config: crate::config::Config) -> Env 
         labelers: Labelers::new(
             config.service.did.as_str(),
             Arc::new(SigningKey::from_bytes([0x42; 32])),
-            config.private_labeler.did.as_str(),
+            config.kryphocron_labeler.did.as_str(),
             Arc::new(SigningKey::from_bytes([0x43; 32])),
         ),
         config: Arc::new(config),
         registry: registry.clone(),
         auth: Arc::new(auth),
-        private_auth: Arc::new(private_auth),
+        kryphocron_auth: Arc::new(kryphocron_auth),
         sequencer: Sequencer::start_with_registry(pool.clone(), &[], registry.clone())
             .await
             .unwrap(),
@@ -326,32 +326,32 @@ async fn on_host(e: &Env, host: &str, path: &str) -> (u16, String) {
 /// The kryphocron host selects the kryphocron origin, which answers only
 /// its DID document and its two label routes; every other host is public.
 #[crate::testing::cairn_test]
-async fn the_private_origin_is_chosen_by_host_and_serves_only_its_routes(pool: PgPool) {
+async fn the_kryphocron_origin_is_chosen_by_host_and_serves_only_its_routes(pool: PgPool) {
     let e = env(&pool).await;
     let private_key = SigningKey::from_bytes([0x43; 32]);
     for host in [
-        "labels-private.mod.example",
-        "LABELS-PRIVATE.MOD.EXAMPLE",
-        "labels-private.mod.example:443",
+        "labels-kryphocron.mod.example",
+        "LABELS-KRYPHOCRON.MOD.EXAMPLE",
+        "labels-kryphocron.mod.example:443",
     ] {
         let (status, body) = on_host(&e, host, "/.well-known/did.json").await;
         assert_eq!(status, 200, "{host}");
         let d: Value = serde_json::from_str(&body).unwrap();
-        assert_eq!(d["id"], PRIVATE_DID);
+        assert_eq!(d["id"], KRYPHOCRON_DID);
         assert_eq!(
             d["verificationMethod"][0]["publicKeyMultibase"],
             private_key.public_multibase()
         );
         assert_eq!(
             d["service"][0]["serviceEndpoint"],
-            "https://labels-private.mod.example"
+            "https://labels-kryphocron.mod.example"
         );
         assert!(
             !body.contains("did:web:mod.example\""),
             "names no other labeler"
         );
     }
-    let host = "labels-private.mod.example";
+    let host = "labels-kryphocron.mod.example";
     for path in [
         "/.well-known/ozone-metadata.json",
         "/xrpc/tools.ozone.server.getConfig",
@@ -379,7 +379,7 @@ async fn the_private_origin_is_chosen_by_host_and_serves_only_its_routes(pool: P
     for host in [
         "mod.example",
         "elsewhere.example",
-        "labels-private.mod.example.evil",
+        "labels-kryphocron.mod.example.evil",
     ] {
         let (status, body) = on_host(&e, host, "/.well-known/did.json").await;
         assert_eq!(status, 200, "{host}");
@@ -399,15 +399,15 @@ async fn the_private_origin_is_chosen_by_host_and_serves_only_its_routes(pool: P
 #[crate::testing::cairn_test]
 async fn did_json_is_served_only_for_the_origins_own_did_web(pool: PgPool) {
     let e = env(&pool).await;
-    for (public, private) in [
+    for (public, kryphocron) in [
         (
             "did:web:other.example",
-            "did:web:labels-private.mod.example",
+            "did:web:labels-kryphocron.mod.example",
         ),
         ("did:web:mod.example", "did:plc:abcdefghijklmnopqrstuvwx"),
     ] {
         set_primary_did(&e, "public", public).await;
-        set_primary_did(&e, "private", private).await;
+        set_primary_did(&e, "kryphocron", kryphocron).await;
         let addr = e.addr;
         let get = |host: &'static str| async move {
             reqwest::Client::new()
@@ -424,23 +424,23 @@ async fn did_json_is_served_only_for_the_origins_own_did_web(pool: PgPool) {
         } else {
             404
         };
-        let want_private = if private.starts_with("did:web:") {
+        let want_kryphocron = if kryphocron.starts_with("did:web:") {
             200
         } else {
             404
         };
         assert_eq!(get("mod.example").await, want_public, "{public}");
         assert_eq!(
-            get("labels-private.mod.example").await,
-            want_private,
-            "{private}"
+            get("labels-kryphocron.mod.example").await,
+            want_kryphocron,
+            "{kryphocron}"
         );
     }
 }
 
 /// The team roster refuses the kryphocron twin's DID.
 #[crate::testing::cairn_test]
-async fn the_private_labeler_cannot_be_a_member(pool: PgPool) {
+async fn the_kryphocron_labeler_cannot_be_a_member(pool: PgPool) {
     let e = env(&pool).await;
     let admin = e
         .member("did:plc:adminzaaaaaaaaaaaaaaaaaa", Role::Admin)
@@ -448,13 +448,13 @@ async fn the_private_labeler_cannot_be_a_member(pool: PgPool) {
     let (status, body) = e
         .post(
             team::ADD_MEMBER,
-            &json!({"did": PRIVATE_DID, "role": "tools.ozone.team.defs#roleModerator"}),
+            &json!({"did": KRYPHOCRON_DID, "role": "tools.ozone.team.defs#roleModerator"}),
             Some(&admin),
         )
         .await;
     assert_eq!(status, 400, "{body}");
     let n: i64 = sqlx::query_scalar("SELECT count(*) FROM member WHERE did = $1")
-        .bind(PRIVATE_DID)
+        .bind(KRYPHOCRON_DID)
         .fetch_one(&pool)
         .await
         .unwrap();
@@ -462,7 +462,7 @@ async fn the_private_labeler_cannot_be_a_member(pool: PgPool) {
     let (status, _) = e
         .post(
             team::UPDATE_MEMBER,
-            &json!({"did": PRIVATE_DID, "role": "tools.ozone.team.defs#roleAdmin"}),
+            &json!({"did": KRYPHOCRON_DID, "role": "tools.ozone.team.defs#roleAdmin"}),
             Some(&admin),
         )
         .await;

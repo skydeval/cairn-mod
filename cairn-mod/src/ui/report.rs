@@ -591,7 +591,7 @@ pub async fn gather(
         })
         .unwrap_or_default();
     let subject = r.key.to_subject();
-    let revealed = subject.is_private_post();
+    let revealed = subject.is_kryphocron_post();
     let mut moves = Vec::new();
     if status != Some(ReportStatus::Closed) {
         moves.push(MoveOption {

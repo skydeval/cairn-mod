@@ -77,7 +77,7 @@ async fn migrations_apply_on_an_empty_database_and_are_idempotent(pool: PgPool) 
         "outbox_note",
         "prism_reindex_check",
         "prism_reindex_note",
-        "private_view",
+        "kryphocron_view",
         "relay_chain",
         "relay_gap",
         "relay_pending_verification",
@@ -137,7 +137,7 @@ async fn migrations_apply_on_an_empty_database_and_are_idempotent(pool: PgPool) 
         "outside_call_intent",
         "verification",
         // Umbrae labelers (0031).
-        "hidden_evidence",
+        "umbrae_evidence",
         "umbrae_flag",
         "umbrae_image",
         "umbrae_record",
@@ -912,7 +912,7 @@ async fn the_0030_migration_respects_an_operators_roles(pool: PgPool) {
 /// Migration 0031 over a database at 0030 with a member: the member's row
 /// takes its grant time as `created_at`, and a row written without one (as
 /// the 0030 binary writes) gets its insert time. The unedited built-ins gain
-/// `horizon.hidden_posts`; an edited built-in, `verifier` and an operator's
+/// `horizon.umbrae_posts`; an edited built-in, `verifier` and an operator's
 /// role do not.
 #[crate::testing::cairn_test(migrations = false)]
 async fn the_0031_migration_applies_over_earlier_rows(pool: PgPool) {
@@ -982,7 +982,7 @@ async fn the_0031_migration_applies_over_earlier_rows(pool: PgPool) {
     ] {
         let (_, perms) = built_in(&pool, role).await;
         assert_eq!(
-            perms.iter().any(|p| p == "horizon.hidden_posts"),
+            perms.iter().any(|p| p == "horizon.umbrae_posts"),
             gains,
             "{role}"
         );
@@ -1775,7 +1775,7 @@ async fn the_labeler_seq_migration_refuses_a_non_empty_label_table(pool: PgPool)
         .execute(&pool)
     };
     insert("did:web:mod.example", 1).await.unwrap();
-    insert("did:web:labels-private.mod.example", 1)
+    insert("did:web:labels-kryphocron.mod.example", 1)
         .await
         .expect("the same seq on the other labeler");
     let e = insert("did:web:mod.example", 1)

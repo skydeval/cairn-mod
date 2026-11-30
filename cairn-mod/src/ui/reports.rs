@@ -41,7 +41,7 @@ use crate::error::Error;
 use crate::model::queues::QueueAccess;
 use crate::model::reports::ReportStatus;
 use crate::model::subject::SubjectKind;
-use crate::xrpc::compat::{self, is_private_collection};
+use crate::xrpc::compat::{self, is_kryphocron_collection};
 use crate::xrpc::moderation::Params;
 use crate::xrpc::report::queues::list_queue_rows;
 use crate::xrpc::report::reads::query_report_rows;
@@ -203,7 +203,7 @@ pub struct ReportLine {
     /// The DID or at-URI.
     pub subject: String,
     /// A kryphocron post.
-    pub private: bool,
+    pub kryphocron: bool,
     /// Its layer's name, where the labeler has more than one
     /// ([`super::layer::mark`]); else empty.
     pub layer: &'static str,
@@ -429,7 +429,7 @@ pub async fn lines(
         SubjectKind::Account
         | SubjectKind::Message { .. }
         | SubjectKind::Convo { .. }
-        | SubjectKind::Hidden(_) => None,
+        | SubjectKind::Umbrae(_) => None,
     };
     let uris: Vec<String> = rows
         .iter()
@@ -444,7 +444,7 @@ pub async fn lines(
             ReportLine {
                 id: r.id,
                 href: filter.link(&format!("{REPORTS_PATH}/{}", r.id)),
-                private: record_of(r).is_some_and(|c| is_private_collection(&c)),
+                kryphocron: record_of(r).is_some_and(|c| is_kryphocron_collection(&c)),
                 layer: super::layer::mark(&r.key.to_subject()),
                 fields: fields.get(&subject).cloned().unwrap_or_default(),
                 subject,

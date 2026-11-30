@@ -76,7 +76,7 @@ async fn env(pool: &PgPool) -> Env {
         },
         reasons: crate::model::reasons::ReasonList::default_list().into(),
         service_did: loaded.config.service.did.as_str().to_owned(),
-        private_labeler_did: loaded.config.private_labeler.did.as_str().to_owned(),
+        kryphocron_labeler_did: loaded.config.kryphocron_labeler.did.as_str().to_owned(),
         public_sources: Arc::new(loaded.config.snapshot.public_sources.clone()),
         service: None,
         refresh_gate: Arc::default(),
@@ -231,7 +231,7 @@ async fn the_queue_filters_by_collection_reason_and_tag_and_hides_muted(pool: Pg
     let t = signed_in_as(&pool, TRIAGE, Role::Triage).await;
     let acct = TestSubject::account("did:plc:azaaaaaaaaaaaaaaaaaaaaaa");
     let p1 = TestSubject::public_post("did:plc:azaaaaaaaaaaaaaaaaaaaaaa", "1");
-    let p2 = TestSubject::private_post("did:plc:bzaaaaaaaaaaaaaaaaaaaaaa", "2");
+    let p2 = TestSubject::kryphocron_post("did:plc:bzaaaaaaaaaaaaaaaaaaaaaa", "2");
     let closed = TestSubject::public_post("did:plc:czaaaaaaaaaaaaaaaaaaaaaa", "3");
     let muted = TestSubject::public_post("did:plc:dzaaaaaaaaaaaaaaaaaaaaaa", "4");
     let unreviewed = TestSubject::public_post("did:plc:ezaaaaaaaaaaaaaaaaaaaaaa", "5");

@@ -16,7 +16,7 @@ use crate::testing::config_with;
 use crate::testing::labelers::{L2_DID, second_moderation_labeler};
 use crate::verification::trusted::{self, READ_KEY, SERVED_KEY, State};
 use crate::xrpc::router;
-use crate::xrpc::tests::{Env, PRIVATE_DID, env_of};
+use crate::xrpc::tests::{Env, KRYPHOCRON_DID, env_of};
 
 const PRIMARY_DID: &str = "did:web:mod.example";
 const PRISM: &str = "did:plc:prismtrustzaaaaaaaaaaaaa";
@@ -142,7 +142,7 @@ async fn only_prism_is_answered_and_every_origin_answers_the_same(pool: PgPool) 
         ),
         (
             "prism, aud the twin",
-            Some(tok(&prism, PRIVATE_DID, GET_TRUSTED_VERIFIER)),
+            Some(tok(&prism, KRYPHOCRON_DID, GET_TRUSTED_VERIFIER)),
         ),
         (
             "prism, aud another labeler",
@@ -199,8 +199,8 @@ async fn only_prism_is_answered_and_every_origin_answers_the_same(pool: PgPool) 
     // A twin's host never serves it.
     let a = call(
         &base,
-        Some("labels-private.mod.example"),
-        Some(tok(&prism, PRIVATE_DID, GET_TRUSTED_VERIFIER)),
+        Some("labels-kryphocron.mod.example"),
+        Some(tok(&prism, KRYPHOCRON_DID, GET_TRUSTED_VERIFIER)),
         None,
     )
     .await;
@@ -385,7 +385,7 @@ fn publish_to_prism_is_read_strictly() {
          signing_key_path = \"/k\"\n{}\n[prism]\ndid = \"did:web:prism.example\"\n\
          [ui]\noauth_key_path = \"/o\"\n[verification]\ndid = \"{VERIFIER}\"\n\
          login_url = \"https://login.example\"\npublish_to_prism = \"yes\"\n",
-        crate::testing::PRIVATE_LABELER_TOML
+        crate::testing::KRYPHOCRON_LABELER_TOML
     );
     let err = crate::config::load(&text, &|n| {
         (n == "CAIRN_DATABASE_URL").then(|| "postgres://u@h/d".to_owned())

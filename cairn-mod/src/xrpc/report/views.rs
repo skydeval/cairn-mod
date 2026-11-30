@@ -349,13 +349,13 @@ pub async fn subject_view_with(
     let did = subject.did();
     let kind = match subject.kind() {
         // Never an Umbrae post's URI on this surface: its author's account.
-        SubjectKind::Account | SubjectKind::Hidden(_) => SubjectType::Account,
+        SubjectKind::Account | SubjectKind::Umbrae(_) => SubjectType::Account,
         SubjectKind::Record(_) => SubjectType::Record,
         SubjectKind::Message { .. } => SubjectType::Message,
         SubjectKind::Convo { .. } => SubjectType::Convo,
     };
     let param = match subject.kind() {
-        SubjectKind::Hidden(_) => did.to_owned(),
+        SubjectKind::Umbrae(_) => did.to_owned(),
         SubjectKind::Account
         | SubjectKind::Record(_)
         | SubjectKind::Message { .. }

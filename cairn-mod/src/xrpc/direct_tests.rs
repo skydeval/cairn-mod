@@ -14,7 +14,7 @@ use crate::auth::service::tests::Issuer;
 use crate::clients::lexicon::Lexicons;
 use crate::config::{Config, Did};
 use crate::testing::config_with;
-use crate::xrpc::tests::{Env, PRIVATE_DID, env_of};
+use crate::xrpc::tests::{Env, KRYPHOCRON_DID, env_of};
 
 const SERVICE: &str = "did:web:mod.example";
 const PRISM: &str = "did:plc:prismprismprismprismpris";
@@ -26,7 +26,7 @@ fn lex() -> Lexicons {
         include_str!("../../lexicons/tools/cairn/umbrae/pullRecords.json"),
         include_str!("../../lexicons/tools/cairn/umbrae/getImage.json"),
         include_str!("../../lexicons/tools/cairn/umbrae/getRevealHolders.json"),
-        include_str!("../../lexicons/tools/cairn/team/getHiddenPostReaders.json"),
+        include_str!("../../lexicons/tools/cairn/team/getUmbraePostReaders.json"),
     ])
     .unwrap()
 }
@@ -74,7 +74,7 @@ struct Answer {
 }
 
 fn is_query(nsid: &str) -> bool {
-    nsid == LIST_LABELERS || nsid == GET_HIDDEN_POST_READERS
+    nsid == LIST_LABELERS || nsid == GET_UMBRAE_POST_READERS
 }
 
 async fn call(
@@ -302,7 +302,7 @@ async fn only_prism_with_aud_the_service_did_is_answered(pool: PgPool) {
         (PULL_RECORDS, json!({})),
         (GET_IMAGE, json!({"labeler": a, "cid": cid})),
         (GET_REVEAL_HOLDERS, json!({"labeler": a})),
-        (GET_HIDDEN_POST_READERS, Value::Null),
+        (GET_UMBRAE_POST_READERS, Value::Null),
     ];
     for (nsid, body) in &methods {
         let body = Some(body).filter(|b| !b.is_null());
@@ -314,7 +314,10 @@ async fn only_prism_with_aud_the_service_did_is_answered(pool: PgPool) {
                 "prism, another lxm",
                 Some(tok(&prism, SERVICE, LIST_LABELERS)),
             ),
-            ("prism, aud the twin", Some(tok(&prism, PRIVATE_DID, nsid))),
+            (
+                "prism, aud the twin",
+                Some(tok(&prism, KRYPHOCRON_DID, nsid)),
+            ),
             (
                 "prism, aud another labeler",
                 Some(tok(&prism, crate::testing::labelers::L2_DID, nsid)),
@@ -376,7 +379,7 @@ async fn only_prism_with_aud_the_service_did_is_answered(pool: PgPool) {
     assert_eq!(
         rows_of(
             &pool,
-            "SELECT count(*) FROM service_state WHERE key = 'hidden_post_readers'"
+            "SELECT count(*) FROM service_state WHERE key = 'umbrae_post_readers'"
         )
         .await,
         1
@@ -556,7 +559,7 @@ async fn only_listed_labelers_leave_through_the_pull(pool: PgPool) {
     // CID and an unknown labeler get one answer.
     let png = b"\x89PNG\r\n\x1a\nA".to_vec();
     let cid = image(&pool, active, &png).await;
-    let hidden_cid = image(&pool, draft, b"\x89PNG\r\n\x1a\nC").await;
+    let umbrae_cid = image(&pool, draft, b"\x89PNG\r\n\x1a\nC").await;
     let r = ask(
         &base,
         &prism,
@@ -569,8 +572,8 @@ async fn only_listed_labelers_leave_through_the_pull(pool: PgPool) {
     assert_eq!(r.content_type.as_deref(), Some("image/png"));
     let mut refusals = Vec::new();
     for body in [
-        json!({"labeler": ids[2], "cid": hidden_cid}),
-        json!({"labeler": ids[0], "cid": hidden_cid}),
+        json!({"labeler": ids[2], "cid": umbrae_cid}),
+        json!({"labeler": ids[0], "cid": umbrae_cid}),
         json!({"labeler": umbrae_id('z'), "cid": cid}),
     ] {
         let r = ask(&base, &prism, GET_IMAGE, &body).await;
@@ -806,7 +809,7 @@ async fn off_answers_as_if_no_umbrae_labeler_exists(pool: PgPool) {
             (r.status, r.body["error"].as_str()),
             (400, Some("InvalidRequest"))
         );
-        let r = ask(base, &prism, GET_HIDDEN_POST_READERS, &Value::Null).await;
+        let r = ask(base, &prism, GET_UMBRAE_POST_READERS, &Value::Null).await;
         assert_eq!(
             r.body["holders"],
             json!(["did:plc:publiczaaaaaaaaaaaaaaaaa"])
@@ -814,7 +817,7 @@ async fn off_answers_as_if_no_umbrae_labeler_exists(pool: PgPool) {
     }
 }
 
-/// The holder lists: `getHiddenPostReaders` counts roles on moderation
+/// The holder lists: `getUmbraePostReaders` counts roles on moderation
 /// labelers (public or Umbrae) and instance roles, not a labels-only
 /// labeler's, a disabled member or a role without the permission; its
 /// `ETag`, `304` and stable `updatedAt`. `getRevealHolders` for an Umbrae
@@ -887,11 +890,11 @@ async fn the_holder_lists_follow_the_resolved_grants(pool: PgPool) {
     .await;
 
     let readers = |inm: Option<String>| {
-        let (base, t) = (base.clone(), tok(&prism, SERVICE, GET_HIDDEN_POST_READERS));
+        let (base, t) = (base.clone(), tok(&prism, SERVICE, GET_UMBRAE_POST_READERS));
         async move {
             call(
                 &base,
-                GET_HIDDEN_POST_READERS,
+                GET_UMBRAE_POST_READERS,
                 Some(t),
                 None,
                 inm.as_deref(),
@@ -901,7 +904,7 @@ async fn the_holder_lists_follow_the_resolved_grants(pool: PgPool) {
     };
     let first = readers(None).await;
     assert_eq!(first.status, 200, "{}", first.body);
-    lex.validate_output(GET_HIDDEN_POST_READERS, &first.body)
+    lex.validate_output(GET_UMBRAE_POST_READERS, &first.body)
         .unwrap();
     assert_eq!(
         first.body["holders"],
@@ -927,7 +930,7 @@ async fn the_holder_lists_follow_the_resolved_grants(pool: PgPool) {
     .execute(&pool)
     .await
     .unwrap();
-    sqlx::query("UPDATE service_state SET updated_at = updated_at - interval '1 hour' WHERE key = 'hidden_post_readers'")
+    sqlx::query("UPDATE service_state SET updated_at = updated_at - interval '1 hour' WHERE key = 'umbrae_post_readers'")
         .execute(&pool)
         .await
         .unwrap();
@@ -972,15 +975,15 @@ async fn the_holder_lists_follow_the_resolved_grants(pool: PgPool) {
 #[cfg(feature = "umbrae")]
 #[crate::testing::cairn_test]
 async fn an_umbrae_twin_is_listed_as_public_under_its_did(pool: PgPool) {
-    use crate::private_labeler::twin;
     use crate::testing::labelers::{L2_DID, second_moderation_labeler};
+    use crate::umbrae_labeler::twin;
     let (e, base) = env(&pool, true).await;
     let prism = e.issuer(PRISM);
     let lex = lex();
     let parent = second_moderation_labeler(&pool).await;
     let settings = twin::Settings {
         apps: vec!["https://prism.example/umbrae/client-metadata.json".into()],
-        communities: vec![crate::private_labeler::community::Community {
+        communities: vec![crate::umbrae_labeler::community::Community {
             app: "did:web:prism.example#umbrae_app".into(),
             key: "art".into(),
         }],
@@ -1022,7 +1025,7 @@ async fn an_umbrae_twin_is_listed_as_public_under_its_did(pool: PgPool) {
     .to_string();
     let mut tx = crate::db::txn::OrderedTx::begin(&pool).await.unwrap();
     tx.lock_chain_tip().await.unwrap();
-    crate::private_labeler::store::write_label(
+    crate::umbrae_labeler::store::write_label(
         &mut tx,
         id,
         L2_DID,

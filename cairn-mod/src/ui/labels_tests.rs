@@ -91,7 +91,7 @@ async fn serve(pool: &PgPool, labelers: Labelers) -> String {
         },
         reasons: crate::model::reasons::ReasonList::default_list().into(),
         service_did: loaded.config.service.did.as_str().to_owned(),
-        private_labeler_did: loaded.config.private_labeler.did.as_str().to_owned(),
+        kryphocron_labeler_did: loaded.config.kryphocron_labeler.did.as_str().to_owned(),
         public_sources: Arc::new(loaded.config.snapshot.public_sources.clone()),
         service: Some(Arc::new(Svc(labelers))),
         refresh_gate: Arc::default(),
@@ -214,7 +214,7 @@ async fn the_labels_page_applies_removes_and_restores(pool: PgPool) {
     assert_eq!(post("restore", "").await, 303);
     assert_eq!(post("apply", "0").await, 400, "a bad expiry");
     let labels: Vec<bool> = sqlx::query_scalar("SELECT neg FROM label WHERE src = $1 ORDER BY id")
-        .bind
+        .bind(L3)
         .fetch_all(&pool)
         .await
         .unwrap();

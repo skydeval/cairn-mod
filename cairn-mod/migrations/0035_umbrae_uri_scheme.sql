@@ -15,14 +15,14 @@
 --   report_snapshot.uri
 --   subject_snapshot.uri                    (the value is left as it is)
 --   subject_record_state.uri
---   hidden_evidence.uri
+--   umbrae_evidence.uri
 --   ui_workspace_item.subject
 --   label_holding.subject_uri
 --   outside_call_intent.subject_uri
 --
 -- Never rewritten, and matched by their canonical form on read:
 --   moderation_event (subject_record_path, subject_uri, and all its content),
---   private_view, label_action, config_change: the audit chain's hash
+--   kryphocron_view, label_action, config_change: the audit chain's hash
 --     covers them. An event lookup matches both spellings, and an event row
 --     is read in the new form.
 --   label: its signature covers `uri`. cairn signs no label on an Umbrae
@@ -101,7 +101,7 @@ WHERE cairn_umbrae_canonical(s.uri) <> s.uri
   AND NOT EXISTS (
       SELECT 1 FROM subject_record_state o WHERE o.uri = cairn_umbrae_canonical(s.uri));
 
-UPDATE hidden_evidence
+UPDATE umbrae_evidence
 SET uri = cairn_umbrae_canonical(uri)
 WHERE cairn_umbrae_canonical(uri) <> uri;
 

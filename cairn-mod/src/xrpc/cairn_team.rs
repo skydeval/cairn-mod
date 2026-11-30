@@ -431,7 +431,7 @@ pub async fn set_assignment(
             if proto_blue::syntax::Did::new(&i.member).is_err() {
                 return Err(XrpcError::invalid_request("member must be a DID"));
             }
-            if i.member == st.config.private_labeler.did.as_str() {
+            if i.member == st.config.kryphocron_labeler.did.as_str() {
                 return Err(XrpcError::invalid_request(
                     "the kryphocron twin's DID cannot be a member",
                 ));

@@ -313,7 +313,7 @@ pub(crate) async fn open_reports(
         SubjectKind::Record(_)
         | SubjectKind::Message { .. }
         | SubjectKind::Convo { .. }
-        | SubjectKind::Hidden(_) => subject.report_key().pred(""),
+        | SubjectKind::Umbrae(_) => subject.report_key().pred(""),
     };
     let rows: Vec<(i64, String, String, String, i32)> = which
         .bind(
@@ -355,7 +355,7 @@ fn base_card(
         label_choices: panel.label_choices.clone(),
         policies: panel.policies.clone(),
         severities: panel.severities.clone(),
-        reporter_warning: if subject.is_private_post() {
+        reporter_warning: if subject.is_kryphocron_post() {
             super::report::PUBLIC_NOTE_WARNING.to_owned()
         } else {
             String::new()

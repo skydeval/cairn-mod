@@ -40,7 +40,7 @@
 {% for ver in view.versions %}<article class="version">
 <p>CID {{ ver.cid }} · {{ ver.source }} · {{ ver.provenance }} · observed {{ ver.observed_at }}{% if ver.fallback %} · from the author's PDS; not (yet) in prism's index{% endif %}{% if !ver.relay.is_empty() %} · via {{ ver.relay }}{% endif %}{% if !ver.proof.is_empty() %} · <span class="proof">{{ ver.proof }}</span>{% endif %}{% if ver.reported %} · <strong>reported</strong>{% endif %}</p>
 {% if ver.unreadable %}<p class="unreadable">The stored block does not decode.</p>{% endif %}
-{% if view.private %}<p class="asserted">Clear fields, as the encoder asserts them (the Post card shows the post decoded):</p>{% endif %}
+{% if view.kryphocron %}<p class="asserted">Clear fields, as the encoder asserts them (the Post card shows the post decoded):</p>{% endif %}
 <dl>{% for f in ver.fields %}<dt>{{ f.name }}</dt><dd>{{ f.value }}</dd>{% endfor %}</dl>
 {% for m in ver.media %}<div class="public-media">{% if m.kind == "image" %}<div class="veil">{% include "media_veil.html" %}<img src="{{ m.src }}" alt=""></div>{% else if m.kind == "video" %}<div class="veil">{% include "media_veil.html" %}<video controls preload="none" src="{{ m.src }}"></video></div>{% else %}<a href="{{ m.src }}">open media</a>{% endif %} <span class="media-cid">{{ m.cid }}</span>{% if !m.facts.is_empty() %} <span class="media-facts">{{ m.facts }}</span>{% endif %}</div>
 {% endfor %}

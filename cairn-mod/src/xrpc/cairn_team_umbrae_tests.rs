@@ -17,7 +17,7 @@ use crate::xrpc::tests::env;
 
 const UMBRAE_ID: &str = "did:web:mod.example:labeler:abcdefghijklmnopqrstuvwxyz";
 /// A member whose only role is on the Umbrae labeler.
-const HIDDEN_ONLY: &str = "did:plc:hiddenonlyzaaaaaaaaaaaaa";
+const UMBRAE_ONLY: &str = "did:plc:umbraeonlyzaaaaaaaaaaaaa";
 /// A DID cairn has never seen.
 const STRANGER: &str = "did:plc:strangerzaaaaaaaaaaaaaaa";
 /// A member with roles on the primary and on the Umbrae labeler.
@@ -52,12 +52,12 @@ async fn an_umbrae_only_member_is_a_stranger_on_the_wire(pool: PgPool) {
         .await;
     let (_, roles_before) = e.get(LIST_ROLES, "", Some(&t)).await;
     let (_, assignments_before) = e.get(LIST_ASSIGNMENTS, "", Some(&owner)).await;
-    let u = umbrae_labeler(&pool, Kind::LabelsOnly, "hidden", UMBRAE_ID).await;
-    assign(&pool, HIDDEN_ONLY, u, "moderator").await;
-    let hidden = e.issuer(HIDDEN_ONLY);
+    let u = umbrae_labeler(&pool, Kind::LabelsOnly, "umbrae", UMBRAE_ID).await;
+    assign(&pool, UMBRAE_ONLY, u, "moderator").await;
+    let umbrae = e.issuer(UMBRAE_ONLY);
     let stranger = e.issuer(STRANGER);
     assert!(
-        crate::auth::roles::can_sign_in(&pool, HIDDEN_ONLY)
+        crate::auth::roles::can_sign_in(&pool, UMBRAE_ONLY)
             .await
             .unwrap()
             == crate::model::labeler::umbrae_gate::SUPPORTED,
@@ -70,20 +70,20 @@ async fn an_umbrae_only_member_is_a_stranger_on_the_wire(pool: PgPool) {
         (LIST_ASSIGNMENTS, ""),
         (LIST_ASSIGNMENTS, "labeler=did:web:mod.example"),
     ] {
-        let a = e.get(nsid, query, Some(&hidden)).await;
+        let a = e.get(nsid, query, Some(&umbrae)).await;
         let b = e.get(nsid, query, Some(&stranger)).await;
         assert_eq!(a.0, 401, "{nsid} {}", a.1);
         assert_eq!(a, b, "{nsid}?{query}");
     }
     let body = json!({"member": OWNER, "disabled": true});
-    let a = e.post(SET_ASSIGNMENT, &body, Some(&hidden)).await;
+    let a = e.post(SET_ASSIGNMENT, &body, Some(&umbrae)).await;
     assert_eq!(a.0, 401);
     assert_eq!(a, e.post(SET_ASSIGNMENT, &body, Some(&stranger)).await);
     // Nothing of the Umbrae assignment is counted or listed.
     assert_eq!(e.get(LIST_ROLES, "", Some(&t)).await.1, roles_before);
     let (_, assignments) = e.get(LIST_ASSIGNMENTS, "", Some(&owner)).await;
     assert_eq!(assignments, assignments_before);
-    assert!(!assignments.to_string().contains(HIDDEN_ONLY));
+    assert!(!assignments.to_string().contains(UMBRAE_ONLY));
     // The not-found paths: the DID is a stranger's.
     let as_for = |did: &str| -> Vec<(&'static str, Value)> {
         vec![
@@ -102,7 +102,7 @@ async fn an_umbrae_only_member_is_a_stranger_on_the_wire(pool: PgPool) {
         .fetch_one(&pool)
         .await
         .unwrap();
-    for ((nsid, h), (_, s)) in as_for(HIDDEN_ONLY).into_iter().zip(as_for(STRANGER)) {
+    for ((nsid, h), (_, s)) in as_for(UMBRAE_ONLY).into_iter().zip(as_for(STRANGER)) {
         let a = e.post(nsid, &h, Some(&owner)).await;
         let b = e.post(nsid, &s, Some(&owner)).await;
         assert_eq!(a.0, 400, "{nsid} {h}: {}", a.1);
@@ -116,7 +116,7 @@ async fn an_umbrae_only_member_is_a_stranger_on_the_wire(pool: PgPool) {
     assert_eq!(changes_after, changes_before, "nothing written");
     let roster: (bool, Option<i64>) =
         sqlx::query_as("SELECT disabled, instance_role_id FROM member WHERE did = $1")
-            .bind(HIDDEN_ONLY)
+            .bind(UMBRAE_ONLY)
             .fetch_one(&pool)
             .await
             .unwrap();
@@ -132,7 +132,7 @@ async fn umbrae_roles_and_work_leave_the_primarys_member_views(pool: PgPool) {
     let owner = e.member(OWNER, Role::Admin).await;
     instance(&pool, OWNER, "owner").await;
     e.member(BOTH, Role::Triage).await;
-    let u = umbrae_labeler(&pool, Kind::LabelsOnly, "hidden", UMBRAE_ID).await;
+    let u = umbrae_labeler(&pool, Kind::LabelsOnly, "umbrae", UMBRAE_ID).await;
     let list = || e.get("tools.ozone.team.listMembers", "", Some(&owner));
     let online = || e.get("tools.ozone.team.listOnlineMembers", "", Some(&owner));
     let (_, members_before) = list().await;
@@ -200,7 +200,7 @@ async fn wire_rank_counts_an_umbrae_role(pool: PgPool) {
         .await;
     instance(&pool, "did:plc:wireadminzaaaaaaaaaaaaaa", "admin").await;
     e.member(TARGET, Role::Triage).await;
-    let u = umbrae_labeler(&pool, Kind::Moderation, "hidden", UMBRAE_ID).await;
+    let u = umbrae_labeler(&pool, Kind::Moderation, "umbrae", UMBRAE_ID).await;
     assign(&pool, TARGET, u, "owner").await;
     let (s, b) = e
         .post(
@@ -275,7 +275,7 @@ async fn umbrae_work_changes_no_stored_answer_on_the_primary(pool: PgPool) {
     let m = e
         .member("did:plc:wiremoderatorzaaaaaaaaaa", Role::Moderator)
         .await;
-    let u = umbrae_labeler(&pool, Kind::Moderation, "hidden", UMBRAE_ID).await;
+    let u = umbrae_labeler(&pool, Kind::Moderation, "umbrae", UMBRAE_ID).await;
     let post = TestSubject::public_post(AUTHOR, "3kumbraepost");
     let uri = post.uri().unwrap();
     let ask = || answers(&e, &m, &uri);

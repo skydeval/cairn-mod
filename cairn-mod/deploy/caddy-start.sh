@@ -61,7 +61,7 @@ apply() {
       ;;
   esac
   # The twin's site takes the same certificate handling once it has a host.
-  case "${CAIRN_PRIVATE_DOMAIN:-http://}" in
+  case "${CAIRN_KRYPHOCRON_DOMAIN:-http://}" in
     http://*) CAIRN_TWIN_TLS="" ;;
     *) CAIRN_TWIN_TLS="import tls_$1" ;;
   esac

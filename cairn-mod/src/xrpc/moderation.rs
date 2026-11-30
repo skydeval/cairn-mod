@@ -1494,7 +1494,7 @@ pub(crate) async fn event_subject(st: &AppState, r: &EventRow) -> Result<Value, 
             }));
         }
         // An Umbrae post is never shown on this surface.
-        SubjectKind::Message { .. } | SubjectKind::Hidden(_) => {
+        SubjectKind::Message { .. } | SubjectKind::Umbrae(_) => {
             return Ok(json!({"$type": format!("{DEFS}#repoViewNotFound"), "did": did}));
         }
         SubjectKind::Account => {

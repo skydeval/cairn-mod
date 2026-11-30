@@ -6,7 +6,7 @@ use reqwest::header::HeaderMap;
 use serde_json::json;
 
 use super::*;
-use crate::clients::prism::test_support::{PRISM, PRIVATE, stub_prism, stub_prism_pair};
+use crate::clients::prism::test_support::{KRYPHOCRON, PRISM, stub_prism, stub_prism_pair};
 use crate::testing::{Recorded, Reply};
 
 fn answer(status: u16, body: &serde_json::Value) -> Answer {
@@ -290,26 +290,26 @@ async fn a_body_over_one_mib_fails() {
 /// prism's bare DID, and draw on their own bucket; its client calls no
 /// other method.
 #[tokio::test]
-async fn the_private_labelers_client_signs_as_itself_with_its_own_bucket() {
-    let (stub, public, private) = stub_prism_pair().await;
+async fn the_kryphocron_labelers_client_signs_as_itself_with_its_own_bucket() {
+    let (stub, public, kryphocron) = stub_prism_pair().await;
     let p = "at://did:plc:azaaaaaaaaaaaaaaaaaaaaaa/tools.kryphocron.feed.postPrivate/1".to_owned();
     stub.script(
         "GET",
         &format!("/xrpc/{NSID}"),
         [Reply::json(200, &nones(std::slice::from_ref(&p)))],
     );
-    E6Client::new(private.clone())
+    E6Client::new(kryphocron.clone())
         .restore_states(std::slice::from_ref(&p))
         .await
         .unwrap();
     let call = stub.requests_to(&format!("/xrpc/{NSID}")).pop().unwrap();
     let cl = claims(&call);
-    assert_eq!(cl.iss, format!("{PRIVATE}#atproto_labeler"));
+    assert_eq!(cl.iss, format!("{KRYPHOCRON}#atproto_labeler"));
     assert_eq!(cl.aud, PRISM);
     assert_eq!(cl.lxm, NSID);
     assert_eq!(cl.exp - cl.iat, 60);
     assert!(
-        !Arc::ptr_eq(public.bucket(), private.bucket()),
+        !Arc::ptr_eq(public.bucket(), kryphocron.bucket()),
         "two buckets"
     );
     // A paused public bucket leaves the kryphocron one free.
@@ -317,7 +317,7 @@ async fn the_private_labelers_client_signs_as_itself_with_its_own_bucket() {
     assert!(
         tokio::time::timeout(
             Duration::from_millis(200),
-            private.bucket().acquire(CallClass::Interactive)
+            kryphocron.bucket().acquire(CallClass::Interactive)
         )
         .await
         .is_ok()
@@ -328,9 +328,9 @@ async fn the_private_labelers_client_signs_as_itself_with_its_own_bucket() {
     for nsid in [
         crate::clients::prism::e1::NSID,
         "tools.cairn.appview.getRecordVersions",
-        "tools.cairn.appview.listPrivatePosts",
+        "tools.cairn.appview.listKryphocronPosts",
     ] {
-        let e = private
+        let e = kryphocron
             .query(nsid, &[], CallClass::Interactive, LIMITS)
             .await
             .unwrap_err();

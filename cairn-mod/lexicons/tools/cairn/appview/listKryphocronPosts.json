@@ -1,6 +1,6 @@
 {
   "lexicon": 1,
-  "id": "tools.cairn.appview.listPrivatePosts",
+  "id": "tools.cairn.appview.listKryphocronPosts",
   "defs": {
     "main": {
       "type": "query",
@@ -22,7 +22,7 @@
           "required": ["posts", "degraded"],
           "properties": {
             "cursor": { "type": "string" },
-            "posts": { "type": "array", "items": { "type": "ref", "ref": "tools.cairn.appview.defs#privatePostItem" } },
+            "posts": { "type": "array", "items": { "type": "ref", "ref": "tools.cairn.appview.defs#kryphocronPostItem" } },
             "degraded": { "type": "boolean" }
           }
         }

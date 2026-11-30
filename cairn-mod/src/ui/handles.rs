@@ -437,8 +437,8 @@ pub async fn account_input(flows: &super::Flows, input: &str) -> Option<String> 
 }
 
 /// A labeler's own identities: each identity's DID, each Umbrae id, and
-/// `private` (the kryphocron twin's DID).
-async fn labeler_dids(pool: &PgPool, private: &str) -> Result<HashSet<String>, sqlx::Error> {
+/// `kryphocron` (the kryphocron twin's DID).
+async fn labeler_dids(pool: &PgPool, kryphocron: &str) -> Result<HashSet<String>, sqlx::Error> {
     let mut dids: HashSet<String> = sqlx::query_scalar::<_, String>(
         "SELECT did FROM labeler_identity
          UNION SELECT umbrae_id FROM labeler WHERE umbrae_id IS NOT NULL",
@@ -447,13 +447,13 @@ async fn labeler_dids(pool: &PgPool, private: &str) -> Result<HashSet<String>, s
     .await?
     .into_iter()
     .collect();
-    dids.insert(private.to_owned());
+    dids.insert(kryphocron.to_owned());
     Ok(dids)
 }
 
 /// The layer on the UI routes (see the module docs): an HTML answer's
-/// account DIDs shown by handle. `private` is the kryphocron twin's DID.
-pub async fn layer(pool: PgPool, private: String, req: Request, next: Next) -> Response {
+/// account DIDs shown by handle. `kryphocron` is the kryphocron twin's DID.
+pub async fn layer(pool: PgPool, kryphocron: String, req: Request, next: Next) -> Response {
     let r = next.run(req).await;
     let html = r
         .headers()
@@ -473,7 +473,7 @@ pub async fn layer(pool: PgPool, private: String, req: Request, next: Next) -> R
     if !page.contains("did:") {
         return Response::from_parts(parts, Body::from(bytes));
     }
-    let skip = match labeler_dids(&pool, &private).await {
+    let skip = match labeler_dids(&pool, &kryphocron).await {
         Ok(s) => s,
         Err(e) => {
             // Unsure which DIDs are labelers: show every DID as it is.

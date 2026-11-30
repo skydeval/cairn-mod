@@ -33,10 +33,10 @@
 //!   moderation labeler's members holding `horizon.reveal`, `{labeler,
 //!   holders, updatedAt}` with the id echoed exactly; `400 InvalidRequest`
 //!   "labeler not available" for a labels-only, unknown or unlisted id.
-//! - **`GET tools.cairn.team.getHiddenPostReaders`**: `{holders,
+//! - **`GET tools.cairn.team.getUmbraePostReaders`**: `{holders,
 //!   updatedAt}`, every member whose effective permissions on a moderation
 //!   labeler (public or Umbrae, an instance role included) hold
-//!   `horizon.hidden_posts`, sorted, each once.
+//!   `horizon.umbrae_posts`, sorted, each once.
 //!
 //! **Auth.** prism's service JWT on every method: `iss` exactly `[prism]
 //! did`, `aud` exactly `[service] did` (bare: not a fragment form, never
@@ -86,16 +86,16 @@ pub const PULL_RECORDS: &str = "tools.cairn.umbrae.pullRecords";
 pub const GET_IMAGE: &str = "tools.cairn.umbrae.getImage";
 /// `tools.cairn.umbrae.getRevealHolders`.
 pub const GET_REVEAL_HOLDERS: &str = "tools.cairn.umbrae.getRevealHolders";
-/// `tools.cairn.team.getHiddenPostReaders`.
-pub const GET_HIDDEN_POST_READERS: &str = "tools.cairn.team.getHiddenPostReaders";
+/// `tools.cairn.team.getUmbraePostReaders`.
+pub const GET_UMBRAE_POST_READERS: &str = "tools.cairn.team.getUmbraePostReaders";
 
 /// The pull's default page.
 pub const DEFAULT_LIMIT: i64 = 500;
 /// The pull's largest page.
 pub const MAX_LIMIT: i64 = 1000;
 
-/// The `service_state` key of `getHiddenPostReaders`' list hash and time.
-const READERS_KEY: &str = "hidden_post_readers";
+/// The `service_state` key of `getUmbraePostReaders`' list hash and time.
+const READERS_KEY: &str = "umbrae_post_readers";
 
 /// The labelers prism is told of, over `labeler l`: Umbrae labelers that
 /// are active, or retired after being active. A draft, a disabled draft
@@ -111,7 +111,7 @@ pub fn router(state: AppState) -> Router {
         .route(&path(PULL_RECORDS), post(pull_records))
         .route(&path(GET_IMAGE), post(get_image))
         .route(&path(GET_REVEAL_HOLDERS), post(get_reveal_holders))
-        .route(&path(GET_HIDDEN_POST_READERS), get(get_hidden_post_readers))
+        .route(&path(GET_UMBRAE_POST_READERS), get(get_umbrae_post_readers))
         .layer(route_body_limit(DEFAULT_JSON_LIMIT))
         .with_state(state)
 }
@@ -129,11 +129,11 @@ fn db(e: sqlx::Error) -> XrpcError {
 /// prism's service JWT for `nsid`, addressed to `[service] did` exactly.
 async fn prism(st: &AppState, headers: &HeaderMap, nsid: &str) -> Result<(), XrpcError> {
     // Only the verifier pinned to prism's DID admits anyone here.
-    if !st.private_auth.is_private_labels() {
+    if !st.kryphocron_auth.is_kryphocron_labels() {
         return Err(XrpcError::authentication_required());
     }
     let v = st
-        .private_auth
+        .kryphocron_auth
         .verify_header_to(authorization(headers), nsid, st.config.service.did.as_str())
         .await
         .map_err(|_| XrpcError::authentication_required())?;
@@ -436,17 +436,17 @@ pub async fn get_reveal_holders(
     answer(reveal(&st, &headers, &body).await)
 }
 
-// --- getHiddenPostReaders ---------------------------------------------------
+// --- getUmbraePostReaders ---------------------------------------------------
 
 /// The members whose effective permissions on a moderation labeler hold
-/// `horizon.hidden_posts`, sorted, each once. With `umbrae` false, roles
+/// `horizon.umbrae_posts`, sorted, each once. With `umbrae` false, roles
 /// on Umbrae labelers are not counted (an instance role still is, through
 /// the public labelers).
 ///
 /// # Errors
 ///
 /// The query failed.
-pub async fn hidden_post_readers(
+pub async fn umbrae_post_readers(
     pool: &sqlx::PgPool,
     umbrae: bool,
 ) -> Result<Vec<String>, sqlx::Error> {
@@ -467,7 +467,7 @@ pub async fn hidden_post_readers(
         }
         let held = roles::grants_on(&mut conn, &did, labeler_id)
             .await?
-            .is_some_and(|g| g.has(Permission::HorizonHiddenPosts));
+            .is_some_and(|g| g.has(Permission::HorizonUmbraePosts));
         if held {
             out.push(did);
         }
@@ -500,20 +500,20 @@ async fn readers_updated_at(
 }
 
 async fn readers(st: &AppState, headers: &HeaderMap) -> Result<Response, XrpcError> {
-    prism(st, headers, GET_HIDDEN_POST_READERS).await?;
-    let list = hidden_post_readers(&st.pool, umbrae_on(st))
+    prism(st, headers, GET_UMBRAE_POST_READERS).await?;
+    let list = umbrae_post_readers(&st.pool, umbrae_on(st))
         .await
         .map_err(db)?;
     let at = readers_updated_at(&st.pool, &list).await.map_err(db)?;
-    tracing::debug!(event = "hidden_post_readers", readers = list.len());
+    tracing::debug!(event = "umbrae_post_readers", readers = list.len());
     Ok(with_etag(
         headers,
         &json!({"holders": list, "updatedAt": at}),
     ))
 }
 
-/// `GET /direct/xrpc/tools.cairn.team.getHiddenPostReaders`.
-pub async fn get_hidden_post_readers(State(st): State<AppState>, headers: HeaderMap) -> Response {
+/// `GET /direct/xrpc/tools.cairn.team.getUmbraePostReaders`.
+pub async fn get_umbrae_post_readers(State(st): State<AppState>, headers: HeaderMap) -> Response {
     answer(readers(&st, &headers).await)
 }
 

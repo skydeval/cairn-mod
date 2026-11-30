@@ -36,8 +36,7 @@
 //!
 //! It never changes a DID document.
 //!
-//! **Which identities (`--labeler`).** `public`, `private` (the kryphocron
-//! twin) and `both` (default) mean the primary pair; with both, the kryphocron record is
+//! **Which identities (`--labeler`).** `public`, `kryphocron` (the twin) and `both` (default) mean the primary pair; with both, the kryphocron record is
 //! written first. `--labeler <did>` names any identity in the database;
 //! it signs in with `--password-file`.
 //!
@@ -47,7 +46,7 @@
 //! (`com.atproto.server.createSession`) with the
 //! identity's DID as the identifier, used for the reads and writes and
 //! deleted; nothing about it is kept. The PDS is the identity's `pds_url`
-//! (the TOML's `[service]` / `[private_labeler] pds_url` before the import)
+//! (the TOML's `[service]` / `[kryphocron_labeler] pds_url` before the import)
 //! or, when unset, its DID document's `#atproto_pds`. A session for any
 //! other DID is refused.
 //!
@@ -89,8 +88,8 @@ use crate::model::subject::PUBLIC_MODERABLE;
 
 /// The default `--password-file`.
 pub const DEFAULT_PASSWORD_FILE: &str = "/etc/cairn/service-account.password";
-/// The default `--private-password-file` (the kryphocron twin's account).
-pub const DEFAULT_PRIVATE_PASSWORD_FILE: &str = "/etc/cairn/private-labeler-account.password";
+/// The default `--kryphocron-password-file` (the kryphocron twin's account).
+pub const DEFAULT_KRYPHOCRON_PASSWORD_FILE: &str = "/etc/cairn/kryphocron-labeler-account.password";
 
 /// Which identities' records to write (`--labeler`).
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -98,7 +97,7 @@ pub enum Which {
     /// The primary's public identity.
     Public,
     /// The primary's twin.
-    Private,
+    Kryphocron,
     /// Both, the kryphocron record first.
     Both,
     /// The identity with this DID.
@@ -106,7 +105,7 @@ pub enum Which {
 }
 
 impl Which {
-    /// Parse `public`, `private`, `both` or a DID.
+    /// Parse `public`, `kryphocron`, `both` or a DID.
     ///
     /// # Errors
     ///
@@ -114,10 +113,10 @@ impl Which {
     pub fn parse(s: &str) -> Result<Self, String> {
         match s {
             "public" => Ok(Self::Public),
-            "private" => Ok(Self::Private),
+            "kryphocron" => Ok(Self::Kryphocron),
             "both" => Ok(Self::Both),
             d if d.starts_with("did:") && d.len() > 4 => Ok(Self::Did(d.to_owned())),
-            _ => Err("expected public, private (the kryphocron twin), both or a DID".into()),
+            _ => Err("expected public, kryphocron (the twin), both or a DID".into()),
         }
     }
 
@@ -125,8 +124,8 @@ impl Which {
         matches!(self, Self::Public | Self::Both)
     }
 
-    fn private(&self) -> bool {
-        matches!(self, Self::Private | Self::Both)
+    fn kryphocron(&self) -> bool {
+        matches!(self, Self::Kryphocron | Self::Both)
     }
 }
 
@@ -237,7 +236,7 @@ pub fn hide_report_lists(record: &mut Value) {
 /// label value set, and empty subject and reason lists (present, so no
 /// client offers it as a report target). It does not depend on the mode.
 /// A twin's and a labels-only labeler's record have this shape.
-pub fn private_service_record(labels: &LabelValues, created_at: &str) -> Value {
+pub fn kryphocron_service_record(labels: &LabelValues, created_at: &str) -> Value {
     json!({
         "$type": SERVICE_COLLECTION,
         "policies": {
@@ -445,7 +444,10 @@ pub async fn labeler_pds(
     let c = &loaded.config;
     let (section, pds_url) = match kind {
         LabelerKind::Public => ("[service]", c.service.pds_url.as_ref()),
-        LabelerKind::Kryphocron => ("[private_labeler]", c.private_labeler.pds_url.as_ref()),
+        LabelerKind::Kryphocron => (
+            "[kryphocron_labeler]",
+            c.kryphocron_labeler.pds_url.as_ref(),
+        ),
     };
     if let Some(u) = pds_url {
         return Url::parse(u.as_str())
@@ -630,7 +632,7 @@ impl Target {
                 }
                 r
             }
-            RecordKind::Service => private_service_record(labels, created_at),
+            RecordKind::Service => kryphocron_service_record(labels, created_at),
             RecordKind::ReasonSet => reasons.reason_set_record(created_at),
             // The profile is the UI's to publish; `kinds`
             // never lists it here.
@@ -673,9 +675,9 @@ pub async fn targets(
             let (reasons, labels) = load_lists(loaded)?;
             let c = &loaded.config;
             let mut out = Vec::new();
-            if which.private() {
+            if which.kryphocron() {
                 out.push(Target {
-                    did: c.private_labeler.did.as_str().to_owned(),
+                    did: c.kryphocron_labeler.did.as_str().to_owned(),
                     labeler: None,
                     identity_id: None,
                     public_moderation: false,
@@ -683,7 +685,7 @@ pub async fn targets(
                     hides_reporting: false,
                     primary_public: false,
                     side: Side::Kryphocron,
-                    pds_url: c.private_labeler.pds_url.as_ref().map(|u| u.to_string()),
+                    pds_url: c.kryphocron_labeler.pds_url.as_ref().map(|u| u.to_string()),
                     no_account: false,
                     lists: (reasons.clone(), labels.clone()),
                 });
@@ -740,7 +742,7 @@ pub async fn targets(
             let lists = lists_of(primary.id)?;
             for side in [Side::Kryphocron, Side::Public] {
                 let wanted = match side {
-                    Side::Kryphocron => which.private(),
+                    Side::Kryphocron => which.kryphocron(),
                     Side::Public => which.public(),
                 };
                 if wanted && let Some(i) = primary.identity(side) {
@@ -925,8 +927,8 @@ async fn record(
 pub struct PasswordFiles<'a> {
     /// `--password-file`.
     pub public: &'a Path,
-    /// `--private-password-file`.
-    pub private: &'a Path,
+    /// `--kryphocron-password-file`.
+    pub kryphocron: &'a Path,
 }
 
 /// The whole command against `pool`, `e1` and `http`, for `which`
@@ -972,7 +974,7 @@ pub async fn publish<M: MembershipSource>(
     for t in &targets {
         let file = match (which, t.side) {
             (Which::Did(_), _) | (_, Side::Public) => passwords.public,
-            (_, Side::Kryphocron) => passwords.private,
+            (_, Side::Kryphocron) => passwords.kryphocron,
         };
         passwords_read.push(read_password(file)?);
     }

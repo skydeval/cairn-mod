@@ -183,7 +183,7 @@ async fn the_negation_release_waits_for_the_label_hold(pool: PgPool) {
     let labelers = Labelers::new(
         crate::testing::TEST_PUBLIC_LABELER,
         Arc::new(SigningKey::from_bytes([7; 32])),
-        crate::testing::TEST_PRIVATE_LABELER,
+        crate::testing::TEST_KRYPHOCRON_LABELER,
         Arc::new(SigningKey::from_bytes([9; 32])),
     );
     let reversal = EventFixture::new("modEventReverseTakedown", &TestSubject::account(AUTHOR))

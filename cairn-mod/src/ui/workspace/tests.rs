@@ -205,7 +205,7 @@ async fn the_list_and_the_batch_id(pool: PgPool) {
 async fn a_label_batch(pool: PgPool) {
     let e = env(&pool, true).await;
     let m = signed_in_as(&pool, MODERATOR, Role::Moderator).await;
-    let private = "at://did:plc:workspaceazaaaaaaaaaaaaa/tools.kryphocron.feed.postPrivate/1";
+    let kryphocron = "at://did:plc:workspaceazaaaaaaaaaaaaa/tools.kryphocron.feed.postPrivate/1";
     let public = "at://did:plc:workspaceazaaaaaaaaaaaaa/app.bsky.feed.post/1";
     set_batch_id(&pool, MODERATOR, "batch-1").await.unwrap();
     let (code, _, body) = e
@@ -217,7 +217,7 @@ async fn a_label_batch(pool: PgPool) {
                 ("action", "modEventLabel"),
                 ("create", "parody"),
                 ("subject", A),
-                ("subject", private),
+                ("subject", kryphocron),
                 ("subject", public),
                 ("subject", "not-a-subject"),
             ],
@@ -259,7 +259,7 @@ async fn a_label_batch(pool: PgPool) {
             .map(|(_, s)| s.clone())
             .unwrap()
     };
-    assert_ne!(src_of(private), src_of(public), "two labelers");
+    assert_ne!(src_of(kryphocron), src_of(public), "two labelers");
     let p = crate::xrpc::moderation::Params::parse(Some("batchId=batch-1"));
     let (found, _) = crate::xrpc::moderation::query_event_rows(&pool, 1, &p)
         .await
@@ -408,7 +408,7 @@ async fn the_screen_offers(pool: PgPool) {
     let (_, body) = e.get(WORKSPACE_PATH, &m).await;
     assert!(!body.contains("value=\"scheduled\""));
     sqlx::query(
-        "INSERT INTO private_view (moderator_did, subject_uri, cid, basis, rationale, created_at,
+        "INSERT INTO kryphocron_view (moderator_did, subject_uri, cid, basis, rationale, created_at,
                                    chain_seq, prev_hash, hash)
          VALUES ($1, 'at://did:plc:workspaceazaaaaaaaaaaaaa/tools.kryphocron.feed.postPrivate/1', 'c',
                  'record', 'r', clock_timestamp(), 1, decode(repeat('00', 32), 'hex'),

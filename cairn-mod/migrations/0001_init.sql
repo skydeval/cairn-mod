@@ -42,7 +42,7 @@ CREATE TABLE moderation_event (
     meta                jsonb NOT NULL DEFAULT '{}',
     created_by          text NOT NULL,
     created_at          timestamptz NOT NULL,
-    -- Audit chain: position in the one chain shared with private_view.
+    -- Audit chain: position in the one chain shared with kryphocron_view.
     chain_seq           bigint NOT NULL UNIQUE,
     prev_hash           bytea NOT NULL CHECK (octet_length(prev_hash) = 32),
     hash                bytea NOT NULL CHECK (octet_length(hash) = 32),
@@ -440,7 +440,7 @@ CREATE TABLE ui_session (
 CREATE INDEX ui_session_did_idx ON ui_session (did);
 
 -- Reveal audit rows.
-CREATE TABLE private_view (
+CREATE TABLE kryphocron_view (
     id            bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
     moderator_did text NOT NULL,
     subject_uri   text NOT NULL,
@@ -460,9 +460,9 @@ CREATE TABLE private_view (
     CHECK (basis = 'context' OR anchor_uri IS NULL)
 );
 
-CREATE INDEX private_view_anchor_uri_idx ON private_view (anchor_uri);
-CREATE INDEX private_view_subject_uri_idx ON private_view (subject_uri);
-CREATE INDEX private_view_moderator_idx ON private_view (moderator_did, subject_uri);
+CREATE INDEX kryphocron_view_anchor_uri_idx ON kryphocron_view (anchor_uri);
+CREATE INDEX kryphocron_view_subject_uri_idx ON kryphocron_view (subject_uri);
+CREATE INDEX kryphocron_view_moderator_idx ON kryphocron_view (moderator_did, subject_uri);
 
 -- Replay cache for inbound service JWTs, keyed (iss, jti) until exp.
 CREATE TABLE jti_seen (

@@ -701,7 +701,7 @@ async fn a_pds_check_under_cairns_own_takedown_takes_e5s_state(pool: PgPool) {
     let h = intake(&pool, scoped(Mode::Community));
     fallback(&h, RecordAnswer::NotFound).await;
     let v1 = pv(1);
-    OutboxFixture::record(&TestSubject::private_post(AUTHOR, "3kp"), &cid_of(&v1))
+    OutboxFixture::record(&TestSubject::kryphocron_post(AUTHOR, "3kp"), &cid_of(&v1))
         .insert(&pool)
         .await;
     *h.pds.answer.lock().unwrap() = Some(RecordAnswer::NotFound);

@@ -89,22 +89,22 @@ impl Blocked {
     }
 }
 
-/// The primary pair's keys as `[service]` and `[private_labeler]
+/// The primary pair's keys as `[service]` and `[kryphocron_labeler]
 /// signing_key_path` gave them at startup, or why not (checked against the
 /// database by [`KeyRing::start`]).
 #[derive(Debug, Clone)]
 pub struct TomlKeys {
     /// `[service]`.
     pub public: Result<Arc<SigningKey>, KeyFileError>,
-    /// `[private_labeler]`.
-    pub private: Result<Arc<SigningKey>, KeyFileError>,
+    /// `[kryphocron_labeler]`.
+    pub kryphocron: Result<Arc<SigningKey>, KeyFileError>,
 }
 
 impl From<Labelers> for TomlKeys {
     fn from(l: Labelers) -> Self {
         Self {
             public: Ok(l.public.key),
-            private: Ok(l.private.key),
+            kryphocron: Ok(l.kryphocron.key),
         }
     }
 }
@@ -113,7 +113,7 @@ impl TomlKeys {
     fn side(&self, side: Side) -> &Result<Arc<SigningKey>, KeyFileError> {
         match side {
             Side::Public => &self.public,
-            Side::Kryphocron => &self.private,
+            Side::Kryphocron => &self.kryphocron,
         }
     }
 }
@@ -288,7 +288,7 @@ pub struct KeyRing(Arc<Inner>);
 /// A primary identity that cannot start (exit 78).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PrimaryRefusal {
-    /// `public` or `private`.
+    /// `public` or `kryphocron`.
     pub side: String,
     /// Its DID.
     pub did: String,
@@ -303,7 +303,7 @@ impl KeyRing {
     /// Load every identity's key (startup), returning the ring and the
     /// primary identities whose active key did not load while no newer key
     /// exists for them: the caller exits 78 on any. `toml_set` says
-    /// whether each TOML path is set (`[service]`, `[private_labeler]`), for
+    /// whether each TOML path is set (`[service]`, `[kryphocron_labeler]`), for
     /// `labeler_config_superseded`.
     ///
     /// # Errors
@@ -489,7 +489,7 @@ impl KeyRing {
             tracing::warn!(
                 event = SUPERSEDED_EVENT,
                 setting = if i == 1 {
-                    "[private_labeler] signing_key_path"
+                    "[kryphocron_labeler] signing_key_path"
                 } else {
                     "[service] signing_key_path"
                 },
@@ -680,13 +680,18 @@ impl KeyRing {
     /// has none, a fresh key held in memory only (its label writes are
     /// refused by the ring; the primary's outbound tokens fail at their
     /// receivers until it is fixed).
-    pub fn primary_labelers(&self, public_did: &str, private_did: &str) -> Labelers {
+    pub fn primary_labelers(&self, public_did: &str, kryphocron_did: &str) -> Labelers {
         let key = |did: &str| {
             self.active_key(did)
                 .unwrap_or_else(|| Arc::new(SigningKey::generate()))
         };
-        let labelers = Labelers::new(public_did, key(public_did), private_did, key(private_did))
-            .with_ring(self.clone());
+        let labelers = Labelers::new(
+            public_did,
+            key(public_did),
+            kryphocron_did,
+            key(kryphocron_did),
+        )
+        .with_ring(self.clone());
         labelers.refresh_others(&self.other_keys());
         labelers.refresh_umbrae(
             &self

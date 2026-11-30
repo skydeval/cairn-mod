@@ -64,7 +64,7 @@ pub fn section(subject: &Subject) -> Option<ChatSection> {
             message_id,
         } => ("Message", message_id.clone(), convo_id.clone()),
         SubjectKind::Convo { convo_id } => ("Conversation", String::new(), convo_id.clone()),
-        SubjectKind::Account | SubjectKind::Record(_) | SubjectKind::Hidden(_) => return None,
+        SubjectKind::Account | SubjectKind::Record(_) | SubjectKind::Umbrae(_) => return None,
     };
     let mut q = url::form_urlencoded::Serializer::new(String::new());
     q.append_pair("subject", &subject.to_param());
@@ -215,7 +215,7 @@ pub async fn gather(
             message_id,
         } => (Some(message_id.as_str()), convo_id.as_str()),
         SubjectKind::Convo { convo_id } => (None, convo_id.as_str()),
-        SubjectKind::Account | SubjectKind::Record(_) | SubjectKind::Hidden(_) => (None, ""),
+        SubjectKind::Account | SubjectKind::Record(_) | SubjectKind::Umbrae(_) => (None, ""),
     };
     let mut out = ChatContext {
         is_message: message.is_some(),

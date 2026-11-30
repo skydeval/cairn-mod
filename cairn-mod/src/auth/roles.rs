@@ -28,7 +28,7 @@
 //! kryphocron-post listing and context reads are open to every member of the
 //! moderation team; `cases.view` is in every role. `horizon.reveal`
 //! governs Horizon's Reveal, through prism, only; nothing in
-//! cairn checks it. `horizon.hidden_posts` is the same for reading Umbrae
+//! cairn checks it. `horizon.umbrae_posts` is the same for reading Umbrae
 //! posts in Horizon: held by every built-in role but `verifier`.
 //!
 //! **Feed generators.** A takedown or reverseTakedown of an
@@ -324,7 +324,7 @@ permissions! {
         "use Reveal in Horizon (via prism) on this labeler's kryphocron posts";
     /// Read Umbrae posts in Horizon, through prism. No call site in cairn:
     /// prism reads its holders.
-    HorizonHiddenPosts = "horizon.hidden_posts", Labeler,
+    HorizonUmbraePosts = "horizon.umbrae_posts", Labeler,
         "read Umbrae posts in Horizon (via prism)";
     /// Grant and revoke verifications through the instance's verifier.
     VerificationManage = "verification.manage", Labeler,
@@ -473,7 +473,7 @@ pub const MODERATOR_PERMS: Perms = Perms::of(&[
     Permission::AgeAssurancePurge,
     Permission::ChatContext,
     Permission::PrivacyView,
-    Permission::HorizonHiddenPosts,
+    Permission::HorizonUmbraePosts,
 ]);
 
 /// The built-in `triage`: every permission a triage gate checks.
@@ -482,11 +482,11 @@ pub const TRIAGE_PERMS: Perms = Perms::of(&[
     Permission::CasesTriage,
     Permission::EmailSend,
     Permission::Stats,
-    Permission::HorizonHiddenPosts,
+    Permission::HorizonUmbraePosts,
 ]);
 
 /// What the role editor ticks for a new role, besides `cases.view`.
-pub const NEW_ROLE_PERMS: Perms = Perms::of(&[Permission::HorizonHiddenPosts]);
+pub const NEW_ROLE_PERMS: Perms = Perms::of(&[Permission::HorizonUmbraePosts]);
 
 /// The built-in `verifier`: verification, and the read every role has.
 pub const VERIFIER_PERMS: Perms =
@@ -587,7 +587,7 @@ pub fn is_feed_generator(subject: &Subject) -> bool {
         crate::model::subject::SubjectKind::Account
         | crate::model::subject::SubjectKind::Message { .. }
         | crate::model::subject::SubjectKind::Convo { .. }
-        | crate::model::subject::SubjectKind::Hidden(_) => false,
+        | crate::model::subject::SubjectKind::Umbrae(_) => false,
     }
 }
 

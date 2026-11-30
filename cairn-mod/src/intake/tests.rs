@@ -16,7 +16,7 @@ use crate::clients::pds::{
     AccountRead, AccountState, AccountStep, Read, ReadFailure, RecordAnswer, RecordLister,
     RecordPage, RecordRef, Version,
 };
-use crate::clients::prism::e5::{ListAnswer, ListBy, PrivateListing};
+use crate::clients::prism::e5::{KryphocronListing, ListAnswer, ListBy};
 use crate::config::{Mode, PublicSource};
 use crate::model::record::check_version;
 use crate::model::scope::{E1Caller, E1Failed, MemberStatus, Memberships, ModeView};
@@ -124,14 +124,14 @@ pub(crate) struct Index {
     pub(crate) list_calls: Mutex<Vec<ListBy>>,
     /// Every URI asked by `GET` (`getRecordVersions`).
     pub(crate) uris: Mutex<Vec<String>>,
-    /// Umbrae-post reads are on (`[prism] hidden_posts = "read"`), and each
+    /// Umbrae-post reads are on (`[prism] umbrae_posts = "read"`), and each
     /// Umbrae post asked by `POST`.
-    pub(crate) hidden: Mutex<bool>,
-    pub(crate) hidden_calls: Mutex<Vec<String>>,
+    pub(crate) umbrae: Mutex<bool>,
+    pub(crate) umbrae_calls: Mutex<Vec<String>>,
 }
 
-impl PrivateListing for Index {
-    async fn list_private_posts(&self, by: &ListBy, _limit: u8, _c: Option<&str>) -> ListAnswer {
+impl KryphocronListing for Index {
+    async fn list_kryphocron_posts(&self, by: &ListBy, _limit: u8, _c: Option<&str>) -> ListAnswer {
         self.list_calls.lock().unwrap().push(by.clone());
         self.list
             .lock()
@@ -142,12 +142,12 @@ impl PrivateListing for Index {
 }
 
 impl IndexSource for Index {
-    fn hidden_reads(&self) -> bool {
-        *self.hidden.lock().unwrap()
+    fn umbrae_reads(&self) -> bool {
+        *self.umbrae.lock().unwrap()
     }
 
-    async fn get_hidden_versions(&self, uri: &crate::model::subject::HiddenUri) -> IndexAnswer {
-        self.hidden_calls
+    async fn get_umbrae_versions(&self, uri: &crate::model::subject::UmbraeUri) -> IndexAnswer {
+        self.umbrae_calls
             .lock()
             .unwrap()
             .push(uri.as_bind().to_owned());

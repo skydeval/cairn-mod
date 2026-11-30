@@ -603,7 +603,7 @@ async fn each_labeler_schedules_lists_and_cancels_its_own(pool: PgPool) {
 /// The three methods are on the public origin only: the kryphocron
 /// twin's host answers 404, the public one serves them.
 #[crate::testing::cairn_test]
-async fn absent_from_the_private_origin(pool: PgPool) {
+async fn absent_from_the_kryphocron_origin(pool: PgPool) {
     let e = env(&pool).await;
     let t = e.member(TRIAGE, Role::Triage).await;
     for nsid in [
@@ -613,7 +613,7 @@ async fn absent_from_the_private_origin(pool: PgPool) {
     ] {
         let status = reqwest::Client::new()
             .post(e.url(&format!("/xrpc/{nsid}")))
-            .header("host", "labels-private.mod.example")
+            .header("host", "labels-kryphocron.mod.example")
             .bearer_auth(t.token(|_, c| c.lxm = nsid.into()))
             .json(&json!({"statuses": ["pending"], "subjects": []}))
             .send()

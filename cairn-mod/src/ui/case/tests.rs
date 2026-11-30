@@ -393,7 +393,7 @@ async fn the_case_lists_read_each_layer(pool: PgPool) {
     add_member(&pool, MODERATOR, Role::Moderator).await.unwrap();
     assign(&pool, MODERATOR, u, "moderator").await;
     let public = TestSubject::account(A);
-    let kryphocron = TestSubject::private_post(B, "3klayer");
+    let kryphocron = TestSubject::kryphocron_post(B, "3klayer");
     let umbrae = TestSubject::account(OTHER);
     report(&pool, &public, SPAM, R1).await;
     report(&pool, &kryphocron, SPAM, R1).await;
@@ -516,11 +516,11 @@ async fn a_labeler_the_member_does_not_see_has_no_cases(pool: PgPool) {
 /// A kryphocron post's excerpt is decoded for a member of the moderation team
 /// only, with its media; anyone else gets the not-shown line and no media.
 #[crate::testing::cairn_test]
-async fn a_private_posts_excerpt_is_the_teams_only(pool: PgPool) {
-    use crate::ui::private_tests::{MARK_TEXT, post, stored};
+async fn a_kryphocron_posts_excerpt_is_the_teams_only(pool: PgPool) {
+    use crate::ui::kryphocron_tests::{MARK_TEXT, post, stored};
     let author = crate::intake::tests::AUTHOR;
     let (cid, block) = stored(&post("3cs9", json!({})));
-    let subject = TestSubject::private_post(author, "3cs9");
+    let subject = TestSubject::kryphocron_post(author, "3cs9");
     VersionFixture::new(&subject, &cid)
         .value(block)
         .insert(&pool)
@@ -546,10 +546,10 @@ async fn a_private_posts_excerpt_is_the_teams_only(pool: PgPool) {
 /// else; with no version held, the no-copy line.
 #[cfg(feature = "umbrae")]
 #[crate::testing::cairn_test]
-async fn a_hidden_posts_case_content_is_the_teams_only(pool: PgPool) {
+async fn an_umbrae_posts_case_content_is_the_teams_only(pool: PgPool) {
     use crate::model::record::{check_version, encode_block, value_from_json};
-    let author = "did:plc:casehiddenauthorzaaaaaaa";
-    let triage = "did:plc:casehiddentriagezaaaaaaa";
+    let author = "did:plc:caseumbraeauthorzaaaaaaa";
+    let triage = "did:plc:caseumbraetriagezaaaaaaa";
     let image = "bafkreidm3nz7peth3rjf7rjdon6fq7m7kxuoc2hmryiiofneyo2hjpofmi";
     let uri = |rkey: &str| {
         format!(
@@ -578,21 +578,21 @@ async fn a_hidden_posts_case_content_is_the_teams_only(pool: PgPool) {
     .unwrap();
     add_member(&pool, triage, Role::Triage).await.unwrap();
     let mut c = pool.acquire().await.unwrap();
-    let subject = Subject::hidden(&held).unwrap();
+    let subject = Subject::umbrae(&held).unwrap();
 
     let team = Viewing::of(&mut c, triage).await.unwrap();
     let (who, excerpt, media) = content(&mut c, &subject, team).await.unwrap();
     assert_eq!(who.did, author);
     assert_eq!(excerpt, "case hidden words");
     assert_eq!(media.len(), 1);
-    assert_eq!(media[0].src, format!("/ui/media/hidden/{author}/{image}"));
+    assert_eq!(media[0].src, format!("/ui/media/umbrae/{author}/{image}"));
 
     let off = Viewing::of(&mut c, OTHER).await.unwrap();
     let (_, excerpt, media) = content(&mut c, &subject, off).await.unwrap();
     assert_eq!(excerpt, preview::NOT_SHOWN);
     assert!(media.is_empty());
 
-    let unheld = Subject::hidden(&uri("3kpostaaaaaa3")).unwrap();
+    let unheld = Subject::umbrae(&uri("3kpostaaaaaa3")).unwrap();
     let (_, excerpt, _) = content(&mut c, &unheld, team).await.unwrap();
     assert_eq!(excerpt, preview::NO_COPY);
 }

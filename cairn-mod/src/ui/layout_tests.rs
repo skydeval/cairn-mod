@@ -171,7 +171,7 @@ const IMAGE: &str = "bafkreidm3nz7peth3rjf7rjdon6fq7m7kxuoc2hmryiiofneyo2hjpofmi
 
 #[crate::testing::cairn_test]
 async fn the_report_screen_shows_the_post_and_closed_drawers(pool: PgPool) {
-    use super::private_tests::stored;
+    use super::kryphocron_tests::stored;
     let e = env(&pool, false).await;
     let t = signed_in_as(&pool, TRIAGE, Role::Triage).await;
     let did = "did:plc:authorzaaaaaaaaaaaaaaaaa";
@@ -273,9 +273,9 @@ async fn the_report_screen_shows_the_post_and_closed_drawers(pool: PgPool) {
 /// POST and no audit row; the posts it replies to show above it, oldest
 /// first, a parent cairn has not captured as a stub with a link.
 #[crate::testing::cairn_test]
-async fn a_captured_private_post_renders_decoded_on_the_report_page(pool: PgPool) {
-    use super::private_tests::{MARK_TEXT, post, post_with, sign_in, stored, views};
-    let e = super::private_tests::env(&pool).await;
+async fn a_captured_kryphocron_post_renders_decoded_on_the_report_page(pool: PgPool) {
+    use super::kryphocron_tests::{MARK_TEXT, post, post_with, sign_in, stored, views};
+    let e = super::kryphocron_tests::env(&pool).await;
     let author = crate::intake::tests::AUTHOR;
     let parent = format!("at://{author}/app.bsky.feed.post/3kparent");
     let grand = "at://did:plc:elderzaaaaaaaaaaaaaaaaaa/app.bsky.feed.post/3kgrand".to_owned();
@@ -284,7 +284,7 @@ async fn a_captured_private_post_renders_decoded_on_the_report_page(pool: PgPool
                                            "root": {"uri": u, "cid": "bafyreie5737gdxlw5i64vzichcalba3z2v5n6icifvx5xytvske7mr3hpm"}}})
     };
     let (cid, block) = stored(&post("3kp1", reply(&parent)));
-    let subject = TestSubject::private_post(author, "3kp1");
+    let subject = TestSubject::kryphocron_post(author, "3kp1");
     VersionFixture::new(&subject, &cid)
         .value(block)
         .insert(&pool)
@@ -330,7 +330,7 @@ async fn a_captured_private_post_renders_decoded_on_the_report_page(pool: PgPool
     // A block that does not decode says so.
     let broken = post_with("3kother", &json!({"text": "x"}), json!({}));
     let (bcid, bblock) = stored(&broken);
-    let other = TestSubject::private_post(author, "3kp2");
+    let other = TestSubject::kryphocron_post(author, "3kp2");
     VersionFixture::new(&other, &bcid)
         .value(bblock)
         .insert(&pool)

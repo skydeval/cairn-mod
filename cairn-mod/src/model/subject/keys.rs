@@ -4,7 +4,7 @@
 //! these, never into strings: [`StatusKey`] (`did`, `record_path`,
 //! `convo_id`), [`ReportKey`] (`did`, `record_path`, `convo_id`,
 //! `subject_message_id`) or [`EventKey`] (the event's subject columns),
-//! and a stored `subject_type` into [`SubjectType`]. The keys have private
+//! and a stored `subject_type` into [`SubjectType`]. The keys have kryphocron
 //! fields and no accessor for the path: what they offer is `kind()`,
 //! `to_subject()`, `to_param()` and their predicates.
 //!
@@ -772,7 +772,7 @@ impl ReportKey {
             super::SubjectKind::Account
             | super::SubjectKind::Record(_)
             | super::SubjectKind::Convo { .. }
-            | super::SubjectKind::Hidden(_) => subject.report_key(),
+            | super::SubjectKind::Umbrae(_) => subject.report_key(),
         })
     }
 

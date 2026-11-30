@@ -11,7 +11,7 @@ use crate::intake::tests::{
     AUTHOR, REASON, REPORTER, cid_of, e5_version, intake, no_rows, priv_uri, rows, scoped, value,
 };
 use crate::model::subject::POST_PRIVATE;
-use crate::xrpc::tests::{PRIVATE_DID, env};
+use crate::xrpc::tests::{KRYPHOCRON_DID, env};
 
 type Route = ReportRoute<
     crate::intake::tests::E1,
@@ -85,7 +85,7 @@ async fn a_report_is_answered_as_ozone_answers_it(pool: PgPool) {
 /// twin refuses a report on a `postPrivate` with `400 SubjectOutOfScope`,
 /// before any read, and writes nothing.
 #[crate::testing::cairn_test]
-async fn a_labeler_without_a_twin_refuses_a_private_post_report(pool: PgPool) {
+async fn a_labeler_without_a_twin_refuses_a_kryphocron_post_report(pool: PgPool) {
     let e = env(&pool).await;
     let mut app = e.state.clone();
     app.labelers = app.labelers.clone().with_labeler(
@@ -278,13 +278,13 @@ async fn a_report_to_a_second_labeler_lands_in_its_case_space_only(pool: PgPool)
 }
 
 #[crate::testing::cairn_test]
-async fn a_token_for_the_private_labeler_is_the_one_401(pool: PgPool) {
+async fn a_token_for_the_kryphocron_labeler_is_the_one_401(pool: PgPool) {
     let e = env(&pool).await;
     let r = route(e.state.clone(), &pool);
     let who = e.issuer(REPORTER);
     for aud in [
-        PRIVATE_DID.to_owned(),
-        format!("{PRIVATE_DID}#atproto_labeler"),
+        KRYPHOCRON_DID.to_owned(),
+        format!("{KRYPHOCRON_DID}#atproto_labeler"),
     ] {
         let headers = bearer(&who.token(|_, c| {
             c.lxm = CREATE_REPORT.into();

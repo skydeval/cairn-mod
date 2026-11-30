@@ -40,7 +40,7 @@ fn db(e: sqlx::Error) -> XrpcError {
 }
 
 async fn answer(st: &AppState, headers: &HeaderMap) -> Result<Response, XrpcError> {
-    st.private_auth
+    st.kryphocron_auth
         .verify_header_to(authorization(headers), GET_TRUSTED_VERIFIER, &st.origin.did)
         .await
         .map_err(|_| XrpcError::authentication_required())?;

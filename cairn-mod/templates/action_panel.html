@@ -119,7 +119,7 @@
 {% if !panel.divert_service.is_empty() %}<details class="drawer danger" id="drawer-divert"><summary><span class="drawer-title">Divert and take down</span><span class="drawer-hint">Send the record's media to {{ panel.divert_service }}, then take the record down.</span></summary><form method="post" action="/ui/subject/action" class="action-divert" hx-post="/ui/subject/action">{% call hidden("modEventDivert") %}
 {% for c in panel.divert_cids %}<input type="hidden" name="blob" value="{{ c }}">{% endfor %}
 <p class="action-confirm">{{ panel.divert_confirm }}</p>
-{% if !panel.divert_private.is_empty() %}<p class="action-confirm divert-private">{{ panel.divert_private }}</p>{% endif %}
+{% if !panel.divert_kryphocron.is_empty() %}<p class="action-confirm divert-kryphocron">{{ panel.divert_kryphocron }}</p>{% endif %}
 <label class="action-confirm-check"><input type="checkbox" name="confirmed" required> Send them</label>
 {% call comment_input() %}<button class="danger">Divert and take down</button></form></details>{% endif %}
 {% if report.is_none() %}{% if panel.manual_reread %}{% call drawer("reread", "Manual re-read", "Read the subject's sources again now.") %}<form method="post" action="/ui/subject/reread" class="action-reread" hx-post="/ui/subject/reread"><input type="hidden" name="csrf" value="{{ panel.csrf }}">

@@ -4,12 +4,12 @@
 //! only in process memory, for the one response that fetched them.
 //!
 //! - [`kind`]: the type allowlist, from magic numbers;
-//! - [`private`]: what the kryphocron path serves for a DID (held and decoded
+//! - [`kryphocron`]: what the kryphocron path serves for a DID (held and decoded
 //!   refs of its stored kryphocron posts);
-//! - [`gate`]: the routes `/ui/media/private/<did>/<cid>`,
-//!   `/ui/media/public/<did>/<cid>` and `/ui/media/hidden/<did>/<cid>`,
+//! - [`gate`]: the routes `/ui/media/kryphocron/<did>/<cid>`,
+//!   `/ui/media/public/<did>/<cid>` and `/ui/media/umbrae/<did>/<cid>`,
 //!   their gates and the response headers;
-//! - [`hidden`]: what the Umbrae path serves (an Umbrae post's
+//! - [`umbrae_blobs`]: what the Umbrae path serves (an Umbrae post's
 //!   blobs, fetched from prism alone);
 //! - [`fetch`]: the sources, the head, video streaming with the withheld
 //!   tail and the check at the end, and range responses;
@@ -26,12 +26,12 @@ pub mod check;
 pub mod facts;
 pub mod fetch;
 pub mod gate;
-pub mod hidden;
 pub mod image;
 pub mod kind;
+pub mod kryphocron;
 pub mod limits;
 pub mod memory;
-pub mod private;
+pub mod umbrae_blobs;
 
 #[cfg(test)]
 mod bounds_tests;
@@ -56,11 +56,11 @@ use crate::model::record::Declared;
 pub enum PathKind {
     /// `/ui/media/public/<did>/<cid>`.
     Public,
-    /// `/ui/media/private/<did>/<cid>`.
-    Private,
-    /// `/ui/media/hidden/<did>/<cid>`: an Umbrae post's media,
-    /// through prism alone ([`hidden`]).
-    Hidden,
+    /// `/ui/media/kryphocron/<did>/<cid>`.
+    Kryphocron,
+    /// `/ui/media/umbrae/<did>/<cid>`: an Umbrae post's media,
+    /// through prism alone ([`umbrae_blobs`]).
+    Umbrae,
 }
 
 /// A media request that passed its gate. Its `Debug` prints no CID.
@@ -122,7 +122,7 @@ pub struct Media {
     pub serve: Arc<dyn Serve>,
     /// Where an Umbrae post's media comes from (prism alone; nothing by
     /// default).
-    pub hidden: Arc<dyn hidden::HiddenBlobs>,
+    pub umbrae: Arc<dyn umbrae_blobs::UmbraeBlobs>,
     /// `[dev] media_allow_http10` (a `stubs` build only): answer
     /// HTTP/1.0 on `/ui/media/` instead of `505`, for a positive control
     /// test. Off by default.
@@ -155,16 +155,16 @@ impl Media {
     pub fn new(serve: Arc<dyn Serve>) -> Self {
         Self {
             serve,
-            hidden: Arc::new(hidden::NoHiddenBlobs),
+            umbrae: Arc::new(umbrae_blobs::NoUmbraeBlobs),
             #[cfg(feature = "stubs")]
             allow_http10: false,
         }
     }
 
-    /// The same state with Umbrae-post media from `hidden`.
+    /// The same state with Umbrae-post media from `umbrae`.
     #[must_use]
-    pub fn with_hidden(mut self, hidden: Arc<dyn hidden::HiddenBlobs>) -> Self {
-        self.hidden = hidden;
+    pub fn with_umbrae(mut self, umbrae: Arc<dyn umbrae_blobs::UmbraeBlobs>) -> Self {
+        self.umbrae = umbrae;
         self
     }
 }

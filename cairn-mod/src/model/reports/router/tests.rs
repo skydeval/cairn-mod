@@ -171,8 +171,8 @@ async fn routing_cases(pool: PgPool) {
     let off = queue(&pool, "Off", &["record"], None, &[HARASS], &[], false).await;
     tag_account(&pool, VIP, &["vip", "other"]).await;
 
-    let vip_post = TestSubject::private_post(VIP, "1");
-    let plain_post = TestSubject::private_post(PLAIN, "1");
+    let vip_post = TestSubject::kryphocron_post(VIP, "1");
+    let plain_post = TestSubject::kryphocron_post(PLAIN, "1");
     let to_b = report_on(&pool, &vip_post, HARASS).await;
     let to_a = report_on(&pool, &plain_post, HARASS).await;
     let to_c = EventFixture::new("modEventReport", &plain_post)
@@ -340,7 +340,7 @@ fn matcher_rules() {
 #[crate::testing::cairn_test]
 async fn muted_is_derived_from_the_event_log(pool: PgPool) {
     let acct = TestSubject::account(PLAIN);
-    let post = TestSubject::private_post(PLAIN, "1");
+    let post = TestSubject::kryphocron_post(PLAIN, "1");
     let mute = |hours: i32| {
         let pool = pool.clone();
         let acct = acct.clone();
@@ -399,7 +399,7 @@ async fn muted_is_derived_from_the_event_log(pool: PgPool) {
 async fn batches_and_repeats(pool: PgPool) {
     queue(&pool, "B", &["record"], None, &[SPAM], &["vip"], true).await;
     tag_account(&pool, VIP, &["vip"]).await;
-    let post = TestSubject::private_post(VIP, "1");
+    let post = TestSubject::kryphocron_post(VIP, "1");
     let mut last = 0;
     for _ in 0..150 {
         last = report_on(&pool, &post, SPAM).await;
@@ -435,7 +435,7 @@ async fn batches_and_repeats(pool: PgPool) {
 /// (a URI edited out of shape) still becomes a report, by its stored path.
 #[crate::testing::cairn_test]
 async fn a_stored_subject_is_routed_as_stored(pool: PgPool) {
-    let post = TestSubject::private_post(PLAIN, "1");
+    let post = TestSubject::kryphocron_post(PLAIN, "1");
     let a = report_on(&pool, &post, SPAM).await;
     let bad = report_on(&pool, &post, SPAM).await;
     let c = report_on(&pool, &TestSubject::account(PLAIN), SPAM).await;
@@ -462,7 +462,7 @@ async fn a_stored_subject_is_routed_as_stored(pool: PgPool) {
 /// run materializes it.
 #[crate::testing::cairn_test]
 async fn another_error_rolls_the_batch_back(pool: PgPool) {
-    let post = TestSubject::private_post(PLAIN, "1");
+    let post = TestSubject::kryphocron_post(PLAIN, "1");
     report_on(&pool, &post, SPAM).await;
     let fail = report_on(&pool, &post, SPAM).await;
     for sql in [
@@ -625,7 +625,7 @@ async fn skewed_child() {
 /// is the full URI) routes as a `tools.umbrae.post` record, keyed by the
 /// author's DID and the full URI. A build that cannot parse it skips it.
 #[test]
-fn a_hidden_post_report_is_keyed_by_its_author_and_full_uri() {
+fn an_umbrae_post_report_is_keyed_by_its_author_and_full_uri() {
     let owner = "did:plc:ownerzaaaaaaaaaaaaaaaaaa";
     let uri = format!(
         "at:space/{owner}/tools.umbrae.space/3kgroupaaaaa2/{PLAIN}/tools.umbrae.post/3kpostaaaaaa2"

@@ -17,7 +17,7 @@
               "refs": [
                 "com.atproto.admin.defs#repoRef",
                 "com.atproto.repo.strongRef",
-                "tools.cairn.moderation.defs#hiddenPostRef"
+                "tools.cairn.moderation.defs#umbraePostRef"
               ]
             },
             "event": {
@@ -58,8 +58,8 @@
         { "name": "UnknownAudience", "description": "The audience is not one of the labeler's audiences." },
         { "name": "SubjectOutOfScope", "description": "A kryphocron post; a label on an Umbrae repost cairn holds no version of; on a labels-only labeler, anything but an account or an app.bsky record." },
         { "name": "InvalidReasonType", "description": "A flag's reasonType is not one of the target's." },
-        { "name": "HiddenPostUriInText", "description": "A flag's comment names an Umbrae post." },
-        { "name": "HiddenPostsUnavailable", "description": "Umbrae posts are not available on this service." },
+        { "name": "UmbraePostUriInText", "description": "A flag's comment names an Umbrae post." },
+        { "name": "UmbraePostsUnavailable", "description": "Umbrae posts are not available on this service." },
         { "name": "SubjectBusy", "description": "The subject is being written by another request; try again." },
         { "name": "LabelWriteFailed", "description": "A labels-only label could not be written; try again." }
       ]

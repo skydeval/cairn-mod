@@ -591,7 +591,7 @@ async fn deleting_a_labeler_leaves_nothing_of_it_and_nothing_else_changes(pool: 
         n(
             &pool,
             "SELECT count(*) FROM labeler_identity WHERE did IN ('did:web:eu.mod.example',
-                                                                 'did:web:eu-private.mod.example')"
+                                                                 'did:web:eu-kryphocron.mod.example')"
         )
         .await,
         0,

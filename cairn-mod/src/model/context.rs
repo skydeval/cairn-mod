@@ -9,7 +9,7 @@
 
 use serde_json::Value;
 
-/// A context relation (`private_view.relation`).
+/// A context relation (`kryphocron_view.relation`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Relation {
     /// A's reply parent is R.

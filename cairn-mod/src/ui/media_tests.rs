@@ -11,14 +11,14 @@ use serde_json::{Value, json};
 use sqlx::PgPool;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
-use super::private_tests::{
+use super::kryphocron_tests::{
     MODERATOR, PP, TRIAGE, env_with, event_on, post_with, sign_in, stored, uri,
 };
 use crate::auth::roles::Role;
 use crate::intake::tests::AUTHOR;
 use crate::media::gate::{NOT_SHOWN_HERE, Shown, public_path, public_refs, rewrite, set_headers};
 use crate::media::kind::MediaType;
-use crate::media::private::{private_path, private_refs};
+use crate::media::kryphocron::{kryphocron_path, kryphocron_refs};
 use crate::media::{Media, MediaRequest, PathKind, Serve};
 use crate::model::cid::BlobCid;
 use crate::testing::fixtures::{TestSubject, VersionFixture};
@@ -74,7 +74,7 @@ struct Fixture {
 }
 
 /// A content-form kryphocron post with the shape above, held, with a basis.
-async fn private_post(pool: &PgPool, rkey: &str) -> Fixture {
+async fn kryphocron_post(pool: &PgPool, rkey: &str) -> Fixture {
     let (a, b, d) = (blob("image a"), blob("image b"), blob("video d"));
     let v = post_with(
         rkey,
@@ -86,7 +86,7 @@ async fn private_post(pool: &PgPool, rkey: &str) -> Fixture {
     );
     let (cid, block) = stored(&v);
     event_on(pool, AUTHOR, &format!("{PP}/{rkey}")).await;
-    VersionFixture::new(&TestSubject::private_post(AUTHOR, rkey), &cid)
+    VersionFixture::new(&TestSubject::kryphocron_post(AUTHOR, rkey), &cid)
         .value(block)
         .insert(pool)
         .await;
@@ -110,7 +110,11 @@ async fn public_post(pool: &PgPool, rkey: &str, image: &BlobCid) {
         .await;
 }
 
-async fn get(e: &super::private_tests::Env, cookie: Option<&str>, path: &str) -> reqwest::Response {
+async fn get(
+    e: &super::kryphocron_tests::Env,
+    cookie: Option<&str>,
+    path: &str,
+) -> reqwest::Response {
     let mut r = e.http.get(format!("http://{}{path}", e.addr));
     if let Some(c) = cookie {
         r = r.header("cookie", c);
@@ -123,30 +127,30 @@ async fn get(e: &super::private_tests::Env, cookie: Option<&str>, path: &str) ->
 /// its stored versions reference (held or decoded), no row written, no CID
 /// logged; refused before the fetch otherwise.
 #[crate::testing::cairn_test]
-async fn the_private_path_serves_a_decoded_posts_media(pool: PgPool) {
+async fn the_kryphocron_path_serves_a_decoded_posts_media(pool: PgPool) {
     let cap = Capture::default();
     let _guard = cap.install();
     let rec = Arc::new(Recording::default());
     let e = env_with(&pool, Media::new(rec.clone())).await;
-    let f = private_post(&pool, "3km1").await;
+    let f = kryphocron_post(&pool, "3km1").await;
     let x = sign_in(&pool, MODERATOR, Role::Moderator).await;
     let t = sign_in(&pool, TRIAGE, Role::Triage).await;
 
     // The card shows the decoded embed's media through the kryphocron path.
     let screen = e.screen(&t.0, &f.post).await;
     assert!(
-        screen.contains(&format!("src=\"{}\"", private_path(AUTHOR, &f.d))),
+        screen.contains(&format!("src=\"{}\"", kryphocron_path(AUTHOR, &f.d))),
         "{screen}"
     );
     // The gate's set: every held and decoded ref, decode-only marked.
-    let refs = private_refs(&pool, AUTHOR).await.unwrap();
+    let refs = kryphocron_refs(&pool, AUTHOR).await.unwrap();
     assert_eq!(refs.len(), 3, "one entry per CID, however spelled");
     assert!(refs[&f.a].stored_value && refs[&f.b].stored_value);
     assert!(!refs[&f.d].stored_value);
 
     for who in [&x, &t] {
         for c in [&f.a, &f.b, &f.d] {
-            let r = get(&e, Some(&who.0), &private_path(AUTHOR, c)).await;
+            let r = get(&e, Some(&who.0), &kryphocron_path(AUTHOR, c)).await;
             assert_eq!(r.status(), 200);
             assert_eq!(r.headers()["cache-control"], "no-store");
             assert_eq!(r.headers()["x-content-type-options"], "nosniff");
@@ -165,7 +169,7 @@ async fn the_private_path_serves_a_decoded_posts_media(pool: PgPool) {
     assert_eq!(seen.len(), 6);
     for s in &seen {
         assert_eq!(s.did, AUTHOR);
-        assert_eq!(s.path, PathKind::Private);
+        assert_eq!(s.path, PathKind::Kryphocron);
         assert!(s.hard_end.is_none());
         // Stored-value CIDs may be recorded; the decode-only one may not.
         assert_eq!(s.stored_value, s.cid != f.d, "{:?}", s.cid);
@@ -180,7 +184,7 @@ async fn the_private_path_serves_a_decoded_posts_media(pool: PgPool) {
     // does not parse, no session, a removed member.
     let stray = blob("not referenced");
     assert_eq!(
-        get(&e, Some(&x.0), &private_path(AUTHOR, &stray))
+        get(&e, Some(&x.0), &kryphocron_path(AUTHOR, &stray))
             .await
             .status(),
         404
@@ -190,7 +194,7 @@ async fn the_private_path_serves_a_decoded_posts_media(pool: PgPool) {
             get(
                 &e,
                 Some(&x.0),
-                &private_path("did:plc:someoneelsezaaaaaaaaaaaa", c)
+                &kryphocron_path("did:plc:someoneelsezaaaaaaaaaaaa", c)
             )
             .await
             .status(),
@@ -205,14 +209,14 @@ async fn the_private_path_serves_a_decoded_posts_media(pool: PgPool) {
         get(
             &e,
             Some(&x.0),
-            &format!("/ui/media/private/{AUTHOR}/Qmnotacid")
+            &format!("/ui/media/kryphocron/{AUTHOR}/Qmnotacid")
         )
         .await
         .status(),
         404
     );
     assert_eq!(
-        get(&e, None, &private_path(AUTHOR, &f.a)).await.status(),
+        get(&e, None, &kryphocron_path(AUTHOR, &f.a)).await.status(),
         401
     );
     sqlx::query("UPDATE member SET disabled = true WHERE did = $1")
@@ -221,13 +225,13 @@ async fn the_private_path_serves_a_decoded_posts_media(pool: PgPool) {
         .await
         .unwrap();
     assert_eq!(
-        get(&e, Some(&x.0), &private_path(AUTHOR, &f.a))
+        get(&e, Some(&x.0), &kryphocron_path(AUTHOR, &f.a))
             .await
             .status(),
         401
     );
     assert_eq!(rec.seen().len(), 6, "no refused request reached the fetch");
-    let views: i64 = sqlx::query_scalar("SELECT count(*) FROM private_view")
+    let views: i64 = sqlx::query_scalar("SELECT count(*) FROM kryphocron_view")
         .fetch_one(&pool)
         .await
         .unwrap();
@@ -236,7 +240,7 @@ async fn the_private_path_serves_a_decoded_posts_media(pool: PgPool) {
     // The request log has the path prefix only: no CID.
     let log = cap.text();
     assert!(
-        log.contains("media_request") && log.contains("path=\"/ui/media/private/\""),
+        log.contains("media_request") && log.contains("path=\"/ui/media/kryphocron/\""),
         "{log}"
     );
     for c in [&f.a, &f.b, &f.d] {
@@ -252,7 +256,7 @@ async fn the_public_path_serves_only_public_refs_to_every_role(pool: PgPool) {
     let e = env_with(&pool, Media::new(rec.clone())).await;
     let public = blob("public image");
     public_post(&pool, "3kp1", &public).await;
-    let f = private_post(&pool, "3kp2").await;
+    let f = kryphocron_post(&pool, "3kp2").await;
     let triage = sign_in(&pool, TRIAGE, Role::Triage).await;
 
     // A triage session: served, as the public type's name.
@@ -327,7 +331,7 @@ async fn the_public_path_serves_only_public_refs_to_every_role(pool: PgPool) {
     );
     assert_eq!(rec.seen().len(), 2, "no refused request reached the fetch");
     // No row is written by the public path.
-    let views: i64 = sqlx::query_scalar("SELECT count(*) FROM private_view")
+    let views: i64 = sqlx::query_scalar("SELECT count(*) FROM kryphocron_view")
         .fetch_one(&pool)
         .await
         .unwrap();
@@ -354,7 +358,7 @@ async fn the_public_path_serves_only_public_refs_to_every_role(pool: PgPool) {
     let unveiled = crate::ui::preview::unveiled_media(&screen);
     assert!(unveiled.is_empty(), "{unveiled:?}");
     let screen = e.screen(&mod_.0, &f.post).await;
-    assert!(screen.contains("/ui/media/private/"), "{screen}");
+    assert!(screen.contains("/ui/media/kryphocron/"), "{screen}");
     assert!(!screen.contains("/ui/media/public/"), "{screen}");
     let unveiled = crate::ui::preview::unveiled_media(&screen);
     assert!(unveiled.is_empty(), "{unveiled:?}");
@@ -395,7 +399,7 @@ async fn head_other_methods_and_http_1_0_are_refused(pool: PgPool) {
         .head(format!(
             "http://{}{}",
             e.addr,
-            private_path(AUTHOR, &public)
+            kryphocron_path(AUTHOR, &public)
         ))
         .header("cookie", &t.0)
         .send()
@@ -412,7 +416,7 @@ async fn head_other_methods_and_http_1_0_are_refused(pool: PgPool) {
 }
 
 /// An HTTP/1.0 request for `path` with `cookie`, by hand: the raw answer.
-async fn http_1_0(e: &super::private_tests::Env, path: &str, cookie: &str) -> String {
+async fn http_1_0(e: &super::kryphocron_tests::Env, path: &str, cookie: &str) -> String {
     let mut sock = tokio::net::TcpStream::connect(e.addr).await.unwrap();
     let req = format!("GET {path} HTTP/1.0\r\nHost: x\r\nCookie: {cookie}\r\n\r\n");
     sock.write_all(req.as_bytes()).await.unwrap();
@@ -498,7 +502,7 @@ fn a_build_without_the_stubs_feature_has_no_media_test_switches() {
 did = "did:web:mod.example"
 public_url = "https://mod.example"
 signing_key_path = "/k"
-{private}
+{kryphocron}
 [prism]
 did = "did:web:prism.example"
 [ui]
@@ -507,7 +511,7 @@ oauth_key_path = "/o"
 media_root_ca = "/nonexistent/cairn-test-ca.pem"
 media_allow_http10 = true
 "#,
-        private = crate::testing::PRIVATE_LABELER_TOML
+        kryphocron = crate::testing::KRYPHOCRON_LABELER_TOML
     );
     let env = |n: &str| (n == "CAIRN_DATABASE_URL").then(|| "postgres://u@h/d".to_owned());
     let loaded = crate::config::load(&text, &env).unwrap();
@@ -545,22 +549,22 @@ async fn hydrated_media_urls_are_rewritten_or_not_shown(pool: PgPool) {
     assert_eq!(NOT_SHOWN_HERE, "media not shown here");
 }
 
-/// prism's `getHiddenBlob`, faked: it answers `bytes` for any CID while
+/// prism's `getUmbraeBlob`, faked: it answers `bytes` for any CID while
 /// `reads` is set, and remembers each `(uri, cid)` it was asked for.
-struct FakeHiddenBlobs {
+struct FakeUmbraeBlobs {
     reads: bool,
     bytes: Vec<u8>,
     asked: Mutex<Vec<(String, BlobCid)>>,
 }
 
-impl crate::media::hidden::HiddenBlobs for FakeHiddenBlobs {
+impl crate::media::umbrae_blobs::UmbraeBlobs for FakeUmbraeBlobs {
     fn reads(&self) -> bool {
         self.reads
     }
 
     fn get(
         &self,
-        uri: &crate::model::subject::HiddenUri,
+        uri: &crate::model::subject::UmbraeUri,
         cid: &BlobCid,
     ) -> BoxFuture<'static, Option<Vec<u8>>> {
         let text = serde_json::to_value(uri)
@@ -576,7 +580,7 @@ impl crate::media::hidden::HiddenBlobs for FakeHiddenBlobs {
 
 /// An Umbrae post by [`AUTHOR`] whose stored version references `image`
 /// and `other`; its URI.
-async fn hidden_post(pool: &PgPool, image: &BlobCid, other: &BlobCid) -> String {
+async fn umbrae_post(pool: &PgPool, image: &BlobCid, other: &BlobCid) -> String {
     let uri = format!(
         "at:space/did:plc:ownerzaaaaaaaaaaaaaaaaaa/tools.umbrae.space/3kgroupaaaaa2/{AUTHOR}/tools.umbrae.post/3kpostaaaaaa2"
     );
@@ -603,7 +607,7 @@ async fn hidden_post(pool: &PgPool, image: &BlobCid, other: &BlobCid) -> String 
 }
 
 /// The Umbrae media route over HTTP: a member of the team gets an Umbrae
-/// post's image from prism's `getHiddenBlob` alone, one call naming the post
+/// post's image from prism's `getUmbraeBlob` alone, one call naming the post
 /// and the CID, its bytes checked against the CID; never through the
 /// ordinary fetch (a PDS or a `[media] sources` host). Refused before any
 /// fetch: an unreferenced CID, another DID, the kryphocron and public paths
@@ -611,24 +615,24 @@ async fn hidden_post(pool: &PgPool, image: &BlobCid, other: &BlobCid) -> String 
 /// `404`. With Umbrae-post reads off, `404` and no call at all. A build
 /// without Umbrae support never serves it, whatever the database holds.
 #[crate::testing::cairn_test]
-async fn the_hidden_path_serves_only_through_get_hidden_blob(pool: PgPool) {
-    use crate::media::hidden::hidden_path;
+async fn the_umbrae_path_serves_only_through_get_umbrae_blob(pool: PgPool) {
+    use crate::media::umbrae_blobs::umbrae_path;
     let png = b"\x89PNG\r\n\x1a\nhidden image".to_vec();
     let image = BlobCid::from_cid(&Cid::for_raw(&png)).unwrap();
     let digest: [u8; 32] = <sha2::Sha256 as sha2::Digest>::digest(&png).into();
     assert_eq!(image.digest(), &digest, "the fixture's CID is the bytes'");
     let other = blob("another Umbrae image");
     let rec = Arc::new(Recording::default());
-    let fake = Arc::new(FakeHiddenBlobs {
+    let fake = Arc::new(FakeUmbraeBlobs {
         reads: true,
         bytes: png.clone(),
         asked: Mutex::default(),
     });
-    let e = env_with(&pool, Media::new(rec.clone()).with_hidden(fake.clone())).await;
-    let uri = hidden_post(&pool, &image, &other).await;
+    let e = env_with(&pool, Media::new(rec.clone()).with_umbrae(fake.clone())).await;
+    let uri = umbrae_post(&pool, &image, &other).await;
     let m = sign_in(&pool, MODERATOR, Role::Moderator).await;
 
-    let r = get(&e, Some(&m.0), &hidden_path(AUTHOR, &image)).await;
+    let r = get(&e, Some(&m.0), &umbrae_path(AUTHOR, &image)).await;
     if cfg!(feature = "umbrae") {
         assert_eq!(r.status(), 200);
         assert_eq!(r.headers()["content-type"], "image/png");
@@ -636,7 +640,7 @@ async fn the_hidden_path_serves_only_through_get_hidden_blob(pool: PgPool) {
         assert_eq!(r.bytes().await.unwrap().to_vec(), png);
         assert_eq!(*fake.asked.lock().unwrap(), [(uri.clone(), image.clone())]);
         // Bytes that are not the CID's.
-        let r = get(&e, Some(&m.0), &hidden_path(AUTHOR, &other)).await;
+        let r = get(&e, Some(&m.0), &umbrae_path(AUTHOR, &other)).await;
         assert_eq!(r.status(), 404);
         assert_eq!(fake.asked.lock().unwrap().len(), 2);
     } else {
@@ -647,16 +651,16 @@ async fn the_hidden_path_serves_only_through_get_hidden_blob(pool: PgPool) {
     // Refused before any fetch.
     let stray = blob("not referenced");
     for path in [
-        hidden_path(AUTHOR, &stray),
-        hidden_path("did:plc:ownerzaaaaaaaaaaaaaaaaaa", &image),
-        private_path(AUTHOR, &image),
+        umbrae_path(AUTHOR, &stray),
+        umbrae_path("did:plc:ownerzaaaaaaaaaaaaaaaaaa", &image),
+        kryphocron_path(AUTHOR, &image),
         public_path(AUTHOR, &image),
-        format!("/ui/media/hidden/{AUTHOR}/Qmnotacid"),
+        format!("/ui/media/umbrae/{AUTHOR}/Qmnotacid"),
     ] {
         assert_eq!(get(&e, Some(&m.0), &path).await.status(), 404, "{path}");
     }
     assert_eq!(
-        get(&e, None, &hidden_path(AUTHOR, &image)).await.status(),
+        get(&e, None, &umbrae_path(AUTHOR, &image)).await.status(),
         401
     );
     assert_eq!(fake.asked.lock().unwrap().len(), asked);
@@ -668,14 +672,14 @@ async fn the_hidden_path_serves_only_through_get_hidden_blob(pool: PgPool) {
     assert_eq!(blobs, 0);
 
     // Umbrae-post reads off: 404, and prism is never asked.
-    let off = Arc::new(FakeHiddenBlobs {
+    let off = Arc::new(FakeUmbraeBlobs {
         reads: false,
         bytes: png,
         asked: Mutex::default(),
     });
-    let e = env_with(&pool, Media::new(rec.clone()).with_hidden(off.clone())).await;
+    let e = env_with(&pool, Media::new(rec.clone()).with_umbrae(off.clone())).await;
     assert_eq!(
-        get(&e, Some(&m.0), &hidden_path(AUTHOR, &image))
+        get(&e, Some(&m.0), &umbrae_path(AUTHOR, &image))
             .await
             .status(),
         404

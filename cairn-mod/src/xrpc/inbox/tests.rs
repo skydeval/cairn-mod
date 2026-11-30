@@ -890,7 +890,7 @@ async fn the_record_field(pool: PgPool) {
     for (rkey, value) in [
         (
             "p1",
-            json!({"$type": "tools.kryphocron.feed.postPrivate", "text": "PRIVATE-TEXT", "createdAt": "2026-01-01T00:00:00Z"}),
+            json!({"$type": "tools.kryphocron.feed.postPrivate", "text": "KRYPHOCRON-TEXT", "createdAt": "2026-01-01T00:00:00Z"}),
         ),
         (
             "p2",
@@ -911,7 +911,7 @@ async fn the_record_field(pool: PgPool) {
             assert!(v.get("record").is_none(), "{v}");
             let text = v.to_string();
             assert!(
-                !text.contains("PRIVATE-TEXT") && !text.contains("UFJJVkFURS1CWVRFUw"),
+                !text.contains("KRYPHOCRON-TEXT") && !text.contains("UFJJVkFURS1CWVRFUw"),
                 "{text}"
             );
             assert_eq!(v["actions"][0]["type"], "contentRemoved");
@@ -1166,7 +1166,7 @@ async fn reporter_privacy(pool: PgPool) {
     use crate::model::reports::ActivityType;
     let e = env(&pool).await;
     let r = e.issuer(REPORTER);
-    let s = crate::testing::TestSubject::private_post(AUTHOR, "p");
+    let s = crate::testing::TestSubject::kryphocron_post(AUTHOR, "p");
     let mine = filed(&pool, &s, REPORTER, SPAM, Some("my words")).await;
     filed(
         &pool,
@@ -1284,12 +1284,12 @@ async fn get_subjects(pool: PgPool) {
     let t = e
         .member("did:plc:triagezaaaaaaaaaaaaaaaaa", Role::Triage)
         .await;
-    let private = format!("at://{AUTHOR}/tools.kryphocron.feed.postPrivate/p");
+    let kryphocron = format!("at://{AUTHOR}/tools.kryphocron.feed.postPrivate/p");
     stored(
         &pool,
-        &private,
+        &kryphocron,
         &serde_json::json!({"$type": "tools.kryphocron.feed.postPrivate",
-                            "text": "GETSUBJECTS-PRIVATE-TEXT",
+                            "text": "GETSUBJECTS-KRYPHOCRON-TEXT",
                             "createdAt": "2026-01-01T00:00:00Z"}),
         true,
     )
@@ -1298,7 +1298,7 @@ async fn get_subjects(pool: PgPool) {
     let enc = |s: &str| url::form_urlencoded::byte_serialize(s.as_bytes()).collect::<String>();
     let q = format!(
         "subjects={}&subjects={}&subjects={}",
-        enc(&private),
+        enc(&kryphocron),
         enc("did:plc:nobodyzaaaaaaaaaaaaaaaaa"),
         enc(&post(1).uri().unwrap())
     );
@@ -1306,13 +1306,13 @@ async fn get_subjects(pool: PgPool) {
     assert_eq!(s, 200, "{v}");
     let items = v["subjects"].as_array().unwrap();
     assert_eq!(items.len(), 3);
-    assert_eq!(items[0]["subject"], private.as_str());
+    assert_eq!(items[0]["subject"], kryphocron.as_str());
     assert_eq!(items[0]["type"], "record");
     assert_eq!(items[1]["subject"], "did:plc:nobodyzaaaaaaaaaaaaaaaaa");
     assert_eq!(items[1]["type"], "account");
     assert_eq!(items[2]["status"]["takendown"], true);
     let text = v.to_string();
-    assert!(!text.contains("GETSUBJECTS-PRIVATE-TEXT"), "{text}");
+    assert!(!text.contains("GETSUBJECTS-KRYPHOCRON-TEXT"), "{text}");
     let many: Vec<String> = (0..101)
         .map(|i| format!("subjects=did:plc:xzaaaaaaaaaaaaaaaaaaaaaa{i}"))
         .collect();

@@ -34,14 +34,14 @@
 //! - **a kryphocron post** is decoded from the stored block as the card is
 //!   built ([`crate::decode::decode`]) and shown as any post is, its media
 //!   through cairn's kryphocron media path
-//!   ([`crate::media::private::private_path`]); a block that does not decode
+//!   ([`crate::media::kryphocron::kryphocron_path`]); a block that does not decode
 //!   says so. Decoded content lives only in this response. A viewer
 //!   who is not on the moderation team sees that it is not shown;
 //! - **an Umbrae post** shows from the versions cairn holds (read
 //!   from E5, never a public source), each read by Umbrae's own record rules
-//!   (`private_labeler::hidden::read`): its text, facets, embed and
+//!   (`umbrae_labeler::posts::read`): its text, facets, embed and
 //!   languages, its media through cairn's Umbrae media path
-//!   ([`crate::media::hidden::hidden_path`]), its author its `<author>`
+//!   ([`crate::media::umbrae_blobs::umbrae_path`]), its author its `<author>`
 //!   segment (never the Umbrae's owner). With no version held the card says
 //!   cairn holds no copy of it yet; a version Umbrae's rules refuse (and any
 //!   version, in a build without Umbrae support) says so. An Umbrae repost
@@ -58,7 +58,7 @@
 #![deny(clippy::wildcard_enum_match_arm)]
 
 #[cfg(all(test, feature = "umbrae"))]
-mod hidden_tests;
+mod umbrae_tests;
 
 use askama::Template;
 use chrono::{DateTime, Utc};
@@ -69,7 +69,7 @@ use super::subject::SubjectView;
 use crate::model::cid::BlobCid;
 use crate::model::record::{decode_block, value_to_json};
 use crate::model::subject::{
-    HiddenKind, Subject, SubjectKind, hidden_author_segment, is_hidden_uri,
+    Subject, SubjectKind, UmbraeKind, is_umbrae_uri, umbrae_author_segment,
 };
 use crate::xrpc::compat;
 
@@ -94,9 +94,9 @@ enum MediaTier {
     /// The public path.
     Public,
     /// The kryphocron path (a kryphocron post's).
-    Private,
+    Kryphocron,
     /// The Umbrae path (an Umbrae post's).
-    Hidden,
+    Umbrae,
 }
 
 /// Why a stored version shows no content.
@@ -116,8 +116,8 @@ enum Unread {
 /// Umbrae's owner, its URI's authority; empty when it has none), else the
 /// URI's authority.
 pub fn author_of(uri: &str) -> String {
-    if is_hidden_uri(uri) {
-        return hidden_author_segment(uri).unwrap_or_default().to_owned();
+    if is_umbrae_uri(uri) {
+        return umbrae_author_segment(uri).unwrap_or_default().to_owned();
     }
     crate::ui::nav::account_of(uri)
 }
@@ -235,7 +235,7 @@ pub struct PostCard {
     /// A quoted record.
     pub quote: Option<Quote>,
     /// A kryphocron-tier post (shown decoded).
-    pub private: bool,
+    pub kryphocron: bool,
     /// An Umbrae post or repost.
     pub umbrae: bool,
     /// An Umbrae repost (no text of its own).
@@ -370,8 +370,8 @@ fn blob_src(did: &str, v: &Value, tier: MediaTier) -> Option<String> {
         .or_else(|| v.get("cid").and_then(Value::as_str))?;
     let cid = BlobCid::parse(link).ok()?;
     Some(match tier {
-        MediaTier::Private => crate::media::private::private_path(did, &cid),
-        MediaTier::Hidden => crate::media::hidden::hidden_path(did, &cid),
+        MediaTier::Kryphocron => crate::media::kryphocron::kryphocron_path(did, &cid),
+        MediaTier::Umbrae => crate::media::umbrae_blobs::umbrae_path(did, &cid),
         MediaTier::Public => crate::media::gate::public_path(did, &cid),
     })
 }
@@ -539,10 +539,10 @@ fn collection_of(uri: &str) -> &str {
 /// `createdAt` and languages from that reading, beside the facets, embed and
 /// reply the same rules checked.
 #[cfg(feature = "umbrae")]
-fn hidden_value(uri: &str, mut value: Value) -> Result<Value, Unread> {
-    use crate::private_labeler::hidden::{HiddenRead, read};
+fn umbrae_value(uri: &str, mut value: Value) -> Result<Value, Unread> {
+    use crate::umbrae_labeler::posts::{UmbraeRead, read};
     match read(uri, &value) {
-        HiddenRead::Post(p) => {
+        UmbraeRead::Post(p) => {
             if let Some(m) = value.as_object_mut() {
                 m.insert("text".to_owned(), Value::String(p.text));
                 m.insert("createdAt".to_owned(), Value::String(p.created_at));
@@ -557,21 +557,21 @@ fn hidden_value(uri: &str, mut value: Value) -> Result<Value, Unread> {
             }
             Ok(value)
         }
-        HiddenRead::Repost => Err(Unread::Repost),
-        HiddenRead::Refused => Err(Unread::Refused),
+        UmbraeRead::Repost => Err(Unread::Repost),
+        UmbraeRead::Refused => Err(Unread::Refused),
     }
 }
 
 /// A build without Umbrae support reads no Umbrae version.
 #[cfg(not(feature = "umbrae"))]
-fn hidden_value(_uri: &str, _value: Value) -> Result<Value, Unread> {
+fn umbrae_value(_uri: &str, _value: Value) -> Result<Value, Unread> {
     Err(Unread::Refused)
 }
 
 /// The post a stored block shows: its value with, for a kryphocron post, the
 /// decoded `text`, `facets` and `embed` in place of the gated fields, and
 /// the notes on the decode; for an Umbrae post, the value as Umbrae's rules
-/// read it ([`hidden_value`]). The flag: a kryphocron or Umbrae post this
+/// read it ([`umbrae_value`]). The flag: a kryphocron or Umbrae post this
 /// viewer may not read.
 async fn readable(
     uri: &str,
@@ -579,13 +579,13 @@ async fn readable(
     decode: bool,
 ) -> Result<(Value, bool, Vec<String>), Unread> {
     let mut value = value_to_json(&decode_block(block).map_err(|_| Unread::Block)?);
-    if is_hidden_uri(uri) {
+    if is_umbrae_uri(uri) {
         if !decode {
             return Ok((Value::Null, true, Vec::new()));
         }
-        return hidden_value(uri, value).map(|v| (v, false, Vec::new()));
+        return umbrae_value(uri, value).map(|v| (v, false, Vec::new()));
     }
-    if !compat::is_private_collection(collection_of(uri)) {
+    if !compat::is_kryphocron_collection(collection_of(uri)) {
         return Ok((value, false, Vec::new()));
     }
     if !decode {
@@ -716,7 +716,7 @@ pub fn links_of(c: &PostCard) -> Vec<String> {
 /// its new form (a record value keeps the URIs it was written with).
 fn named_uri(u: &str) -> Option<String> {
     let u = crate::model::subject::umbrae_uri::normalize_stored(u);
-    (u.starts_with("at://") || is_hidden_uri(&u)).then(|| u.into_owned())
+    (u.starts_with("at://") || is_umbrae_uri(&u)).then(|| u.into_owned())
 }
 
 /// The URI an embed quotes, if any.
@@ -760,8 +760,8 @@ pub async fn card(
     let collection = collection_of(uri);
     let mut c = PostCard {
         cid: cid.to_owned(),
-        private: compat::is_private_collection(collection),
-        umbrae: is_hidden_uri(uri),
+        kryphocron: compat::is_kryphocron_collection(collection),
+        umbrae: is_umbrae_uri(uri),
         ..PostCard::default()
     };
     let (v, hidden, notes) = match readable(uri, block, viewing.decode).await {
@@ -806,9 +806,9 @@ pub async fn card(
     c.text = segments(str_of(&v, "text"), v.get("facets"));
     if let Some(embed) = v.get("embed") {
         let tier = if c.umbrae {
-            Some(MediaTier::Hidden)
-        } else if c.private {
-            Some(MediaTier::Private)
+            Some(MediaTier::Umbrae)
+        } else if c.kryphocron {
+            Some(MediaTier::Kryphocron)
         } else if collection.starts_with("app.bsky.") {
             Some(MediaTier::Public)
         } else {
@@ -892,7 +892,7 @@ pub async fn compact_by(
 }
 
 /// The post the Umbrae repost `repost` reposts, as Umbrae's rules read the
-/// versions cairn holds of it (`private_labeler::hidden::reposted_post`):
+/// versions cairn holds of it (`umbrae_labeler::posts::reposted_post`):
 /// `None` when they name none, or more than one.
 ///
 /// # Errors
@@ -903,7 +903,7 @@ pub async fn reposted_post(
     conn: &mut PgConnection,
     repost: &str,
 ) -> Result<Option<String>, sqlx::Error> {
-    crate::private_labeler::hidden::reposted_post(conn, repost).await
+    crate::umbrae_labeler::posts::reposted_post(conn, repost).await
 }
 
 /// A build without Umbrae support reads no Umbrae repost.
@@ -969,9 +969,9 @@ pub async fn gather(
     let mut p = Preview {
         is_record: matches!(
             subject.kind(),
-            SubjectKind::Record(_) | SubjectKind::Hidden(_)
+            SubjectKind::Record(_) | SubjectKind::Umbrae(_)
         ),
-        umbrae: matches!(subject.kind(), SubjectKind::Hidden(_)),
+        umbrae: matches!(subject.kind(), SubjectKind::Umbrae(_)),
         author: author(conn, did).await?,
         labels,
         ..Preview::default()
@@ -983,9 +983,9 @@ pub async fn gather(
         ),
         // An Umbrae post or repost: its author is the subject's DID (its
         // `<author>` segment), its versions are the ones cairn holds.
-        SubjectKind::Hidden(h) => {
+        SubjectKind::Umbrae(h) => {
             if viewing.decode
-                && h.kind() == Some(HiddenKind::Repost)
+                && h.kind() == Some(UmbraeKind::Repost)
                 && let Some(post) = reposted_post(conn, h.as_bind()).await?
             {
                 p.reposted = Some(compact(conn, &post, viewing).await?);
@@ -1105,7 +1105,7 @@ mod tests {
             cid: "bafyexample".to_owned(),
             images: vec![
                 line("/ui/media/public/did:plc:a/one", false),
-                line("/ui/media/private/did:plc:a/two", false),
+                line("/ui/media/kryphocron/did:plc:a/two", false),
                 line("/ui/media/public/did:plc:a/held", true),
             ],
             video: Some(line("/ui/media/public/did:plc:a/vid", false)),

@@ -784,9 +784,9 @@ async fn the_replay_resolves_dids_at_the_configured_stub_plc() {
 did = "did:web:mod.example"
 public_url = "https://mod.example"
 signing_key_path = "/k"
-[private_labeler]
-did = "did:web:labels-private.mod.example"
-public_url = "https://labels-private.mod.example"
+[kryphocron_labeler]
+did = "did:web:labels-kryphocron.mod.example"
+public_url = "https://labels-kryphocron.mod.example"
 signing_key_path = "/pk"
 [prism]
 did = "did:web:prism.example"

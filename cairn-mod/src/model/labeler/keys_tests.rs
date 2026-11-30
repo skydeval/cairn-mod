@@ -587,13 +587,13 @@ async fn missing_sidecars_are_written_for_every_identity(pool: PgPool) {
     assert_eq!(write_missing_sidecars(&pool, &d).await.unwrap(), 0);
 }
 
-/// An identity's side is `public` or `private`; any other stored value
+/// An identity's side is `public` or `kryphocron`; any other stored value
 /// fails to decode instead of reading as the public identity.
 #[test]
 fn an_unknown_side_fails_to_decode() {
     assert_eq!(Side::parse("public"), Some(Side::Public));
-    assert_eq!(Side::parse("private"), Some(Side::Kryphocron));
-    for s in ["", "Public", "PRIVATE", "twin", "hidden", "public "] {
+    assert_eq!(Side::parse("kryphocron"), Some(Side::Kryphocron));
+    for s in ["", "Public", "KRYPHOCRON", "twin", "hidden", "public "] {
         assert_eq!(Side::parse(s), None, "{s:?}");
     }
     let row = |side: &str| {
@@ -607,6 +607,6 @@ fn an_unknown_side_fails_to_decode() {
             "cairn_web".into(),
         ))
     };
-    assert_eq!(row("private").unwrap().side, Side::Kryphocron);
+    assert_eq!(row("kryphocron").unwrap().side, Side::Kryphocron);
     assert!(matches!(row("other"), Err(sqlx::Error::Decode(_))));
 }

@@ -39,8 +39,8 @@
 //!
 //! `subject` is a `com.atproto.admin.defs#repoRef`, a
 //! `com.atproto.repo.strongRef` or a
-//! `tools.cairn.moderation.defs#hiddenPostRef`; a `hiddenPostRef` while
-//! Umbrae-post reads are off is `400 HiddenPostsUnavailable`.
+//! `tools.cairn.moderation.defs#umbraePostRef`; a `umbraePostRef` while
+//! Umbrae-post reads are off is `400 UmbraePostsUnavailable`.
 //!
 //! **Auth.** As [`super::direct_report`]: the member's own service JWT,
 //! `aud` exactly `[service] did` (bare), `lxm` the method; every refusal is
@@ -439,7 +439,7 @@ where
     .await?;
     let input: EmitInput = serde_json::from_value(a.body.clone())
         .map_err(|_| invalid("the body needs labeler, subject and event"))?;
-    let subject = parse_subject(&input.subject, st.config.prism.hidden_posts)?;
+    let subject = parse_subject(&input.subject, st.config.prism.umbrae_posts)?;
     if input.event.kind == FLAG_EVENT {
         if input.audience.is_some() {
             return Err(invalid("an audience applies only to a label event"));
@@ -749,7 +749,7 @@ where
     roles::require(Some(a.seen.grants), Permission::CasesView)?;
     let input: SubjectInput = serde_json::from_value(a.body.clone())
         .map_err(|_| invalid("the body needs labeler and subject"))?;
-    let subject = parse_subject(&input.subject, st.config.prism.hidden_posts)?;
+    let subject = parse_subject(&input.subject, st.config.prism.umbrae_posts)?;
     let (s, _) = subject.subject();
     let mut conn = st.pool.acquire().await.map_err(db)?;
     let labels = match s.label_target() {

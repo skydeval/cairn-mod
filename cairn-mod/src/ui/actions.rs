@@ -59,7 +59,7 @@ use crate::model::record::{blob_cids, decode_block};
 use crate::model::subject::{Subject, SubjectKind};
 use crate::outbox::rows::match_target;
 use crate::reindex;
-use crate::xrpc::compat::{GATED_FIELDS, is_private_collection, split_uri};
+use crate::xrpc::compat::{GATED_FIELDS, is_kryphocron_collection, split_uri};
 
 /// The panels' form target.
 pub const ACTION_PATH: &str = "/ui/subject/action";
@@ -205,9 +205,9 @@ fn clear_field_cids(collection: &str, block: &[u8]) -> BTreeSet<String> {
         return BTreeSet::new();
     };
     if let LexValue::Map(map) = &mut value {
-        let private = is_private_collection(collection)
+        let kryphocron = is_kryphocron_collection(collection)
             || map.contains_key(crate::model::record::ENCODED_CONTENT);
-        if private {
+        if kryphocron {
             for f in GATED_FIELDS {
                 map.remove(f);
             }
@@ -461,9 +461,9 @@ pub struct ActionPanel {
     pub divert_cids: Vec<String>,
     /// The divert confirmation's line: the service and the blob count.
     pub divert_confirm: String,
-    /// The kryphocron-post line the confirmation adds ([`DIVERT_PRIVATE`]),
+    /// The kryphocron-post line the confirmation adds ([`DIVERT_KRYPHOCRON`]),
     /// or empty.
-    pub divert_private: String,
+    pub divert_kryphocron: String,
     /// The member may revoke the account's credentials at its PDS
     /// ([`Self::add_revoke`]).
     pub revoke_credentials: bool,
@@ -489,7 +489,7 @@ pub const REVOKE_CONFIRM: &str = "This ends every session of the account at its 
 
 /// The divert confirmation's line for a kryphocron post; `{origin}` is the
 /// service's.
-pub const DIVERT_PRIVATE: &str =
+pub const DIVERT_KRYPHOCRON: &str =
     "This record is a kryphocron post; its media will be sent to {origin}.";
 
 /// The divert confirmation's line: the blobs sent, where, and the
@@ -537,7 +537,7 @@ impl LabelerFacts {
         let row: Option<(String, String, bool, Option<String>)> = sqlx::query_as(
             "SELECT l.display_name, l.kind,
                     EXISTS (SELECT 1 FROM labeler_identity i
-                            WHERE i.labeler_id = l.id AND i.side = 'private'),
+                            WHERE i.labeler_id = l.id AND i.side = 'kryphocron'),
                     l.umbrae_id
              FROM labeler l WHERE l.id = $1",
         )
@@ -616,7 +616,7 @@ impl ActionPanel {
                 p.labels_account = true;
                 link("Act on the account", &mut p);
             }
-            SubjectKind::Account | SubjectKind::Record(_) | SubjectKind::Hidden(_) => {}
+            SubjectKind::Account | SubjectKind::Record(_) | SubjectKind::Umbrae(_) => {}
         }
         // An Umbrae labeler takes nothing down; a build without Umbrae support
         // offers it nothing at all.
@@ -649,9 +649,9 @@ impl ActionPanel {
             p.can_age_purge = false;
             return p;
         }
-        let private = crate::model::labels::identity::kind_for_subject(subject)
+        let kryphocron = crate::model::labels::identity::kind_for_subject(subject)
             == crate::model::labels::LabelerKind::Kryphocron;
-        if private && !l.twin {
+        if kryphocron && !l.twin {
             NO_TWIN_PANEL.clone_into(&mut p.no_twin);
             p.can_label = false;
             p.can_mute = false;
@@ -659,7 +659,7 @@ impl ActionPanel {
         }
         // An Umbrae post on a labeler that is not an Umbrae one: its Umbrae
         // layer is off (with it on, the session is seated there first).
-        if subject.hidden_uri().is_some() && l.umbrae_id.is_none() {
+        if subject.umbrae_uri().is_some() && l.umbrae_id.is_none() {
             crate::model::labeler::umbrae_gate::NO_UMBRAE_LAYER.clone_into(&mut p.no_twin);
             p.can_label = false;
             p.can_mute = false;
@@ -708,8 +708,8 @@ impl ActionPanel {
         self.divert_cids = covered.list();
         origin.clone_into(&mut self.divert_service);
         self.divert_confirm = divert_confirm(origin, self.divert_cids.len());
-        if subject.is_private_post() {
-            self.divert_private = DIVERT_PRIVATE.replace("{origin}", origin);
+        if subject.is_kryphocron_post() {
+            self.divert_kryphocron = DIVERT_KRYPHOCRON.replace("{origin}", origin);
         }
         Ok(())
     }
@@ -841,7 +841,7 @@ impl ActionPanel {
                 .await?
                 .unwrap_or_default();
                 record_media(&mut conn, did, r.collection(), &uri, &mut p).await?;
-                if subject.is_private_post() && rows {
+                if subject.is_kryphocron_post() && rows {
                     GATED_CIDS_WARNING.clone_into(&mut p.gated_warning);
                 }
                 p.manual_reread =
@@ -854,7 +854,7 @@ impl ActionPanel {
             }
             // A chat subject has no record parts and no suspension; nor has
             // an Umbrae post (no media rows, no PDS to re-read).
-            SubjectKind::Message { .. } | SubjectKind::Convo { .. } | SubjectKind::Hidden(_) => {}
+            SubjectKind::Message { .. } | SubjectKind::Convo { .. } | SubjectKind::Umbrae(_) => {}
         }
         if s.role.has(Permission::ReindexResolve)
             && let Some(e) = subject.enforceable()
@@ -1053,7 +1053,7 @@ async fn record_media(
         .collect();
     // A kryphocron post shows decoded on its screens, so its gated-field CIDs
     // of the covered set are offered too, marked gated, with the warning.
-    if is_private_collection(&collection) {
+    if is_kryphocron_collection(&collection) {
         let gated: BTreeSet<String> = blocks
             .iter()
             .filter_map(|b| decode_block(b).ok())

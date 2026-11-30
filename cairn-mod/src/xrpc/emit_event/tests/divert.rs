@@ -284,7 +284,7 @@ async fn a_run_after_a_landed_commit_records_nothing_twice(pool: PgPool) {
             )),
             ..Default::default()
         },
-        hidden_evidence: None,
+        umbrae_evidence: None,
         labelers: &e.state.labelers,
         deadline: tokio::time::Instant::now() + std::time::Duration::from_secs(10),
         interactive_first: 0,

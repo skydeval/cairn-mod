@@ -20,7 +20,7 @@ use crate::model::subject::Subject;
 use crate::xrpc::label::{LabelQuery, LabelStream, routes};
 
 const SRC: &str = "did:web:mod.example";
-const PRIV: &str = "did:web:labels-private.mod.example";
+const PRIV: &str = "did:web:labels-kryphocron.mod.example";
 const PRISM: &str = "did:plc:prismstubzaaaaaaaaaaaaaa";
 
 const PUBLIC_OF: StreamOf<'static> = StreamOf {
@@ -73,7 +73,7 @@ async fn takedown(pool: &PgPool, n: usize, hold: Duration) -> i64 {
 }
 
 /// Take a kryphocron post down: a kryphocron label.
-async fn private_takedown(pool: &PgPool, n: usize) -> i64 {
+async fn kryphocron_takedown(pool: &PgPool, n: usize) -> i64 {
     takedown_of(
         pool,
         Subject::record(&format!(
@@ -483,22 +483,22 @@ async fn each_stream_carries_its_own_labeler_only(pool: PgPool) {
     let seq = start(&pool).await;
     // Before: public 1, kryphocron 1, 2.
     takedown(&pool, 1, Duration::ZERO).await;
-    private_takedown(&pool, 1).await;
-    private_takedown(&pool, 2).await;
+    kryphocron_takedown(&pool, 1).await;
+    kryphocron_takedown(&pool, 2).await;
 
     let public = serve_labeler(&pool, seq.clone(), SRC, LabelerKind::Public, None).await;
     // The kryphocron stream with no verifier: the routing alone is tested here.
-    let private = serve_labeler(&pool, seq, PRIV, LabelerKind::Kryphocron, None).await;
+    let kryphocron = serve_labeler(&pool, seq, PRIV, LabelerKind::Kryphocron, None).await;
     let url = |addr: &str| format!("ws://{addr}/xrpc/com.atproto.label.subscribeLabels?cursor=0");
     let (mut pub_ws, _) = tokio_tungstenite::connect_async(url(&public))
         .await
         .unwrap();
-    let (mut priv_ws, _) = tokio_tungstenite::connect_async(url(&private))
+    let (mut priv_ws, _) = tokio_tungstenite::connect_async(url(&kryphocron))
         .await
         .unwrap();
     tokio::time::sleep(Duration::from_millis(200)).await;
     // Live: kryphocron 3, public 2.
-    private_takedown(&pool, 3).await;
+    kryphocron_takedown(&pool, 3).await;
     takedown(&pool, 2, Duration::ZERO).await;
 
     assert_eq!(seqs(&mut pub_ws, 2).await, [1, 2]);
@@ -515,7 +515,7 @@ async fn each_stream_carries_its_own_labeler_only(pool: PgPool) {
     let (mut pub_ws, _) = tokio_tungstenite::connect_async(url(&public))
         .await
         .unwrap();
-    let (mut priv_ws, _) = tokio_tungstenite::connect_async(url(&private))
+    let (mut priv_ws, _) = tokio_tungstenite::connect_async(url(&kryphocron))
         .await
         .unwrap();
     for (ws, want, n) in [(&mut pub_ws, SRC, 2), (&mut priv_ws, PRIV, 3)] {
@@ -540,7 +540,7 @@ async fn future_cursor_is_judged_per_labeler(pool: PgPool) {
     let seq = start(&pool).await;
     takedown(&pool, 1, Duration::ZERO).await; // public head 1
     for n in 1..=3 {
-        private_takedown(&pool, n).await; // kryphocron head 3
+        kryphocron_takedown(&pool, n).await; // kryphocron head 3
     }
     let run = |src: &'static str, kind: LabelerKind, cursor: &'static str| {
         let pool = pool.clone();
@@ -568,7 +568,7 @@ async fn future_cursor_is_judged_per_labeler(pool: PgPool) {
 }
 
 /// The kryphocron verifier over a PLC stub serving prism's document.
-async fn private_auth() -> (crate::testing::StubServer, Arc<ServiceAuth>, Issuer) {
+async fn kryphocron_auth() -> (crate::testing::StubServer, Arc<ServiceAuth>, Issuer) {
     use crate::clients::did::DidResolver;
     use crate::clients::http::{FetchPolicy, HttpClient};
     let stub = crate::testing::StubServer::start().await;
@@ -581,7 +581,7 @@ async fn private_auth() -> (crate::testing::StubServer, Arc<ServiceAuth>, Issuer
         Arc::new(crate::clock::SystemClock),
     );
     let auth =
-        ServiceAuth::private_labels(PRIV, PRISM, resolver, Arc::new(crate::clock::SystemClock));
+        ServiceAuth::kryphocron_labels(PRIV, PRISM, resolver, Arc::new(crate::clock::SystemClock));
     let (prism, mb) = Issuer::k256(PRISM);
     stub.script(
         "GET",
@@ -602,10 +602,10 @@ fn prism_token(prism: &Issuer, lxm: &str) -> String {
 /// never listed as a connection; a token in the query string is not read;
 /// prism's Bearer token passes and streams kryphocron rows.
 #[crate::testing::cairn_test]
-async fn the_private_stream_answers_prism_only(pool: PgPool) {
+async fn the_kryphocron_stream_answers_prism_only(pool: PgPool) {
     use tokio_tungstenite::tungstenite::client::IntoClientRequest;
     let seq = start(&pool).await;
-    private_takedown(&pool, 1).await;
+    kryphocron_takedown(&pool, 1).await;
     takedown(&pool, 1, Duration::ZERO).await;
     sqlx::query(
         "INSERT INTO service_state (key, value, updated_at)
@@ -615,7 +615,7 @@ async fn the_private_stream_answers_prism_only(pool: PgPool) {
     .execute(&pool)
     .await
     .unwrap();
-    let (_stub, auth, prism) = private_auth().await;
+    let (_stub, auth, prism) = kryphocron_auth().await;
     let addr = serve_labeler(&pool, seq, PRIV, LabelerKind::Kryphocron, Some(auth)).await;
     let base = format!("ws://{addr}/xrpc/com.atproto.label.subscribeLabels");
 
@@ -693,17 +693,17 @@ async fn the_private_stream_answers_prism_only(pool: PgPool) {
     let list = recorded(&pool).await.unwrap();
     let list = list.as_array().unwrap();
     assert_eq!(list.len(), 1, "the passed connection only");
-    assert_eq!(list[0]["labeler"], "private");
+    assert_eq!(list[0]["labeler"], "kryphocron");
     assert_eq!(list[0]["cursor"], "0");
 }
 
 /// The kryphocron `queryLabels` checks the token on every request.
 #[crate::testing::cairn_test]
-async fn the_private_query_labels_answers_prism_only(pool: PgPool) {
+async fn the_kryphocron_query_labels_answers_prism_only(pool: PgPool) {
     let seq = start(&pool).await;
-    private_takedown(&pool, 1).await;
+    kryphocron_takedown(&pool, 1).await;
     takedown(&pool, 1, Duration::ZERO).await;
-    let (_stub, auth, prism) = private_auth().await;
+    let (_stub, auth, prism) = kryphocron_auth().await;
     let addr = serve_labeler(&pool, seq, PRIV, LabelerKind::Kryphocron, Some(auth)).await;
     let url = format!("http://{addr}/xrpc/com.atproto.label.queryLabels?uriPatterns=*");
     let client = reqwest::Client::new();

@@ -18,7 +18,7 @@
 //!   in the spirit of Ozone's `ConfigurationFlow`: one step per screen,
 //!   each saved as a draft and resumable at its first step not done
 //!   (`/ui/labelers/{id}/setup`). Step 8 adds the twin in one step: a
-//!   cairn-hosted `did:web` of `<host>` with `-private` before its first
+//!   cairn-hosted `did:web` of `<host>` with `-kryphocron` before its first
 //!   dot, its key, no account; steps 2–6 take `?side=kryphocron` to set it up
 //!   by hand instead. Each POST checks the step's permission first and
 //!   writes nothing without it.
@@ -1844,8 +1844,7 @@ pub async fn progress(pool: &PgPool, l: &Labeler) -> Result<Progress, sqlx::Erro
     Ok(Progress(done))
 }
 
-/// `?side=kryphocron`: steps 2–6 for the twin (`?side=private`, which
-/// earlier links carry, means the same).
+/// `?side=kryphocron`: steps 2–6 for the twin.
 #[derive(Debug, Default, Deserialize)]
 #[serde(default)]
 pub struct SideQuery {
@@ -1912,15 +1911,15 @@ pub struct StepFacts {
     pub handle_domains: Vec<String>,
     /// Step 3: why the PDS was not treated as trusted, or empty.
     pub pds_why: String,
-    /// Step 8: the host a new twin is offered (`<host>` with `-private`
+    /// Step 8: the host a new twin is offered (`<host>` with `-kryphocron`
     /// before its first dot).
     pub kryphocron_twin_host_default: String,
     /// Steps 8 and 9: what apps could report to it, when no post is.
     pub reportable: Option<super::reportable::Reportable>,
 }
 
-/// The host step 8 offers a new twin: the public host with `-private`
-/// before its first dot (`mod2.example.com` → `mod2-private.example.com`),
+/// The host step 8 offers a new twin: the public host with `-kryphocron`
+/// before its first dot (`mod2.example.com` → `mod2-kryphocron.example.com`),
 /// or before its port when it has no dot.
 pub fn kryphocron_twin_host(public_host: &str) -> String {
     let (name, port) = match public_host.rsplit_once(':') {
@@ -1928,8 +1927,8 @@ pub fn kryphocron_twin_host(public_host: &str) -> String {
         _ => (public_host, None),
     };
     let named = match name.split_once('.') {
-        Some((first, rest)) => format!("{first}-private.{rest}"),
-        None => format!("{name}-private"),
+        Some((first, rest)) => format!("{first}-kryphocron.{rest}"),
+        None => format!("{name}-kryphocron"),
     };
     match port {
         Some(p) => format!("{named}:{p}"),

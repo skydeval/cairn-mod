@@ -493,7 +493,7 @@ pub fn is_public(subject: &Subject) -> bool {
     // Chat subjects are admitted as an account is.
     match subject.kind() {
         SubjectKind::Record(r) => r.tier() == CollectionTier::Public,
-        SubjectKind::Hidden(_) => false,
+        SubjectKind::Umbrae(_) => false,
         SubjectKind::Account | SubjectKind::Message { .. } | SubjectKind::Convo { .. } => true,
     }
 }

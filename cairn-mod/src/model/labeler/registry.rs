@@ -38,7 +38,7 @@ pub enum Kind {
 pub enum Side {
     /// The public identity.
     Public,
-    /// A moderation labeler's kryphocron twin (stored as `private`).
+    /// A moderation labeler's kryphocron twin.
     Kryphocron,
 }
 
@@ -47,12 +47,12 @@ impl Side {
     pub fn as_str(self) -> &'static str {
         match self {
             Self::Public => "public",
-            Self::Kryphocron => "private",
+            Self::Kryphocron => "kryphocron",
         }
     }
 
     /// The spelling in links, form fields and screens: `public` or
-    /// `kryphocron` (the stored spelling of the latter stays `private`).
+    /// `kryphocron`.
     pub fn slug(self) -> &'static str {
         match self {
             Self::Public => "public",
@@ -60,12 +60,11 @@ impl Side {
         }
     }
 
-    /// The side a link's or form's `side` names: `kryphocron`, or the older
-    /// `private` that earlier links carry, is the Kryphocron twin; anything
-    /// else (and nothing) is the public identity.
+    /// The side a link's or form's `side` names: `kryphocron` is the
+    /// kryphocron twin; anything else (and nothing) is the public identity.
     pub fn of_param(s: &str) -> Self {
         match s {
-            "kryphocron" | "private" => Self::Kryphocron,
+            "kryphocron" => Self::Kryphocron,
             _ => Self::Public,
         }
     }
@@ -75,7 +74,7 @@ impl Side {
     pub fn parse(s: &str) -> Option<Self> {
         match s {
             "public" => Some(Self::Public),
-            "private" => Some(Self::Kryphocron),
+            "kryphocron" => Some(Self::Kryphocron),
             _ => None,
         }
     }
@@ -322,7 +321,7 @@ async fn read(conn: &mut PgConnection, id: i64) -> Result<Option<Read>, sqlx::Er
                  WHERE k.identity_id = i.id AND k.state = 'active'),
                 i.handle, i.did_document_base
          FROM labeler_identity i WHERE i.labeler_id = $1
-         ORDER BY i.side = 'private', i.id",
+         ORDER BY i.side = 'kryphocron', i.id",
     )
     .bind(id)
     .fetch_all(&mut *conn)

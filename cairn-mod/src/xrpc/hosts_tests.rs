@@ -17,9 +17,9 @@ use crate::testing::labelers::{NewIdentity, insert_labeler, kryphocron_twin_key,
 use crate::testing::{LabelFixture, Reply, config_with};
 
 const PRIMARY_DID: &str = "did:web:mod.example";
-const PRIMARY_TWIN: &str = super::tests::PRIVATE_DID;
+const PRIMARY_TWIN: &str = super::tests::KRYPHOCRON_DID;
 const L2: &str = "did:web:eu.mod.example";
-const L2_KRYPHOCRON_TWIN: &str = "did:web:eu-private.mod.example";
+const L2_KRYPHOCRON_TWIN: &str = "did:web:eu-kryphocron.mod.example";
 const L3: &str = "did:web:pronouns.example";
 const PRISM: &str = "did:plc:prismprismprismprismpris";
 
@@ -75,7 +75,7 @@ async fn add_l2(e: &Env) -> i64 {
         },
         Some(NewIdentity {
             did: L2_KRYPHOCRON_TWIN,
-            origin: "https://eu-private.mod.example",
+            origin: "https://eu-kryphocron.mod.example",
             key: Some(&l2_kryphocron_twin_key()),
         }),
     )
@@ -154,9 +154,9 @@ async fn the_primary_pairs_documents_are_byte_identical_and_from_the_database(po
     let mut config = config_with("postgres://u@h/d", "/k", "").config;
     config.service.pds_url = Some(NormalizedUrl::https("https://pds.mod.example").unwrap());
     config.service.repo_key = Some("zQ3shPublicRepoKey".into());
-    config.private_labeler.pds_url =
-        Some(NormalizedUrl::https("https://pds-private.mod.example").unwrap());
-    config.private_labeler.repo_key = Some("zQ3shPrivateRepoKey".into());
+    config.kryphocron_labeler.pds_url =
+        Some(NormalizedUrl::https("https://pds-kryphocron.mod.example").unwrap());
+    config.kryphocron_labeler.repo_key = Some("zQ3shPrivateRepoKey".into());
     // What a binary before multiple labelers served, built from the TOML.
     let toml_doc = |did: &str,
                     origin: &NormalizedUrl,
@@ -183,12 +183,12 @@ async fn the_primary_pairs_documents_are_byte_identical_and_from_the_database(po
         config.service.pds_url.as_ref(),
         config.service.repo_key.as_deref(),
     );
-    let private_before = toml_doc(
-        config.private_labeler.did.as_str(),
-        &config.private_labeler.public_url,
+    let kryphocron_before = toml_doc(
+        config.kryphocron_labeler.did.as_str(),
+        &config.kryphocron_labeler.public_url,
         &kryphocron_twin_key(),
-        config.private_labeler.pds_url.as_ref(),
-        config.private_labeler.repo_key.as_deref(),
+        config.kryphocron_labeler.pds_url.as_ref(),
+        config.kryphocron_labeler.repo_key.as_deref(),
     );
     let metadata_before = serde_json::to_vec(&json!({
         "did": config.service.did.as_str(),
@@ -216,8 +216,8 @@ async fn the_primary_pairs_documents_are_byte_identical_and_from_the_database(po
     );
     assert!(String::from_utf8_lossy(&public_before).contains("#atproto_pds"));
     assert_eq!(
-        bytes("labels-private.mod.example", "/.well-known/did.json").await,
-        private_before
+        bytes("labels-kryphocron.mod.example", "/.well-known/did.json").await,
+        kryphocron_before
     );
     assert_eq!(
         bytes("mod.example", "/.well-known/ozone-metadata.json").await,
@@ -308,7 +308,7 @@ async fn public_did_documents_are_open_to_web_clients_and_twins_are_not(pool: Pg
     for host in ["mod.example", "eu.mod.example", "pronouns.example"] {
         assert_eq!(cors(host).await.as_deref(), Some("*"), "{host}");
     }
-    for host in ["labels-private.mod.example", "eu-private.mod.example"] {
+    for host in ["labels-kryphocron.mod.example", "eu-kryphocron.mod.example"] {
         assert_eq!(cors(host).await, None, "{host}");
     }
 }
@@ -390,11 +390,11 @@ async fn a_token_for_one_labeler_is_refused_on_anothers_origin(pool: PgPool) {
 /// only to prism's service JWT addressed to that twin, with the one 401 for
 /// every refusal; every other path is `404` with no body.
 #[crate::testing::cairn_test]
-async fn a_second_labelers_twin_keeps_every_private_labeler_rule(pool: PgPool) {
+async fn a_second_labelers_twin_keeps_every_kryphocron_labeler_rule(pool: PgPool) {
     let e = env(&pool).await;
     add_l2(&e).await;
     let prism = e.issuer(PRISM);
-    let host = "eu-private.mod.example";
+    let host = "eu-kryphocron.mod.example";
     LabelFixture::new(
         L2_KRYPHOCRON_TWIN,
         "at://did:plc:azaaaaaaaaaaaaaaaaaaaaaa/tools.kryphocron.feed.postPrivate/1",
@@ -418,7 +418,7 @@ async fn a_second_labelers_twin_keeps_every_private_labeler_rule(pool: PgPool) {
         serde_json::from_str::<Value>(&body).unwrap(),
         doc_of(
             L2_KRYPHOCRON_TWIN,
-            "https://eu-private.mod.example",
+            "https://eu-kryphocron.mod.example",
             &l2_kryphocron_twin_key()
         )
     );
@@ -478,7 +478,7 @@ async fn a_second_labelers_twin_keeps_every_private_labeler_rule(pool: PgPool) {
     let (status, _) = call(
         &e,
         Method::GET,
-        "labels-private.mod.example",
+        "labels-kryphocron.mod.example",
         q,
         Some(&token(&prism, L2_KRYPHOCRON_TWIN, lxm)),
     )
@@ -748,7 +748,7 @@ async fn the_handle_proof_is_served_on_the_identitys_own_host_only(pool: PgPool)
     let (_, d) = get(&e, "eu.mod.example", "/.well-known/did.json").await;
     let d: Value = serde_json::from_str(&d).unwrap();
     assert_eq!(d["alsoKnownAs"], json!(["at://eu.mod.example"]));
-    for host in ["eu-private.mod.example", "labels-private.mod.example"] {
+    for host in ["eu-kryphocron.mod.example", "labels-kryphocron.mod.example"] {
         assert_eq!(
             get(&e, host, "/.well-known/atproto-did").await.0,
             404,
@@ -912,7 +912,7 @@ async fn a_disabled_labeler_refuses_intake_and_its_labels_stay_verifiable(pool: 
     verify_label(key, &got).expect("the served label verifies against the served key");
     // The twin's document is still served too.
     assert_eq!(
-        get(&e, "eu-private.mod.example", "/.well-known/did.json")
+        get(&e, "eu-kryphocron.mod.example", "/.well-known/did.json")
             .await
             .0,
         200
@@ -979,9 +979,9 @@ async fn a_twins_profile_is_served_to_prism_on_its_host_only(pool: PgPool) {
     assert!(crate::model::labeler::publish::local_profile(&entry, &l, &twin).is_none());
 
     let prism = e.issuer(PRISM);
-    let nsid = labeler_profile::GET_PRIVATE_PROFILE;
+    let nsid = labeler_profile::GET_KRYPHOCRON_PROFILE;
     let path = format!("/xrpc/{nsid}");
-    let host = "eu-private.mod.example";
+    let host = "eu-kryphocron.mod.example";
     // Refused without prism's token for this twin.
     let stranger = e.issuer("did:plc:strangerzaaaaaaaaaaaaaaa");
     for t in [
@@ -1030,7 +1030,7 @@ async fn a_twins_profile_is_served_to_prism_on_its_host_only(pool: PgPool) {
     let w: Value = serde_json::from_str(&body).unwrap();
     assert_eq!(w["indexedAt"], v["indexedAt"]);
     // The image, to prism.
-    let bnsid = labeler_profile::GET_PRIVATE_PROFILE_BLOB;
+    let bnsid = labeler_profile::GET_KRYPHOCRON_PROFILE_BLOB;
     let blob = reqwest::Client::new()
         .get(e.url(&format!("/xrpc/{bnsid}?cid={}", profile::blob_cid(&png))))
         .header("host", host)
@@ -1114,7 +1114,7 @@ async fn a_public_origins_root_redirects_to_its_profile(pool: PgPool) {
         .unwrap();
     e.state.registry.reload(PRIMARY).await.unwrap();
     redirects_to(&e, "mod.example", "labels.mod.example").await;
-    for twin in ["labels-private.mod.example", "eu-private.mod.example"] {
+    for twin in ["labels-kryphocron.mod.example", "eu-kryphocron.mod.example"] {
         let r = root(&e, Method::GET, twin).await;
         assert_eq!(r.status().as_u16(), 404, "{twin}");
         assert!(r.headers().get("location").is_none());
@@ -1163,9 +1163,9 @@ async fn the_primary_labeler_is_named_on_every_host_while_published(pool: PgPool
     let served = [
         "mod.example",
         "eu.mod.example",
-        "eu-private.mod.example",
+        "eu-kryphocron.mod.example",
         "pronouns.example",
-        "labels-private.mod.example",
+        "labels-kryphocron.mod.example",
         "elsewhere.example",
     ];
     let not_published = |host| async move {

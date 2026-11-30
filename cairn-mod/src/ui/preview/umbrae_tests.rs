@@ -18,15 +18,15 @@ use crate::testing::fixtures::{EventFixture, TestSubject};
 use crate::ui::service::UiService;
 
 const OWNER: &str = "did:plc:ownerzaaaaaaaaaaaaaaaaaa";
-const AUTHOR: &str = "did:plc:hiddenauthorzaaaaaaaaaaa";
-const REPOSTER: &str = "did:plc:hiddenreposterzaaaaaaaaa";
-const TRIAGE: &str = "did:plc:hiddentriagezaaaaaaaaaaa";
-const OUTSIDER: &str = "did:plc:hiddenoutsiderzaaaaaaaaa";
+const AUTHOR: &str = "did:plc:umbraeauthorzaaaaaaaaaaa";
+const REPOSTER: &str = "did:plc:umbraereposterzaaaaaaaaa";
+const TRIAGE: &str = "did:plc:umbraetriagezaaaaaaaaaaa";
+const OUTSIDER: &str = "did:plc:umbraeoutsiderzaaaaaaaaa";
 const AT: &str = "2026-11-15T10:00:00.000Z";
 const WORDS: &str = "the hidden words";
 const IMAGE: &str = "bafkreidm3nz7peth3rjf7rjdon6fq7m7kxuoc2hmryiiofneyo2hjpofmi";
 
-fn hidden(author: &str, collection: &str, rkey: &str) -> String {
+fn umbrae(author: &str, collection: &str, rkey: &str) -> String {
     format!("at:space/{OWNER}/tools.umbrae.space/3kgroupaaaaa2/{author}/{collection}/{rkey}")
 }
 
@@ -137,11 +137,11 @@ impl UiService for Reads {
 /// anyone off the team gets the not-shown line and nothing of the post; a
 /// post cairn holds no version of says so.
 #[crate::testing::cairn_test]
-async fn a_hidden_posts_card_shows_its_content_to_the_team_only(pool: PgPool) {
+async fn an_umbrae_posts_card_shows_its_content_to_the_team_only(pool: PgPool) {
     add_member(&pool, TRIAGE, Role::Triage).await.unwrap();
-    let uri = hidden(AUTHOR, "tools.umbrae.post", "3kpostaaaaaa2");
+    let uri = umbrae(AUTHOR, "tools.umbrae.post", "3kpostaaaaaa2");
     store(&pool, &uri, AUTHOR, &post_value()).await;
-    let subject = Subject::hidden(&uri).unwrap();
+    let subject = Subject::umbrae(&uri).unwrap();
 
     let team = card_html(&pool, &subject, TRIAGE).await;
     assert!(team.contains(WORDS), "{team}");
@@ -150,7 +150,7 @@ async fn a_hidden_posts_card_shows_its_content_to_the_team_only(pool: PgPool) {
         "{team}"
     );
     assert!(
-        team.contains(&format!("/ui/media/hidden/{AUTHOR}/{IMAGE}")),
+        team.contains(&format!("/ui/media/umbrae/{AUTHOR}/{IMAGE}")),
         "{team}"
     );
     assert_eq!(unveiled_media(&team), Vec::<String>::new(), "{team}");
@@ -158,11 +158,11 @@ async fn a_hidden_posts_card_shows_its_content_to_the_team_only(pool: PgPool) {
 
     let outsider = card_html(&pool, &subject, OUTSIDER).await;
     assert!(outsider.contains(NOT_SHOWN), "{outsider}");
-    for leak in [WORDS, "x.example", IMAGE, "media/hidden"] {
+    for leak in [WORDS, "x.example", IMAGE, "media/umbrae"] {
         assert!(!outsider.contains(leak), "{leak}: {outsider}");
     }
 
-    let unheld = Subject::hidden(&hidden(AUTHOR, "tools.umbrae.post", "3kpostaaaaaa3")).unwrap();
+    let unheld = Subject::umbrae(&umbrae(AUTHOR, "tools.umbrae.post", "3kpostaaaaaa3")).unwrap();
     let none = card_html(&pool, &unheld, TRIAGE).await;
     assert!(none.contains(NO_COPY), "{none}");
 }
@@ -172,11 +172,11 @@ async fn a_hidden_posts_card_shows_its_content_to_the_team_only(pool: PgPool) {
 /// nothing is read from any source (the post is held), above all no public
 /// appview.
 #[crate::testing::cairn_test]
-async fn a_hidden_repost_shows_its_post_and_reads_nothing(pool: PgPool) {
+async fn an_umbrae_repost_shows_its_post_and_reads_nothing(pool: PgPool) {
     add_member(&pool, TRIAGE, Role::Triage).await.unwrap();
-    let post = hidden(AUTHOR, "tools.umbrae.post", "3kpostaaaaaa2");
+    let post = umbrae(AUTHOR, "tools.umbrae.post", "3kpostaaaaaa2");
     let post_cid = store(&pool, &post, AUTHOR, &post_value()).await;
-    let repost = hidden(REPOSTER, "tools.umbrae.repost", "3kpostaaaaaa4");
+    let repost = umbrae(REPOSTER, "tools.umbrae.repost", "3kpostaaaaaa4");
     store(
         &pool,
         &repost,
@@ -185,7 +185,7 @@ async fn a_hidden_repost_shows_its_post_and_reads_nothing(pool: PgPool) {
                 "subject": {"uri": post, "cid": post_cid}}),
     )
     .await;
-    let subject = Subject::hidden(&repost).unwrap();
+    let subject = Subject::umbrae(&repost).unwrap();
     let mut c = pool.acquire().await.unwrap();
     let team = Viewing::of(&mut c, TRIAGE).await.unwrap();
     assert!(team.decode, "triage is on the moderation team");
@@ -222,7 +222,7 @@ async fn a_hidden_repost_shows_its_post_and_reads_nothing(pool: PgPool) {
         .await;
     let reads = Reads::default();
     let refs =
-        crate::ui::context::hidden_named(&mut c, Some(&reads as &dyn UiService), &subject, team)
+        crate::ui::context::umbrae_named(&mut c, Some(&reads as &dyn UiService), &subject, team)
             .await
             .unwrap()
             .unwrap();

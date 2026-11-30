@@ -7,22 +7,22 @@
 //! State:
 //!
 //! ```json
-//! {"publicDid": "did:web:mod.example", "privateDid": "did:web:private.mod.example",
-//!  "publicKeyHex": "…", "privateKeyHex": "…", "publicKey": "z…", "privateKey": "z…",
+//! {"publicDid": "did:web:mod.example", "kryphocronDid": "did:web:kryphocron.mod.example",
+//!  "publicKeyHex": "…", "kryphocronKeyHex": "…", "publicKey": "z…", "kryphocronKey": "z…",
 //!  "labels": [{"stream": "public", "src": "public", "uri": "at://…", "val": "!hide"},
-//!             {"stream": "private", "src": "private", "uri": "did:plc:azaaaaaaaaaaaaaaaaaaaaaa", "val": "!hide",
+//!             {"stream": "kryphocron", "src": "kryphocron", "uri": "did:plc:azaaaaaaaaaaaaaaaaaaaaaa", "val": "!hide",
 //!              "neg": false, "cid": null}]}
 //! ```
 //!
 //! - Two streams, `GET /xrpc/com.atproto.label.subscribeLabels` (`public`) and
-//!   `GET /private/xrpc/com.atproto.label.subscribeLabels` (`private`, the
+//!   `GET /kryphocron/xrpc/com.atproto.label.subscribeLabels` (`kryphocron`, the
 //!   kryphocron twin's); each
 //!   sends, as one `#labels` frame per label, the labels whose `stream` is its
 //!   own, numbered `1, 2, …` in that stream's order, those above `cursor`
 //!   only, then any added later.
-//! - `src` `"public"` or `"private"` is that labeler's DID, signed with its
-//!   key (`publicKeyHex` / `privateKeyHex`, fresh at start; `publicKey` /
-//!   `privateKey` are their multikeys); any other `src` is sent as given,
+//! - `src` `"public"` or `"kryphocron"` is that labeler's DID, signed with its
+//!   key (`publicKeyHex` / `kryphocronKeyHex`, fresh at start; `publicKey` /
+//!   `kryphocronKey` are their multikeys); any other `src` is sent as given,
 //!   signed with the stream's key.
 //! - No auth is checked; each connect is logged with its bearer token's
 //!   claims, so the consumer's kryphocron-stream token can be read back.
@@ -48,11 +48,11 @@ use crate::xrpc::label::SUBSCRIBE_LABELS;
 /// A starting state with two fresh keys and no labels.
 pub fn initial() -> Value {
     let key = || hex::encode(proto_blue::crypto::random_bytes(32));
-    let (public, private) = (key(), key());
-    json!({"publicDid": null, "privateDid": null,
+    let (public, kryphocron) = (key(), key());
+    json!({"publicDid": null, "kryphocronDid": null,
            "publicKey": key_of(&public).map(|k| k.public_multibase()),
-           "privateKey": key_of(&private).map(|k| k.public_multibase()),
-           "publicKeyHex": public, "privateKeyHex": private, "labels": []})
+           "kryphocronKey": key_of(&kryphocron).map(|k| k.public_multibase()),
+           "publicKeyHex": public, "kryphocronKeyHex": kryphocron, "labels": []})
 }
 
 fn key_of(hex_key: &str) -> Option<SigningKey> {
@@ -79,7 +79,7 @@ pub fn frames(st: &Value, stream: &str) -> Vec<(i64, Vec<u8>)> {
     let mut out = Vec::new();
     for (seq, l) in (1i64..).zip(mine) {
         let src = match l["src"].as_str().unwrap_or(stream) {
-            s @ ("public" | "private") => st[format!("{s}Did")]
+            s @ ("public" | "kryphocron") => st[format!("{s}Did")]
                 .as_str()
                 .unwrap_or_default()
                 .to_owned(),
@@ -122,7 +122,7 @@ async fn subscribe(
     q: Option<&str>,
 ) -> Response {
     let path = match stream {
-        "private" => format!("/private/xrpc/{SUBSCRIBE_LABELS}"),
+        "kryphocron" => format!("/kryphocron/xrpc/{SUBSCRIBE_LABELS}"),
         _ => format!("/xrpc/{SUBSCRIBE_LABELS}"),
     };
     c.record_with("GET", &path, q, headers, json!({}));
@@ -141,13 +141,13 @@ async fn public(
     subscribe(c, "public", ws, &headers, q.as_deref()).await
 }
 
-async fn private(
+async fn kryphocron(
     State(c): State<Ctl>,
     ws: WebSocketUpgrade,
     headers: HeaderMap,
     RawQuery(q): RawQuery,
 ) -> Response {
-    subscribe(c, "private", ws, &headers, q.as_deref()).await
+    subscribe(c, "kryphocron", ws, &headers, q.as_deref()).await
 }
 
 async fn send(c: Ctl, stream: &'static str, mut socket: WebSocket, cursor: i64) {
@@ -177,7 +177,10 @@ async fn send(c: Ctl, stream: &'static str, mut socket: WebSocket, cursor: i64) 
 pub fn router(ctl: Ctl) -> Router {
     Router::new()
         .route(&format!("/xrpc/{SUBSCRIBE_LABELS}"), get(public))
-        .route(&format!("/private/xrpc/{SUBSCRIBE_LABELS}"), get(private))
+        .route(
+            &format!("/kryphocron/xrpc/{SUBSCRIBE_LABELS}"),
+            get(kryphocron),
+        )
         .merge(control())
         .with_state(ctl)
 }

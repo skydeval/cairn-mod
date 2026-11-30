@@ -64,7 +64,7 @@ async fn setup(pool: &PgPool) -> (i64, Labelers) {
     let labelers = Labelers::new(
         PRIMARY_DID,
         primary_key(),
-        "did:web:labels-private.mod.example",
+        "did:web:labels-kryphocron.mod.example",
         primary_key(),
     )
     .with_labeler(id, (L3, Arc::new(l3_key())), None);
@@ -201,7 +201,7 @@ async fn manual_apply_remove_restore_with_sources(pool: PgPool) {
         "SELECT count(*) FROM label_action a JOIN label l ON l.id = a.label_id
          WHERE l.src = $1 AND l.event_id IS NULL",
     )
-    .bind
+    .bind(L3)
     .fetch_one(&pool)
     .await
     .unwrap();
@@ -244,7 +244,7 @@ async fn a_labels_only_label_is_not_moderation(pool: PgPool) {
         "moderation_event",
         "moderation_subject_status",
         "tracked_account",
-        "private_view",
+        "kryphocron_view",
         "inbox_notification",
         "enforcement_outbox",
         "report",
@@ -284,14 +284,14 @@ async fn refusals_write_nothing(pool: PgPool) {
     }
     // Even a hand-built kryphocron subject is refused by routing, before any
     // read: the labeler has no twin.
-    let private = HoldSubject {
+    let kryphocron = HoldSubject {
         did: "did:plc:azaaaaaaaaaaaaaaaaaaaaaa".into(),
         uri: Some(
             "at://did:plc:azaaaaaaaaaaaaaaaaaaaaaa/tools.kryphocron.feed.postPrivate/3k".into(),
         ),
     };
     assert!(matches!(
-        apply(&pool, &labelers, id, &private, "she-her", None, MEMBER).await,
+        apply(&pool, &labelers, id, &kryphocron, "she-her", None, MEMBER).await,
         Err(HoldError::Route(RouteError::NoKryphocronTwin))
     ));
     let s = subject("did:plc:azaaaaaaaaaaaaaaaaaaaaaa");

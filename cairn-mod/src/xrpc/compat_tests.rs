@@ -149,8 +149,8 @@ pub(crate) struct Seeded {
 /// reported; the encoded one taken down with a moderator note.
 pub(crate) async fn seed(pool: &PgPool) -> Seeded {
     identity(pool, AUTHOR, "author.example").await;
-    let text = TestSubject::private_post(AUTHOR, "t1");
-    let encoded = TestSubject::private_post(AUTHOR, "e1");
+    let text = TestSubject::kryphocron_post(AUTHOR, "t1");
+    let encoded = TestSubject::kryphocron_post(AUTHOR, "e1");
     let public = TestSubject::public_post(AUTHOR, "p1");
     let mut events = Vec::new();
     for (s, v) in [
@@ -198,7 +198,7 @@ pub(crate) async fn seed(pool: &PgPool) -> Seeded {
 }
 
 #[crate::testing::cairn_test]
-async fn no_compat_answer_carries_private_content(pool: PgPool) {
+async fn no_compat_answer_carries_kryphocron_content(pool: PgPool) {
     let e = env(&pool).await;
     let s = seed(&pool).await;
     let t = e
@@ -208,16 +208,16 @@ async fn no_compat_answer_carries_private_content(pool: PgPool) {
         )
         .await;
     let author = e.issuer(AUTHOR);
-    let private_uris = [s.text.uri().unwrap(), s.encoded.uri().unwrap()];
+    let kryphocron_uris = [s.text.uri().unwrap(), s.encoded.uri().unwrap()];
     let mut calls: Vec<(&str, String)> = Vec::new();
-    for uri in &private_uris {
+    for uri in &kryphocron_uris {
         calls.push((moderation::GET_RECORD, format!("uri={}", enc(uri))));
         calls.push((moderation::QUERY_STATUSES, format!("subject={}", enc(uri))));
         calls.push((moderation::QUERY_EVENTS, format!("subject={}", enc(uri))));
     }
     calls.push((
         moderation::GET_RECORDS,
-        private_uris
+        kryphocron_uris
             .iter()
             .map(|u| format!("uris={}", enc(u)))
             .collect::<Vec<_>>()
@@ -241,7 +241,7 @@ async fn no_compat_answer_carries_private_content(pool: PgPool) {
         (inbox::LIST_ACTIONED_SUBJECTS, String::new()),
         (
             inbox::GET_ACTIONED_SUBJECT,
-            format!("subject={}", enc(&private_uris[1])),
+            format!("subject={}", enc(&kryphocron_uris[1])),
         ),
     ] {
         let (status, body) = raw(&e, nsid, &q, &author).await;
@@ -255,7 +255,7 @@ async fn no_compat_answer_carries_private_content(pool: PgPool) {
     let (_, v) = e
         .get(
             moderation::GET_RECORD,
-            &format!("uri={}", enc(&private_uris[1])),
+            &format!("uri={}", enc(&kryphocron_uris[1])),
             Some(&t),
         )
         .await;
@@ -268,7 +268,7 @@ async fn no_compat_answer_carries_private_content(pool: PgPool) {
     let (_, v) = e
         .get(
             moderation::GET_RECORD,
-            &format!("uri={}", enc(&private_uris[0])),
+            &format!("uri={}", enc(&kryphocron_uris[0])),
             Some(&t),
         )
         .await;
@@ -1045,14 +1045,14 @@ async fn compat_views_show_both_labelers_labels_as_the_services_own(pool: PgPool
             crate::auth::roles::Role::Triage,
         )
         .await;
-    let private_uri = s.text.uri().unwrap();
+    let kryphocron_uri = s.text.uri().unwrap();
     let cid: String = sqlx::query_scalar("SELECT cid FROM subject_snapshot WHERE uri = $1")
-        .bind(&private_uri)
+        .bind(&kryphocron_uri)
         .fetch_one(&pool)
         .await
         .unwrap();
-    label_event(&e, &private_uri, Some(&cid), &["!hide", "spam"], &[]).await;
-    label_event(&e, &private_uri, Some(&cid), &[], &["spam"]).await;
+    label_event(&e, &kryphocron_uri, Some(&cid), &["!hide", "spam"], &[]).await;
+    label_event(&e, &kryphocron_uri, Some(&cid), &[], &["spam"]).await;
     label_event(&e, AUTHOR, None, &["rude"], &[]).await;
     // The stored rows: the post's on the kryphocron twin, signed.
     let srcs: Vec<(String, String)> =
@@ -1063,7 +1063,10 @@ async fn compat_views_show_both_labelers_labels_as_the_services_own(pool: PgPool
     assert_eq!(
         srcs,
         [
-            (private_uri.clone(), super::tests::PRIVATE_DID.to_owned()),
+            (
+                kryphocron_uri.clone(),
+                super::tests::KRYPHOCRON_DID.to_owned()
+            ),
             (AUTHOR.to_owned(), "did:web:mod.example".to_owned())
         ]
     );
@@ -1071,7 +1074,7 @@ async fn compat_views_show_both_labelers_labels_as_the_services_own(pool: PgPool
     let (_, v) = e
         .get(
             moderation::GET_RECORD,
-            &format!("uri={}", enc(&private_uri)),
+            &format!("uri={}", enc(&kryphocron_uri)),
             Some(&t),
         )
         .await;
@@ -1080,7 +1083,7 @@ async fn compat_views_show_both_labelers_labels_as_the_services_own(pool: PgPool
     let l = &labels[0];
     assert_eq!(l["val"], "!hide");
     assert_eq!(l["src"], "did:web:mod.example");
-    assert_eq!(l["uri"], private_uri.as_str());
+    assert_eq!(l["uri"], kryphocron_uri.as_str());
     assert_eq!(l["cid"], cid.as_str());
     assert!(l.get("sig").is_none(), "unsigned: {l}");
     assert!(l["cts"].is_string());
@@ -1088,7 +1091,7 @@ async fn compat_views_show_both_labelers_labels_as_the_services_own(pool: PgPool
     let (_, v) = e
         .get(
             moderation::GET_RECORDS,
-            &format!("uris={}", enc(&private_uri)),
+            &format!("uris={}", enc(&kryphocron_uri)),
             Some(&t),
         )
         .await;
@@ -1116,7 +1119,7 @@ async fn compat_views_show_both_labelers_labels_as_the_services_own(pool: PgPool
     let (status, v) = e
         .get(
             inbox::GET_ACTIONED_SUBJECT,
-            &format!("subject={}", enc(&private_uri)),
+            &format!("subject={}", enc(&kryphocron_uri)),
             Some(&author),
         )
         .await;

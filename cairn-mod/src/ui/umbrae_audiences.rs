@@ -10,7 +10,7 @@
 //! A member typed as a handle is resolved to its DID at save (it must
 //! resolve both ways), and the list is de-duplicated, as the lexicon
 //! requires unique members; at most 5,000. A save writes the
-//! `tools.umbrae.labelerAudience` record (`crate::private_labeler::settings`);
+//! `tools.umbrae.labelerAudience` record (`crate::umbrae_labeler::settings`);
 //! a delete leaves a tombstone, and the audience's labels then show to
 //! nobody.
 
@@ -29,8 +29,8 @@ use super::{UiState, csrf_field, csrf_refusal, no_store, page, render, see_other
 use crate::error::Error;
 use crate::model::labeler::setup::SetupError;
 use crate::model::labeler::umbrae_gate;
-use crate::private_labeler::settings::{self, MAX_MEMBERS};
-use crate::private_labeler::store;
+use crate::umbrae_labeler::settings::{self, MAX_MEMBERS};
+use crate::umbrae_labeler::store;
 
 /// The page (and its forms' target), with `{id}` the labeler.
 pub const AUDIENCES_PATH: &str = "/ui/labelers/{id}/audiences";

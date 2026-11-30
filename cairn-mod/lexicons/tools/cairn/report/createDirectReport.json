@@ -17,9 +17,9 @@
               "refs": [
                 "com.atproto.admin.defs#repoRef",
                 "com.atproto.repo.strongRef",
-                "tools.cairn.moderation.defs#hiddenPostRef"
+                "tools.cairn.moderation.defs#umbraePostRef"
               ],
-              "description": "A public labeler takes only a hiddenPostRef here."
+              "description": "A public labeler takes only an umbraePostRef here."
             },
             "reasonType": { "type": "string", "description": "One of the labeler's reason types. Appeal reasons are not accepted." },
             "reason": { "type": "string", "maxLength": 20000, "description": "The reporter's text. To a public labeler it must not name an Umbrae post." }
@@ -41,9 +41,9 @@
               "refs": [
                 "com.atproto.admin.defs#repoRef",
                 "com.atproto.repo.strongRef",
-                "tools.cairn.moderation.defs#hiddenPostRef"
+                "tools.cairn.moderation.defs#umbraePostRef"
               ],
-              "description": "What was reported; an Umbrae post as its hiddenPostRef."
+              "description": "What was reported; an Umbrae post as its umbraePostRef."
             },
             "reportedBy": { "type": "string", "format": "did" },
             "createdAt": { "type": "string", "format": "datetime" }
@@ -56,9 +56,9 @@
         { "name": "NotCommunityMember", "description": "A community labeler, and the caller is not a member of its community." },
         { "name": "InvalidReasonType", "description": "Not one of the labeler's reason types." },
         { "name": "SubjectOutOfScope", "description": "A kryphocron post, on an Umbrae labeler." },
-        { "name": "UnknownCollection", "description": "A hiddenPostRef that is not an Umbrae post in a group." },
-        { "name": "HiddenPostUriInText", "description": "The reason names an Umbrae post, and the labeler is public." },
-        { "name": "HiddenPostsUnavailable", "description": "Umbrae posts are not available on this service." },
+        { "name": "UnknownCollection", "description": "An umbraePostRef that is not an Umbrae post in a group." },
+        { "name": "UmbraePostUriInText", "description": "The reason names an Umbrae post, and the labeler is public." },
+        { "name": "UmbraePostsUnavailable", "description": "Umbrae posts are not available on this service." },
         { "name": "AccountTakedown", "description": "The reporter's account is taken down at the public labeler." },
         { "name": "AuthenticationRequired", "description": "Not the member's service JWT for this method, addressed to this service." }
       ]

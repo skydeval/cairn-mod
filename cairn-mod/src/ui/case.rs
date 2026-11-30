@@ -61,7 +61,7 @@ use crate::error::Error;
 use crate::model::labeler::umbrae_gate;
 use crate::model::queues::{QueueAccess, queue_not_found};
 use crate::model::reports::is_appeal;
-use crate::model::subject::{HiddenKind, Subject, SubjectKind};
+use crate::model::subject::{Subject, SubjectKind, UmbraeKind};
 use crate::xrpc::compat::{self, STATUS_COLUMNS, STATUS_FROM, StatusRow};
 use crate::xrpc::moderation::{Params, query_event_rows};
 use crate::xrpc::report::reads::push_reason_class;
@@ -568,7 +568,7 @@ fn what(subject: &Subject) -> &'static str {
     match subject.kind() {
         SubjectKind::Account => "the account",
         SubjectKind::Record(r) => {
-            if r.collection() == "app.bsky.feed.post" || subject.is_private_post() {
+            if r.collection() == "app.bsky.feed.post" || subject.is_kryphocron_post() {
                 "the post"
             } else {
                 "the record"
@@ -576,9 +576,9 @@ fn what(subject: &Subject) -> &'static str {
         }
         SubjectKind::Message { .. } => "the message",
         SubjectKind::Convo { .. } => "the conversation",
-        SubjectKind::Hidden(h) => match h.kind() {
-            Some(crate::model::subject::HiddenKind::Repost) => "the Umbrae repost",
-            Some(crate::model::subject::HiddenKind::Post) | None => "the Umbrae post",
+        SubjectKind::Umbrae(h) => match h.kind() {
+            Some(crate::model::subject::UmbraeKind::Repost) => "the Umbrae repost",
+            Some(crate::model::subject::UmbraeKind::Post) | None => "the Umbrae post",
         },
     }
 }
@@ -640,10 +640,10 @@ async fn content(
         }
         // An Umbrae post's own; an Umbrae repost's post's, under the
         // reposter's card. The subject's DID is the `<author>` segment.
-        SubjectKind::Hidden(h) => {
+        SubjectKind::Umbrae(h) => {
             let mut t = preview::compact_by(conn, h.as_bind(), did, viewing).await?;
             if viewing.decode
-                && h.kind() == Some(HiddenKind::Repost)
+                && h.kind() == Some(UmbraeKind::Repost)
                 && let Some(post) = preview::reposted_post(conn, h.as_bind()).await?
             {
                 t.post = preview::compact(conn, &post, viewing).await?.post;
@@ -1101,7 +1101,7 @@ impl Case {
         let viewing = Viewing::of(&mut conn, v.did).await?;
         let post = if matches!(
             g.subject.kind(),
-            SubjectKind::Record(_) | SubjectKind::Hidden(_)
+            SubjectKind::Record(_) | SubjectKind::Umbrae(_)
         ) {
             let event_id = g
                 .reports

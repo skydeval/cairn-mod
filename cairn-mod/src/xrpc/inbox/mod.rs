@@ -71,7 +71,7 @@ pub struct InboxLabeler {
     /// Its public DID.
     pub public: String,
     /// Its twin's DID, when it has one.
-    pub private: Option<String>,
+    pub kryphocron: Option<String>,
     /// Whether `tools.ozone.report.defs#reasonAppeal` is one of its reasons
     /// (per labeler).
     pub reason_listed: bool,
@@ -83,7 +83,7 @@ impl InboxLabeler {
         Self {
             id: st.origin.labeler_id,
             public: st.origin.did.clone(),
-            private: st.origin.twin.clone(),
+            kryphocron: st.origin.twin.clone(),
             reason_listed: st.reasons.get().accepts(INBOX_APPEAL_REASON),
         }
     }
@@ -103,7 +103,7 @@ pub fn moderation_labelers(st: &AppState) -> Vec<InboxLabeler> {
         out.push(InboxLabeler {
             id: l.id,
             public: public.did.clone(),
-            private: l.identity(Side::Kryphocron).map(|i| i.did.clone()),
+            kryphocron: l.identity(Side::Kryphocron).map(|i| i.did.clone()),
             reason_listed: st
                 .registry
                 .entry(l.id)

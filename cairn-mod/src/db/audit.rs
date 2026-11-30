@@ -1,6 +1,6 @@
 //! The audit chain, in Postgres.
 //!
-//! `moderation_event` and `private_view` rows each carry a link in one hash
+//! `moderation_event` and `kryphocron_view` rows each carry a link in one hash
 //! chain: `hash = sha256(prev_hash || dag_cbor(row content))`, the content
 //! excluding `id`, `chain_seq`, `prev_hash` and `hash`, genesis `[0; 32]`.
 //! The content map names its table, so a row of one table can never stand in
@@ -20,7 +20,7 @@
 //! - `moderation_event`, `label_action`: its `labeler_id`;
 //! - `config_change`: its `labeler_id`, or the primary's chain for an
 //!   instance-wide change (`labeler_id` null: roles, wire defaults);
-//! - `private_view`: the primary's chain (a reveal names no labeler).
+//! - `kryphocron_view`: the primary's chain (a reveal names no labeler).
 //!
 //! The hashed content is unchanged by this (the primary's events still omit
 //! `labeler_id`); only which row is a link's predecessor changed.
@@ -184,9 +184,9 @@ pub async fn ensure_canonical_from(conn: &mut PgConnection) -> Result<i64, sqlx:
     Ok(canonical_from(conn).await?.unwrap_or(1))
 }
 
-/// A new `private_view` row.
+/// A new `kryphocron_view` row.
 #[derive(Debug, Clone, Default, PartialEq)]
-pub struct NewPrivateView {
+pub struct NewKryphocronView {
     /// The moderator.
     pub moderator_did: String,
     /// The revealed record.
@@ -403,8 +403,10 @@ pub(crate) fn event_content(e: &NewEvent, created_at: DateTime<Utc>, canonical: 
     LexValue::Map(m)
 }
 
-fn view_content(v: &NewPrivateView, created_at: DateTime<Utc>) -> LexValue {
+fn view_content(v: &NewKryphocronView, created_at: DateTime<Utc>) -> LexValue {
     let mut m = BTreeMap::new();
+    // The tag every existing link was hashed with: changing it would break
+    // the chain, so it stays as written.
     m.insert("table".into(), s("private_view"));
     m.insert("moderator_did".into(), s(&v.moderator_did));
     m.insert("subject_uri".into(), s(&v.subject_uri));
@@ -568,7 +570,7 @@ pub(crate) fn link_hash(prev: &[u8; 32], content: &LexValue) -> [u8; 32] {
 }
 
 /// The chain an instance-wide `config_change` row (`labeler_id` null) and
-/// every `private_view` row are on: the primary's.
+/// every `kryphocron_view` row are on: the primary's.
 pub const SHARED_CHAIN: i64 = crate::model::labeler::PRIMARY;
 
 /// The chain of a `config_change` row with `labeler_id`.
@@ -584,7 +586,7 @@ async fn tip(conn: &mut PgConnection, chain: i64) -> Result<(i64, [u8; 32]), sql
         "SELECT coalesce(max(chain_seq), 0) FROM (
              (SELECT chain_seq FROM moderation_event ORDER BY chain_seq DESC LIMIT 1)
              UNION ALL
-             (SELECT chain_seq FROM private_view ORDER BY chain_seq DESC LIMIT 1)
+             (SELECT chain_seq FROM kryphocron_view ORDER BY chain_seq DESC LIMIT 1)
              UNION ALL
              (SELECT chain_seq FROM config_change ORDER BY chain_seq DESC LIMIT 1)
              UNION ALL
@@ -593,13 +595,13 @@ async fn tip(conn: &mut PgConnection, chain: i64) -> Result<(i64, [u8; 32]), sql
     )
     .fetch_one(&mut *conn)
     .await?;
-    // `private_view` rows are on the shared chain only.
+    // `kryphocron_view` rows are on the shared chain only.
     let row: Option<Vec<u8>> = sqlx::query_scalar(
         "SELECT hash FROM (
              (SELECT chain_seq, hash FROM moderation_event WHERE labeler_id = $1
               ORDER BY chain_seq DESC LIMIT 1)
              UNION ALL
-             (SELECT chain_seq, hash FROM private_view WHERE $1 = $2
+             (SELECT chain_seq, hash FROM kryphocron_view WHERE $1 = $2
               ORDER BY chain_seq DESC LIMIT 1)
              UNION ALL
              (SELECT chain_seq, hash FROM config_change WHERE coalesce(labeler_id, $2) = $1
@@ -805,15 +807,15 @@ pub async fn backfill_mod_tool(pool: &PgPool) -> Result<u64, sqlx::Error> {
     }
 }
 
-/// Append a `private_view` row at the tip of the shared chain
+/// Append a `kryphocron_view` row at the tip of the shared chain
 /// ([`SHARED_CHAIN`]), as [`append_event`].
 ///
 /// # Errors
 ///
 /// The chain-tip lock is not held, or a database error.
-pub async fn append_private_view(
+pub async fn append_kryphocron_view(
     tx: &mut OrderedTx,
-    v: &NewPrivateView,
+    v: &NewKryphocronView,
 ) -> Result<Appended, TxError> {
     tx.after_chain_tip()?;
     let created_at = tx.db_now().await?;
@@ -821,7 +823,7 @@ pub async fn append_private_view(
     let (chain_seq, prev) = tip(conn, SHARED_CHAIN).await?;
     let hash = link_hash(&prev, &view_content(v, created_at));
     let id: i64 = sqlx::query_scalar(
-        "INSERT INTO private_view
+        "INSERT INTO kryphocron_view
              (moderator_did, subject_uri, cid, basis, anchor_uri, relation, rationale,
               created_at, chain_seq, prev_hash, hash)
          VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)
@@ -1198,8 +1200,8 @@ pub async fn append_label_action(
 pub enum ChainTable {
     /// `moderation_event`.
     Event,
-    /// `private_view`.
-    PrivateView,
+    /// `kryphocron_view`.
+    KryphocronView,
     /// `config_change`.
     ConfigChange,
     /// `label_action`.
@@ -1211,7 +1213,7 @@ impl ChainTable {
     pub fn name(self) -> &'static str {
         match self {
             Self::Event => "moderation_event",
-            Self::PrivateView => "private_view",
+            Self::KryphocronView => "kryphocron_view",
             Self::ConfigChange => "config_change",
             Self::LabelAction => "label_action",
         }
@@ -1281,7 +1283,7 @@ impl VerifyReport {
 const PAGE: i64 = 1000;
 
 /// Recompute every labeler's chain across every link table
-/// (`moderation_event`, `private_view`, `config_change`, `label_action`),
+/// (`moderation_event`, `kryphocron_view`, `config_change`, `label_action`),
 /// each in `chain_seq` order from its own genesis. A row's link is checked
 /// against the previous row **of its chain**'s stored hash, so one edited
 /// row is reported alone and the rest of its chain still checks, and no
@@ -1627,7 +1629,7 @@ async fn page(
                     NULL::boolean, NULL::timestamptz, NULL::timestamptz, NULL::timestamptz,
                     NULL::text, NULL::text, NULL::boolean, NULL::bigint, NULL::text, NULL::text,
                     NULL::jsonb, NULL::bytea
-             FROM private_view WHERE chain_seq > $1
+             FROM kryphocron_view WHERE chain_seq > $1
              ORDER BY chain_seq LIMIT $2",
     )
     .bind(after)
@@ -1692,7 +1694,7 @@ async fn page(
             event = Some((e, created_at));
             (ChainTable::Event, chain, content)
         } else {
-            let v = NewPrivateView {
+            let v = NewKryphocronView {
                 moderator_did: row.try_get("moderator_did")?,
                 subject_uri: row.try_get("v_subject_uri")?,
                 cid: row.try_get("cid")?,
@@ -1702,7 +1704,7 @@ async fn page(
                 rationale: row.try_get("rationale")?,
             };
             (
-                ChainTable::PrivateView,
+                ChainTable::KryphocronView,
                 SHARED_CHAIN,
                 view_content(&v, created_at),
             )
@@ -2608,9 +2610,9 @@ mod tests {
             .await;
             let mut tx = OrderedTx::begin(pool).await.unwrap();
             tx.lock_chain_tip().await.unwrap();
-            append_private_view(
+            append_kryphocron_view(
                 &mut tx,
-                &NewPrivateView {
+                &NewKryphocronView {
                     moderator_did: "did:plc:modzaaaaaaaaaaaaaaaaaaaa".into(),
                     subject_uri: format!(
                         "at://did:plc:azaaaaaaaaaaaaaaaaaaaaaa/app.bsky.feed.post/{i}"
@@ -2618,7 +2620,7 @@ mod tests {
                     cid: "bafyreicid".into(),
                     basis: "record".into(),
                     rationale: "why".into(),
-                    ..NewPrivateView::default()
+                    ..NewKryphocronView::default()
                 },
             )
             .await
@@ -2634,7 +2636,7 @@ mod tests {
             "SELECT t, id, chain, prev_hash FROM (
                  SELECT 'e' AS t, id, labeler_id AS chain, prev_hash, chain_seq
                  FROM moderation_event
-                 UNION ALL SELECT 'v', id, 1, prev_hash, chain_seq FROM private_view
+                 UNION ALL SELECT 'v', id, 1, prev_hash, chain_seq FROM kryphocron_view
                  UNION ALL SELECT 'c', id, coalesce(labeler_id, 1), prev_hash, chain_seq
                  FROM config_change
                  UNION ALL SELECT 'a', id, labeler_id, prev_hash, chain_seq FROM label_action
@@ -2749,7 +2751,7 @@ mod tests {
         let mut out = Vec::new();
         for t in [
             "moderation_event",
-            "private_view",
+            "kryphocron_view",
             "config_change",
             "label_action",
         ] {

@@ -172,10 +172,10 @@ services:
     environment:
       CAIRN_DOMAIN: *domain
       # The kryphocron twin's host, once its DNS name points here: set
-      # CAIRN_PRIVATE_DOMAIN in .env to the twin host the wizard showed
-      # (the host of [private_labeler] public_url). Until then the twin's
+      # CAIRN_KRYPHOCRON_DOMAIN in .env to the twin host the wizard showed
+      # (the host of [kryphocron_labeler] public_url). Until then the twin's
       # site serves no one.
-      CAIRN_PRIVATE_DOMAIN: ${CAIRN_PRIVATE_DOMAIN:-http://kryphocron-twin.invalid}
+      CAIRN_KRYPHOCRON_DOMAIN: ${CAIRN_KRYPHOCRON_DOMAIN:-http://kryphocron-twin.invalid}
     volumes:
       # The Caddyfile holds the two hosts above. A further labeler's host
       # is a site added to it (its commented examples), then

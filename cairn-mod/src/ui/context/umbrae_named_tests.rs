@@ -6,7 +6,7 @@ use chrono::Utc;
 use serde_json::json;
 use sqlx::PgPool;
 
-use super::{HiddenNamedTemplate, Viewing, hidden_named};
+use super::{UmbraeNamedTemplate, Viewing, umbrae_named};
 use crate::model::record::{check_version, encode_block, value_from_json};
 use crate::model::subject::Subject;
 use crate::testing::fixtures::{EventFixture, TestSubject};
@@ -54,21 +54,21 @@ fn quoting(quoted: &str, cid: &str) -> serde_json::Value {
 /// the moderation team. A quote Umbrae refuses (another Umbrae's post) is
 /// never named, and a quoted post cairn cannot read shows as its link.
 #[crate::testing::cairn_test]
-async fn a_quoted_hidden_post_shows_only_under_the_reveal_basis(pool: PgPool) {
+async fn a_quoted_umbrae_post_shows_only_under_the_reveal_basis(pool: PgPool) {
     let quoted = in_group("3kgroupaaaaa2", QUOTED_AUTHOR, "3kpostaaaaaa2");
     let anchor = in_group("3kgroupaaaaa2", AUTHOR, "3kpostaaaaaa3");
     let quoted_value =
         json!({"$type": "tools.umbrae.post", "text": "the quoted words", "createdAt": AT});
     let quoted_cid = store(&pool, &quoted, QUOTED_AUTHOR, &quoted_value).await;
     let version = store(&pool, &anchor, AUTHOR, &quoting(&quoted, &quoted_cid)).await;
-    let subject = Subject::hidden(&anchor).unwrap();
+    let subject = Subject::umbrae(&anchor).unwrap();
     let team = Viewing {
         decode: true,
         now: Utc::now(),
     };
     let mut c = pool.acquire().await.unwrap();
     assert!(
-        hidden_named(&mut c, None, &subject, team)
+        umbrae_named(&mut c, None, &subject, team)
             .await
             .unwrap()
             .is_none(),
@@ -78,7 +78,7 @@ async fn a_quoted_hidden_post_shows_only_under_the_reveal_basis(pool: PgPool) {
     EventFixture::new("modEventLabel", &TestSubject::account(AUTHOR))
         .insert(&pool)
         .await;
-    let refs = hidden_named(&mut c, None, &subject, team)
+    let refs = umbrae_named(&mut c, None, &subject, team)
         .await
         .unwrap()
         .unwrap();
@@ -93,7 +93,7 @@ async fn a_quoted_hidden_post_shows_only_under_the_reveal_basis(pool: PgPool) {
         refs[0].html
     );
     assert!(refs[0].html.contains(QUOTED_AUTHOR), "{}", refs[0].html);
-    let page = HiddenNamedTemplate {
+    let page = UmbraeNamedTemplate {
         title: "Quoted post",
         refs: &refs,
     }
@@ -106,7 +106,7 @@ async fn a_quoted_hidden_post_shows_only_under_the_reveal_basis(pool: PgPool) {
         ..team
     };
     assert!(
-        hidden_named(&mut c, None, &subject, off_team)
+        umbrae_named(&mut c, None, &subject, off_team)
             .await
             .unwrap()
             .is_none()
@@ -118,9 +118,9 @@ async fn a_quoted_hidden_post_shows_only_under_the_reveal_basis(pool: PgPool) {
     let other = in_group("3kgroupbbbbb2", AUTHOR, "3kpostaaaaaa4");
     let elsewhere = in_group("3kgroupaaaaa2", AUTHOR, "3kpostaaaaaa5");
     store(&pool, &elsewhere, AUTHOR, &quoting(&other, &quoted_cid)).await;
-    let s = Subject::hidden(&elsewhere).unwrap();
+    let s = Subject::umbrae(&elsewhere).unwrap();
     assert!(
-        hidden_named(&mut c, None, &s, team)
+        umbrae_named(&mut c, None, &s, team)
             .await
             .unwrap()
             .unwrap()
@@ -129,8 +129,8 @@ async fn a_quoted_hidden_post_shows_only_under_the_reveal_basis(pool: PgPool) {
     let unheld = in_group("3kgroupaaaaa2", QUOTED_AUTHOR, "3kpostaaaaaa6");
     let missing = in_group("3kgroupaaaaa2", AUTHOR, "3kpostaaaaaa7");
     store(&pool, &missing, AUTHOR, &quoting(&unheld, &quoted_cid)).await;
-    let s = Subject::hidden(&missing).unwrap();
-    let refs = hidden_named(&mut c, None, &s, team).await.unwrap().unwrap();
+    let s = Subject::umbrae(&missing).unwrap();
+    let refs = umbrae_named(&mut c, None, &s, team).await.unwrap().unwrap();
     assert_eq!(refs.len(), 1);
     assert_eq!(refs[0].uri, unheld);
     assert!(refs[0].html.is_empty());

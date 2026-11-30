@@ -12,7 +12,7 @@ use crate::config::{Did, NormalizedUrl, PdsIdentity, PdsTarget};
 use crate::model::snapshot::chain::{Answer, ChainInput, IndexAnswer, ReadOutcome, apply_read};
 use crate::telemetry::Redacted;
 use crate::testing::{
-    LabelFixture, OutboxFixture, TEST_PRIVATE_LABELER, TEST_PUBLIC_LABELER, TestSubject,
+    LabelFixture, OutboxFixture, TEST_KRYPHOCRON_LABELER, TEST_PUBLIC_LABELER, TestSubject,
     own_takedown_rule,
 };
 
@@ -39,7 +39,13 @@ fn ident(url: &str, did: &str) -> PdsIdentity {
 }
 
 fn rule_with(targets: Vec<PdsTarget>) -> OwnTakedownRule {
-    OwnTakedownRule::new(targets, 120, TEST_PUBLIC_LABELER, TEST_PRIVATE_LABELER, 25)
+    OwnTakedownRule::new(
+        targets,
+        120,
+        TEST_PUBLIC_LABELER,
+        TEST_KRYPHOCRON_LABELER,
+        25,
+    )
 }
 
 async fn judge_record(
@@ -193,7 +199,7 @@ async fn the_settle_margin_bounds_the_timing_test(pool: PgPool) {
         Vec::new(),
         600,
         TEST_PUBLIC_LABELER,
-        TEST_PRIVATE_LABELER,
+        TEST_KRYPHOCRON_LABELER,
         25,
     );
     assert!(
@@ -479,14 +485,22 @@ async fn an_active_takedown_on_the_uri_or_the_did_is_under_the_rule_at_prism(poo
 /// primary's twin on a kryphocron post, and another labeler's twin.
 #[crate::testing::cairn_test]
 async fn a_takedown_from_any_identity_counts(pool: PgPool) {
-    let p = TestSubject::private_post(DID, "3kpriv").uri().unwrap();
+    let p = TestSubject::kryphocron_post(DID, "3kpriv").uri().unwrap();
     assert!(!at_prism(&pool, &p).await);
-    label(&pool, TEST_PRIVATE_LABELER, &p, TAKEDOWN, false, Utc::now()).await;
-    assert!(at_prism(&pool, &p).await);
-    let q = TestSubject::private_post(DID, "3kother").uri().unwrap();
     label(
         &pool,
-        "did:web:l2-private.example",
+        TEST_KRYPHOCRON_LABELER,
+        &p,
+        TAKEDOWN,
+        false,
+        Utc::now(),
+    )
+    .await;
+    assert!(at_prism(&pool, &p).await);
+    let q = TestSubject::kryphocron_post(DID, "3kother").uri().unwrap();
+    label(
+        &pool,
+        "did:web:l2-kryphocron.example",
         &q,
         TAKEDOWN,
         false,
@@ -603,7 +617,7 @@ fn active(sent: DateTime<Utc>) -> AccountRead {
 
 async fn apply(
     pool: &PgPool,
-    private: bool,
+    kryphocron: bool,
     u: &str,
     answers: Vec<Answer>,
 ) -> crate::model::snapshot::chain::Applied {
@@ -617,8 +631,8 @@ async fn apply(
         )
     };
     let mut input = ChainInput::new(u, DID, &collection, &rkey, &[]);
-    input.tier = if private {
-        crate::model::subject::ReadTier::Private
+    input.tier = if kryphocron {
+        crate::model::subject::ReadTier::Kryphocron
     } else {
         crate::model::subject::ReadTier::Public
     };
@@ -751,8 +765,16 @@ async fn a_version_under_an_account_row_is_asserted_without_live_state(pool: PgP
 /// version stamps `e5_served_at`.
 #[crate::testing::cairn_test]
 async fn e5_not_found_under_the_prism_rule_keeps_the_last_state(pool: PgPool) {
-    let p = TestSubject::private_post(DID, "3kpriv").uri().unwrap();
-    label(&pool, TEST_PRIVATE_LABELER, &p, TAKEDOWN, false, Utc::now()).await;
+    let p = TestSubject::kryphocron_post(DID, "3kpriv").uri().unwrap();
+    label(
+        &pool,
+        TEST_KRYPHOCRON_LABELER,
+        &p,
+        TAKEDOWN,
+        false,
+        Utc::now(),
+    )
+    .await;
     apply(
         &pool,
         true,
@@ -762,7 +784,7 @@ async fn e5_not_found_under_the_prism_rule_keeps_the_last_state(pool: PgPool) {
     .await;
     assert_eq!(live(&pool, &p).await.2, None, "unchanged under the rule");
 
-    let q = TestSubject::private_post(DID, "3kfree").uri().unwrap();
+    let q = TestSubject::kryphocron_post(DID, "3kfree").uri().unwrap();
     apply(
         &pool,
         true,

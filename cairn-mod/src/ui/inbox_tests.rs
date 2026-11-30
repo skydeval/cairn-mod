@@ -53,15 +53,15 @@ async fn the_tab_shows_each_section_and_writes_nothing(pool: PgPool) {
     );
     td.subject_cid = Some("bafyreitab1".into());
     write(&pool, &td).await;
-    let private = TestSubject::private_post(AUTHOR, "p");
-    VersionFixture::new(&private, "bafyreitabp")
+    let kryphocron = TestSubject::kryphocron_post(AUTHOR, "p");
+    VersionFixture::new(&kryphocron, "bafyreitabp")
         .value(cbor(json!({"$type": "tools.kryphocron.feed.postPrivate",
                            "text": GATED, "createdAt": "2026-01-01T00:00:00Z"})))
         .insert(&pool)
         .await;
     let mut tp = Event::new(
         EventType::Takedown,
-        Subject::record(&private.uri().unwrap()).unwrap(),
+        Subject::record(&kryphocron.uri().unwrap()).unwrap(),
         MOD,
     );
     tp.subject_cid = Some("bafyreitabp".into());
@@ -81,7 +81,7 @@ async fn the_tab_shows_each_section_and_writes_nothing(pool: PgPool) {
         &public.uri().unwrap(),
         "contentRemoved",
         "accountSuspended",
-        &private.uri().unwrap(),
+        &kryphocron.uri().unwrap(),
         "<dt>createdAt</dt><dd>2026-01-01T00:00:00Z</dd>",
         "<h2>Reports filed</h2>",
         &format!("<a href=\"/ui/reports/{rid}\">Report {rid}</a>"),
@@ -181,7 +181,7 @@ async fn the_appeal_on_behalf(pool: PgPool) {
     // out of the community the member is refused, and told the author can
     // still appeal. (A public post is
     // never refused so.)
-    let post_s = TestSubject::private_post("did:plc:inboxtabotherzaaaaaaaaaa", "2");
+    let post_s = TestSubject::kryphocron_post("did:plc:inboxtabotherzaaaaaaaaaa", "2");
     let uri = post_s.uri().unwrap();
     let mut tp = Event::new(EventType::Takedown, Subject::record(&uri).unwrap(), MOD);
     tp.subject_cid = Some("bafyreie5737gdxlw5i64vzichcalba3z2v5n6icifvx5xytvske7mr3hpm".into());

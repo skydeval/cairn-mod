@@ -14,7 +14,6 @@ Contents:
 
 - [What a labeler is](#what-a-labeler-is)
 - [One labeler, three layers](#one-labeler-three-layers)
-- [Names you will see](#names-you-will-see)
 - [Setting up labelers](#setting-up-labelers)
 - [Publishing](#publishing)
 - [Who can report](#who-can-report)
@@ -41,7 +40,7 @@ primary labeler for the whole network, a regional one, a community's own,
 a topical tagger. You create, publish and retire them from the UI.
 
 - **The primary labeler** comes from the configuration file: its public
-  identity is `[service]` and its kryphocron twin is `[private_labeler]`.
+  identity is `[service]` and its kryphocron twin is `[kryphocron_labeler]`.
   Its public DID is also cairn's own service identity, which signs every
   request cairn makes to other services. It can't be disabled or deleted.
 - **Further labelers** are added in the UI and live in the database.
@@ -100,35 +99,6 @@ appear together in the lists, each row marked with its layer (see
 
 Besides twins, the Umbrae layer has labelers of its own that have no
 public identity at all. Those are [Umbrae labelers](#umbrae-labelers).
-
-## Names you will see
-
-cairn's screens and these docs say **kryphocron** and **Umbrae**. Some
-stored and wire names were chosen earlier and can't change without
-breaking the services that use them. They say "private" where the docs say
-kryphocron, "hidden" where the docs say Umbrae, and "horizon" for things
-that work in any client:
-
-| Name | Where | Means |
-|---|---|---|
-| `[private_labeler]` | configuration file | the primary labeler's kryphocron twin |
-| `private-label.key`, `CAIRN_PRIVATE_DOMAIN` | the compose setup | the kryphocron twin's key and host |
-| `--labeler private`, `--private-password-file` | `cairn publish-service-record` | the kryphocron twin |
-| `--private-host` | `cairn import ozone` | the kryphocron twin's host |
-| `-private` in a hostname | the default host offered for a new twin | a kryphocron twin's host |
-| `tools.cairn.labeler.getPrivateProfile`, `getPrivateProfileBlob` | methods prism calls | a kryphocron twin's profile |
-| `tools.cairn.appview.listPrivatePosts` | a method cairn calls on prism | lists kryphocron posts (and Umbrae posts) |
-| `/ui/media/private/` | UI media path | kryphocron media |
-| `[prism] hidden_posts` | configuration file | whether cairn reads Umbrae posts from prism |
-| `horizon.hidden_posts` | permission | reading Umbrae posts in the client |
-| `horizon.reveal` | permission | using Reveal on kryphocron posts, in a client that supports Reveal |
-| `[service] horizon_url` | configuration file | a fallback for the client "Open in" links lead to |
-| `horizon` | the `umbrae_for` value of a new Umbrae labeler | a labeler for every member prism serves, not one community's |
-| `tools.cairn.moderation.defs#hiddenPostRef` | report and event subjects | a reference to an Umbrae post |
-| `tools.cairn.team.getHiddenPostReaders`, `tools.cairn.appview.getHiddenBlob` | methods between cairn and prism | Umbrae-post readers; an Umbrae post's media |
-| `/ui/media/hidden/` | UI media path | Umbrae media |
-| `HiddenPostsUnavailable`, `HiddenPostUriInText`, `HiddenPostReportDirect` | error names | refusals about Umbrae posts |
-| `at:space/…`, `com.atproto.space.*`, `tools.umbrae.space` | Umbrae's own wire names | an Umbrae post's address, Umbrae's record methods, and the record type of an Umbrae |
 
 ## Setting up labelers
 
@@ -203,7 +173,7 @@ setup resumes at the first step not done.
    default set, a copy of another labeler's, or empty. Also
    [who can report](#who-can-report).
 8. **Kryphocron twin** (moderation only, optional). cairn creates a twin
-   on the labeler's host with `-private` inserted before the first dot
+   on the labeler's host with `-kryphocron` inserted before the first dot
    (you can change it), generates its key, and shows its proxy block. You
    add the DNS record and the proxy block.
 9. **Publish** the records ([below](#publishing)).
@@ -308,17 +278,17 @@ post. A labels-only labeler's record lists no reasons or subject types.
 If the PDS refuses the sign-in's permissions, publish from the host:
 
 ```sh
-cairn publish-service-record [--labeler public|private|both|<did>] \
-    [--password-file <file>] [--private-password-file <file>]
+cairn publish-service-record [--labeler public|kryphocron|both|<did>] \
+    [--password-file <file>] [--kryphocron-password-file <file>]
 ```
 
-- `public`, `private` and `both` (the default) are the primary labeler's
-  two identities; `private` is its kryphocron twin. With `both`, the
+- `public`, `kryphocron` and `both` (the default) are the primary labeler's
+  two identities; `kryphocron` is its kryphocron twin. With `both`, the
   twin's record is written first.
 - `<did>` is any identity's DID, signed in with `--password-file`.
 - Each password file holds an app password, mode `0600`. The defaults are
   `/etc/cairn/service-account.password` and
-  `/etc/cairn/private-labeler-account.password`.
+  `/etc/cairn/kryphocron-labeler-account.password`.
 - It skips a twin with no account, and refuses a public identity with
   none.
 
@@ -351,7 +321,7 @@ Its **Who can report** tab can restrict that.
   else is refused with `403 CommunityOnly` and nothing is stored. Accounts
   on other PDSes, and app-password sessions, can't report.
 - **Accepted apps** default to Zenith's
-  (`https://zenith.example.com/client-metadata.json`) and Horizon's (its web
+  (`https://atzenith.social/client-metadata.json`) and Horizon's (its web
   and native client ids). List others one per line, by OAuth client id;
   a list replaces the default.
 - **Also hide reporting from other apps** (only with community only). The
@@ -437,10 +407,10 @@ Umbrae needs three things:
    Docker image have none. See
    [Running cairn](running.md#umbrae-support-in-the-build).
 2. **`[umbrae] enabled = true`** in the configuration.
-3. **`[prism] hidden_posts = "read"`**, for a prism that serves Umbrae
+3. **`[prism] umbrae_posts = "read"`**, for a prism that serves Umbrae
    posts to cairn. Without it cairn makes no request about an Umbrae post
    and refuses every report or action that names one
-   (`400 HiddenPostsUnavailable`).
+   (`400 UmbraePostsUnavailable`).
 
 With the first or second missing, nothing Umbrae can be created, and the
 methods prism and the client call answer as if none exists.
@@ -677,7 +647,7 @@ or any other source, and their media loads only through prism.
   fixed line "An Umbrae post is attached; open this report in cairn."
 - **No Umbrae address in public text.** A comment, tag, report reason or
   note on a public labeler that contains an Umbrae post's address is
-  refused (`400 HiddenPostUriInText`), because public moderators can read
+  refused (`400 UmbraePostUriInText`), because public moderators can read
   those through their own PDS. Text pasted without the address isn't
   caught.
 - **Reposts** follow every rule above. A label on a repost is shown only
@@ -733,7 +703,7 @@ no labeler named. An Umbrae post is never read that way.
 
 **Inside cairn, the whole moderation team can read an Umbrae post** when a
 case involves it, as with kryphocron posts. Reading Umbrae posts in a
-client is a separate permission, `horizon.hidden_posts` (see
+client is a separate permission, `horizon.umbrae_posts` (see
 [Moderating](moderating.md#kryphocron-and-umbrae-posts)).
 
 A disabled Umbrae labeler stays listed to prism: its labels still show to

@@ -89,7 +89,7 @@ async fn env(pool: &PgPool) -> Env {
         },
         reasons: crate::model::reasons::ReasonList::default_list().into(),
         service_did: loaded.config.service.did.as_str().to_owned(),
-        private_labeler_did: loaded.config.private_labeler.did.as_str().to_owned(),
+        kryphocron_labeler_did: loaded.config.kryphocron_labeler.did.as_str().to_owned(),
         public_sources: Arc::new(loaded.config.snapshot.public_sources.clone()),
         service: None,
         refresh_gate: Arc::default(),
@@ -179,20 +179,18 @@ async fn the_wizard_takes_a_moderation_labeler_with_a_twin_to_active(pool: PgPoo
         .unwrap()
         .parse()
         .unwrap();
-    // The twin's steps are asked for by their earlier address
-    // (`?side=private`), which still works; cairn's own links and redirects
-    // say `?side=kryphocron`.
-    let step = |n: u8, private: bool| {
-        if private {
-            format!("/ui/labelers/{id}/setup/{n}?side=private")
+    // The twin's steps are asked for, and linked, by `?side=kryphocron`.
+    let step = |n: u8, kryphocron: bool| {
+        if kryphocron {
+            format!("/ui/labelers/{id}/setup/{n}?side=kryphocron")
         } else {
             format!("/ui/labelers/{id}/setup/{n}")
         }
     };
-    let linked = |n: u8, private: bool| step(n, private).replace("side=private", "side=kryphocron");
+    let linked = step;
     assert_eq!(to, step(2, false));
-    for private in [false, true] {
-        let host = if private {
+    for kryphocron in [false, true] {
+        let host = if kryphocron {
             "eu-twin.example"
         } else {
             "eu.example"
@@ -208,21 +206,21 @@ async fn the_wizard_takes_a_moderation_labeler_with_a_twin_to_active(pool: PgPoo
             (6, vec![]),
         ];
         for (n, form) in posts {
-            let (code, page) = e.get(a, &step(n, private)).await;
+            let (code, page) = e.get(a, &step(n, kryphocron)).await;
             assert_eq!(code, 200, "{page}");
-            let (code, to) = e.post(a, &step(n, private), &form).await;
-            assert_eq!(code, 303, "step {n} private {private}: {to}");
-            let next = if private && n == 6 {
+            let (code, to) = e.post(a, &step(n, kryphocron), &form).await;
+            assert_eq!(code, 303, "step {n} kryphocron {kryphocron}: {to}");
+            let next = if kryphocron && n == 6 {
                 step(8, false)
             } else {
-                linked(n + 1, private)
+                linked(n + 1, kryphocron)
             };
             assert_eq!(to, next);
             // The new address opens the same step.
-            let (code, page) = e.get(a, &linked(n, private)).await;
+            let (code, page) = e.get(a, &linked(n, kryphocron)).await;
             assert_eq!(code, 200, "{page}");
         }
-        if !private {
+        if !kryphocron {
             let (code, to) = e.post(a, &step(7, false), &[("source", "default")]).await;
             assert_eq!((code, to), (303, step(8, false)));
             let (_, page) = e.get(a, &step(8, false)).await;
@@ -296,7 +294,7 @@ async fn the_wizard_takes_a_moderation_labeler_with_a_twin_to_active(pool: PgPoo
             page.contains(&format!("href=\"/ui/labelers/{id}/kryphocron\"")),
             "{tab}: {page}"
         );
-        assert!(!page.contains("side=private"), "{tab}: {page}");
+        assert!(!page.contains("side=kryphocron"), "{tab}: {page}");
     }
     let (_, old) = e.get(a, &format!("/ui/labelers/{id}/twin")).await;
     let (_, new) = e.get(a, &format!("/ui/labelers/{id}/kryphocron")).await;
@@ -359,7 +357,7 @@ async fn step_8_adds_the_twin_in_one_step_without_an_account(pool: PgPool) {
     assert_eq!(code, 200, "{page}");
     assert!(
         page.contains("Add a kryphocron twin (recommended for kryphocron posts)")
-            && page.contains("value=\"eu-private.example\""),
+            && page.contains("value=\"eu-kryphocron.example\""),
         "{page}"
     );
     // One step, the host left to its default.
@@ -368,7 +366,7 @@ async fn step_8_adds_the_twin_in_one_step_without_an_account(pool: PgPool) {
     let (did, doc_mode, pds, handle): (String, String, Option<String>, Option<String>) =
         sqlx::query_as(
             "SELECT did, doc_mode, pds_url, handle FROM labeler_identity
-             WHERE labeler_id = $1 AND side = 'private'",
+             WHERE labeler_id = $1 AND side = 'kryphocron'",
         )
         .bind(id)
         .fetch_one(&pool)
@@ -376,12 +374,12 @@ async fn step_8_adds_the_twin_in_one_step_without_an_account(pool: PgPool) {
         .unwrap();
     assert_eq!(
         (did.as_str(), doc_mode.as_str(), pds, handle),
-        ("did:web:eu-private.example", "cairn_web", None, None)
+        ("did:web:eu-kryphocron.example", "cairn_web", None, None)
     );
     assert_eq!(
         e.n(&format!(
             "SELECT count(*) FROM labeler_key k JOIN labeler_identity i ON i.id = k.identity_id
-             WHERE i.labeler_id = {id} AND i.side = 'private' AND k.state = 'active'"
+             WHERE i.labeler_id = {id} AND i.side = 'kryphocron' AND k.state = 'active'"
         ))
         .await,
         1
@@ -389,9 +387,9 @@ async fn step_8_adds_the_twin_in_one_step_without_an_account(pool: PgPool) {
     // The page shows its proxy block, the DNS step and the served document.
     let (_, page) = e.get(a, &step(8)).await;
     assert!(
-        page.contains("did:web:eu-private.example")
+        page.contains("did:web:eu-kryphocron.example")
             && page.contains("twin-manual")
-            && page.contains("eu-private.example {")
+            && page.contains("eu-kryphocron.example {")
             && page.contains("#atproto_labeler")
             && page.contains("<code>matching.key</code> #atproto_label is the active key: yes")
             && !page.contains("needs.pds"),
@@ -420,20 +418,20 @@ async fn step_8_adds_the_twin_in_one_step_without_an_account(pool: PgPool) {
 }
 
 #[test]
-fn the_twin_host_puts_private_before_the_first_dot() {
+fn the_twin_host_puts_kryphocron_before_the_first_dot() {
     assert_eq!(
         kryphocron_twin_host("mod.example.com"),
-        "mod-private.example.com"
+        "mod-kryphocron.example.com"
     );
     assert_eq!(
         kryphocron_twin_host("eu.example:8443"),
-        "eu-private.example:8443"
+        "eu-kryphocron.example:8443"
     );
     assert_eq!(
         kryphocron_twin_host("localhost:3000"),
-        "localhost-private:3000"
+        "localhost-kryphocron:3000"
     );
-    assert_eq!(kryphocron_twin_host("solo"), "solo-private");
+    assert_eq!(kryphocron_twin_host("solo"), "solo-kryphocron");
 }
 
 /// A member without the permissions is told at step 1, and every

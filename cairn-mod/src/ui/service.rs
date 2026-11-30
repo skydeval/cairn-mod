@@ -16,7 +16,7 @@ use super::context::{E5_PAGE, PDS_PAGE, PdsListing};
 use crate::auth::roles::Grants;
 use crate::clients::appview::{AuthorPage, ThreadItem};
 use crate::clients::pds::{AccountState, AccountStep, RecordLister, RecordSource};
-use crate::clients::prism::e5::{ListAnswer, ListBy, PrivateListing};
+use crate::clients::prism::e5::{KryphocronListing, ListAnswer, ListBy};
 use crate::error::XrpcError;
 use crate::intake::{AuthorResolver, Intake};
 use crate::model::events::Event;
@@ -121,7 +121,7 @@ pub trait UiService: Send + Sync + 'static {
         Box::pin(async { Err(sqlx::Error::Protocol("no source clients".into())) })
     }
 
-    /// One page of E5's `listPrivatePosts` (25 per page) on the
+    /// One page of E5's `listKryphocronPosts` (25 per page) on the
     /// interactive class. Display data only.
     fn list_e5(&self, _by: ListBy, _cursor: Option<String>) -> BoxFuture<'_, ListAnswer> {
         Box::pin(async { ListAnswer::Failed("no listing source".into()) })
@@ -208,7 +208,7 @@ pub trait UiService: Send + Sync + 'static {
 impl<M, I, R, A, D> UiService for EmitRoute<M, I, R, A, D>
 where
     M: MembershipSource + 'static,
-    I: IndexSource + PrivateListing + 'static,
+    I: IndexSource + KryphocronListing + 'static,
     R: RecordSource + RecordLister + 'static,
     A: AppviewSource + 'static,
     D: AuthorResolver + TargetResolver + 'static,
@@ -246,8 +246,8 @@ where
                     tracing::error!(event = "ui_emit_layer_failed", error = %e);
                     XrpcError::internal()
                 })?;
-                let hidden = ev.subject.hidden_uri().is_some();
-                let acting = umbrae_gate::acting_for(&mut conn, ev.labeler_id, hidden)
+                let umbrae = ev.subject.umbrae_uri().is_some();
+                let acting = umbrae_gate::acting_for(&mut conn, ev.labeler_id, umbrae)
                     .await
                     .map_err(|e| {
                         tracing::error!(event = "ui_emit_layer_failed", error = %e);
@@ -324,7 +324,7 @@ where
         Box::pin(async move {
             self.intake
                 .index
-                .list_private_posts(&by, E5_PAGE, cursor.as_deref())
+                .list_kryphocron_posts(&by, E5_PAGE, cursor.as_deref())
                 .await
         })
     }

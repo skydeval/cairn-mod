@@ -26,7 +26,7 @@
 //! **The kryphocron twin.** The same checks guard its two label
 //! endpoints, with `aud` its DID and, after step 2's syntax check and before
 //! any resolution, `iss` required to be exactly the `[prism] did`
-//! ([`ServiceAuth::private_labels`]).
+//! ([`ServiceAuth::kryphocron_labels`]).
 
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex, PoisonError};
@@ -197,10 +197,10 @@ impl ReplayCache {
 /// - [`ServiceAuth::new`], for the service identity (the public labeler):
 ///   `aud` must be the service DID, so a token addressed to the kryphocron
 ///   twin is refused on every `tools.ozone.*` call and `createReport`;
-/// - [`ServiceAuth::private_labels`], for the kryphocron twin's two label
+/// - [`ServiceAuth::kryphocron_labels`], for the kryphocron twin's two label
 ///   endpoints: `aud` must be the kryphocron DID, and `iss` must be exactly the
 ///   configured `[prism] did`. The team roster is never consulted. Every
-///   refusal is logged as `event = "private_labels_auth_refused"` (with
+///   refusal is logged as `event = "kryphocron_labels_auth_refused"` (with
 ///   `iss` when the token parsed) and answered with
 ///   [`XrpcError::service_auth_required`].
 #[derive(Debug)]
@@ -226,16 +226,16 @@ impl ServiceAuth {
     }
 
     /// The kryphocron-label verifier: tokens addressed to
-    /// `private_did` (bare or `#atproto_labeler`), issued by `prism_did`
+    /// `kryphocron_did` (bare or `#atproto_labeler`), issued by `prism_did`
     /// (bare) and nobody else.
-    pub fn private_labels(
-        private_did: &str,
+    pub fn kryphocron_labels(
+        kryphocron_did: &str,
         prism_did: &str,
         resolver: DidResolver,
         clock: Arc<dyn Clock>,
     ) -> Self {
         Self {
-            aud_did: private_did.to_owned(),
+            aud_did: kryphocron_did.to_owned(),
             required_iss: Some(prism_did.to_owned()),
             resolver,
             replay: ReplayCache::new(REPLAY_CAPACITY),
@@ -244,13 +244,13 @@ impl ServiceAuth {
     }
 
     /// Whether this is the kryphocron-label verifier.
-    pub fn is_private_labels(&self) -> bool {
+    pub fn is_kryphocron_labels(&self) -> bool {
         self.required_iss.is_some()
     }
 
     /// The answer every refusal of this verifier gets.
     pub fn refusal(&self) -> XrpcError {
-        if self.is_private_labels() {
+        if self.is_kryphocron_labels() {
             XrpcError::service_auth_required()
         } else {
             XrpcError::authentication_required()
@@ -300,9 +300,9 @@ impl ServiceAuth {
             })
             .filter(|t| !t.is_empty());
         let Some(token) = token else {
-            if self.is_private_labels() {
+            if self.is_kryphocron_labels() {
                 tracing::info!(
-                    event = "private_labels_auth_refused",
+                    event = "kryphocron_labels_auth_refused",
                     lxm = nsid,
                     reason = %AuthFailure::Missing
                 );
@@ -330,10 +330,10 @@ impl ServiceAuth {
                 lxm = nsid,
                 iss = %v.iss
             ),
-            Err(e) if self.is_private_labels() => {
+            Err(e) if self.is_kryphocron_labels() => {
                 let iss = jwt::parse(token).ok().map(|p| p.claims.iss);
                 tracing::info!(
-                    event = "private_labels_auth_refused",
+                    event = "kryphocron_labels_auth_refused",
                     lxm = nsid,
                     iss = iss.as_deref(),
                     reason = %e
@@ -760,12 +760,12 @@ pub(crate) mod tests {
     // The kryphocron label endpoints
     // -----------------------------------------------------------------------
 
-    pub(crate) const PRIVATE: &str = "did:web:labels-private.mod.example";
+    pub(crate) const KRYPHOCRON: &str = "did:web:labels-kryphocron.mod.example";
     pub(crate) const PRISM: &str = "did:plc:prismstubzaaaaaaaaaaaaaa";
     const SUBSCRIBE: &str = "com.atproto.label.subscribeLabels";
     const QUERY: &str = "com.atproto.label.queryLabels";
 
-    async fn private_setup() -> (StubServer, ServiceAuth, Issuer, Issuer, ManualClock) {
+    async fn kryphocron_setup() -> (StubServer, ServiceAuth, Issuer, Issuer, ManualClock) {
         let clock = ManualClock::at(Utc::now());
         let stub = StubServer::start().await;
         let resolver = DidResolver::with(
@@ -776,7 +776,8 @@ pub(crate) mod tests {
             Url::parse(&stub.url()).unwrap(),
             Arc::new(clock.clone()),
         );
-        let auth = ServiceAuth::private_labels(PRIVATE, PRISM, resolver, Arc::new(clock.clone()));
+        let auth =
+            ServiceAuth::kryphocron_labels(KRYPHOCRON, PRISM, resolver, Arc::new(clock.clone()));
         let (prism, mb) = Issuer::k256(PRISM);
         stub.script(
             "GET",
@@ -795,30 +796,30 @@ pub(crate) mod tests {
         (stub, auth, prism, other, clock)
     }
 
-    fn to_private(c: &mut Claims) {
-        c.aud = PRIVATE.into();
+    fn to_kryphocron(c: &mut Claims) {
+        c.aud = KRYPHOCRON.into();
         c.lxm = SUBSCRIBE.into();
     }
 
     #[tokio::test]
-    async fn prism_passes_the_private_verifier_with_either_aud_form() {
-        let (_stub, auth, prism, _, _) = private_setup().await;
-        assert!(auth.is_private_labels());
+    async fn prism_passes_the_kryphocron_verifier_with_either_aud_form() {
+        let (_stub, auth, prism, _, _) = kryphocron_setup().await;
+        assert!(auth.is_kryphocron_labels());
         let v = auth
-            .verify(&prism.token(|_, c| to_private(c)), SUBSCRIBE)
+            .verify(&prism.token(|_, c| to_kryphocron(c)), SUBSCRIBE)
             .await
             .unwrap();
         assert_eq!((v.iss.as_str(), v.aud_form), (PRISM, AudForm::Bare));
         let t = prism.token(|_, c| {
-            to_private(c);
-            c.aud = format!("{PRIVATE}#atproto_labeler");
+            to_kryphocron(c);
+            c.aud = format!("{KRYPHOCRON}#atproto_labeler");
         });
         assert_eq!(
             auth.verify(&t, SUBSCRIBE).await.unwrap().aud_form,
             AudForm::Labeler
         );
         let t = prism.token(|_, c| {
-            to_private(c);
+            to_kryphocron(c);
             c.lxm = QUERY.into();
         });
         auth.verify_header(Some(&format!("Bearer {t}")), QUERY)
@@ -827,20 +828,20 @@ pub(crate) mod tests {
     }
 
     #[tokio::test]
-    async fn every_private_refusal_is_the_same_401() {
-        let (stub, auth, prism, alice, _) = private_setup().await;
+    async fn every_kryphocron_refusal_is_the_same_401() {
+        let (stub, auth, prism, alice, _) = kryphocron_setup().await;
         let now = Utc::now().timestamp();
         let cases: Vec<(&str, Option<String>, AuthFailure)> = vec![
             ("missing header", None, AuthFailure::Missing),
             (
                 "another issuer with a valid signature",
-                Some(alice.token(|_, c| to_private(c))),
+                Some(alice.token(|_, c| to_kryphocron(c))),
                 AuthFailure::Issuer,
             ),
             (
                 "iss with a fragment",
                 Some(prism.token(|_, c| {
-                    to_private(c);
+                    to_kryphocron(c);
                     c.iss = format!("{PRISM}#atproto");
                 })),
                 AuthFailure::Iss,
@@ -848,7 +849,7 @@ pub(crate) mod tests {
             (
                 "aud the public DID",
                 Some(prism.token(|_, c| {
-                    to_private(c);
+                    to_kryphocron(c);
                     c.aud = SERVICE.into();
                 })),
                 AuthFailure::Aud,
@@ -856,7 +857,7 @@ pub(crate) mod tests {
             (
                 "aud the public labeler form",
                 Some(prism.token(|_, c| {
-                    to_private(c);
+                    to_kryphocron(c);
                     c.aud = format!("{SERVICE}#atproto_labeler");
                 })),
                 AuthFailure::Aud,
@@ -864,15 +865,15 @@ pub(crate) mod tests {
             (
                 "aud another fragment",
                 Some(prism.token(|_, c| {
-                    to_private(c);
-                    c.aud = format!("{PRIVATE}#atproto");
+                    to_kryphocron(c);
+                    c.aud = format!("{KRYPHOCRON}#atproto");
                 })),
                 AuthFailure::Aud,
             ),
             (
                 "lxm queryLabels on subscribe",
                 Some(prism.token(|_, c| {
-                    to_private(c);
+                    to_kryphocron(c);
                     c.lxm = QUERY.into();
                 })),
                 AuthFailure::Lxm,
@@ -880,7 +881,7 @@ pub(crate) mod tests {
             (
                 "expired beyond the skew",
                 Some(prism.token(|_, c| {
-                    to_private(c);
+                    to_kryphocron(c);
                     c.exp = now - 61;
                 })),
                 AuthFailure::Expired,
@@ -888,7 +889,7 @@ pub(crate) mod tests {
             (
                 "a P-256 signature on a k256 key",
                 Some(prism.token(|h, c| {
-                    to_private(c);
+                    to_kryphocron(c);
                     h.alg = "ES256".into();
                 })),
                 AuthFailure::Key,
@@ -922,14 +923,14 @@ pub(crate) mod tests {
         assert!(!fetched_alice, "no resolution for a non-prism issuer");
 
         // A replayed jti, and a tampered signature.
-        let t = prism.token(|_, c| to_private(c));
+        let t = prism.token(|_, c| to_kryphocron(c));
         auth.verify(&t, SUBSCRIBE).await.unwrap();
         assert!(matches!(
             auth.verify(&t, SUBSCRIBE).await.unwrap_err(),
             AuthFailure::Replay
         ));
         let other = prism.token(|_, c| {
-            to_private(c);
+            to_kryphocron(c);
             c.lxm = QUERY.into();
         });
         let mut parts: Vec<&str> = t.split('.').collect();
@@ -943,10 +944,13 @@ pub(crate) mod tests {
     /// The service verifier refuses a token addressed to the kryphocron twin
     /// (`tools.ozone.*`, `createReport`).
     #[tokio::test]
-    async fn the_service_verifier_refuses_the_private_aud() {
+    async fn the_service_verifier_refuses_the_kryphocron_aud() {
         let (_stub, auth, alice, _) = setup().await;
-        assert!(!auth.is_private_labels());
-        for aud in [PRIVATE.to_owned(), format!("{PRIVATE}#atproto_labeler")] {
+        assert!(!auth.is_kryphocron_labels());
+        for aud in [
+            KRYPHOCRON.to_owned(),
+            format!("{KRYPHOCRON}#atproto_labeler"),
+        ] {
             for nsid in [NSID, "com.atproto.moderation.createReport"] {
                 let t = alice.token(|_, c| {
                     c.aud = aud.clone();

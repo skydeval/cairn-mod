@@ -55,7 +55,7 @@ pub(crate) fn inputs(dir: &Path, more: &[(&'static str, &str)]) -> Inputs {
         owner: Owner::Did(OWNER.into()),
         prism_did: Did::parse("did:web:prism.example").unwrap(),
         public_url: None,
-        private_host: None,
+        kryphocron_host: None,
         pds_url: None,
         repo_key: None,
         handle: None,
@@ -93,7 +93,7 @@ async fn a_generated_config_and_its_files() {
     );
     let plan = plan_for(i.clone(), None, false).await.unwrap();
     assert!(!plan.document.fetched);
-    assert_eq!(plan.twin.did, "did:web:mod-private.example.com");
+    assert_eq!(plan.twin.did, "did:web:mod-kryphocron.example.com");
     assert_eq!(plan.owner.did, OWNER);
     let names: Vec<String> = plan
         .files
@@ -180,7 +180,7 @@ async fn an_existing_config_is_read_and_only_missing_keys_written() {
     let text = format!(
         "[service]\ndid = \"did:web:mod.example.com\"\npublic_url = \"https://mod.example.com\"\n\
          signing_key_path = \"{shown}/label.key\"\n\
-         [private_labeler]\ndid = \"did:web:labels.example.net\"\npublic_url = \"https://labels.example.net\"\n\
+         [kryphocron_labeler]\ndid = \"did:web:labels.example.net\"\npublic_url = \"https://labels.example.net\"\n\
          signing_key_path = \"{shown}/twin.key\"\n[prism]\ndid = \"did:web:prism.example\"\n\
          [ui]\noauth_key_path = \"{shown}/oauth.key\"\n"
     );
@@ -203,9 +203,9 @@ async fn an_existing_config_is_read_and_only_missing_keys_written() {
     assert!(created.finish().is_none());
     assert!(SigningKey::load(&d.join("twin.key")).is_ok());
 
-    // --private-host naming another host than the config's twin.
+    // --kryphocron-host naming another host than the config's twin.
     let mut i = inputs(&d, &[]);
-    i.private_host = Some("elsewhere.example.net".into());
+    i.kryphocron_host = Some("elsewhere.example.net".into());
     let r = prepare(i, TARGET, None, false).unwrap_err();
     assert!(matches!(r, Refusal::KryphocronTwinInvalid(_)), "{r}");
     // A config the loader refuses.
@@ -221,7 +221,7 @@ fn an_env_team_did_naming_the_twin_refuses() {
     let d = dir("setup-team");
     let i = inputs(
         &d,
-        &[("OZONE_MODERATOR_DIDS", "did:web:mod-private.example.com")],
+        &[("OZONE_MODERATOR_DIDS", "did:web:mod-kryphocron.example.com")],
     );
     let r = prepare(i, TARGET, None, false).unwrap_err();
     assert!(matches!(r, Refusal::KryphocronTwinInvalid(_)), "{r}");

@@ -2,7 +2,7 @@
 //!
 //! The primary labeler is two identities, each with its own DID and label key:
 //! the **public** labeler (`[service]`, also cairn's service identity) and
-//! the **kryphocron** labeler (`[private_labeler]`, the labels on
+//! the **kryphocron** labeler (`[kryphocron_labeler]`, the labels on
 //! `tools.kryphocron.*` records, served to prism only).
 //!
 //! **Fixed once used.** The first `cairn serve` records both DIDs in
@@ -42,7 +42,7 @@ pub const LABELER_DIDS_KEY: &str = "labeler_dids";
 
 /// The collection prefix whose records the kryphocron twin labels (exactly
 /// prism's source binding).
-pub const PRIVATE_COLLECTION_PREFIX: &str = "tools.kryphocron.";
+pub const KRYPHOCRON_COLLECTION_PREFIX: &str = "tools.kryphocron.";
 
 /// The first path segment of an old-form URI that names a record inside an
 /// Umbrae (`at://<did>/space/…`). Such a URI is not a public
@@ -56,7 +56,7 @@ pub const SPACE_SEGMENT: &str = "space";
 /// never an Umbrae URI.
 pub fn kind_for_subject(subject: &Subject) -> LabelerKind {
     match subject.kind() {
-        SubjectKind::Record(r) if r.collection().starts_with(PRIVATE_COLLECTION_PREFIX) => {
+        SubjectKind::Record(r) if r.collection().starts_with(KRYPHOCRON_COLLECTION_PREFIX) => {
             LabelerKind::Kryphocron
         }
         // An Umbrae post never routes ([`Labelers::route`] refuses it); it
@@ -65,7 +65,7 @@ pub fn kind_for_subject(subject: &Subject) -> LabelerKind {
         | SubjectKind::Account
         | SubjectKind::Message { .. }
         | SubjectKind::Convo { .. }
-        | SubjectKind::Hidden(_) => LabelerKind::Public,
+        | SubjectKind::Umbrae(_) => LabelerKind::Public,
     }
 }
 
@@ -76,7 +76,7 @@ pub fn kind_for_subject(subject: &Subject) -> LabelerKind {
 /// # Errors
 ///
 /// [`RouteError::OutOfScope`] for an Umbrae URI in either form
-/// ([`crate::model::subject::is_hidden_uri`]) and for a URI whose first path
+/// ([`crate::model::subject::is_umbrae_uri`]) and for a URI whose first path
 /// segment is [`SPACE_SEGMENT`]: it never routes to the public identity. A build with
 /// Umbrae support also asks Umbrae's own subject rule, after the kryphocron-post
 /// test (that rule reads a `tools.kryphocron.*` URI as a public record), and
@@ -84,17 +84,17 @@ pub fn kind_for_subject(subject: &Subject) -> LabelerKind {
 pub fn kind_for_uri(uri: &str) -> Result<LabelerKind, RouteError> {
     // First: an Umbrae URI in either form, in any case, never routes (the
     // `at:space/` form has no `at://` collection to read).
-    if crate::model::subject::is_hidden_uri(uri) {
+    if crate::model::subject::is_umbrae_uri(uri) {
         return Err(RouteError::OutOfScope);
     }
     let collection = uri
         .strip_prefix("at://")
         .and_then(|rest| rest.split(['/', '?', '#']).nth(1));
-    if collection.is_some_and(|c| c.starts_with(PRIVATE_COLLECTION_PREFIX)) {
+    if collection.is_some_and(|c| c.starts_with(KRYPHOCRON_COLLECTION_PREFIX)) {
         return Ok(LabelerKind::Kryphocron);
     }
     #[cfg(feature = "umbrae")]
-    if crate::private_labeler::subject::hidden_kind(uri).is_some() {
+    if crate::umbrae_labeler::subject::umbrae_kind(uri).is_some() {
         return Err(RouteError::OutOfScope);
     }
     match collection {
@@ -108,7 +108,7 @@ pub fn kind_for_uri(uri: &str) -> Result<LabelerKind, RouteError> {
 pub fn labeler_did(config: &Config, kind: LabelerKind) -> &str {
     match kind {
         LabelerKind::Public => config.service.did.as_str(),
-        LabelerKind::Kryphocron => config.private_labeler.did.as_str(),
+        LabelerKind::Kryphocron => config.kryphocron_labeler.did.as_str(),
     }
 }
 
@@ -117,7 +117,7 @@ pub fn labeler_did(config: &Config, kind: LabelerKind) -> &str {
 pub enum LabelerKind {
     /// The public labeler (`[service]`).
     Public,
-    /// The kryphocron twin (`[private_labeler]`).
+    /// The kryphocron twin (`[kryphocron_labeler]`).
     Kryphocron,
 }
 
@@ -126,7 +126,7 @@ impl LabelerKind {
     pub fn as_str(self) -> &'static str {
         match self {
             Self::Public => "public",
-            Self::Kryphocron => "private",
+            Self::Kryphocron => "kryphocron",
         }
     }
 }
@@ -179,7 +179,7 @@ pub struct LabelerPair {
     /// The public identity.
     pub public: LabelerIdentity,
     /// The kryphocron twin, if the labeler has one.
-    pub private: Option<LabelerIdentity>,
+    pub kryphocron: Option<LabelerIdentity>,
 }
 
 /// Why an action of a labeler on a subject has no identity.
@@ -244,7 +244,7 @@ pub struct Labelers {
     /// signs every outbound service JWT.
     pub public: LabelerIdentity,
     /// The primary's kryphocron twin; it signs labels only.
-    pub private: LabelerIdentity,
+    pub kryphocron: LabelerIdentity,
     /// Every further labeler, by `labeler.id`.
     others: Live<BTreeMap<i64, LabelerPair>>,
     /// Every Umbrae labeler's Umbrae id, by `labeler.id`: a labeler with no
@@ -258,7 +258,7 @@ impl Labelers {
     pub fn new(
         public_did: &str,
         public_key: Arc<SigningKey>,
-        private_did: &str,
+        kryphocron_did: &str,
         private_key: Arc<SigningKey>,
     ) -> Self {
         Self {
@@ -269,9 +269,9 @@ impl Labelers {
                 labeler_id: PRIMARY,
                 ring: None,
             },
-            private: LabelerIdentity {
+            kryphocron: LabelerIdentity {
                 kind: LabelerKind::Kryphocron,
-                did: private_did.to_owned(),
+                did: kryphocron_did.to_owned(),
                 key: private_key,
                 labeler_id: PRIMARY,
                 ring: None,
@@ -311,7 +311,7 @@ impl Labelers {
         &self,
         labeler_id: i64,
         public: (&str, Arc<SigningKey>),
-        private: Option<(&str, Arc<SigningKey>)>,
+        kryphocron: Option<(&str, Arc<SigningKey>)>,
     ) -> LabelerPair {
         let ring = self.public.ring.clone();
         let identity = |kind, (did, key): (&str, Arc<SigningKey>)| LabelerIdentity {
@@ -323,7 +323,7 @@ impl Labelers {
         };
         LabelerPair {
             public: identity(LabelerKind::Public, public),
-            private: private.map(|p| identity(LabelerKind::Kryphocron, p)),
+            kryphocron: kryphocron.map(|p| identity(LabelerKind::Kryphocron, p)),
         }
     }
 
@@ -335,10 +335,10 @@ impl Labelers {
         mut self,
         labeler_id: i64,
         public: (&str, Arc<SigningKey>),
-        private: Option<(&str, Arc<SigningKey>)>,
+        kryphocron: Option<(&str, Arc<SigningKey>)>,
     ) -> Self {
         let mut map = (*self.others.get()).clone();
-        map.insert(labeler_id, self.pair(labeler_id, public, private));
+        map.insert(labeler_id, self.pair(labeler_id, public, kryphocron));
         self.others = Live::new(map);
         self
     }
@@ -380,7 +380,7 @@ impl Labelers {
         let pair = others.get(&labeler_id).ok_or(RouteError::Unavailable)?;
         match kind {
             LabelerKind::Public => Ok(pair.public.clone()),
-            LabelerKind::Kryphocron => pair.private.clone().ok_or(RouteError::NoKryphocronTwin),
+            LabelerKind::Kryphocron => pair.kryphocron.clone().ok_or(RouteError::NoKryphocronTwin),
         }
     }
 
@@ -399,7 +399,7 @@ impl Labelers {
         // An Umbrae post, open or closed, never routes to an identity: no
         // labeler identity serves it (and a closed one has no label URI, so
         // it must not fall back to its author's DID).
-        if subject.hidden_uri().is_some() {
+        if subject.umbrae_uri().is_some() {
             return Err(RouteError::OutOfScope);
         }
         // A chat subject routes as its DID: public.
@@ -413,14 +413,14 @@ impl Labelers {
     /// labeler whose keys are not loaded).
     pub fn labeler_identities(&self, labeler_id: i64) -> Vec<LabelerIdentity> {
         if labeler_id == PRIMARY {
-            return vec![self.public.clone(), self.private.clone()];
+            return vec![self.public.clone(), self.kryphocron.clone()];
         }
         self.others
             .get()
             .get(&labeler_id)
             .map(|p| {
                 std::iter::once(p.public.clone())
-                    .chain(p.private.clone())
+                    .chain(p.kryphocron.clone())
                     .collect::<Vec<_>>()
             })
             .unwrap_or_default()
@@ -428,10 +428,10 @@ impl Labelers {
 
     /// Every identity, the primary pair first.
     pub fn identities(&self) -> Vec<LabelerIdentity> {
-        let mut out = vec![self.public.clone(), self.private.clone()];
+        let mut out = vec![self.public.clone(), self.kryphocron.clone()];
         for p in self.others.get().values() {
             out.push(p.public.clone());
-            out.extend(p.private.clone());
+            out.extend(p.kryphocron.clone());
         }
         out
     }
@@ -441,11 +441,11 @@ impl Labelers {
     #[must_use]
     pub fn with_ring(mut self, ring: KeyRing) -> Self {
         self.public.ring = Some(ring.clone());
-        self.private.ring = Some(ring.clone());
+        self.kryphocron.ring = Some(ring.clone());
         let mut map = (*self.others.get()).clone();
         for p in map.values_mut() {
             p.public.ring = Some(ring.clone());
-            if let Some(t) = &mut p.private {
+            if let Some(t) = &mut p.kryphocron {
                 t.ring = Some(ring.clone());
             }
         }
@@ -457,7 +457,7 @@ impl Labelers {
     pub fn get(&self, kind: LabelerKind) -> &LabelerIdentity {
         match kind {
             LabelerKind::Public => &self.public,
-            LabelerKind::Kryphocron => &self.private,
+            LabelerKind::Kryphocron => &self.kryphocron,
         }
     }
 
@@ -502,7 +502,7 @@ pub enum RecordedDids {
         /// The recorded public DID.
         public: String,
         /// The recorded kryphocron DID.
-        private: String,
+        kryphocron: String,
     },
 }
 
@@ -516,9 +516,9 @@ pub enum RecordedDids {
 pub async fn check_recorded_dids(
     pool: &PgPool,
     public_did: &str,
-    private_did: &str,
+    kryphocron_did: &str,
 ) -> Result<RecordedDids, sqlx::Error> {
-    let value = serde_json::json!({ "public": public_did, "private": private_did });
+    let value = serde_json::json!({ "public": public_did, "kryphocron": kryphocron_did });
     let inserted = sqlx::query(
         "INSERT INTO service_state (key, value, updated_at)
          VALUES ($1, $2, clock_timestamp())
@@ -549,7 +549,7 @@ pub async fn check_recorded_dids(
     };
     Ok(RecordedDids::Changed {
         public: field("public"),
-        private: field("private"),
+        kryphocron: field("kryphocron"),
     })
 }
 
@@ -559,7 +559,10 @@ mod tests {
 
     #[crate::testing::cairn_test]
     async fn recorded_once_then_compared(pool: PgPool) {
-        let (a, b) = ("did:web:mod.example", "did:web:labels-private.mod.example");
+        let (a, b) = (
+            "did:web:mod.example",
+            "did:web:labels-kryphocron.mod.example",
+        );
         assert_eq!(
             check_recorded_dids(&pool, a, b).await.unwrap(),
             RecordedDids::Recorded
@@ -573,7 +576,7 @@ mod tests {
             swapped,
             RecordedDids::Changed {
                 public: a.into(),
-                private: b.into()
+                kryphocron: b.into()
             }
         );
         let changed = check_recorded_dids(&pool, a, "did:web:other.example")
@@ -586,7 +589,7 @@ mod tests {
                 .fetch_one(&pool)
                 .await
                 .unwrap();
-        assert_eq!(v, serde_json::json!({ "public": a, "private": b }));
+        assert_eq!(v, serde_json::json!({ "public": a, "kryphocron": b }));
     }
 
     /// Routing: by subject, never by value; blobs never; an account
@@ -594,14 +597,14 @@ mod tests {
     #[test]
     fn routing_by_subject() {
         let did = "did:plc:authorzaaaaaaaaaaaaaaaaa";
-        let private =
+        let kryphocron =
             Subject::record(&format!("at://{did}/tools.kryphocron.feed.postPrivate/3k")).unwrap();
         let public = Subject::record(&format!("at://{did}/app.bsky.feed.post/3k")).unwrap();
         let account = Subject::account(did).unwrap();
-        assert_eq!(kind_for_subject(&private), LabelerKind::Kryphocron);
+        assert_eq!(kind_for_subject(&kryphocron), LabelerKind::Kryphocron);
         assert_eq!(kind_for_subject(&public), LabelerKind::Public);
         assert_eq!(kind_for_subject(&account), LabelerKind::Public);
-        for s in [&private, &public, &account] {
+        for s in [&kryphocron, &public, &account] {
             assert_eq!(
                 kind_for_uri(&s.label_target().unwrap()),
                 Ok(kind_for_subject(s))
@@ -624,7 +627,7 @@ mod tests {
         }
         let k = Arc::new(SigningKey::from_bytes([1; 32]));
         let l = Labelers::new("did:web:a", k.clone(), "did:web:b", k);
-        assert_eq!(l.for_subject(&private).did, "did:web:b");
+        assert_eq!(l.for_subject(&kryphocron).did, "did:web:b");
         assert_eq!(
             l.did_for_uri(&public.label_target().unwrap()),
             Ok("did:web:a")
@@ -682,7 +685,7 @@ mod tests {
     #[test]
     fn routing_per_labeler() {
         let did = "did:plc:authorzaaaaaaaaaaaaaaaaa";
-        let private =
+        let kryphocron =
             Subject::record(&format!("at://{did}/tools.kryphocron.feed.postPrivate/3k")).unwrap();
         let public = Subject::record(&format!("at://{did}/app.bsky.feed.post/3k")).unwrap();
         let account = Subject::account(did).unwrap();
@@ -691,15 +694,15 @@ mod tests {
             .with_labeler(2, ("did:web:c", k.clone()), Some(("did:web:d", k.clone())))
             .with_labeler(3, ("did:web:e", k.clone()), None);
         // The primary, as `for_subject`.
-        for s in [&private, &public, &account] {
+        for s in [&kryphocron, &public, &account] {
             assert_eq!(l.route(PRIMARY, s).unwrap().did, l.for_subject(s).did);
         }
-        assert_eq!(l.route(2, &private).unwrap().did, "did:web:d");
+        assert_eq!(l.route(2, &kryphocron).unwrap().did, "did:web:d");
         assert_eq!(l.route(2, &public).unwrap().did, "did:web:c");
         assert_eq!(l.route(2, &account).unwrap().did, "did:web:c");
-        assert_eq!(l.route(2, &private).unwrap().labeler_id, 2);
+        assert_eq!(l.route(2, &kryphocron).unwrap().labeler_id, 2);
         assert_eq!(
-            l.route(3, &private).unwrap_err(),
+            l.route(3, &kryphocron).unwrap_err(),
             RouteError::NoKryphocronTwin
         );
         assert_eq!(l.route(3, &account).unwrap().did, "did:web:e");
@@ -739,12 +742,12 @@ mod tests {
         l.refresh_others(&[(7, ("did:web:new".into(), k.clone()), None)]);
         assert_eq!(held.route(7, &account).unwrap().did, "did:web:new");
         assert!(held.has_labeler(7));
-        let private = Subject::record(
+        let kryphocron = Subject::record(
             "at://did:plc:authorzaaaaaaaaaaaaaaaaa/tools.kryphocron.feed.postPrivate/3k",
         )
         .unwrap();
         assert_eq!(
-            held.route(7, &private).unwrap_err(),
+            held.route(7, &kryphocron).unwrap_err(),
             RouteError::NoKryphocronTwin
         );
         l.refresh_others(&[]);

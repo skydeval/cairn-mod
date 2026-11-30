@@ -199,7 +199,7 @@ pub(super) async fn env_with(pool: &PgPool, media: crate::media::Media) -> Env {
         },
         reasons: ReasonList::default_list().into(),
         service_did: loaded.config.service.did.as_str().to_owned(),
-        private_labeler_did: loaded.config.private_labeler.did.as_str().to_owned(),
+        kryphocron_labeler_did: loaded.config.kryphocron_labeler.did.as_str().to_owned(),
         public_sources: Arc::new(loaded.config.snapshot.public_sources.clone()),
         service: Some(Arc::new(route)),
         refresh_gate: Arc::default(),
@@ -391,10 +391,10 @@ async fn assert_no_marker_at_rest(pool: &PgPool, log: &str) {
     }
 }
 
-/// `(moderator, uri, cid, basis, rationale)` of every `private_view` row.
+/// `(moderator, uri, cid, basis, rationale)` of every `kryphocron_view` row.
 pub(super) async fn views(pool: &PgPool) -> Vec<(String, String, String, String, String)> {
     sqlx::query_as(
-        "SELECT moderator_did, subject_uri, cid, basis, rationale FROM private_view ORDER BY id",
+        "SELECT moderator_did, subject_uri, cid, basis, rationale FROM kryphocron_view ORDER BY id",
     )
     .fetch_all(pool)
     .await
@@ -405,7 +405,7 @@ pub(super) async fn views(pool: &PgPool) -> Vec<(String, String, String, String,
 /// role of the moderation team, with no POST, no form and no audit row;
 /// nothing decoded is at rest or in a log line.
 #[crate::testing::cairn_test]
-async fn a_captured_private_post_shows_decoded_with_no_reveal(pool: PgPool) {
+async fn a_captured_kryphocron_post_shows_decoded_with_no_reveal(pool: PgPool) {
     let cap = Capture::default();
     let _guard = cap.install_at(tracing::Level::TRACE);
     let e = env(&pool).await;
@@ -414,7 +414,7 @@ async fn a_captured_private_post_shows_decoded_with_no_reveal(pool: PgPool) {
     let (cid, block) = stored(&v);
     assert_opaque(&block);
     event_on(&pool, AUTHOR, &format!("{PP}/3kr1")).await;
-    let subject = TestSubject::private_post(AUTHOR, "3kr1");
+    let subject = TestSubject::kryphocron_post(AUTHOR, "3kr1");
     VersionFixture::new(&subject, &cid)
         .value(block)
         .insert(&pool)
@@ -510,7 +510,7 @@ async fn refused_captures_read_and_write_nothing(pool: PgPool) {
     // A context capture naming an anchor whose versions do not reach it.
     event_on(&pool, AUTHOR, &format!("{PP}/3kanchor")).await;
     let (acid, ablock) = stored(&post("3kanchor", json!({})));
-    VersionFixture::new(&TestSubject::private_post(AUTHOR, "3kanchor"), &acid)
+    VersionFixture::new(&TestSubject::kryphocron_post(AUTHOR, "3kanchor"), &acid)
         .value(ablock)
         .insert(&pool)
         .await;
@@ -607,7 +607,7 @@ async fn the_panel_offers_gated_blob_cids(pool: PgPool) {
             "image": {"$type": "blob", "ref": {"$link": BLOB}, "mimeType": "image/jpeg", "size": 10}}]}}),
     );
     let (cid, block) = stored(&v);
-    VersionFixture::new(&TestSubject::private_post(AUTHOR, "3kg1"), &cid)
+    VersionFixture::new(&TestSubject::kryphocron_post(AUTHOR, "3kg1"), &cid)
         .value(block)
         .insert(&pool)
         .await;

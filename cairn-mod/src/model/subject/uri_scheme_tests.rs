@@ -44,7 +44,7 @@ async fn event(pool: &PgPool, uri: &str) -> i64 {
                  clock_timestamp(),
                  (SELECT 1 + greatest(
                       (SELECT coalesce(max(chain_seq), 0) FROM moderation_event),
-                      (SELECT coalesce(max(chain_seq), 0) FROM private_view))),
+                      (SELECT coalesce(max(chain_seq), 0) FROM kryphocron_view))),
                  decode(repeat('00', 32), 'hex'), decode(repeat('00', 32), 'hex'))
          RETURNING id",
     )
@@ -73,7 +73,7 @@ fn the_migration_writes_no_signed_or_chained_table() {
     for table in [
         "label",
         "moderation_event",
-        "private_view",
+        "kryphocron_view",
         "label_action",
         "config_change",
         "umbrae_record",
@@ -97,13 +97,13 @@ async fn the_migration_rewrites_keys_and_leaves_signed_and_chained_rows(pool: Pg
                              reporter_did, created_at, updated_at)
          VALUES ($3, -1, false, 'open', 'x', $1, $2, 'did:plc:reporterzaaaaaaaaaaaaaaa',
                  clock_timestamp(), clock_timestamp())",
-        "INSERT INTO hidden_evidence (event_id, uri) VALUES ($3, $2)",
+        "INSERT INTO umbrae_evidence (event_id, uri) VALUES ($3, $2)",
         "INSERT INTO report_snapshot (event_id, uri, status) VALUES ($3, $2, 'matched')",
         "INSERT INTO subject_snapshot (uri, did, cid, value_cbor, source, cid_source, provenance,
                                        fetched_at, observed_at)
          VALUES ($2, $1, 'bafyx', '\\xa0', 'prism_index', 'given', 'index', clock_timestamp(),
                  clock_timestamp())",
-        "INSERT INTO private_view (moderator_did, subject_uri, cid, basis, rationale, created_at,
+        "INSERT INTO kryphocron_view (moderator_did, subject_uri, cid, basis, rationale, created_at,
                                    chain_seq, prev_hash, hash)
          VALUES ('did:plc:moderatorzaaaaaaaaaaaaaa', $2, 'bafyx', 'record', 'r',
                  clock_timestamp(), 1000000, decode(repeat('00', 32), 'hex'),
@@ -133,7 +133,7 @@ async fn the_migration_rewrites_keys_and_leaves_signed_and_chained_rows(pool: Pg
             &new,
         ),
         ("SELECT record_path FROM report", &new),
-        ("SELECT uri FROM hidden_evidence", &new),
+        ("SELECT uri FROM umbrae_evidence", &new),
         ("SELECT uri FROM subject_snapshot", &new),
         // Chained: never rewritten.
         (
@@ -144,7 +144,7 @@ async fn the_migration_rewrites_keys_and_leaves_signed_and_chained_rows(pool: Pg
             "SELECT subject_uri FROM moderation_event WHERE id = (SELECT min(id) FROM moderation_event)",
             &old,
         ),
-        ("SELECT subject_uri FROM private_view", &old),
+        ("SELECT subject_uri FROM kryphocron_view", &old),
     ] {
         assert_eq!(&one(&pool, sql).await, want, "{sql}");
     }
@@ -180,7 +180,7 @@ async fn the_migration_rewrites_keys_and_leaves_signed_and_chained_rows(pool: Pg
     // One subject: its status and report by its keys, and its old-form
     // event by its event key, from either spelling.
     for spelled in [&old, &new] {
-        let s = Subject::hidden_screen(spelled).unwrap();
+        let s = Subject::umbrae_screen(spelled).unwrap();
         let mut qb =
             sqlx::QueryBuilder::new("SELECT count(*) FROM moderation_subject_status WHERE ");
         s.status_key().push_where(&mut qb, "");
@@ -221,5 +221,5 @@ async fn the_migration_rewrites_keys_and_leaves_signed_and_chained_rows(pool: Pg
     .fetch_one(&pool)
     .await
     .unwrap();
-    assert_eq!(key.to_subject(), Subject::hidden_screen(&new).unwrap());
+    assert_eq!(key.to_subject(), Subject::umbrae_screen(&new).unwrap());
 }

@@ -56,16 +56,16 @@ cat >"$work/etc/cairn.toml" <<'EOF'
 did = "did:web:mod.example"
 public_url = "https://mod.example"
 signing_key_path = "/etc/cairn/label.key"
-[private_labeler]
-did = "did:web:labels-private.mod.example"
-public_url = "https://labels-private.mod.example"
-signing_key_path = "/etc/cairn/private-label.key"
+[kryphocron_labeler]
+did = "did:web:labels-kryphocron.mod.example"
+public_url = "https://labels-kryphocron.mod.example"
+signing_key_path = "/etc/cairn/kryphocron-label.key"
 [prism]
 did = "did:web:prism.example"
 [ui]
 oauth_key_path = "/etc/cairn/oauth.key"
 EOF
-for k in label private-label oauth; do
+for k in label kryphocron-label oauth; do
   od -An -tx1 -N32 /dev/urandom | tr -d ' \n' >"$work/etc/$k.key"
   chmod 0600 "$work/etc/$k.key"
 done

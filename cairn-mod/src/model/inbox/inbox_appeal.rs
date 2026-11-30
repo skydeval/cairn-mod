@@ -228,7 +228,7 @@ fn parse_action(a: &Value) -> Result<ActionRef, XrpcError> {
 pub fn appealable_kind(s: &Subject) -> bool {
     match s.kind() {
         SubjectKind::Account | SubjectKind::Record(_) => true,
-        SubjectKind::Message { .. } | SubjectKind::Convo { .. } | SubjectKind::Hidden(_) => false,
+        SubjectKind::Message { .. } | SubjectKind::Convo { .. } | SubjectKind::Umbrae(_) => false,
     }
 }
 
@@ -623,7 +623,7 @@ pub async fn select_queue(
     let mine = tags.get(did).unwrap_or(&none);
     let (kind, collection) = match subject.kind() {
         SubjectKind::Record(r) => (SubjectType::Record, Some(r.collection().to_owned())),
-        SubjectKind::Hidden(h) => (SubjectType::Record, Some(h.collection().to_owned())),
+        SubjectKind::Umbrae(h) => (SubjectType::Record, Some(h.collection().to_owned())),
         SubjectKind::Account | SubjectKind::Message { .. } | SubjectKind::Convo { .. } => {
             (SubjectType::Account, None)
         }

@@ -118,7 +118,7 @@ fn the_space_grant_is_read_from_the_token_answer() {
         "atproto",
         "atproto transition:generic",
         "space:tools.umbrae.space?authority=did:plc:x&collection=com.atproto.label.record",
-        "space:tools.umbrae.private?authority=*&collection=com.atproto.label.record",
+        "space:tools.umbrae.kryphocron?authority=*&collection=com.atproto.label.record",
         "space:tools.umbrae.space?authority=*&collection=tools.umbrae.post",
         "space:tools.umbrae.space?authority=*&collection=com.atproto.label.record&action=create",
     ] {

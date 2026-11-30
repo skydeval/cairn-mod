@@ -191,7 +191,7 @@ impl OwnTakedownRule {
         targets: Vec<PdsTarget>,
         reversal_settle_secs: u32,
         public_labeler: &str,
-        _private_labeler: &str,
+        _kryphocron_labeler: &str,
         restore_grace_hours: u32,
     ) -> Self {
         Self {
@@ -210,7 +210,7 @@ impl OwnTakedownRule {
             config.enforcement.pds.clone(),
             config.enforcement.reversal_settle_secs,
             config.service.did.as_str(),
-            config.private_labeler.did.as_str(),
+            config.kryphocron_labeler.did.as_str(),
             config.prism.restore_grace_hours,
         )
     }

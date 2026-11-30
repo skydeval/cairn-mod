@@ -171,7 +171,7 @@ pub async fn store_version(
             // The URI is cairn's subject, not content; the value never logs.
             // An Umbrae post's URI never logs either: its line goes at DEBUG
             // without it.
-            if crate::model::subject::read_tier(v.uri) == crate::model::subject::ReadTier::Hidden {
+            if crate::model::subject::read_tier(v.uri) == crate::model::subject::ReadTier::Umbrae {
                 tracing::debug!(
                     event = "snapshot_cid_unverified",
                     source = v.source.as_str(),
@@ -189,8 +189,8 @@ pub async fn store_version(
         }
     };
     let cid = checked.cid.canonical();
-    let private_pds = v.provenance == Provenance::AuthorPds
-        && crate::model::subject::read_tier(v.uri) == crate::model::subject::ReadTier::Private;
+    let kryphocron_pds = v.provenance == Provenance::AuthorPds
+        && crate::model::subject::read_tier(v.uri) == crate::model::subject::ReadTier::Kryphocron;
     let (inserted,): (bool,) = sqlx::query_as(
         "INSERT INTO subject_snapshot
              (uri, did, cid, value_cbor, source, cid_source, provenance, e5_fallback,
@@ -230,7 +230,7 @@ pub async fn store_version(
     .bind(v.source_relay)
     .bind(v.indexed_at)
     .bind(v.intake)
-    .bind(private_pds)
+    .bind(kryphocron_pds)
     .fetch_one(&mut *conn)
     .await?;
     // The version's clear-field blobs get their `subject_blob` row (declared
@@ -376,7 +376,7 @@ pub async fn apply_live(
     did: &str,
     fact: &LiveFact,
     source: LiveSource,
-    private_post: bool,
+    kryphocron_post: bool,
 ) -> Result<LiveOutcome, sqlx::Error> {
     let now: DateTime<Utc> = sqlx::query_scalar(
         "INSERT INTO subject_record_state (uri, did, checked_at) VALUES ($1, $2, clock_timestamp())
@@ -426,7 +426,7 @@ pub async fn apply_live(
         LiveFact::Current(cid) => (Some(cid.as_str()), None),
         LiveFact::Deleted => (None, Some(state_at)),
     };
-    let marker = matches!(source, LiveSource::Pds | LiveSource::PdsFetchedAt(_)) && private_post;
+    let marker = matches!(source, LiveSource::Pds | LiveSource::PdsFetchedAt(_)) && kryphocron_post;
     sqlx::query(
         "UPDATE subject_record_state
          SET current_cid = $2, deleted_at = $3, state_at = $4, source = $5,

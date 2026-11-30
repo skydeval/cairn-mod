@@ -35,7 +35,7 @@ Contents:
 
 ### Zenith
 
-[Zenith](https://zenith.example.com) is the recommended client for
+[Zenith](https://atzenith.social) is the recommended client for
 cairn-mod. With a cairn-mod instance it:
 
 - shows labels on all three layers: public labels through the appview,
@@ -52,7 +52,7 @@ Zenith is configured at build time with plain environment variables.
 The one that names cairn is `CAIRN_URL`: cairn's base URL, the primary
 labeler's public host (`[service] public_url`).
 
-Its OAuth client id is `https://zenith.example.com/client-metadata.json`.
+Its OAuth client id is `https://atzenith.social/client-metadata.json`.
 [Community-only reporting](labelers.md#who-can-report) accepts it by
 default.
 
@@ -79,7 +79,7 @@ The "Open in" link on a post in cairn's UI opens that post or account in a
 client. An owner or an admin (anyone with `labeler.setup` on the primary
 labeler) chooses which under **Configure → Client**:
 
-- **Address**: the client's site, such as `https://zenith.example.com` or
+- **Address**: the client's site, such as `https://atzenith.social` or
   `https://bsky.app`. https only, with no path.
 - **Name**: what the link calls it ("Open in Zenith"). Left empty, it is
   the address's host.
@@ -100,8 +100,7 @@ log. The links use the address form the common clients share:
 
 `[service] horizon_url` in the configuration file is an optional fallback:
 it applies only while nothing is saved on that screen, and is treated as a
-client that shows kryphocron and Umbrae posts (see
-[Names you will see](labelers.md#names-you-will-see)). **Clear** returns
+client that shows kryphocron and Umbrae posts. **Clear** returns
 to the file's value, or to no client and no links.
 
 ### Horizon
@@ -247,7 +246,7 @@ configure beyond `[prism] did`.
 | prism reads | From | It decides |
 |---|---|---|
 | `tools.cairn.team.getRevealHolders` | each moderation labeler | who may use Reveal on kryphocron posts, in a client that supports it (the `horizon.reveal` permission) |
-| `tools.cairn.team.getHiddenPostReaders` | the primary, under `/direct/` | who may read Umbrae posts in the client (the `horizon.hidden_posts` permission) |
+| `tools.cairn.team.getUmbraePostReaders` | the primary, under `/direct/` | who may read Umbrae posts in the client (the `horizon.umbrae_posts` permission) |
 | `tools.cairn.verification.getTrustedVerifier` | each moderation labeler | which verifier prism trusts, so clients such as Zenith show its badges |
 
 prism trusts the verifier named by the cairn that is its own label
@@ -263,9 +262,7 @@ methods under `/direct/xrpc/` on the **primary labeler's public host**
 can be reached through a PDS proxy. Your reverse proxy must pass
 `/direct/` through; the shipped templates do.
 
-[Labelers](labelers.md#the-umbrae-layer) explains the layer itself. Some
-names here say "hidden"; see
-[Names you will see](labelers.md#names-you-will-see).
+[Labelers](labelers.md#the-umbrae-layer) explains the layer itself.
 
 Without Umbrae support in the build, or with `[umbrae] enabled = false`,
 every method below answers as if no Umbrae labeler exists.
@@ -281,7 +278,7 @@ is no prism setting that lists them.
 | `POST tools.cairn.umbrae.pullRecords` `{cursor?, limit?}` | The listed labelers' records changed after `cursor`, in order, deletions as `deleted: true`, and the next `cursor`. `limit` is 1 to 1000 (default 500). No cursor is a full pull. A cursor ahead of cairn's own is `400 CursorAhead`: cairn's database was restored, and prism starts a full pull. |
 | `POST tools.cairn.umbrae.getImage` `{labeler, cid}` | A profile image's bytes and type, or `400 ImageNotFound`. |
 | `POST tools.cairn.umbrae.getRevealHolders` `{labeler}` | The members holding `horizon.reveal` on an Umbrae moderation labeler. |
-| `GET tools.cairn.team.getHiddenPostReaders` | Every member holding `horizon.hidden_posts` on any moderation labeler. |
+| `GET tools.cairn.team.getUmbraePostReaders` | Every member holding `horizon.umbrae_posts` on any moderation labeler. |
 
 **Auth.** prism's service token: `iss` exactly `[prism] did`, `aud`
 exactly `[service] did` (the bare DID, no `#fragment`), `lxm` the method.
@@ -299,13 +296,13 @@ its usual signed calls to prism, and only with:
 
 ```toml
 [prism]
-hidden_posts = "read"
+umbrae_posts = "read"
 ```
 
 Set it only for a prism that serves Umbrae posts to cairn. At `"off"`,
 the default, cairn makes no request about an Umbrae post, and refuses
 every report, flag or event that names one
-(`400 HiddenPostsUnavailable`).
+(`400 UmbraePostsUnavailable`).
 
 **Community membership.** For a community labeler, cairn asks prism
 `tools.cairn.appview.checkCommunityMembership` `{labeler, did}` before it
@@ -319,7 +316,7 @@ about an Umbrae post, to any labeler.
 
 | Method (all `POST`) | Does |
 |---|---|
-| `tools.cairn.report.createDirectReport` `{labeler, subject, reasonType, reason?}` | Files a report. `labeler` is an Umbrae labeler's id or a public labeler's DID. `subject` is an account reference, a record reference, or a `tools.cairn.moderation.defs#hiddenPostRef` (`{uri, cid?}`) for an Umbrae post. |
+| `tools.cairn.report.createDirectReport` `{labeler, subject, reasonType, reason?}` | Files a report. `labeler` is an Umbrae labeler's id or a public labeler's DID. `subject` is an account reference, a record reference, or a `tools.cairn.moderation.defs#umbraePostRef` (`{uri, cid?}`) for an Umbrae post. |
 | `tools.cairn.report.getMyDirectReports` `{cursor?, limit?}` | The caller's own reports filed this way, newest first, each with `labeler`, `subject`, `state` (`open` or `closed`) and `updatedAt`. `limit` is 1 to 100 (default 50). |
 | `tools.cairn.moderation.getDirectPermissions` `{}` | Every active Umbrae labeler the caller has a role on, with their permissions there. |
 | `tools.cairn.moderation.getDirectLabeler` `{labeler}` | The labeler's label values, audiences, reasons, and the public labelers a flag can go to. |
@@ -335,7 +332,7 @@ Where a report goes:
   is filed on its author's account, with the post attached. Any other
   subject goes through the PDS as usual.
 - **Through the PDS**, a report naming an Umbrae post is refused
-  (`400 HiddenPostReportDirect`).
+  (`400 UmbraePostReportDirect`).
 
 Rules shared by all six methods:
 
@@ -361,7 +358,7 @@ Rules shared by all six methods:
   (`400 UmbraeLabelerCannotTakeDown`), email (`400 UmbraeLabelerNoEmail`),
   kryphocron posts (`400 SubjectOutOfScope`). A report's or flag's text
   that contains an Umbrae post's address, sent to a public labeler, is
-  `400 HiddenPostUriInText`.
+  `400 UmbraePostUriInText`.
 - **Browsers.** These six methods allow calls from any origin
   (`Access-Control-Allow-Origin: *`) and answer preflight requests. They
   take a bearer token and no cookie.
@@ -632,8 +629,8 @@ cairn's own methods are under `tools.cairn.*`. Their lexicons are in
 | `tools.cairn.verification.getTrustedVerifier` | each moderation labeler's public host | prism |
 | `tools.cairn.instance.getPrimaryLabeler` | every host | finding the primary labeler's public DID from any of cairn's hosts |
 | `tools.cairn.labeler.notifyAccountCreated`, `notifyRecordWritten`, `notifyAccountReleased` | the primary's public host | Aurora Locus, for the trust link |
-| `tools.cairn.labeler.getPrivateProfile`, `getPrivateProfileBlob` | a kryphocron twin's host | prism, for the twin's profile |
-| `/direct/xrpc/tools.cairn.umbrae.*`, `tools.cairn.team.getHiddenPostReaders` | the primary's public host | prism (see [Umbrae](#for-prism-pulling-labelers-and-records)) |
+| `tools.cairn.labeler.getKryphocronProfile`, `getKryphocronProfileBlob` | a kryphocron twin's host | prism, for the twin's profile |
+| `/direct/xrpc/tools.cairn.umbrae.*`, `tools.cairn.team.getUmbraePostReaders` | the primary's public host | prism (see [Umbrae](#for-prism-pulling-labelers-and-records)) |
 | `/direct/xrpc/tools.cairn.report.*`, `tools.cairn.moderation.*` | the primary's public host | the client (see [Umbrae](#for-the-client-reports-and-moderation)) |
 
 `tools.cairn.report.reasonSet` is not a method but a record: each
@@ -642,9 +639,9 @@ translations, in its own repo.
 
 cairn also calls methods that prism implements, under
 `tools.cairn.appview.*`: `getMemberships`, `getRecordVersions`,
-`listPrivatePosts`, `getRestoreStates`, `getHiddenBlob` and
+`listKryphocronPosts`, `getRestoreStates`, `getUmbraeBlob` and
 `checkCommunityMembership`. Their lexicons are in the same folder.
 
-Four methods have no lexicon file: `getPrivateProfile`,
-`getPrivateProfileBlob`, `notifyRecordWritten` and
+Four methods have no lexicon file: `getKryphocronProfile`,
+`getKryphocronProfileBlob`, `notifyRecordWritten` and
 `notifyAccountReleased`.

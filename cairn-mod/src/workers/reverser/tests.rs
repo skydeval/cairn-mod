@@ -14,7 +14,7 @@ use crate::testing::log_capture::Capture;
 use crate::testing::skew;
 
 const PUB: &str = "did:web:mod.example";
-const PRIV: &str = "did:web:labels-private.mod.example";
+const PRIV: &str = "did:web:labels-kryphocron.mod.example";
 const SERVICE: &str = "did:web:mod.example";
 const AUTHOR: &str = "did:plc:authorzaaaaaaaaaaaaaaaaa";
 const MOD: &str = "did:plc:moderatorzaaaaaaaaaaaaaa";

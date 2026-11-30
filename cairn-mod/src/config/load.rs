@@ -54,14 +54,18 @@ pub fn load(text: &str, env: &dyn Fn(&str) -> Option<String>) -> Result<Loaded, 
     };
 
     let service = load_service(Section::take(&mut root, "service", out), out, rules)?;
-    // No `[private_labeler]` section: the twin's identity is derived from
+    // No `[kryphocron_labeler]` section: the twin's identity is derived from
     // `[service]`.
-    let private_labeler = if root.contains_key("private_labeler") {
-        load_private_labeler(Section::take(&mut root, "private_labeler", out), out, rules)?
+    let kryphocron_labeler = if root.contains_key("kryphocron_labeler") {
+        load_kryphocron_labeler(
+            Section::take(&mut root, "kryphocron_labeler", out),
+            out,
+            rules,
+        )?
     } else {
         derived_twin(&service)?
     };
-    check_labelers(&service, &private_labeler)?;
+    check_labelers(&service, &kryphocron_labeler)?;
     let database = load_database(Section::take(&mut root, "database", out), env, out)?;
     let prism = load_prism(Section::take(&mut root, "prism", out), out, rules)?;
     let umbrae = load_umbrae(Section::take(&mut root, "umbrae", out), out)?;
@@ -101,7 +105,7 @@ pub fn load(text: &str, env: &dyn Fn(&str) -> Option<String>) -> Result<Loaded, 
     Ok(Loaded {
         config: Config {
             service,
-            private_labeler,
+            kryphocron_labeler,
             database,
             prism,
             umbrae,
@@ -286,43 +290,43 @@ fn profile_link(v: &str) -> Result<String, String> {
     Ok(v.to_owned())
 }
 
-/// The kryphocron twin of a configuration with no `[private_labeler]`
+/// The kryphocron twin of a configuration with no `[kryphocron_labeler]`
 /// section: the host `kryphocron.<the [service] public_url's host>`, its
-/// `did:web`, and the key file `private-label.key` beside `[service]
+/// `did:web`, and the key file `kryphocron-label.key` beside `[service]
 /// signing_key_path`. Nothing reaches the twin until that host is routed to
 /// cairn; its DID is recorded at the first start like a configured one.
 ///
 /// # Errors
 ///
 /// The derived host is not a usable https origin.
-fn derived_twin(service: &ServiceConfig) -> Result<PrivateLabelerConfig, ConfigError> {
+fn derived_twin(service: &ServiceConfig) -> Result<KryphocronLabelerConfig, ConfigError> {
     let origin = format!(
         "https://{TWIN_HOST_PREFIX}{}",
         service.public_url.authority()
     );
     let public_url = NormalizedUrl::https(&origin)
-        .map_err(|e| ConfigError::invalid("private_labeler.public_url", e))?;
+        .map_err(|e| ConfigError::invalid("kryphocron_labeler.public_url", e))?;
     let did = Did::parse(&crate::xrpc::discovery::did_web_of(&public_url))
-        .ok_or_else(|| ConfigError::invalid("private_labeler.did", "not a DID"))?;
-    Ok(PrivateLabelerConfig {
+        .ok_or_else(|| ConfigError::invalid("kryphocron_labeler.did", "not a DID"))?;
+    Ok(KryphocronLabelerConfig {
         did,
         public_url,
         signing_key_path: service
             .signing_key_path
             .as_ref()
-            .map(|p| p.with_file_name("private-label.key")),
+            .map(|p| p.with_file_name("kryphocron-label.key")),
         pds_url: None,
         repo_key: None,
     })
 }
 
-/// `[private_labeler]`: when present, `did` and `public_url` are required;
+/// `[kryphocron_labeler]`: when present, `did` and `public_url` are required;
 /// never set aside.
-fn load_private_labeler(
+fn load_kryphocron_labeler(
     mut s: Section,
     out: &mut Vec<SetAside>,
     rules: UrlRules<'_>,
-) -> Result<PrivateLabelerConfig, ConfigError> {
+) -> Result<KryphocronLabelerConfig, ConfigError> {
     let id = load_labeler_identity(&mut s, rules)?;
     s.finish(out);
     Ok(id)
@@ -334,7 +338,7 @@ fn load_private_labeler(
 fn load_labeler_identity(
     s: &mut Section,
     rules: UrlRules<'_>,
-) -> Result<PrivateLabelerConfig, ConfigError> {
+) -> Result<KryphocronLabelerConfig, ConfigError> {
     let did = s.req_did("did")?;
     let public_url = s.req_https("public_url")?;
     if !public_url.is_origin() {
@@ -366,7 +370,7 @@ fn load_labeler_identity(
             Err("must be a base58btc multikey (z…) or its did:key".to_owned())
         }
     })?;
-    Ok(PrivateLabelerConfig {
+    Ok(KryphocronLabelerConfig {
         did,
         public_url,
         signing_key_path,
@@ -381,23 +385,23 @@ fn load_labeler_identity(
 /// (`cairn serve`).
 fn check_labelers(
     public: &ServiceConfig,
-    private: &PrivateLabelerConfig,
+    kryphocron: &KryphocronLabelerConfig,
 ) -> Result<(), ConfigError> {
-    if public.did == private.did {
+    if public.did == kryphocron.did {
         return Err(ConfigError::invalid(
-            "private_labeler.did",
+            "kryphocron_labeler.did",
             "the same DID as [service] did; the two labelers need their own",
         ));
     }
-    if public.public_url.host() == private.public_url.host() {
+    if public.public_url.host() == kryphocron.public_url.host() {
         return Err(ConfigError::invalid(
-            "private_labeler.public_url",
+            "kryphocron_labeler.public_url",
             "the same host as [service] public_url; the kryphocron twin needs its own host",
         ));
     }
-    if public.signing_key_path.is_some() && public.signing_key_path == private.signing_key_path {
+    if public.signing_key_path.is_some() && public.signing_key_path == kryphocron.signing_key_path {
         return Err(ConfigError::invalid(
-            "private_labeler.signing_key_path",
+            "kryphocron_labeler.signing_key_path",
             "the same file as [service] signing_key_path; the kryphocron twin needs its own key",
         ));
     }
@@ -472,9 +476,9 @@ fn load_prism(
     let url = s.strict_opt("url", |v| rules.https(v))?;
     let restore_grace_hours = s.opt_int("restore_grace_hours", 1..=i64::from(u32::MAX), 25, out);
     // A bad value is set aside: `off` makes no Umbrae-post request.
-    let hidden_posts = s
-        .opt_string_with("hidden_posts", out, |v| {
-            HiddenPosts::parse(v).ok_or_else(|| "expected \"off\" or \"read\"".to_owned())
+    let umbrae_posts = s
+        .opt_string_with("umbrae_posts", out, |v| {
+            UmbraePosts::parse(v).ok_or_else(|| "expected \"off\" or \"read\"".to_owned())
         })
         .unwrap_or_default();
     s.finish(out);
@@ -482,7 +486,7 @@ fn load_prism(
         did,
         url,
         restore_grace_hours: u32::try_from(restore_grace_hours).unwrap_or(25),
-        hidden_posts,
+        umbrae_posts,
     })
 }
 

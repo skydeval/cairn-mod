@@ -38,7 +38,7 @@ use super::status::StatusView;
 use super::{UiState, no_store, page, render, signed_in};
 use crate::auth::roles::{Grants, Permission};
 use crate::error::Error;
-use crate::model::subject::{POST_PRIVATE, Subject, hidden_uri_sql, is_hidden_uri};
+use crate::model::subject::{POST_PRIVATE, Subject, is_umbrae_uri, umbrae_uri_sql};
 
 /// The page.
 pub const MANUAL_PATH: &str = "/ui/manual";
@@ -79,7 +79,7 @@ pub enum Typed {
         rkey: String,
     },
     /// An Umbrae post's link: its author and record key, without its Umbrae.
-    HiddenLink {
+    UmbraeLink {
         /// The author: a handle or a DID.
         actor: String,
         /// The record key.
@@ -155,7 +155,7 @@ pub fn read(input: &str) -> Result<Typed, Unreadable> {
     if t.is_empty() {
         return Err(Unreadable::Empty);
     }
-    if is_hidden_uri(t) || t.starts_with("did:") {
+    if is_umbrae_uri(t) || t.starts_with("did:") {
         return Ok(Typed::Address(t.to_owned()));
     }
     if let Some(rest) = t.strip_prefix("at://") {
@@ -198,7 +198,7 @@ pub fn read(input: &str) -> Result<Typed, Unreadable> {
                         collection: POST_PRIVATE.to_owned(),
                         rkey,
                     }),
-                    "hpost" => Ok(Typed::HiddenLink { actor, rkey }),
+                    "hpost" => Ok(Typed::UmbraeLink { actor, rkey }),
                     _ => Err(Unreadable::Link),
                 }
             }
@@ -209,13 +209,13 @@ pub fn read(input: &str) -> Result<Typed, Unreadable> {
 }
 
 /// What an Umbrae post's link is told when cairn holds no such post.
-pub const HIDDEN_NOT_HELD: &str = "cairn holds no Umbrae post of that account with that key yet \
+pub const UMBRAE_NOT_HELD: &str = "cairn holds no Umbrae post of that account with that key yet \
      (it holds one once the post is reported or read). Paste the post's at:space/ address \
      instead.";
 
 /// What an Umbrae post's link is told when cairn holds more than one such
 /// post.
-pub const HIDDEN_AMBIGUOUS: &str = "That account has more than one Umbrae post with that key \
+pub const UMBRAE_AMBIGUOUS: &str = "That account has more than one Umbrae post with that key \
      (one per Umbrae). Paste the post's at:space/ address instead.";
 
 /// What an address cairn cannot moderate is told.
@@ -224,7 +224,7 @@ pub const NOT_MODERABLE: &str = "cairn can't moderate that address: it takes an 
 
 /// The Umbrae posts and reposts of `did` with record key `rkey` that cairn
 /// holds a version or a report's evidence of, as subjects.
-async fn held_hidden(
+async fn held_umbrae(
     pool: &sqlx::PgPool,
     did: &str,
     rkey: &str,
@@ -234,11 +234,11 @@ async fn held_hidden(
         "SELECT DISTINCT u.uri FROM (
              SELECT uri FROM subject_record_state
              UNION ALL SELECT uri FROM subject_snapshot
-             UNION ALL SELECT uri FROM hidden_evidence
+             UNION ALL SELECT uri FROM umbrae_evidence
          ) u
          WHERE right(u.uri, $1) = $2 AND {}
          LIMIT 50",
-        hidden_uri_sql("u.uri")
+        umbrae_uri_sql("u.uri")
     ))
     .bind(i32::try_from(tail.chars().count()).unwrap_or(i32::MAX))
     .bind(&tail)
@@ -246,7 +246,7 @@ async fn held_hidden(
     .await?;
     let mut out: Vec<Subject> = Vec::new();
     for uri in uris {
-        if let Ok(s) = Subject::hidden(&uri)
+        if let Ok(s) = Subject::umbrae(&uri)
             && s.did() == did
             && !out.iter().any(|o| o.to_param() == s.to_param())
         {
@@ -290,13 +290,13 @@ pub async fn resolve(st: &UiState, typed: Typed) -> Result<Result<Subject, Strin
             Ok(did) => shown(&format!("at://{did}/{collection}/{rkey}")),
             Err(why) => Err(why),
         },
-        Typed::HiddenLink { actor, rkey } => match did_of(st, &actor).await {
+        Typed::UmbraeLink { actor, rkey } => match did_of(st, &actor).await {
             Ok(did) => {
-                let mut held = held_hidden(&st.pool, &did, &rkey).await?;
+                let mut held = held_umbrae(&st.pool, &did, &rkey).await?;
                 match held.len() {
-                    0 => Err(HIDDEN_NOT_HELD.to_owned()),
+                    0 => Err(UMBRAE_NOT_HELD.to_owned()),
                     1 => Ok(held.remove(0)),
-                    _ => Err(HIDDEN_AMBIGUOUS.to_owned()),
+                    _ => Err(UMBRAE_AMBIGUOUS.to_owned()),
                 }
             }
             Err(why) => Err(why),
@@ -451,7 +451,7 @@ mod tests {
             read(
                 "https://horizon.example/profile/did%3Aplc%3Aauthorzaaaaaaaaaaaaaaaaa/hpost/3kabcdefghij2"
             ),
-            Ok(Typed::HiddenLink {
+            Ok(Typed::UmbraeLink {
                 actor: DID.into(),
                 rkey: "3kabcdefghij2".into()
             })

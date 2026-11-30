@@ -13,7 +13,7 @@ use crate::testing::OutboxFixture;
 use crate::testing::log_capture::Capture;
 
 const PUB: &str = "did:web:mod.example";
-const PRIV: &str = "did:web:labels-private.mod.example";
+const PRIV: &str = "did:web:labels-kryphocron.mod.example";
 const AUTHOR: &str = "did:plc:authorzaaaaaaaaaaaaaaaaa";
 const MOD: &str = "did:plc:moderatorzaaaaaaaaaaaaaa";
 
@@ -30,7 +30,7 @@ fn post_uri() -> String {
     format!("at://{AUTHOR}/app.bsky.feed.post/3kpost")
 }
 
-fn private_uri() -> String {
+fn kryphocron_uri() -> String {
     format!("at://{AUTHOR}/tools.kryphocron.feed.postPrivate/3kpriv")
 }
 
@@ -332,23 +332,23 @@ async fn every_entry_must_be_releasable(pool: PgPool) {
 #[crate::testing::cairn_test]
 async fn a_record_reversal_waits_for_the_authors_account_restriction(pool: PgPool) {
     let account = Subject::account(AUTHOR).unwrap();
-    let private = Subject::record(&private_uri()).unwrap();
+    let kryphocron = Subject::record(&kryphocron_uri()).unwrap();
     takedown(&pool, &account, &matched(), Some(24)).await;
     takedown(
         &pool,
-        &private,
+        &kryphocron,
         &TargetMatch::Unmatched { pds_url: None },
         None,
     )
     .await;
-    let (_, r) = reverse(&pool, &private).await;
+    let (_, r) = reverse(&pool, &kryphocron).await;
     assert_eq!(r, Reversal::Deferred(1));
     assert_eq!(pending(&pool).await[0].0, "author_account");
     assert_eq!(
-        note(&pool, &private).await,
+        note(&pool, &kryphocron).await,
         Some(PendingNote::WaitsForAccount)
     );
-    assert_eq!(active(&pool, PRIV, &private_uri()).await, ["!takedown"]);
+    assert_eq!(active(&pool, PRIV, &kryphocron_uri()).await, ["!takedown"]);
     sqlx::query("UPDATE enforcement_outbox SET dead = true WHERE kind = 'account'")
         .execute(&pool)
         .await
@@ -366,7 +366,7 @@ async fn a_record_reversal_waits_for_the_authors_account_restriction(pool: PgPoo
     confirm(&pool, AUTHOR).await;
     let done = release_pass(&pool, &labelers()).await.unwrap();
     assert_eq!(done.len(), 2, "the account's and the record's");
-    assert!(active(&pool, PRIV, &private_uri()).await.is_empty());
+    assert!(active(&pool, PRIV, &kryphocron_uri()).await.is_empty());
 
     // With an active !takedown on the DID, a record reversal is not held.
     let post = Subject::record(&post_uri()).unwrap();

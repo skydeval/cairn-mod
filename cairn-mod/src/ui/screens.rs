@@ -555,7 +555,7 @@ pub struct EmailLine {
     /// stored or the member lacks `privacy.view`.
     pub content: Option<String>,
     /// In place of a stored body the member may not read: `N characters,
-    /// hidden`; else empty.
+    /// umbrae`; else empty.
     pub hidden: String,
     /// `isDelivered`.
     pub delivered: bool,

@@ -311,13 +311,11 @@ post yet, its card says so.
 
 **Two permissions cover reading in a client**, which is a different thing
 from reading in cairn. prism reads who holds them and enforces them. Their
-stored names say "horizon" (see
-[Names you will see](labelers.md#names-you-will-see)), but they apply in
-any client that supports them:
+names say "horizon", but they apply in any client that supports them:
 
 - `horizon.reveal`: use Reveal on this labeler's kryphocron posts, in a
   client that supports Reveal. Only `owner` holds it by default.
-- `horizon.hidden_posts`: read Umbrae posts in the client. Every built-in
+- `horizon.umbrae_posts`: read Umbrae posts in the client. Every built-in
   role except `verifier` holds it by default.
 
 **"Open in" links.** A kryphocron post gets an "Open in" link only when
@@ -556,7 +554,7 @@ Per labeler:
 | `labeler.setup` | the labeler's identity, layers, reporting settings and accounts |
 | `labeler.publish` | publish the labeler's records |
 | `horizon.reveal` | use Reveal on this labeler's kryphocron posts, in a client that supports Reveal |
-| `horizon.hidden_posts` | read Umbrae posts in the client |
+| `horizon.umbrae_posts` | read Umbrae posts in the client |
 
 Two choices differ from Ozone on purpose. Muting needs `mutes` (Ozone lets
 triage mute, and a mute hides a subject from the queue). And a takedown or

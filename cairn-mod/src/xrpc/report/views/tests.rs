@@ -117,7 +117,7 @@ async fn every_view(e: &Env, reports: &[i64], activities: &[i64], q: i32) -> Vec
 }
 
 #[crate::testing::cairn_test]
-async fn no_report_view_carries_private_content(pool: PgPool) {
+async fn no_report_view_carries_kryphocron_content(pool: PgPool) {
     let e = env(&pool).await;
     let s = seed(&pool).await;
     e.member(MOD, Role::Moderator).await;

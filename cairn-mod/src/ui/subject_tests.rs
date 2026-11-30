@@ -71,7 +71,7 @@ struct Env {
     addr: std::net::SocketAddr,
     http: reqwest::Client,
     cookie: String,
-    private_labeler: String,
+    kryphocron_labeler: String,
     public_labeler: String,
     counting: Arc<Counting>,
 }
@@ -107,7 +107,7 @@ async fn env(pool: &PgPool) -> Env {
         },
         reasons: crate::model::reasons::ReasonList::default_list().into(),
         service_did: loaded.config.service.did.as_str().to_owned(),
-        private_labeler_did: loaded.config.private_labeler.did.as_str().to_owned(),
+        kryphocron_labeler_did: loaded.config.kryphocron_labeler.did.as_str().to_owned(),
         public_sources: Arc::new(loaded.config.snapshot.public_sources.clone()),
         service: Some(counting.clone()),
         refresh_gate: Arc::default(),
@@ -128,7 +128,7 @@ async fn env(pool: &PgPool) -> Env {
             .build()
             .unwrap(),
         cookie: format!("{}={token}", session::COOKIE),
-        private_labeler: loaded.config.private_labeler.did.as_str().to_owned(),
+        kryphocron_labeler: loaded.config.kryphocron_labeler.did.as_str().to_owned(),
         public_labeler: loaded.config.service.did.as_str().to_owned(),
         counting,
     }
@@ -192,9 +192,9 @@ async fn status_row(pool: &PgPool, s: &TestSubject, takendown: bool) {
 /// with the fallback and reported marks. The screen's Post card shows the
 /// newest version decoded.
 #[crate::testing::cairn_test]
-async fn a_private_posts_versions_show_clear_fields_only(pool: PgPool) {
+async fn a_kryphocron_posts_versions_show_clear_fields_only(pool: PgPool) {
     let e = env(&pool).await;
-    let post = TestSubject::private_post(AUTHOR, "3kprivate2222");
+    let post = TestSubject::kryphocron_post(AUTHOR, "3kkryphocron2");
     let uri = post.uri().unwrap();
     let encoded = json!({
         "$type": "tools.kryphocron.feed.postPrivate",
@@ -394,10 +394,10 @@ async fn each_report_status_is_stated_in_its_words(pool: PgPool) {
 #[crate::testing::cairn_test]
 async fn labels_restore_state_notes_purge_and_account_events(pool: PgPool) {
     let e = env(&pool).await;
-    let post = TestSubject::private_post(AUTHOR, "3kprivate3333");
+    let post = TestSubject::kryphocron_post(AUTHOR, "3kkryphocron3");
     let uri = post.uri().unwrap();
     let now = Utc::now();
-    LabelFixture::new(&e.private_labeler, &uri, "!hide", now)
+    LabelFixture::new(&e.kryphocron_labeler, &uri, "!hide", now)
         .insert(&pool)
         .await;
     LabelFixture::new(&e.public_labeler, &uri, "spam", now)
@@ -566,7 +566,7 @@ async fn the_refresh_reads_at_most_once_per_five_minutes(pool: PgPool) {
 #[crate::testing::cairn_test]
 async fn the_screen_says_which_reread_limit_was_reached(pool: PgPool) {
     let e = env(&pool).await;
-    let post = TestSubject::private_post(AUTHOR, "3kstopped2222");
+    let post = TestSubject::kryphocron_post(AUTHOR, "3kstopped2222");
     let uri = post.uri().unwrap();
     sqlx::query(
         "INSERT INTO subject_record_state (uri, did, deleted_at, source, live_from_fallback)
@@ -630,7 +630,7 @@ async fn the_screen_says_which_reread_limit_was_reached(pool: PgPool) {
 #[crate::testing::cairn_test]
 async fn the_screen_says_when_the_authors_did_no_longer_resolves(pool: PgPool) {
     let e = env(&pool).await;
-    let post = TestSubject::private_post(AUTHOR, "3kunresolved2");
+    let post = TestSubject::kryphocron_post(AUTHOR, "3kunresolved2");
     let uri = post.uri().unwrap();
     sqlx::query(
         "INSERT INTO subject_record_state (uri, did, current_cid, source)

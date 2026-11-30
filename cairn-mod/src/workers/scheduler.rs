@@ -544,7 +544,7 @@ where
                 stop: self.stop().clone(),
                 ..Default::default()
             },
-            hidden_evidence: None,
+            umbrae_evidence: None,
             labelers: &self.route.app.labelers,
             deadline: RequestBudget::start().deadline(),
             interactive_first: 0,
@@ -720,7 +720,7 @@ where
                 host: host.clone(),
                 detail: Some(detail),
             },
-            hidden_evidence: None,
+            umbrae_evidence: None,
             labelers: &self.route.app.labelers,
             deadline: RequestBudget::start().deadline(),
             interactive_first: 0,

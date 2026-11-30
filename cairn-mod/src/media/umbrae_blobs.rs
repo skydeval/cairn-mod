@@ -1,13 +1,13 @@
 //! Umbrae-post media.
 //!
 //! An Umbrae post's images and video load from
-//! `/ui/media/hidden/<did>/<cid>` ([`super::gate::hidden_route`]): served
+//! `/ui/media/umbrae/<did>/<cid>` ([`super::gate::umbrae_route`]): served
 //! to a member of the moderation team only for a CID that a stored version
-//! of an Umbrae post by that DID references ([`hidden_refs`]), and fetched
-//! only from prism, by one `tools.cairn.appview.getHiddenBlob` `POST`
-//! naming the post and the CID ([`HiddenBlobs`]). Never from the author's
+//! of an Umbrae post by that DID references ([`umbrae_refs`]), and fetched
+//! only from prism, by one `tools.cairn.appview.getUmbraeBlob` `POST`
+//! naming the post and the CID ([`UmbraeBlobs`]). Never from the author's
 //! PDS or a `[media] sources` host, and nothing at all while `[prism]
-//! hidden_posts = "off"`. cairn checks the CID of the bytes itself.
+//! umbrae_posts = "off"`. cairn checks the CID of the bytes itself.
 //!
 //! An Umbrae post's blobs are never recorded in `subject_blob`
 //! ([`super::facts::clear_refs`]), so the worker's blob check never reads
@@ -24,23 +24,23 @@ use crate::clients::http::Limits;
 use crate::clients::prism::{CallClass, PrismClient};
 use crate::model::cid::BlobCid;
 use crate::model::record::{blob_refs, decode_block};
-use crate::model::subject::{HIDDEN_URI_SQL, HiddenUri, hidden_author_segment};
+use crate::model::subject::{UMBRAE_URI_SQL, UmbraeUri, umbrae_author_segment};
 
 /// The Umbrae route's prefix.
-pub const HIDDEN_PREFIX: &str = "/ui/media/hidden/";
+pub const UMBRAE_PREFIX: &str = "/ui/media/umbrae/";
 
 /// prism's Umbrae-blob method, also its `lxm`.
-pub const HIDDEN_BLOB_NSID: &str = "tools.cairn.appview.getHiddenBlob";
+pub const UMBRAE_BLOB_NSID: &str = "tools.cairn.appview.getUmbraeBlob";
 
 /// An Umbrae-blob call's limits: 100 MiB, 60 s.
-pub const HIDDEN_BLOB_LIMITS: Limits = Limits {
+pub const UMBRAE_BLOB_LIMITS: Limits = Limits {
     timeout: Duration::from_secs(60),
     max_bytes: 100 * 1024 * 1024,
 };
 
 /// The Umbrae path of `(did, cid)`.
-pub fn hidden_path(did: &str, cid: &BlobCid) -> String {
-    format!("{HIDDEN_PREFIX}{did}/{}", cid.canonical())
+pub fn umbrae_path(did: &str, cid: &BlobCid) -> String {
+    format!("{UMBRAE_PREFIX}{did}/{}", cid.canonical())
 }
 
 /// The blobs the Umbrae path serves for `did`: every blob ref of each
@@ -50,12 +50,12 @@ pub fn hidden_path(did: &str, cid: &BlobCid) -> String {
 /// # Errors
 ///
 /// A database error.
-pub async fn hidden_refs(
+pub async fn umbrae_refs(
     pool: &PgPool,
     did: &str,
 ) -> Result<BTreeMap<BlobCid, String>, sqlx::Error> {
     let rows: Vec<(String, Vec<u8>)> = sqlx::query_as(&format!(
-        "SELECT uri, value_cbor FROM subject_snapshot WHERE did = $1 AND {HIDDEN_URI_SQL}
+        "SELECT uri, value_cbor FROM subject_snapshot WHERE did = $1 AND {UMBRAE_URI_SQL}
          ORDER BY observed_at DESC, id DESC"
     ))
     .bind(did)
@@ -63,7 +63,7 @@ pub async fn hidden_refs(
     .await?;
     let mut out = BTreeMap::new();
     for (uri, block) in rows {
-        if hidden_author_segment(&uri) != Some(did) {
+        if umbrae_author_segment(&uri) != Some(did) {
             continue;
         }
         let Ok(value) = decode_block(&block) else {
@@ -76,61 +76,61 @@ pub async fn hidden_refs(
     Ok(out)
 }
 
-/// prism's `getHiddenBlob`, or nothing.
-pub trait HiddenBlobs: Send + Sync {
-    /// Whether Umbrae-post reads are on (`[prism] hidden_posts = "read"`).
+/// prism's `getUmbraeBlob`, or nothing.
+pub trait UmbraeBlobs: Send + Sync {
+    /// Whether Umbrae-post reads are on (`[prism] umbrae_posts = "read"`).
     fn reads(&self) -> bool;
 
     /// The bytes prism serves for `cid` of the Umbrae post `uri`, or `None`
     /// for any failure. Unchecked: the caller checks the CID.
-    fn get(&self, uri: &HiddenUri, cid: &BlobCid) -> BoxFuture<'static, Option<Vec<u8>>>;
+    fn get(&self, uri: &UmbraeUri, cid: &BlobCid) -> BoxFuture<'static, Option<Vec<u8>>>;
 }
 
 /// No Umbrae-post media: reads are off, and nothing is ever sent.
 #[derive(Debug, Default)]
-pub struct NoHiddenBlobs;
+pub struct NoUmbraeBlobs;
 
-impl HiddenBlobs for NoHiddenBlobs {
+impl UmbraeBlobs for NoUmbraeBlobs {
     fn reads(&self) -> bool {
         false
     }
 
-    fn get(&self, _uri: &HiddenUri, _cid: &BlobCid) -> BoxFuture<'static, Option<Vec<u8>>> {
+    fn get(&self, _uri: &UmbraeUri, _cid: &BlobCid) -> BoxFuture<'static, Option<Vec<u8>>> {
         Box::pin(async { None })
     }
 }
 
-/// `getHiddenBlob` through the shared prism client, with the interactive
+/// `getUmbraeBlob` through the shared prism client, with the interactive
 /// call class, only while Umbrae-post reads are on.
 #[derive(Debug, Clone)]
-pub struct PrismHiddenBlobs {
+pub struct PrismUmbraeBlobs {
     prism: Option<Arc<PrismClient>>,
     on: bool,
 }
 
-impl PrismHiddenBlobs {
+impl PrismUmbraeBlobs {
     /// prism's Umbrae blobs, read when `on` and a prism client exists.
     pub fn new(prism: Option<Arc<PrismClient>>, on: bool) -> Self {
         Self { prism, on }
     }
 }
 
-impl HiddenBlobs for PrismHiddenBlobs {
+impl UmbraeBlobs for PrismUmbraeBlobs {
     fn reads(&self) -> bool {
         self.on && self.prism.is_some()
     }
 
-    fn get(&self, uri: &HiddenUri, cid: &BlobCid) -> BoxFuture<'static, Option<Vec<u8>>> {
+    fn get(&self, uri: &UmbraeUri, cid: &BlobCid) -> BoxFuture<'static, Option<Vec<u8>>> {
         let prism = self.prism.clone().filter(|_| self.on);
         let body = serde_json::json!({ "uri": uri, "cid": cid.canonical() });
         Box::pin(async move {
             let prism = prism?;
             let answer = prism
                 .procedure(
-                    HIDDEN_BLOB_NSID,
+                    UMBRAE_BLOB_NSID,
                     &body,
                     CallClass::Interactive,
-                    HIDDEN_BLOB_LIMITS,
+                    UMBRAE_BLOB_LIMITS,
                 )
                 .await
                 .ok()?;
@@ -146,11 +146,11 @@ mod tests {
     const B: &str = "bafkreidm3nz7peth3rjf7rjdon6fq7m7kxuoc2hmryiiofneyo2hjpofmi";
 
     #[test]
-    fn the_hidden_path_names_the_did_and_canonical_cid() {
+    fn the_umbrae_path_names_the_did_and_canonical_cid() {
         let cid = BlobCid::parse(B).unwrap();
         assert_eq!(
-            hidden_path("did:plc:azaaaaaaaaaaaaaaaaaaaaaa", &cid),
-            format!("/ui/media/hidden/did:plc:azaaaaaaaaaaaaaaaaaaaaaa/{B}")
+            umbrae_path("did:plc:azaaaaaaaaaaaaaaaaaaaaaa", &cid),
+            format!("/ui/media/umbrae/did:plc:azaaaaaaaaaaaaaaaaaaaaaa/{B}")
         );
     }
 }

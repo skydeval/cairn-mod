@@ -19,7 +19,7 @@ SET LOCAL lock_timeout = '5s';
 INSERT INTO service_state (key, value, updated_at)
 SELECT 'audit_chain_per_labeler',
        CASE WHEN EXISTS (SELECT 1 FROM moderation_event)
-                 OR EXISTS (SELECT 1 FROM private_view)
+                 OR EXISTS (SELECT 1 FROM kryphocron_view)
                  OR EXISTS (SELECT 1 FROM config_change)
                  OR EXISTS (SELECT 1 FROM label_action)
             THEN '{"pending": true}'::jsonb

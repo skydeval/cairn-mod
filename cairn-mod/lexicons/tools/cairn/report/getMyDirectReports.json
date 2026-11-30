@@ -42,9 +42,9 @@
           "refs": [
             "com.atproto.admin.defs#repoRef",
             "com.atproto.repo.strongRef",
-            "tools.cairn.moderation.defs#hiddenPostRef"
+            "tools.cairn.moderation.defs#umbraePostRef"
           ],
-          "description": "What was reported; an Umbrae post as its hiddenPostRef, never its author's account."
+          "description": "What was reported; an Umbrae post as its umbraePostRef, never its author's account."
         },
         "state": { "type": "string", "knownValues": ["open", "closed"], "description": "open until the report is closed." },
         "createdAt": { "type": "string", "format": "datetime" },

@@ -47,7 +47,7 @@ use url::Url;
 
 use super::registry::{DocMode, Entry, Identity, Kind, Labeler, Registry, Side};
 use crate::cli::publish_service_record::{
-    REASON_SET_COLLECTION, SERVICE_COLLECTION, hide_report_lists, private_service_record,
+    REASON_SET_COLLECTION, SERVICE_COLLECTION, hide_report_lists, kryphocron_service_record,
     service_record_for,
 };
 use crate::clients::did::{DidResolver, Freshness};
@@ -209,7 +209,7 @@ pub fn local_record(
         }
         // A twin's record and a labels-only record have the same shape:
         // the value set, and the three lists present and empty.
-        RecordKind::Service => Some(private_service_record(definitions, created_at)),
+        RecordKind::Service => Some(kryphocron_service_record(definitions, created_at)),
         RecordKind::ReasonSet if public_moderation => Some(reasons.reason_set_record(created_at)),
         RecordKind::ReasonSet | RecordKind::Profile => None,
     }

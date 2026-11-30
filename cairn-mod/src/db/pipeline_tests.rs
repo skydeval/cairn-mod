@@ -4,7 +4,7 @@ use std::time::Duration;
 use chrono::{DateTime, Utc};
 use sqlx::PgPool;
 
-use super::audit::{self, ChainTable, LinkFault, NewEvent, NewPrivateView};
+use super::audit::{self, ChainTable, LinkFault, NewEvent, NewKryphocronView};
 use super::locks;
 use super::txn::{LockOrderError, OrderedTx, OutboxKey, RowLock, Step, TxError};
 
@@ -200,7 +200,7 @@ async fn chain_appends_need_the_chain_tip_lock(pool: PgPool) {
         LockOrderError::NeedsChainTip
     );
     assert_eq!(
-        order_err(audit::append_private_view(&mut tx, &view(1)).await),
+        order_err(audit::append_kryphocron_view(&mut tx, &view(1)).await),
         LockOrderError::NeedsChainTip
     );
     assert_eq!(
@@ -231,8 +231,8 @@ fn event(i: i64) -> NewEvent {
     }
 }
 
-fn view(i: i64) -> NewPrivateView {
-    NewPrivateView {
+fn view(i: i64) -> NewKryphocronView {
+    NewKryphocronView {
         moderator_did: "did:plc:modzaaaaaaaaaaaaaaaaaaaa".into(),
         subject_uri: format!(
             "at://did:plc:azaaaaaaaaaaaaaaaaaaaaaa/tools.kryphocron.feed.postPrivate/{i}"
@@ -240,7 +240,7 @@ fn view(i: i64) -> NewPrivateView {
         cid: "bafyreigyyom43xdqbfiynts3lbxstm6tfujv5hjwtwlsu55scocys7iwae".into(),
         basis: "record".into(),
         rationale: format!("reason {i}"),
-        ..NewPrivateView::default()
+        ..NewKryphocronView::default()
     }
 }
 
@@ -250,7 +250,9 @@ async fn append_one(pool: &PgPool, i: i64) -> audit::Appended {
     let a = if i % 2 == 0 {
         audit::append_event(&mut tx, &event(i)).await.unwrap()
     } else {
-        audit::append_private_view(&mut tx, &view(i)).await.unwrap()
+        audit::append_kryphocron_view(&mut tx, &view(i))
+            .await
+            .unwrap()
     };
     tx.commit().await.unwrap();
     a
@@ -272,7 +274,7 @@ async fn concurrent_appends_from_both_tables_form_one_valid_chain(pool: PgPool) 
     assert!(report.is_clean(), "{:?}", report.broken);
 
     let seqs: Vec<i64> = sqlx::query_scalar(
-        "SELECT chain_seq FROM moderation_event UNION ALL SELECT chain_seq FROM private_view
+        "SELECT chain_seq FROM moderation_event UNION ALL SELECT chain_seq FROM kryphocron_view
          ORDER BY 1",
     )
     .fetch_all(&pool)
@@ -280,7 +282,7 @@ async fn concurrent_appends_from_both_tables_form_one_valid_chain(pool: PgPool) 
     .unwrap();
     assert_eq!(seqs, (1..=24).collect::<Vec<_>>(), "one gapless chain");
     let (events, views): (i64, i64) = sqlx::query_as(
-        "SELECT (SELECT count(*) FROM moderation_event), (SELECT count(*) FROM private_view)",
+        "SELECT (SELECT count(*) FROM moderation_event), (SELECT count(*) FROM kryphocron_view)",
     )
     .fetch_one(&pool)
     .await
@@ -289,7 +291,7 @@ async fn concurrent_appends_from_both_tables_form_one_valid_chain(pool: PgPool) 
     // The genesis row links to zeros.
     let first_prev: Vec<u8> = sqlx::query_scalar(
         "SELECT prev_hash FROM moderation_event WHERE chain_seq = 1
-         UNION ALL SELECT prev_hash FROM private_view WHERE chain_seq = 1",
+         UNION ALL SELECT prev_hash FROM kryphocron_view WHERE chain_seq = 1",
     )
     .fetch_one(&pool)
     .await
@@ -321,14 +323,14 @@ async fn verify_reports_a_tampered_row(pool: PgPool) {
 
     // Edit a reveal row's rationale too.
     let view_row = appended[3];
-    sqlx::query("UPDATE private_view SET rationale = 'other' WHERE id = $1")
+    sqlx::query("UPDATE kryphocron_view SET rationale = 'other' WHERE id = $1")
         .bind(view_row.id)
         .execute(&pool)
         .await
         .unwrap();
     let report = audit::verify(&pool).await.unwrap();
     assert_eq!(report.broken.len(), 2);
-    assert_eq!(report.broken[1].table, ChainTable::PrivateView);
+    assert_eq!(report.broken[1].table, ChainTable::KryphocronView);
     assert_eq!(report.broken[1].id, view_row.id);
 
     // Deleting a row breaks the next row's prev link.
@@ -340,7 +342,7 @@ async fn verify_reports_a_tampered_row(pool: PgPool) {
     let report = audit::verify(&pool).await.unwrap();
     assert!(
         report.broken.iter().any(|b| b.id == appended[1].id
-            && b.table == ChainTable::PrivateView
+            && b.table == ChainTable::KryphocronView
             && b.fault == LinkFault::PrevMismatch),
         "{:?}",
         report.broken

@@ -9,7 +9,7 @@
 use serde_json::{Value, json};
 use sqlx::PgPool;
 
-use super::private_tests::{
+use super::kryphocron_tests::{
     MARK_TEXT, MODERATOR, PP, TRIAGE, count, env, event_on, post, post_with, stored, uri, views,
 };
 use crate::auth::roles::Role;
@@ -55,7 +55,7 @@ fn plain(extra: Value) -> Value {
 /// Store `v` as a held version of `u`; returns its CID.
 async fn hold(pool: &PgPool, did: &str, rkey: &str, v: &Value) -> String {
     let (cid, block) = stored(v);
-    VersionFixture::new(&TestSubject::private_post(did, rkey), &cid)
+    VersionFixture::new(&TestSubject::kryphocron_post(did, rkey), &cid)
         .value(block)
         .insert(pool)
         .await;
@@ -103,7 +103,7 @@ async fn context_posts_show_decoded_and_capture_one_hop_from_an_anchor(pool: PgP
         &post_with("3kq1", &json!({"text": PARENT_TEXT}), json!({})),
     )
     .await;
-    let t = super::private_tests::sign_in(&pool, TRIAGE, Role::Triage).await;
+    let t = super::kryphocron_tests::sign_in(&pool, TRIAGE, Role::Triage).await;
 
     // The parent shows decoded (as parent and root); the quote, not held,
     // is offered Capture with its anchor and relation.
@@ -202,11 +202,11 @@ async fn an_embed_or_content_quote_on_the_anchor_is_an_edge(pool: PgPool) {
         &pool,
         AUTHOR,
         "3kv1",
-        &super::private_tests::post_quoting("3kv1", &r2),
+        &super::kryphocron_tests::post_quoting("3kv1", &r2),
     )
     .await;
-    let m = super::private_tests::sign_in(&pool, MODERATOR, Role::Moderator).await;
-    let t = super::private_tests::sign_in(&pool, TRIAGE, Role::Triage).await;
+    let m = super::kryphocron_tests::sign_in(&pool, MODERATOR, Role::Moderator).await;
+    let t = super::kryphocron_tests::sign_in(&pool, TRIAGE, Role::Triage).await;
     assert!(context_of(&e.screen(&t.0, &a1).await).contains(&r1));
     assert!(context_of(&e.screen(&t.0, &a2).await).contains(&r2));
     for (who, r, a) in [(&m, &r1, &a1), (&t, &r2, &a2)] {
@@ -241,7 +241,7 @@ fn listed(u: &str) -> ListedPost {
 #[crate::testing::cairn_test]
 async fn listings_check_the_basis_first_and_write_nothing(pool: PgPool) {
     let e = env(&pool).await;
-    let t = super::private_tests::sign_in(&pool, TRIAGE, Role::Triage).await;
+    let t = super::kryphocron_tests::sign_in(&pool, TRIAGE, Role::Triage).await;
     let p1 = uri("3kl1");
     // No basis: refused, with no upstream call.
     let (s, body) = e
@@ -300,7 +300,7 @@ async fn listings_check_the_basis_first_and_write_nothing(pool: PgPool) {
     event_on(&pool, AUTHOR, "").await;
     let p3 = uri("3kp3");
     hold(&pool, AUTHOR, "3kp3", &post("3kp3", json!({}))).await;
-    let before = super::private_tests::all_rows(&pool).await;
+    let before = super::kryphocron_tests::all_rows(&pool).await;
     *e.index.list.lock().unwrap() = Some(ListAnswer::Page {
         posts: vec![listed(&p3), listed(&other_uri("x"))],
         cursor: None,
@@ -373,5 +373,5 @@ async fn listings_check_the_basis_first_and_write_nothing(pool: PgPool) {
     assert!(screen.contains("Kryphocron posts"));
     let section = &screen[screen.find("id=\"kryphocron-posts\"").unwrap()..];
     assert!(section.contains(MARK_TEXT), "{section}");
-    assert_eq!(super::private_tests::all_rows(&pool).await, before);
+    assert_eq!(super::kryphocron_tests::all_rows(&pool).await, before);
 }

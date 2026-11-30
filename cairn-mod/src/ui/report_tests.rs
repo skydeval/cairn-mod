@@ -456,13 +456,13 @@ async fn reassign_and_previous_next(pool: PgPool) {
 /// its note inputs carry the note warnings for every member; an account's
 /// report lists its held kryphocron posts decoded.
 #[crate::testing::cairn_test]
-async fn the_report_screen_shows_private_posts_decoded_with_the_note_warnings(pool: PgPool) {
-    use super::private_tests::{MARK_TEXT, post, sign_in, stored, views};
-    let e = super::private_tests::env(&pool).await;
+async fn the_report_screen_shows_kryphocron_posts_decoded_with_the_note_warnings(pool: PgPool) {
+    use super::kryphocron_tests::{MARK_TEXT, post, sign_in, stored, views};
+    let e = super::kryphocron_tests::env(&pool).await;
     let author = crate::intake::tests::AUTHOR;
     let strict = queue(&pool, "Strict queue", true).await;
     let (cid, block) = stored(&post("3kr1", json!({})));
-    let subject = TestSubject::private_post(author, "3kr1");
+    let subject = TestSubject::kryphocron_post(author, "3kr1");
     VersionFixture::new(&subject, &cid)
         .value(block)
         .insert(&pool)
@@ -509,7 +509,7 @@ async fn the_report_screen_shows_private_posts_decoded_with_the_note_warnings(po
         .insert(&pool)
         .await;
     let (cid2, block2) = stored(&post("3kr2", json!({})));
-    VersionFixture::new(&TestSubject::private_post(author, "3kr2"), &cid2)
+    VersionFixture::new(&TestSubject::kryphocron_post(author, "3kr2"), &cid2)
         .value(block2)
         .insert(&pool)
         .await;

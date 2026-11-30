@@ -85,7 +85,8 @@ async fn a_report_is_materialized_by_one_tick(pool: PgPool) {
 async fn drain_materializes_a_backlog(pool: PgPool) {
     let mut last = 0;
     for i in 0..250 {
-        let subject = TestSubject::private_post("did:plc:azaaaaaaaaaaaaaaaaaaaaaa", &i.to_string());
+        let subject =
+            TestSubject::kryphocron_post("did:plc:azaaaaaaaaaaaaaaaaaaaaaa", &i.to_string());
         last = EventFixture::new("modEventReport", &subject)
             .report_type(SPAM)
             .insert(&pool)
