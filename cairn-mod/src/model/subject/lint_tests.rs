@@ -78,6 +78,7 @@ const ALLOW: &[(&str, &str, &str)] = &[
     ("src/model/subject/sql.rs", "convo_report_sql", "S2"),
     ("src/model/subject/sql.rs", "record_report_sql", "S2"),
     ("src/model/subject/sql.rs", "report_collections_sql", "S2"),
+    ("src/model/subject/sql.rs", "Rows::push_where", "S2"),
     ("src/model/subject/sql.rs", "account_event_sql", "S2"),
     (
         "src/model/subject/sql.rs",
