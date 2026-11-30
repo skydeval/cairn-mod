@@ -304,9 +304,9 @@ pub struct ServiceConfig {
     /// an https URL template holding `{actor}` once (the labeler's handle,
     /// else its DID). Default [`DEFAULT_PROFILE_LINK`].
     pub profile_link: String,
-    /// `horizon_url`: Horizon's https origin, for the Post card's "Open in
-    /// Horizon" (`<horizon_url>/profile/<did>/post/<rkey>`, `ppost` for a
-    /// kryphocron post). Optional: without it the card has no such link.
+    /// `horizon_url`: Horizon's https origin, the default client of the Post
+    /// card's "Open in" link while none is set in the UI (Configure →
+    /// Client, whose value wins). Optional.
     pub horizon_url: Option<String>,
     /// `horizon_origins`: more https origins (no path, query or fragment)
     /// allowed for CORS on Horizon's direct report methods only, each

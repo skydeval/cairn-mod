@@ -111,7 +111,8 @@ pub struct PanelConfig {
     /// The service's name signing the automated strike email (`[ui]
     /// oauth_client_name`).
     pub service_name: String,
-    /// `[service] horizon_url` (the Post card's Open in Horizon).
+    /// `[service] horizon_url`: the client while none is set in the UI
+    /// ([`super::client`]).
     pub horizon_url: Option<String>,
     /// The blob divert service's origin (`[blob_divert] url`), when one is
     /// configured: the divert is offered only then.

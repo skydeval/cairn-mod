@@ -23,8 +23,8 @@
 //!   images with their alt text, a video, an external link card, a quote
 //!   (built from the quoted record's captured version, else a link to its
 //!   subject screen), "Replying to …", `createdAt` (absolute on the focused
-//!   post), and the labels in force; "Open in Horizon" when `[service]
-//!   horizon_url` is set;
+//!   post), and the labels in force; "Open in" the client when one is
+//!   set ([`super::client`]);
 //! - **media is blurred**: every image, video and link thumbnail renders
 //!   blurred under a "Show media" control (`templates/media_veil.html`, a
 //!   `<details>` toggle, so no script), revealed one item at a time by a
@@ -295,8 +295,10 @@ pub struct Preview {
     pub deleted: String,
     /// The labels in force.
     pub labels: Vec<String>,
-    /// The post in Horizon, or empty.
-    pub horizon_href: String,
+    /// The subject in the client ([`super::client`]), or empty.
+    pub client_href: String,
+    /// The client's name, for "Open in ...".
+    pub client_name: String,
 }
 
 /// The Post card, rendered.
@@ -945,27 +947,6 @@ async fn ancestors(
     Ok(out)
 }
 
-/// The post in Horizon (`<horizon_url>/profile/<did>/post/<rkey>`, `ppost`
-/// for a kryphocron post), or empty without a link or a record.
-pub fn horizon_link(horizon_url: Option<&str>, subject: &Subject) -> String {
-    let (Some(base), SubjectKind::Record(path)) = (horizon_url, subject.kind()) else {
-        return String::new();
-    };
-    let segment = if compat::is_private_collection(path.collection()) {
-        "ppost"
-    } else if path.collection() == "app.bsky.feed.post" {
-        "post"
-    } else {
-        return String::new();
-    };
-    let did = subject.did();
-    let rkey = path.rkey();
-    format!(
-        "{}/profile/{did}/{segment}/{rkey}",
-        base.trim_end_matches('/')
-    )
-}
-
 /// The Post card of `subject`: `view` gives the labels,
 /// `reported_cid` the version a report names (a report screen).
 ///
@@ -1057,7 +1038,8 @@ pub async fn gather(
 }
 
 /// The Post card of `subject` for the member `viewer`, rendered (see
-/// [`gather`]); `horizon_url` is `[service] horizon_url`.
+/// [`gather`]); `horizon_url` is `[service] horizon_url`, the client while
+/// none is set in the UI ([`super::client`]).
 ///
 /// # Errors
 ///
@@ -1074,7 +1056,9 @@ pub async fn render_for(
     let mut conn = pool.acquire().await?;
     let viewing = Viewing::of(&mut conn, viewer).await?;
     let mut p = gather(&mut conn, subject, view, reported_cid, viewing).await?;
-    p.horizon_href = horizon_link(horizon_url, subject);
+    let client = super::client::effective(pool, horizon_url).await?;
+    p.client_href = super::client::link(client.as_ref(), subject);
+    p.client_name = client.map(|c| c.name).unwrap_or_default();
     PreviewTemplate {
         p: &p,
         sortable,
@@ -1243,28 +1227,5 @@ mod tests {
         assert_eq!(ago("2026-11-10T20:00:00Z", now), "3d");
         assert_eq!(ago("2025-01-02T00:00:00Z", now), "Jan 2, 2025");
         assert_eq!(ago("not a time", now), "");
-    }
-
-    #[test]
-    fn the_horizon_link_names_post_or_ppost() {
-        let public =
-            Subject::record("at://did:plc:azaaaaaaaaaaaaaaaaaaaaaa/app.bsky.feed.post/3kx")
-                .unwrap();
-        let private = Subject::record(
-            "at://did:plc:azaaaaaaaaaaaaaaaaaaaaaa/tools.kryphocron.feed.postPrivate/3ky",
-        )
-        .unwrap();
-        let base = Some("https://horizon.example.com/");
-        assert_eq!(
-            horizon_link(base, &public),
-            "https://horizon.example.com/profile/did:plc:azaaaaaaaaaaaaaaaaaaaaaa/post/3kx"
-        );
-        assert_eq!(
-            horizon_link(base, &private),
-            "https://horizon.example.com/profile/did:plc:azaaaaaaaaaaaaaaaaaaaaaa/ppost/3ky"
-        );
-        assert_eq!(horizon_link(None, &public), "");
-        let account = Subject::account("did:plc:azaaaaaaaaaaaaaaaaaaaaaa").unwrap();
-        assert_eq!(horizon_link(base, &account), "");
     }
 }

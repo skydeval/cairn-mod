@@ -1,0 +1,40 @@
+{% extends "screen.html" %}
+{% block title %}client{% endblock %}
+{% block nav %}{% let current = "configure" %}{% include "nav.html" %}{% endblock %}
+{% block banners %}{% include "status.html" %}{% endblock %}
+{% block eyebrow %}<a href="/ui/configure">Configure</a> · Client{% endblock %}
+{% block content %}
+<p class="back"><a href="/ui/configure">← Configure</a></p>
+<h1>Configure</h1>
+{% let ctab = "client" %}{% include "configure_tabs.html" %}
+<p class="muted">The app cairn's "Open in" links lead to: a post or an account opens there in a new tab. Any client with the usual profile and post addresses works, such as bsky.app.</p>
+<section class="card" id="client">
+<h2>The client</h2>
+{% match client %}{% when Some with (c) %}<dl class="facts">
+<dt>Address</dt><dd><code>{{ c.url }}</code></dd>
+<dt>Links read</dt><dd>Open in {{ c.name }}</dd>
+<dt>Kryphocron and Umbrae posts</dt><dd>{% if c.layers %}Linked: this client shows them.{% else %}Not linked: this client does not show them.{% endif %}</dd>
+<dt>Set</dt><dd>{% match stored %}{% when Some with (s) %}On this screen by {{ s.set_by }}, {{ s.set_at }}{% when None %}In the configuration file (<code>[service] horizon_url</code>), the default while nothing is saved here{% endmatch %}</dd>
+</dl>{% when None %}<p>No client is set, so cairn shows no "Open in" links.</p>{% endmatch %}
+</section>
+<section class="card" id="set-client">
+<h2>{% if stored.is_some() %}Change the client{% else %}Set the client{% endif %}</h2>
+{% if !edit %}<p class="muted">Read only: a member with labeler.setup on the primary labeler (an owner or an admin) sets the client.</p>{% else %}
+<form method="post" action="/ui/configure/client" class="stack">
+<input type="hidden" name="csrf" value="{{ csrf }}">
+<label>Address <input name="url" value="{{ form_url }}" placeholder="atzenith.social" required></label>
+<p class="muted">The site's address only, with no path. It is always opened over https.</p>
+<label>Name <input name="name" maxlength="40" value="{{ form_name }}" placeholder="Zenith"></label>
+<p class="muted">What the links call it: "Open in Zenith". Empty: the address's host.</p>
+<label><input type="checkbox" name="layers"{% if form_layers %} checked{% endif %}> This client shows kryphocron and Umbrae posts</label>
+<p class="muted">Leave it off for a client that only shows public posts: kryphocron and Umbrae posts then get no link.</p>
+<div class="row"><button type="submit">Save client</button></div>
+</form>
+{% if stored.is_some() %}<form method="post" action="/ui/configure/client" class="row">
+<input type="hidden" name="csrf" value="{{ csrf }}">
+<input type="hidden" name="op" value="clear">
+<button type="submit" class="danger">Clear</button>
+<span class="muted">{% if file.is_empty() %}cairn then shows no "Open in" links.{% else %}cairn then uses the configuration file's <code>{{ file }}</code>.{% endif %}</span>
+</form>{% endif %}{% endif %}
+</section>
+{% endblock %}

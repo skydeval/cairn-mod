@@ -314,10 +314,32 @@ Horizon sends reports to cairn and shows its labels. Point it at the
   labeler.
 - `EXPO_PUBLIC_*` values are fixed at build time, so rebuild Horizon after
   changing it. Then check that the report dialog lists cairn's reasons.
-- Set cairn's `[service] horizon_url` to Horizon's origin to get Open in
-  Horizon links on the Post card.
+- Set Horizon as cairn's client to get Open in Horizon links on the Post
+  card (see [The client](#the-client)).
 - Community-only reporting accepts Horizon's OAuth `client_id`s by default
   (see [Labelers](labelers.md#who-can-report)).
+
+### The client
+
+The Post card's "Open in" link opens a post or an account in a client app.
+An owner or an admin sets which one in the UI, under **Configure → Client**:
+
+- **Address**: the client's site, such as `zenith.example.com` or
+  `https://bsky.app`. https only, with no path.
+- **Name**: what the link calls it ("Open in Zenith"). Left empty, the
+  address's host.
+- **This client shows kryphocron and Umbrae posts**: leave it off for a
+  client that only shows public posts. Kryphocron and Umbrae posts then get
+  no link.
+
+A save takes effect at once, with no restart, and is recorded in the audit
+log. Public posts and accounts use the addresses the common clients share
+(`/profile/<did>` and `/profile/<did>/post/<key>`).
+
+`[service] horizon_url` in the configuration file is an optional default: it
+applies only while nothing is saved on that screen, and the screen says
+which of the two is in use. Clearing the saved client returns to the file's
+value, or to no client and no links.
 
 ### Direct reports
 

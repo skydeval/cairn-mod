@@ -100,6 +100,7 @@ pub mod automated;
 pub mod capture;
 pub mod case;
 pub mod chat;
+pub mod client;
 pub mod communication;
 pub mod compose;
 pub mod configure;
@@ -670,6 +671,7 @@ fn routes(state: UiState) -> Router {
         .route("/ui/team/roster", axum::routing::post(team::set_roster))
         .route("/ui/team/remove", axum::routing::post(team::remove))
         .route(team::SWITCH_PATH, get(team::switcher).post(team::switch))
+        .route(client::PATH, get(client::configure).post(client::post))
         .route(verification::CONFIGURE_PATH, get(verification::configure))
         .route(
             verification::NOTE_PATH,
