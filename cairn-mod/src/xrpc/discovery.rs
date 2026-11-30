@@ -1019,9 +1019,9 @@ mod tests {
             Arc::new(SigningKey::from_bytes([4; 32])),
         );
         let exp = expected(&labelers, &pub_url, &priv_url);
-        // First check: the public document is right; the private one names
+        // First check: the public document is right; the kryphocron one names
         // the public origin, then (second check) the wrong key, then (third)
-        // is right. The private DID's first answer is also tried once
+        // is right. The kryphocron DID's first answer is also tried once
         // unresolvable below.
         stub.script(
             "GET",

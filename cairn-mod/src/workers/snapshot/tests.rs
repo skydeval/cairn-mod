@@ -1,5 +1,5 @@
 //! The retry pass against the intake's fakes (an attempt when the fallback
-//! opens, two workers one attempt, retry end, the private-post fallback).
+//! opens, two workers one attempt, retry end, the kryphocron-post fallback).
 
 use std::time::Duration;
 

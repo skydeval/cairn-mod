@@ -308,7 +308,7 @@ where
     }
 
     /// The thread above a reported post: its parent and the parent's
-    /// parent ([`ANCESTORS`] at most), each a post (public or private) cairn
+    /// parent ([`ANCESTORS`] at most), each a post (public or kryphocron) cairn
     /// does not hold yet, read and stored as a manual re-read is, so the
     /// report screen can show the conversation that led to it. Each parent
     /// is taken from the newest stored version of the post below it; a read
@@ -364,7 +364,7 @@ async fn held(pool: &sqlx::PgPool, uri: &str) -> Result<bool, sqlx::Error> {
 }
 
 /// The post the newest stored version of `uri` replies to: a public post or
-/// a private one.
+/// a kryphocron one.
 async fn stored_parent(pool: &sqlx::PgPool, uri: &str) -> Result<Option<String>, sqlx::Error> {
     let block: Option<Vec<u8>> = sqlx::query_scalar(
         "SELECT value_cbor FROM subject_snapshot WHERE uri = $1
@@ -377,13 +377,13 @@ async fn stored_parent(pool: &sqlx::PgPool, uri: &str) -> Result<Option<String>,
         .and_then(|b| crate::model::record::decode_block(&b).ok())
         .and_then(|v| {
             // A record value keeps the URIs it was written with: an old-form
-            // hidden parent is read in its new form.
+            // Umbrae parent is read in its new form.
             crate::model::context::reply_parent(&crate::model::record::value_to_json(&v))
                 .map(|p| crate::model::subject::umbrae_uri::normalize_stored(p).into_owned())
         })
         .filter(|p| match crate::model::subject::read_tier(p) {
-            // A hidden parent is read as hidden posts are (E5 alone); only a
-            // hidden post is a parent, never a repost.
+            // An Umbrae parent is read as Umbrae posts are (E5 alone); only an
+            // Umbrae post is a parent, never a repost.
             crate::model::subject::ReadTier::Hidden => {
                 crate::model::subject::HiddenUri::parse_post(p).is_some()
                     && crate::model::subject::Subject::hidden(p).is_ok()

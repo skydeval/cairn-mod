@@ -124,8 +124,8 @@ pub(crate) struct Index {
     pub(crate) list_calls: Mutex<Vec<ListBy>>,
     /// Every URI asked by `GET` (`getRecordVersions`).
     pub(crate) uris: Mutex<Vec<String>>,
-    /// Hidden-post reads are on (`[prism] hidden_posts = "read"`), and each
-    /// hidden post asked by `POST`.
+    /// Umbrae-post reads are on (`[prism] hidden_posts = "read"`), and each
+    /// Umbrae post asked by `POST`.
     pub(crate) hidden: Mutex<bool>,
     pub(crate) hidden_calls: Mutex<Vec<String>>,
 }

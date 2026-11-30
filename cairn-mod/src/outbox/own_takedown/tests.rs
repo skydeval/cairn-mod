@@ -476,7 +476,7 @@ async fn an_active_takedown_on_the_uri_or_the_did_is_under_the_rule_at_prism(poo
 
 /// The rule asks what cairn as a whole may have caused
 /// at prism, so a `!takedown` from any identity of the instance counts: the
-/// primary's twin on a private post, and another labeler's twin.
+/// primary's twin on a kryphocron post, and another labeler's twin.
 #[crate::testing::cairn_test]
 async fn a_takedown_from_any_identity_counts(pool: PgPool) {
     let p = TestSubject::private_post(DID, "3kpriv").uri().unwrap();
@@ -746,7 +746,7 @@ async fn a_version_under_an_account_row_is_asserted_without_live_state(pool: PgP
     assert!(live(&pool, &u).await.0.is_some(), "live state set");
 }
 
-/// An E5 `RecordNotFound` for a private post under cairn's takedown at
+/// An E5 `RecordNotFound` for a kryphocron post under cairn's takedown at
 /// prism leaves `e5_last_state` unchanged; outside it, `not_held`. An E5
 /// version stamps `e5_served_at`.
 #[crate::testing::cairn_test]

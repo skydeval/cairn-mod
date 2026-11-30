@@ -3,7 +3,7 @@
 //! **A case** is one of:
 //!
 //! - **a reports case:** one subject (an account, a record, a message, a
-//!   conversation or a hidden post) in the selected labeler's case space,
+//!   conversation or an Umbrae post) in the selected labeler's case space,
 //!   with its non-closed reports that are not appeals;
 //! - **an appeal case:** one appeal report on its own. Appeals keep their
 //!   own flow and are never merged into a reports case.
@@ -17,12 +17,12 @@
 //!   ([`QueueAccess`]) is left out, so a subject whose only open reports
 //!   are hidden is no case at all, and choosing a hidden queue is
 //!   `QueueNotFound`, as on the Reports screen;
-//! - a private post's text and media come from the Post card's builder
+//! - a kryphocron post's text and media come from the Post card's builder
 //!   ([`preview`]), so they are decoded only for a member of the moderation
 //!   team ([`preview::Viewing`]); anyone else gets [`preview::NOT_SHOWN`]
-//!   and no media. An Umbrae hidden post's come the same way, from the
+//!   and no media. An Umbrae post's come the same way, from the
 //!   versions cairn holds as Umbrae's rules read them, its media through the
-//!   hidden media path; a hidden repost's are those of the post it reposts
+//!   Umbrae media path; an Umbrae repost's are those of the post it reposts
 //!   ([`preview::reposted_post`]), and with no version held its excerpt is
 //!   [`preview::NO_COPY`]. A message and a conversation show no content
 //!   here, as their Post card shows none;
@@ -222,7 +222,7 @@ pub struct CaseFilter {
 /// One image or video of a case.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct MediaRef {
-    /// cairn's public or private media path.
+    /// cairn's public or kryphocron media path.
     pub src: String,
     /// The alt text, or empty.
     pub alt: String,
@@ -244,7 +244,7 @@ pub struct CaseSummary {
     /// Name and avatar from the stored profile.
     pub author: Author,
     /// The first [`EXCERPT_CHARS`] characters of the post's text, a
-    /// private post's only where the member reads private posts; else
+    /// kryphocron post's only where the member reads kryphocron posts; else
     /// empty, or [`preview::NOT_SHOWN`].
     pub excerpt: String,
     /// The most common reason, short ("spam").
@@ -551,8 +551,8 @@ fn what(subject: &Subject) -> &'static str {
         SubjectKind::Message { .. } => "the message",
         SubjectKind::Convo { .. } => "the conversation",
         SubjectKind::Hidden(h) => match h.kind() {
-            Some(crate::model::subject::HiddenKind::Repost) => "the hidden repost",
-            Some(crate::model::subject::HiddenKind::Post) | None => "the hidden post",
+            Some(crate::model::subject::HiddenKind::Repost) => "the Umbrae repost",
+            Some(crate::model::subject::HiddenKind::Post) | None => "the Umbrae post",
         },
     }
 }
@@ -565,7 +565,7 @@ fn excerpt_of(card: &preview::PostCard) -> String {
         return preview::REFUSED.to_owned();
     }
     if card.repost {
-        return "A repost of a hidden post.".to_owned();
+        return "A repost of an Umbrae post.".to_owned();
     }
     let text: String = card.text.iter().map(|s| s.text.as_str()).collect();
     let text = text.trim();
@@ -612,7 +612,7 @@ async fn content(
                 .unwrap_or_default();
             Ok((t.author, excerpt, media))
         }
-        // A hidden post's own; a hidden repost's post's, under the
+        // An Umbrae post's own; an Umbrae repost's post's, under the
         // reposter's card. The subject's DID is the `<author>` segment.
         SubjectKind::Hidden(h) => {
             let mut t = preview::compact_by(conn, h.as_bind(), did, viewing).await?;

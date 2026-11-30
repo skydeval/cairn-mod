@@ -145,7 +145,7 @@ pub(crate) struct Seeded {
     pub(crate) events: Vec<i64>,
 }
 
-/// Two private posts (text form and encoded) and a public one, each
+/// Two kryphocron posts (text form and encoded) and a public one, each
 /// reported; the encoded one taken down with a moderator note.
 pub(crate) async fn seed(pool: &PgPool) -> Seeded {
     identity(pool, AUTHOR, "author.example").await;
@@ -1033,7 +1033,7 @@ pub(crate) async fn label_event(
 
 /// The moderation views list cairn's
 /// labels from both labelers, each as the service's own (`src` the service
-/// DID) and unsigned; the inbox carries the private post's label value to
+/// DID) and unsigned; the inbox carries the kryphocron post's label value to
 /// its author.
 #[crate::testing::cairn_test]
 async fn compat_views_show_both_labelers_labels_as_the_services_own(pool: PgPool) {
@@ -1054,7 +1054,7 @@ async fn compat_views_show_both_labelers_labels_as_the_services_own(pool: PgPool
     label_event(&e, &private_uri, Some(&cid), &["!hide", "spam"], &[]).await;
     label_event(&e, &private_uri, Some(&cid), &[], &["spam"]).await;
     label_event(&e, AUTHOR, None, &["rude"], &[]).await;
-    // The stored rows: the post's on the private labeler, signed.
+    // The stored rows: the post's on the kryphocron twin, signed.
     let srcs: Vec<(String, String)> =
         sqlx::query_as("SELECT DISTINCT uri, src FROM label ORDER BY uri")
             .fetch_all(&pool)
@@ -1110,8 +1110,8 @@ async fn compat_views_show_both_labelers_labels_as_the_services_own(pool: PgPool
     assert_eq!(v["labels"][0]["src"], "did:web:mod.example");
     assert!(v["labels"][0].get("sig").is_none());
 
-    // The author's inbox reads the private post's labels from the private
-    // labeler: the value, never a label object.
+    // The author's inbox reads the kryphocron post's labels from the kryphocron
+    // twin: the value, never a label object.
     let author = e.issuer(AUTHOR);
     let (status, v) = e
         .get(

@@ -860,7 +860,7 @@ async fn account_lang_from_the_author_feed(pool: PgPool) {
     )
     .await;
     assert_eq!(calls(&r).len(), 8);
-    // A refused request (a non-member's private post) sends nothing.
+    // A refused request (a non-member's kryphocron post) sends nothing.
     let private = format!(
         "at://did:plc:nonmemberzaaaaaaaaaaaaaa/{}/3kp",
         crate::model::subject::POST_PRIVATE

@@ -1,28 +1,28 @@
-//! The Context section and the Private posts listing.
+//! The Context section and the Kryphocron posts listing.
 //!
-//! Every post here is shown as a client shows it, a private one decoded
-//! ([`super::preview::compact`]); a private post cairn has not captured yet
+//! Every post here is shown as a client shows it, a kryphocron one decoded
+//! ([`super::preview::compact`]); a kryphocron post cairn has not captured yet
 //! is offered **Capture** ([`super::capture`]), after which it shows
 //! decoded too.
 //!
-//! **Context** (a private post with a basis of its own, the anchor A): its
+//! **Context** (a kryphocron post with a basis of its own, the anchor A): its
 //! subject screen lists the parent, root and quoted posts of A's held
 //! versions (the quote from the clear `quote`, the record-level `embed` or
 //! the decoded content), each marked with the versions that name it, and
 //! two paged listings from prism, `GET /ui/context?anchor=A&relation=reply|
 //! quoted_by` (E5 `replyParent = A` / `quoteOf = A`, 25 per page).
 //!
-//! **A hidden post or repost** (an open Umbrae subject with a basis of its
-//! own, the same rule): its subject screen shows the hidden post its held
+//! **An Umbrae post or repost** (an open Umbrae subject with a basis of its
+//! own, the same rule): its subject screen shows the Umbrae post its held
 //! versions name, as Umbrae's rules read them ([`hidden_named`]): a post's
-//! quote of a hidden post in its own Umbrae (or, in a community, the same
+//! quote of an Umbrae post in its own Umbrae (or, in a community, the same
 //! community), or a repost's post. It is read
 //! from E5 alone, never a public source, and shown to the moderation team
 //! only. The posts quoting it are listed in the Thread lens's Quoted by
 //! section (E5 `quoteOf`), not here.
 //!
-//! **Private posts** (an account with the account basis): the private posts
-//! of the DID cairn holds, and `GET /ui/private-posts?did=D` pages, prism
+//! **Kryphocron posts** (an account with the account basis): the kryphocron posts
+//! of the DID cairn holds, and `GET /ui/kryphocron-posts?did=D` pages, prism
 //! first (E5 `author = D`); when that listing fails the page says so and
 //! lists from the author's PDS at once, and once it ends it offers
 //! "Continue with the author's PDS" (`source=pds`): the account check
@@ -32,7 +32,7 @@
 //! Every listing page re-checks the session (an active member, any role)
 //! and the basis before any upstream call: no basis of A is `403
 //! NotRevealable`, no account basis is `403 NoAccountBasis`. An entry not a
-//! private post of the expected shape is dropped. Listings write no rows and
+//! kryphocron post of the expected shape is dropped. Listings write no rows and
 //! log no record values.
 
 #![deny(clippy::wildcard_enum_match_arm)]
@@ -64,14 +64,14 @@ use crate::model::subject::{HiddenUri, POST_PRIVATE, Subject, SubjectKind};
 
 /// The context listing route.
 pub const CONTEXT_PATH: &str = "/ui/context";
-/// The Private posts listing route.
-pub const PRIVATE_POSTS_PATH: &str = "/ui/private-posts";
+/// The Kryphocron posts listing route.
+pub const PRIVATE_POSTS_PATH: &str = "/ui/kryphocron-posts";
 /// An E5 listing page.
 pub const E5_PAGE: u8 = 25;
 /// A PDS `listRecords` page (5 records of at most 1,000,000 bytes of
 /// `encodedContent` each fit the 8 MiB cap).
 pub const PDS_PAGE: u32 = 5;
-/// The most held private posts the Private posts section shows.
+/// The most held kryphocron posts the Kryphocron posts section shows.
 pub const HELD_SHOWN: i64 = 50;
 
 /// What the author's PDS listing gave.
@@ -111,7 +111,7 @@ pub struct PostEntry {
     /// The post, rendered compact ([`CompactTemplate`]), when cairn holds a
     /// version; else empty.
     pub html: String,
-    /// A private post cairn has not captured: Capture is offered.
+    /// A kryphocron post cairn has not captured: Capture is offered.
     pub capture: bool,
     /// The CID the listing or reference names, or empty.
     pub cid: String,
@@ -138,7 +138,7 @@ fn render_err(_: askama::Error) -> Error {
 }
 
 /// The entry for `uri`: the post decoded when held, else Capture for a
-/// private post (and a link for a public one).
+/// kryphocron post (and a link for a public one).
 async fn entry(conn: &mut PgConnection, uri: &str, viewing: Viewing) -> Result<PostEntry, Error> {
     let mut e = PostEntry {
         uri: uri.to_owned(),
@@ -365,7 +365,7 @@ pub async fn context_listing(
     ))
 }
 
-/// The Private posts listing's query.
+/// The Kryphocron posts listing's query.
 #[derive(Debug, Default, Deserialize)]
 #[serde(default)]
 pub struct PrivatePostsQuery {
@@ -377,7 +377,7 @@ pub struct PrivatePostsQuery {
     pub cursor: String,
 }
 
-/// `GET /ui/private-posts` (module docs).
+/// `GET /ui/kryphocron-posts` (module docs).
 pub async fn private_posts(
     State(st): State<UiState>,
     headers: HeaderMap,
@@ -552,7 +552,7 @@ pub async fn anchor_refs(
         }
         for (relation, uri, cid) in found {
             // A record value keeps the URIs it was written with: an old-form
-            // hidden reference is read in its new form.
+            // Umbrae reference is read in its new form.
             let uri = crate::model::subject::umbrae_uri::normalize_stored(&uri).into_owned();
             let hidden = crate::model::subject::is_hidden_uri(&uri);
             if !(uri.starts_with("at://") || hidden) || uri == anchor {
@@ -586,7 +586,7 @@ pub struct ContextSectionTemplate<'a> {
     pub quotes: &'a str,
 }
 
-/// The Private posts section on an account's screen.
+/// The Kryphocron posts section on an account's screen.
 #[derive(Template)]
 #[template(path = "private_posts_section.html")]
 pub struct PrivatePostsTemplate<'a> {
@@ -598,7 +598,7 @@ pub struct PrivatePostsTemplate<'a> {
     pub listing: &'a str,
 }
 
-/// The hidden post a hidden subject's held versions name, on its subject
+/// The Umbrae post an Umbrae subject's held versions name, on its subject
 /// screen.
 #[derive(Template)]
 #[template(path = "hidden_named_section.html")]
@@ -609,8 +609,8 @@ pub struct HiddenNamedTemplate<'a> {
     pub refs: &'a [PostEntry],
 }
 
-/// The hidden posts the held versions of the hidden record `anchor` name,
-/// as Umbrae's rules read each version: a post's quote of a hidden post, or
+/// The Umbrae posts the held versions of the Umbrae record `anchor` name,
+/// as Umbrae's rules read each version: a post's quote of an Umbrae post, or
 /// a repost's post, each in `anchor`'s own Umbrae, or in a community, in
 /// another member's Umbrae of it (Umbrae refuses any other). `(relation, URI, CID, the versions naming it)`. None in a build
 /// without Umbrae support.
@@ -648,7 +648,7 @@ pub async fn hidden_refs(
     Ok(refs)
 }
 
-/// The hidden post one version `v` of the hidden record `anchor` names.
+/// The Umbrae post one version `v` of the Umbrae record `anchor` names.
 #[cfg(feature = "umbrae")]
 fn hidden_named_by(anchor: &str, v: &Value) -> Option<(&'static str, String, String)> {
     use crate::private_labeler::hidden::{HiddenRecord, classify};
@@ -658,18 +658,18 @@ fn hidden_named_by(anchor: &str, v: &Value) -> Option<(&'static str, String, Str
     }
 }
 
-/// A build without Umbrae support reads no hidden record.
+/// A build without Umbrae support reads no Umbrae record.
 #[cfg(not(feature = "umbrae"))]
 fn hidden_named_by(_anchor: &str, _v: &Value) -> Option<(&'static str, String, String)> {
     None
 }
 
-/// The hidden posts a hidden subject's held versions name
+/// The Umbrae posts an Umbrae subject's held versions name
 /// ([`hidden_refs`]), each shown as a client shows it, under the reveal
-/// basis: `None` unless the subject is an open hidden post or repost with a
+/// basis: `None` unless the subject is an open Umbrae post or repost with a
 /// basis of its own in cairn's log ([`own_basis`]) and the viewer is on the
 /// moderation team. A named post cairn does not hold yet is read now, from
-/// E5 alone (a hidden post's read tier), and stored as any read is; one
+/// E5 alone (an Umbrae post's read tier), and stored as any read is; one
 /// that still is not held shows as its link.
 ///
 /// # Errors
@@ -698,7 +698,7 @@ pub async fn hidden_named(
             && !crate::purge::marked(&mut *conn, &author).await?
             && let Err(e) = svc.manual_reread(&uri, &author).await
         {
-            // The author's DID only: a hidden URI is never logged.
+            // The author's DID only: an Umbrae URI is never logged.
             tracing::warn!(event = "hidden_named_read_failed", did = %author, status = %e.status());
         }
         let mut e = PostEntry {
@@ -718,10 +718,10 @@ pub async fn hidden_named(
     Ok(Some(out))
 }
 
-/// The Context section (a private post with a basis of its own), the
-/// Private posts section (an account with the account basis) or a hidden
+/// The Context section (a kryphocron post with a basis of its own), the
+/// Kryphocron posts section (an account with the account basis) or an Umbrae
 /// subject's named post ([`hidden_named`]), rendered, or empty. `service`
-/// reads a named hidden post cairn does not hold yet.
+/// reads a named Umbrae post cairn does not hold yet.
 ///
 /// # Errors
 ///
@@ -758,7 +758,7 @@ pub async fn section_for(
             .render()
             .map_err(render_err)
         }
-        // A hidden post's quoted post, or a hidden repost's post.
+        // An Umbrae post's quoted post, or an Umbrae repost's post.
         SubjectKind::Hidden(_) => {
             let refs = hidden_named(&mut c, service, subject, viewing)
                 .await?
@@ -775,7 +775,7 @@ pub async fn section_for(
                 .render()
                 .map_err(render_err)
         }
-        // A chat subject has no private posts to show.
+        // A chat subject has no kryphocron posts to show.
         SubjectKind::Message { .. } | SubjectKind::Convo { .. } => Ok(String::new()),
         SubjectKind::Account => {
             let did = subject.did();

@@ -81,7 +81,7 @@ async fn a_report_is_answered_as_ozone_answers_it(pool: PgPool) {
     assert_eq!(status, "matched");
 }
 
-/// A moderation labeler with no private
+/// A moderation labeler with no kryphocron
 /// twin refuses a report on a `postPrivate` with `400 SubjectOutOfScope`,
 /// before any read, and writes nothing.
 #[crate::testing::cairn_test]
@@ -120,7 +120,7 @@ async fn a_labeler_without_a_twin_refuses_a_private_post_report(pool: PgPool) {
 /// In `kryphocron_only`, with E1 saying
 /// "not a member", `createReport` on the public labeler takes a
 /// non-member's public post (prism does not hold it), a like and an
-/// account, with no E1 call. A private post still needs its author's
+/// account, with no E1 call. A kryphocron post still needs its author's
 /// membership.
 #[crate::testing::cairn_test]
 async fn a_non_members_public_subjects_are_reportable_in_kryphocron_only(pool: PgPool) {
@@ -156,7 +156,7 @@ async fn a_non_members_public_subjects_are_reportable_in_kryphocron_only(pool: P
         events,
         ["app.bsky.feed.post/3kpub", "app.bsky.feed.like/3klike", ""]
     );
-    // The private post: its author is no member, so it is refused.
+    // The kryphocron post: its author is no member, so it is refused.
     let headers = bearer(&who.token(|_, c| c.lxm = CREATE_REPORT.into()));
     let err = handle(&r, &headers, &body(REASON, post_subject(&cid)))
         .await

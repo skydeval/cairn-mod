@@ -1,7 +1,7 @@
 //! Horizon's member methods: the member's own token alone, with `aud`
 //! exactly the service DID; membership before anything the body names, so
-//! a non-member learns nothing; CORS for `[service] horizon_url` alone; a
-//! hidden post never in a public labeler's report text; and the reports
+//! a non-member learns nothing; CORS for `[service] horizon_url` alone; an
+//! Umbrae post never in a public labeler's report text; and the reports
 //! each kind of labeler files and lists.
 
 #![cfg_attr(not(feature = "umbrae"), allow(dead_code, unused_imports))]
@@ -241,7 +241,7 @@ async fn only_the_members_own_token_is_answered(pool: PgPool) {
 
 /// A non-member's `createDirectReport` gets byte-identical answers whatever
 /// the body names (a live Umbrae id, an unused one, a public labeler's DID,
-/// a hidden post, no body worth reading), and writes nothing;
+/// an Umbrae post, no body worth reading), and writes nothing;
 /// `getMyDirectReports` gives a non-member, and an ex-member, no entries.
 /// When E1 cannot answer, the first is `503 MembershipUnavailable` and the
 /// second still has no entries.
@@ -528,10 +528,10 @@ async fn a_pds_proxied_report_cannot_reach_an_umbrae_labeler(pool: PgPool) {
     assert_eq!(events(&pool).await, 0);
 }
 
-/// No hidden post reaches a public labeler's report text: a `reason`
+/// No Umbrae post reaches a public labeler's report text: a `reason`
 /// naming one is refused on `createDirectReport` to a public labeler and on
-/// the PDS-proxied `createReport`, and a PDS-proxied report naming a
-/// hidden post is refused outright.
+/// the PDS-proxied `createReport`, and a PDS-proxied report naming an
+/// Umbrae post is refused outright.
 #[crate::testing::cairn_test]
 async fn a_hidden_uri_never_lands_in_public_report_text(pool: PgPool) {
     let t = setup(&pool, true).await;
@@ -605,7 +605,7 @@ async fn a_hidden_uri_never_lands_in_public_report_text(pool: PgPool) {
     assert_eq!(public, 0);
 }
 
-/// A Horizon member's hidden-post reports after a router batch: the public
+/// A Horizon member's Umbrae-post reports after a router batch: the public
 /// labeler's report row joins its `hidden_evidence` on `event_id`, and the
 /// Umbrae moderation labeler's is one report row in its queue, keyed by
 /// the author's DID and the full URI. No `tools.ozone.*` answer on the
@@ -657,7 +657,7 @@ async fn hidden_post_reports_route_and_no_ozone_answer_names_them(pool: PgPool) 
             .await
             .unwrap();
     assert_eq!(rows, [(AUTHOR.to_owned(), hidden_uri())]);
-    // The primary's tools.ozone.* answers name no hidden post.
+    // The primary's tools.ozone.* answers name no Umbrae post.
     let m =
         t.e.member("did:plc:ozonemoderatorzaaaaaaaaa", Role::Moderator)
             .await;
@@ -893,10 +893,10 @@ async fn umbrae_work_notifies_no_one_and_leaves_the_inbox(pool: PgPool) {
 }
 
 /// A member's report to an Umbrae labeler lands in its case space by the
-/// member, and is listed with its Umbrae id; a hidden-post report to a
+/// member, and is listed with its Umbrae id; an Umbrae-post report to a
 /// public labeler is its author's account report with the post as
 /// evidence, listed as the `hiddenPostRef`; a public labeler takes nothing
-/// else here; a private post is refused on an Umbrae labeler; with Umbrae
+/// else here; a kryphocron post is refused on an Umbrae labeler; with Umbrae
 /// labelers off, the Umbrae id is not available and its entry is left out.
 #[cfg(feature = "umbrae")]
 #[crate::testing::cairn_test]
@@ -938,8 +938,8 @@ async fn reports_are_filed_and_listed_by_labeler(pool: PgPool) {
             .await
             .unwrap();
     assert_eq!(evidence, hidden_uri());
-    // A public labeler takes only a hidden post here; an unknown or
-    // labels-only id is not available; a private post not on Umbrae.
+    // A public labeler takes only an Umbrae post here; an unknown or
+    // labels-only id is not available; a kryphocron post not on Umbrae.
     let a = ask(&t, &who, CREATE_DIRECT_REPORT, &report(SERVICE, repo_ref())).await;
     assert_eq!(a.body["error"], "InvalidRequest");
     assert_ne!(a.body["message"], "labeler not available");
@@ -955,7 +955,7 @@ async fn reports_are_filed_and_listed_by_labeler(pool: PgPool) {
     });
     let a = ask(&t, &who, CREATE_DIRECT_REPORT, &report(UMBRAE, private)).await;
     assert_eq!(a.body["error"], "SubjectOutOfScope", "{}", a.body);
-    // The listing: newest first, the hidden post as its hiddenPostRef.
+    // The listing: newest first, the Umbrae post as its hiddenPostRef.
     let a = ask(&t, &who, GET_MY_DIRECT_REPORTS, &json!({})).await;
     let reports = a.body["reports"].as_array().unwrap().clone();
     assert_eq!(reports.len(), 2, "{}", a.body);
@@ -975,7 +975,7 @@ async fn reports_are_filed_and_listed_by_labeler(pool: PgPool) {
     )
     .await;
     assert_eq!(next.body["reports"][0]["labeler"], UMBRAE);
-    // Hidden-post reads off: a hiddenPostRef is refused before any write.
+    // Umbrae-post reads off: a hiddenPostRef is refused before any write.
     let before = events(&pool).await;
     let mut off = t.route.clone();
     let mut c = (*off.app.config).clone();

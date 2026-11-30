@@ -460,7 +460,7 @@ pub trait RecordSource: Send + Sync {
 }
 
 /// Lists an author's records at their PDS (`com.atproto.repo.listRecords`,
-/// unauthenticated): the Private posts section's fallback.
+/// unauthenticated): the Kryphocron posts section's fallback.
 pub trait RecordLister: Send + Sync {
     /// One page of `collection` in `did`'s repo at `host`.
     fn list_records(

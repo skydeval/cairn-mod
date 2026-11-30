@@ -13,7 +13,7 @@
 //! its own file under these rules: `[service] signing_key_path` signs the
 //! public labeler's labels (its DID document's `#atproto_label` key) and
 //! cairn's outbound service JWTs; `[private_labeler]
-//! signing_key_path` signs the private labeler's labels and nothing else.
+//! signing_key_path` signs the kryphocron twin's labels and nothing else.
 
 use std::fmt;
 use std::path::{Path, PathBuf};

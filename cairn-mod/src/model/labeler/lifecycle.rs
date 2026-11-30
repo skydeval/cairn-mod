@@ -477,8 +477,8 @@ pub async fn delete(
         .await?
         .rows_affected();
     // The Umbrae tables, for any labeler, before its events (the generic
-    // step below deletes `moderation_event` before them in name order): a
-    // hidden post's evidence on one of its events; a flag it raised, a flag
+    // step below deletes `moderation_event` before them in name order): an
+    // Umbrae post's evidence on one of its events; a flag it raised, a flag
     // to it, and a flag whose report is one of its events (the Umbrae case's
     // escalate event stays, and loses its "Flagged to" link); its records
     // and images.

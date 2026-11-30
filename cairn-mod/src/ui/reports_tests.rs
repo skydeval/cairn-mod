@@ -546,8 +546,8 @@ async fn the_list_and_detail_show_the_selected_labelers_reports(pool: PgPool) {
     assert_eq!(status, 400);
 }
 
-/// A row shows a record's clear fields only; a private post's
-/// gated fields never reach any response, and it is marked private.
+/// A row shows a record's clear fields only; a kryphocron post's
+/// gated fields never reach any response, and it is marked kryphocron.
 #[crate::testing::cairn_test]
 async fn no_gated_field_reaches_the_list(pool: PgPool) {
     let e = env(&pool, false).await;
@@ -581,7 +581,7 @@ async fn no_gated_field_reaches_the_list(pool: PgPool) {
                 assert!(!html.contains(secret), "{path} leaks {secret}");
             }
             assert!(html.contains("2026-01-02T00:00:00Z"), "the clear createdAt");
-            assert_eq!(html.matches("class=\"private\">private<").count(), 1);
+            assert_eq!(html.matches("class=\"private\">kryphocron<").count(), 1);
             assert!(html.contains("text: public words"), "a public post's text");
         }
     }

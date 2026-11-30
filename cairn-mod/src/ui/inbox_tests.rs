@@ -1,6 +1,6 @@
 //! The inbox preview tab and the appeal on the
 //! author's behalf: each section renders, the tab writes
-//! nothing and moves no watermark, a private post shows only its clear
+//! nothing and moves no watermark, a kryphocron post shows only its clear
 //! fields, and the appeal form files as the member in the author's name,
 //! with its CSRF check and the step-8 refusals.
 
@@ -40,7 +40,7 @@ fn tab(did: &str) -> String {
 async fn the_tab_shows_each_section_and_writes_nothing(pool: PgPool) {
     let e = env(&pool, false).await;
     let t = signed_in_as(&pool, TRIAGE, Role::Triage).await;
-    // A 48-hour suspension, a public post taken down, a private post taken
+    // A 48-hour suspension, a public post taken down, a kryphocron post taken
     // down with a stored snapshot, and a report the author filed, closed.
     let mut s = Event::new(EventType::Takedown, account(), MOD);
     s.duration_in_hours = Some(48);
@@ -176,7 +176,7 @@ async fn the_appeal_on_behalf(pool: PgPool) {
     let (_, html) = e.get(&loc, &t).await;
     assert!(html.contains(super::inbox::APPEAL_FILED), "{html}");
 
-    // Another author's private post (the account appeal above would block
+    // Another author's kryphocron post (the account appeal above would block
     // one of this author's): its screen carries the form; with the author
     // out of the community the member is refused, and told the author can
     // still appeal. (A public post is

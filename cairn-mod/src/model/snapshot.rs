@@ -26,7 +26,7 @@
 //! are the database clock (`clock_timestamp()`), except E5's own `indexed_at`
 //! and `live.at`, which are prism's.
 //!
-//! This module stores record values as published and never decodes private
+//! This module stores record values as published and never decodes kryphocron
 //! content: nothing here calls into [`crate::decode`].
 
 pub mod chain;
@@ -169,7 +169,7 @@ pub async fn store_version(
                 _ => "invalid_value",
             };
             // The URI is cairn's subject, not content; the value never logs.
-            // A hidden post's URI never logs either: its line goes at DEBUG
+            // An Umbrae post's URI never logs either: its line goes at DEBUG
             // without it.
             if crate::model::subject::read_tier(v.uri) == crate::model::subject::ReadTier::Hidden {
                 tracing::debug!(

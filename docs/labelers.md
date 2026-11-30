@@ -24,8 +24,8 @@ A moderation labeler works on up to three layers, and its page
 | Layer | What it moderates | Tab |
 |---|---|---|
 | Public | accounts and public records | Overview |
-| Kryphocron | kryphocron private posts, through its [kryphocron twin](#kryphocron-twins) | **Kryphocron** |
-| Umbrae | Umbrae hidden posts and reposts, through its [Umbrae twin](#umbrae-twins) | **Umbrae** |
+| Kryphocron | kryphocron posts, through its [kryphocron twin](#kryphocron-twins) | **Kryphocron** |
+| Umbrae | Umbrae posts and reposts, through its [Umbrae twin](#umbrae-twins) | **Umbrae** |
 
 Moderators pick a labeler, never a layer. A label, an action, a case, a
 history or a report on a subject is carried out on the layer that subject
@@ -41,7 +41,7 @@ Each labeler's type is chosen when it is created and fixed after that.
 | Cases, events, queues, settings | its own | none |
 | Takedowns | yes | no |
 | Labels | through the action panel | on its Labels page |
-| Subjects | accounts, `app.bsky.*` records, private posts (with a twin) | accounts and `app.bsky.*` records |
+| Subjects | accounts, `app.bsky.*` records, kryphocron posts (with a twin) | accounts and `app.bsky.*` records |
 | Ozone API | an Ozone instance of its own, on its own host | no |
 | Kryphocron twin | optional | never |
 | prism | follows it | doesn't |
@@ -52,17 +52,17 @@ Each moderation labeler's cases stay its own.
 ## Kryphocron twins
 
 A twin is a second identity of a moderation labeler that signs the labels
-on kryphocron private posts (`tools.kryphocron.*` records) and serves them
-only to prism, which must authenticate. cairn routes by subject: a private
+on kryphocron posts (`tools.kryphocron.*` records) and serves them
+only to prism, which must authenticate. cairn routes by subject: a kryphocron
 post's labels go to the twin, everything else to the public identity. A
-report on a private post is still sent to the labeler's public DID; cairn
+report on a kryphocron post is still sent to the labeler's public DID; cairn
 routes it.
 
-Why a separate identity: a private post's labels say something about a
+Why a separate identity: a kryphocron post's labels say something about a
 post that only its audience may see. Keeping them on their own stream,
 served only to prism, keeps them out of every public label consumer.
 
-A moderation labeler without a twin doesn't moderate private posts: a
+A moderation labeler without a twin doesn't moderate kryphocron posts: a
 report or an action on one is refused (`400 SubjectOutOfScope`).
 
 A twin needs a host, a DNS record and a proxy block, and nothing else. It
@@ -86,8 +86,7 @@ section, `labeler_identity.side = 'private'`, the `labeler_dids`
 ## Umbrae twins
 
 A moderation labeler can also be present on the Umbrae layer, so one
-labeler covers public posts, kryphocron private posts and Umbrae hidden
-posts. Its Umbrae twin needs a build with Umbrae support and `[umbrae]
+labeler covers public posts, kryphocron posts and Umbrae posts. Its Umbrae twin needs a build with Umbrae support and `[umbrae]
 enabled = true`, and is set up on the labeler's **Umbrae** tab
 (`labeler.setup`), never in the config file. The tab holds everything of
 the layer: on and off, its serving apps, its communities, its audiences,
@@ -100,12 +99,12 @@ the sign-in for labels in community posts, and its state.
   its own whose Umbrae id is that DID, but no screen lists it as a labeler:
   it is the labeler's Umbrae tab, and it is in neither the labelers list
   nor the switcher.
-- **Hidden subjects only.** It labels hidden posts and reposts, and takes
+- **Umbrae subjects only.** It labels Umbrae posts and reposts, and takes
   reports on them, never accounts or public records. Public subjects stay
-  with the public identity and kryphocron private posts with the
+  with the public identity and kryphocron posts with the
   kryphocron twin. A moderation labeler without an Umbrae twin, or with it
-  off, refuses hidden subjects (`400 SubjectOutOfScope`); in the UI the
-  refusal reads "Turn on this labeler's Umbrae layer to moderate hidden
+  off, refuses Umbrae subjects (`400 SubjectOutOfScope`); in the UI the
+  refusal reads "Turn on this labeler's Umbrae layer to moderate Umbrae
   posts".
 - **Its policy** is a memberspace, not publicly readable or writable,
   published, with `allowedApps` the serving apps' OAuth client IDs, which
@@ -119,7 +118,7 @@ the sign-in for labels in community posts, and its state.
   its twin.
 - **Delivery.** Its labels reach prism on the direct path, as every Umbrae
   labeler's do (`listLabelers` lists it with `id` the public DID and
-  `public: true`). Hidden-content labels never go on `subscribeLabels`.
+  `public: true`). Umbrae-content labels never go on `subscribeLabels`.
 - **Labels in community posts.** For the Umbrae communities listed on the
   tab, whose app names the labeler's account, cairn also writes its open
   labels on those communities' posts into each post's own Umbrae, as a
@@ -142,20 +141,20 @@ the sign-in for labels in community posts, and its state.
 With a moderation labeler selected, a moderator opens any subject and acts
 on it; cairn carries the work out on the right layer.
 
-- **A hidden post or repost** (its subject screen, a label or any other
+- **An Umbrae post or repost** (its subject screen, a label or any other
   action, its case, its history, a report on it) is handled by the
   labeler's Umbrae twin. The event, the case and the labels are stored on
-  the twin's row and never on the labeler's own, so nothing about a hidden
+  the twin's row and never on the labeler's own, so nothing about an Umbrae
   post appears on the labeler's public Ozone API or on `subscribeLabels`.
   The label choices are the labeler's own definitions.
 - **Every other subject** is handled by the labeler itself: its public
-  identity, or its kryphocron twin for a kryphocron private post.
-- **With the Umbrae layer off**, a hidden post shows no controls and says
-  "Turn on this labeler's Umbrae layer to moderate hidden posts"; an action
+  identity, or its kryphocron twin for a kryphocron post.
+- **With the Umbrae layer off**, an Umbrae post shows no controls and says
+  "Turn on this labeler's Umbrae layer to moderate Umbrae posts"; an action
   posted anyway is refused the same way and writes nothing.
 
-The lists (Reports, Queue, Work) show one layer's cases at a time, since a
-hidden post's reports are kept on the twin's row. **Switch labeler** offers
+The lists (Reports, Queue, Work) show one layer's cases at a time, since an
+Umbrae post's reports are kept on the twin's row. **Switch labeler** offers
 "Show its Umbrae layer's lists" under a labeler whose Umbrae layer is on,
 and the way back beside it. Opening a report from either list works
 whichever is shown.
@@ -169,12 +168,12 @@ panels, on the right layer by itself. It takes:
 
 - a handle or a DID (the account);
 - a post link from bsky.app or Horizon: `…/profile/<handle or
-  DID>/post/<key>`, Horizon's `…/ppost/<key>` (a kryphocron private post)
-  and `…/hpost/<key>` (a hidden post), or a profile link;
+  DID>/post/<key>`, Horizon's `…/ppost/<key>` (a kryphocron post)
+  and `…/hpost/<key>` (an Umbrae post), or a profile link;
 - an `at://` address, by DID or by handle;
-- an `at:space/` address (a hidden post or repost).
+- an `at:space/` address (an Umbrae post or repost).
 
-A hidden post's link names no Umbrae, so cairn finds the post among those
+An Umbrae post's link names no Umbrae, so cairn finds the post among those
 it already holds a version or a report of; when it holds none, or several
 with that key, it asks for the `at:space/` address. Anything else is
 refused with what is wrong. The search box at the top of the menu still
@@ -317,7 +316,7 @@ cairn publish-service-record [--labeler public|private|both|<did>] \
 ```
 
 - `public`, `private` and `both` (the default) are the primary pair. With
-  `both`, the private record is written first, and a failure on one
+  `both`, the kryphocron record is written first, and a failure on one
   doesn't undo the other.
 - `<did>` is any identity's DID, signed in with `--password-file`.
 - Each password file holds an app password, mode `0600`, owned by you. The
@@ -330,10 +329,10 @@ cairn publish-service-record [--labeler public|private|both|<did>] \
 **What the service record declares.** A moderation labeler's record is the
 same in every mode: `subjectTypes` `account` and `record`. With a twin,
 `subjectCollections` is left out, which apps read as every collection
-(every public record, and the private posts the twin takes). Without one it
+(every public record, and the kryphocron posts the twin takes). Without one it
 lists the public collections apps report (`feed.post`, `actor.profile`,
 `feed.generator`, `graph.list`, `graph.starterpack`), so no app offers it a
-private post. A labels-only labeler's record lists no reasons, subject
+kryphocron post. A labels-only labeler's record lists no reasons, subject
 types or collections.
 
 cairn re-reads every published record hourly. A record that differs from
@@ -400,7 +399,7 @@ The **Labels** page finds a subject (a DID or an `app.bsky.*` record URI)
 and shows this labeler's labels on it, each with why it is held. A
 moderator can **apply** a value from the labeler's active definitions (never
 a `!` value), with an optional expiry in hours; **remove** it (the label is
-negated and stays negated); or **restore** a removed one. Private posts and
+negated and stays negated); or **restore** a removed one. Kryphocron posts and
 `app.nearhorizon.*` records are refused.
 
 ## Disabling and deleting
@@ -445,8 +444,8 @@ There are two tiers:
   members on that audience's list.
 
 Both tiers label what any labeler labels: accounts and public posts and
-records. A moderation Umbrae labeler can also label Umbrae **hidden posts**
-(below). No Umbrae labeler labels a kryphocron private post: a report or
+records. A moderation Umbrae labeler can also label Umbrae **Umbrae posts**
+(below). No Umbrae labeler labels a kryphocron post: a report or
 action on one is refused (`400 SubjectOutOfScope`). Whatever the subject, a
 label stays hidden: everyone outside its tier sees the subject with no
 trace of the label.
@@ -493,7 +492,7 @@ created.
 
 Then grant roles on its Team tab as for any labeler. Nothing goes to prism's
 operator: prism learns of active Umbrae labelers from cairn itself (see
-[Integrations](integrations.md#umbrae-labelers-and-hidden-posts)).
+[Integrations](integrations.md#umbrae-labelers-and-umbrae-posts)).
 
 ### What each kind does
 
@@ -503,7 +502,7 @@ operator: prism learns of active Umbrae labelers from cairn itself (see
 | Cases, events, queues | its own | none |
 | Takedowns | never: it **flags** to a public labeler instead | never |
 | Labels | through the action panel, with an optional audience | on its Labels page, with an optional audience |
-| Subjects | accounts, public records, hidden posts | accounts and `app.bsky.*` records |
+| Subjects | accounts, public records, Umbrae posts | accounts and `app.bsky.*` records |
 | Notifications and email | none | none |
 
 **Refused on an Umbrae labeler**, whatever the member's permissions:
@@ -566,11 +565,11 @@ The target's moderators see an ordinary report from a team member. They
 don't see the Umbrae labeler, its labels or its case unless they hold a
 role on it. Any takedown that follows is the target's own, with its PDS
 push, author notification and appeal path, and none of it names the Umbrae
-labeler. The comment may not name a hidden post (`400 HiddenPostUriInText`).
+labeler. The comment may not name an Umbrae post (`400 HiddenPostUriInText`).
 
-### Hidden posts
+### Umbrae posts
 
-An Umbrae hidden post is a `tools.umbrae.post` in a `tools.umbrae.space`
+An Umbrae post is a `tools.umbrae.post` in a `tools.umbrae.space`
 group, with a URI of the form
 `at:space/<owner>/tools.umbrae.space/<key>/<author>/tools.umbrae.post/<rkey>`.
 cairn writes only this form. The old spelling,
@@ -578,40 +577,40 @@ cairn writes only this form. The old spelling,
 still in use, a report or answer that sends it is read as the post, and
 cairn's own rows written with it (moved to the new form by migration 0035,
 except the audit chain's) match the same post.
-cairn reads hidden posts **from prism only**, and only while `[prism]
+cairn reads Umbrae posts **from prism only**, and only while `[prism]
 hidden_posts = "read"`: never from the author's PDS, a record cache, an
 appview or a `[media] sources` host. Its media loads through
 `/ui/media/hidden/<did>/<cid>`, fetched from prism and checked against its
-CID. While `hidden_posts = "off"`, cairn makes no request about a hidden
+CID. While `hidden_posts = "off"`, cairn makes no request about an Umbrae
 post, and every report, flag or event that names one is refused
 `400 HiddenPostsUnavailable`.
 
-- **Who acts on one.** Only a moderation Umbrae labeler holds a hidden post
+- **Who acts on one.** Only a moderation Umbrae labeler holds an Umbrae post
   as a subject. It labels it; it never takes it down. Its `!hide` hides the
-  post from every member, and members are a hidden post's only viewers.
-- **A public labeler** never holds a hidden post as a subject. A report or
+  post from every member, and members are an Umbrae post's only viewers.
+- **A public labeler** never holds an Umbrae post as a subject. A report or
   flag about one is filed on the **author's account** there, with the post
   attached as evidence that its moderators read in cairn's UI. They act at
   account level.
-- **What leaves cairn.** The report's comment ends with the fixed line "A
-  hidden post is attached; open this report in cairn." Public moderators
+- **What leaves cairn.** The report's comment ends with the fixed line "An
+  Umbrae post is attached; open this report in cairn." Public moderators
   read reports through their PDS, so their PDSes learn that the author has
-  a hidden post, but not its URI or content.
-- **No hidden URI in public text.** A comment, tag, report reason or report
-  note on a public labeler that names a hidden post is refused
+  an Umbrae post, but not its URI or content.
+- **No Umbrae URI in public text.** A comment, tag, report reason or report
+  note on a public labeler that names an Umbrae post is refused
   `400 HiddenPostUriInText`, since public moderators read those through
   their PDS. Text pasted without the URI isn't caught.
-- Inside cairn, every member of the moderation team can read a hidden post
-  in a cairn workflow, as with private posts. Reading hidden posts **in
+- Inside cairn, every member of the moderation team can read an Umbrae post
+  in a cairn workflow, as with kryphocron posts. Reading Umbrae posts **in
   Horizon** is the `horizon.hidden_posts` permission (see
-  [Roles and permissions](roles-and-permissions.md#private-content)).
-- An account takedown at a public labeler leaves the author's hidden posts
+  [Roles and permissions](roles-and-permissions.md#kryphocron-content)).
+- An account takedown at a public labeler leaves the author's Umbrae posts
   out of what it captures.
 
-**Hidden reposts** (`tools.umbrae.repost`, in the reposted post's own
+**Umbrae reposts** (`tools.umbrae.repost`, in the reposted post's own
 Umbrae, or in a community, in the reposter's own Umbrae for it) are
 subjects too, under every rule above: read from prism only,
-reported, flagged and acted on as hidden posts are, and filed on the
+reported, flagged and acted on as Umbrae posts are, and filed on the
 reposter's account at a public labeler. A moderation Umbrae labeler labels
 them too. A label on a repost is shown only to people who may see both the
 repost and the post it reposts, and the label doesn't carry that post, so
@@ -622,29 +621,29 @@ other Umbrae record (likes, lists, profiles, follows, gates, community
 feeds, list subscriptions) is not a subject, and neither is any kind of
 record a later Umbrae adds: a report or event naming one is refused.
 
-**Profiles.** An account has one hidden profile, in its profile Umbrae;
-the per-audience copies older clients wrote are legacy. A hidden profile,
+**Profiles.** An account has one Umbrae profile, in its profile Umbrae;
+the per-audience copies older clients wrote are legacy. An Umbrae profile,
 or any copy, is not a subject and takes no label (Umbrae labels only
-accounts, public records, hidden posts and hidden reposts). Report or label
+accounts, public records, Umbrae posts and Umbrae reposts). Report or label
 the account instead. Each copy is its own URI, so nothing about one is
 ever taken for another.
 
 **What the team sees.** The Post card on the subject and report screens,
-and every work layout's case, shows a hidden post's text, links, mentions
+and every work layout's case, shows an Umbrae post's text, links, mentions
 and media (veiled like all media) from the latest version cairn holds, read
-by Umbrae's own record rules. Its media load only through prism. A hidden
+by Umbrae's own record rules. Its media load only through prism. An Umbrae
 repost's case shows the post it reposts. With no version held, the card
 says cairn holds no copy of the post yet. Anyone off the moderation team
 sees only that the content is for the team.
 
-**Quotes and reposted posts.** A hidden post's subject screen shows the
-hidden post it quotes (one in its own Umbrae, or in a community, in another
+**Quotes and reposted posts.** An Umbrae post's subject screen shows the
+Umbrae post it quotes (one in its own Umbrae, or in a community, in another
 member's Umbrae of it), and a repost's shows
 the post it reposts, read from prism and shown to the moderation team,
 once the subject has an event of its own in cairn's log or on its author's
 account.
 
-A build without Umbrae support can't parse a hidden post: a report naming
+A build without Umbrae support can't parse an Umbrae post: a report naming
 one is refused (`400 UnknownCollection`).
 
 ### Who sees what inside cairn
@@ -697,16 +696,16 @@ point, prism and Horizon are trusted to show them only to members.
 **Not covered, by design: the operator and the infrastructure.** The
 database, `cairn admin`, the process logs, backups, the host and the
 reverse proxy in front of cairn all see Umbrae labelers, their records and
-hidden posts. Anyone with the database sees everything. cairn writes
+Umbrae posts. Anyone with the database sees everything. cairn writes
 Umbrae work to its log only at `DEBUG`, naming labelers by numeric id and
-never carrying an Umbrae id, a record, an audience's members or a hidden
+never carrying an Umbrae id, a record, an audience's members or an Umbrae
 post's URI. That keeps them out of logs at the usual levels when logs are
 forwarded or pasted; it isn't a boundary. The proxy's access log sees UI
-paths, hidden-post media paths included.
+paths, Umbrae-post media paths included.
 
 **Not covered: outbound reads.** An action on a public subject cairn doesn't
 track yet reads it from its PDS or an appview, as for any labeler. Those
-services see that a read happened, with no labeler named. A hidden post is
+services see that a read happened, with no labeler named. An Umbrae post is
 never read there.
 
 ### Community labelers
@@ -760,7 +759,7 @@ stops the write: nothing is stored, so nothing reaches the app
   open. A member's list of their own reports leaves out the labeler's
   entries the same way unless the app answers yes;
 - takes down only posts in its own community: a takedown (or its
-  reversal) of a hidden post or repost in the community's Umbrae is the
+  reversal) of an Umbrae post or repost in the community's Umbrae is the
   labeler's `!takedown` label on it, which Umbrae counts as the community's
   takedown (below). It is permanent until reversed: a timed takedown is
   refused. Anything else it flags to a public labeler, as every Umbrae
@@ -811,7 +810,7 @@ when, the last write and how many labels are written, and offers **Sign
 out**, which revokes it. prism sees the account as `writer` in
 `listLabelers`.
 
-**What goes in-space.** Only an unrestricted label on a hidden post or
+**What goes in-space.** Only an unrestricted label on an Umbrae post or
 repost in this community's own Umbrae. Everything else stays in the
 labeler's Umbrae only: a label with an audience, a label on an account or
 a public record, and every label on group and followers posts. A
@@ -844,7 +843,7 @@ removed by signing in as that account again.
 
 **Other writers' labels.** cairn never reads in-space labels back: what it
 wrote is in its own records, so no other writer's label is ever taken as
-cairn's. A `com.atproto.label.record` met among hidden records is never a
+cairn's. A `com.atproto.label.record` met among Umbrae records is never a
 moderation subject.
 
 ### Disabling and deleting

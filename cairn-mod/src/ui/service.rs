@@ -236,8 +236,8 @@ where
     ) -> BoxFuture<'_, Result<i64, XrpcError>> {
         Box::pin(async move {
             let deadline = RequestBudget::start().deadline();
-            // One labeler, three layers: every event the screens write on a
-            // hidden post or repost is its labeler's Umbrae layer's, stored
+            // One labeler, three layers: every event the screens write on an
+            // Umbrae post or repost is its labeler's Umbrae layer's, stored
             // on that row; with the layer off it is refused, saying so.
             {
                 use crate::model::labeler::umbrae_gate;

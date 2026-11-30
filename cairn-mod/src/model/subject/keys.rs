@@ -408,7 +408,7 @@ impl<'r> FromRow<'r, PgRow> for StatusKey {
 /// digest and value), `subject_type` and the convo id, Ozone's
 /// `eventSubjectFilter`.
 ///
-/// A hidden post's events match either spelling of its URI: an event is
+/// An Umbrae post's events match either spelling of its URI: an event is
 /// never rewritten (the audit chain covers its columns), so one written
 /// before the `at:space/` form holds the old one.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
@@ -416,7 +416,7 @@ pub struct EventMatch {
     did: String,
     subject_type: SubjectType,
     record_path: String,
-    /// The old spelling of a hidden post's path.
+    /// The old spelling of an Umbrae post's path.
     legacy_path: Option<String>,
     convo_id: String,
 }
@@ -444,7 +444,7 @@ impl EventMatch {
     /// The predicate over `alias`'s event columns: `subject_did = $d AND
     /// pre(subject_record_path, 64, $p) AND subject_type = $t AND
     /// coalesce(subject_convo_id, '') = $c`, with `(pre(…, $p) OR pre(…,
-    /// $old))` for a hidden post.
+    /// $old))` for an Umbrae post.
     pub fn pred(&self, alias: &str) -> Pred {
         let a = dot(alias);
         let mut p = Pred::default();
@@ -469,7 +469,7 @@ impl EventMatch {
     }
 
     /// The path part of [`EventMatch::pred`]: `pre(subject_record_path, 64,
-    /// $p)`, or `(pre(…, $p) OR pre(…, $old))` for a hidden post.
+    /// $p)`, or `(pre(…, $p) OR pre(…, $old))` for an Umbrae post.
     pub fn path_pred(&self, alias: &str) -> Pred {
         let col = format!("{}subject_record_path", dot(alias));
         let mut p = Pred::default();
@@ -542,7 +542,7 @@ impl EventKey {
         .normalized()
     }
 
-    /// The key with a hidden post's old-form path and URI read in the new
+    /// The key with an Umbrae post's old-form path and URI read in the new
     /// form: an event row keeps the text it was written with (the audit
     /// chain covers it), and every key, status and report built from it
     /// takes the one identity of the post.

@@ -10,7 +10,7 @@
 //! 2. the activity type (`400 InvalidActivityType`; `unassignmentActivity`
 //!    is never accepted);
 //! 3. no U+0000 in `internalNote` or `publicNote`, and a bounded `meta`,
-//!    before any transaction; on a public labeler, no hidden post named in
+//!    before any transaction; on a public labeler, no Umbrae post named in
 //!    either note (`400 HiddenPostUriInText`);
 //! 4. one report-layer transaction: for an escalation, assignment or reopen
 //!    (the activities that can make a ticket a purge hold), the
@@ -173,7 +173,7 @@ pub async fn create_activity_as(
     created_by: &str,
 ) -> Result<ActivityRow, XrpcError> {
     // A public labeler's notes are read by its moderators through their PDS:
-    // they must not name a hidden post (an Umbrae labeler's are its own).
+    // they must not name an Umbrae post (an Umbrae labeler's are its own).
     let texts = [req.internal_note.as_deref(), req.public_note.as_deref()];
     if umbrae_gate::check_public_text(texts.into_iter().flatten()).is_err() {
         let mut c = pool.acquire().await.map_err(|e| Error::from(e).to_xrpc())?;

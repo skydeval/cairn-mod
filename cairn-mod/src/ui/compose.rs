@@ -88,7 +88,7 @@ pub const SEND_PATH: &str = "/ui/email/send";
 /// The fixed warning above the inputs.
 pub const EMAIL_WARNING: &str = "This email is sent to the account's email address through its \
      PDS, stored, and visible to every team member, triage included. Do not paste revealed \
-     content from private posts.";
+     content from kryphocron posts.";
 /// The receive check's sentence.
 pub const CANT_RECEIVE: &str = "This account's PDS is not listed as accepting email from this \
      service; the account will only be told in its inbox that a message was sent.";

@@ -72,7 +72,7 @@ async fn takedown(pool: &PgPool, n: usize, hold: Duration) -> i64 {
     .await
 }
 
-/// Take a private post down: a private label.
+/// Take a kryphocron post down: a kryphocron label.
 async fn private_takedown(pool: &PgPool, n: usize) -> i64 {
     takedown_of(
         pool,
@@ -487,7 +487,7 @@ async fn each_stream_carries_its_own_labeler_only(pool: PgPool) {
     private_takedown(&pool, 2).await;
 
     let public = serve_labeler(&pool, seq.clone(), SRC, LabelerKind::Public, None).await;
-    // The private stream with no verifier: the routing alone is tested here.
+    // The kryphocron stream with no verifier: the routing alone is tested here.
     let private = serve_labeler(&pool, seq, PRIV, LabelerKind::Kryphocron, None).await;
     let url = |addr: &str| format!("ws://{addr}/xrpc/com.atproto.label.subscribeLabels?cursor=0");
     let (mut pub_ws, _) = tokio_tungstenite::connect_async(url(&public))
@@ -503,8 +503,8 @@ async fn each_stream_carries_its_own_labeler_only(pool: PgPool) {
 
     assert_eq!(seqs(&mut pub_ws, 2).await, [1, 2]);
     assert_eq!(seqs(&mut priv_ws, 3).await, [1, 2, 3]);
-    // Nothing else arrives on the public stream (the private label went
-    // to the private one only).
+    // Nothing else arrives on the public stream (the kryphocron label went
+    // to the kryphocron one only).
     let more = tokio::time::timeout(Duration::from_millis(800), pub_ws.next()).await;
     assert!(
         more.is_err(),
@@ -558,7 +558,7 @@ async fn future_cursor_is_judged_per_labeler(pool: PgPool) {
     assert_eq!(
         run(SRC, LabelerKind::Public, "2").await,
         Ended::FutureCursor,
-        "above the public head though below the private one"
+        "above the public head though below the kryphocron one"
     );
     assert_eq!(
         run(PRIV, LabelerKind::Kryphocron, "2").await,
@@ -567,7 +567,7 @@ async fn future_cursor_is_judged_per_labeler(pool: PgPool) {
     assert!(seq.subscribe("did:web:other.example").is_none());
 }
 
-/// The private verifier over a PLC stub serving prism's document.
+/// The kryphocron verifier over a PLC stub serving prism's document.
 async fn private_auth() -> (crate::testing::StubServer, Arc<ServiceAuth>, Issuer) {
     use crate::clients::did::DidResolver;
     use crate::clients::http::{FetchPolicy, HttpClient};
@@ -598,9 +598,9 @@ fn prism_token(prism: &Issuer, lxm: &str) -> String {
     })
 }
 
-/// A refused private upgrade is the one 401, sent before any upgrade, and is
+/// A refused kryphocron upgrade is the one 401, sent before any upgrade, and is
 /// never listed as a connection; a token in the query string is not read;
-/// prism's Bearer token passes and streams private rows.
+/// prism's Bearer token passes and streams kryphocron rows.
 #[crate::testing::cairn_test]
 async fn the_private_stream_answers_prism_only(pool: PgPool) {
     use tokio_tungstenite::tungstenite::client::IntoClientRequest;

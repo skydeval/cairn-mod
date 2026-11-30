@@ -10,7 +10,7 @@
 //!
 //! - **Which DIDs.** A `did:plc` or a `did:web` without a path, in text, not
 //!   in an at-URI. A labeler's own identities (each identity's DID, an Umbrae
-//!   id, the private labeler's DID) are not accounts and are left as they are;
+//!   id, the kryphocron twin's DID) are not accounts and are left as they are;
 //!   a `did:web` with a path (an Umbrae id's shape) is never one. Nothing in
 //!   `<script>`, `<style>`, `<textarea>` or `<title>`, nor under an element
 //!   with [`RAW_ATTR`] (a DID shown on purpose beside its handle). In an
@@ -437,7 +437,7 @@ pub async fn account_input(flows: &super::Flows, input: &str) -> Option<String> 
 }
 
 /// A labeler's own identities: each identity's DID, each Umbrae id, and
-/// `private` (the private labeler's DID).
+/// `private` (the kryphocron twin's DID).
 async fn labeler_dids(pool: &PgPool, private: &str) -> Result<HashSet<String>, sqlx::Error> {
     let mut dids: HashSet<String> = sqlx::query_scalar::<_, String>(
         "SELECT did FROM labeler_identity
@@ -452,7 +452,7 @@ async fn labeler_dids(pool: &PgPool, private: &str) -> Result<HashSet<String>, s
 }
 
 /// The layer on the UI routes (see the module docs): an HTML answer's
-/// account DIDs shown by handle. `private` is the private labeler's DID.
+/// account DIDs shown by handle. `private` is the kryphocron twin's DID.
 pub async fn layer(pool: PgPool, private: String, req: Request, next: Next) -> Response {
     let r = next.run(req).await;
     let html = r

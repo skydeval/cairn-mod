@@ -161,7 +161,7 @@ locales = [{ lang = "en", name = "x", description = "y" }]
     // The record shape: the same in every mode, since it
     // takes no mode. With a twin (the primary) `subjectCollections` is left
     // out, which apps read as every record collection: every public record,
-    // and the private posts its twin takes (reported to the public DID).
+    // and the kryphocron posts its twin takes (reported to the public DID).
     let r = service_record(&reasons, &labels, "t");
     assert!(r.get("subjectCollections").is_none(), "{r}");
     assert_eq!(r["subjectTypes"], json!(["account", "record"]));
@@ -174,7 +174,7 @@ locales = [{ lang = "en", name = "x", description = "y" }]
             .len()
     );
     // A labeler with no twin lists the public collections apps report, and
-    // leaves postPrivate out (it refuses private posts).
+    // leaves postPrivate out (it refuses kryphocron posts).
     let r = service_record_for(false, &reasons, &labels, "t");
     assert_eq!(r["subjectCollections"], json!(PUBLIC_MODERABLE));
     assert!(!r["subjectCollections"].to_string().contains("postPrivate"));
@@ -367,7 +367,7 @@ async fn a_published_record_is_swapped_and_a_concurrent_change_stops(pool: PgPoo
     assert_eq!(
         published(&pool).await,
         None,
-        "the private record sets no mode"
+        "the kryphocron record sets no mode"
     );
 }
 
@@ -458,7 +458,7 @@ async fn refusals_come_before_any_network_call(pool: PgPool) {
     .unwrap_err();
     assert!(matches!(err, PublishError::Pds(_)), "{err}");
     assert_eq!(published(&pool).await, None);
-    // The private password file is read only when the private record is
+    // The private password file is read only when the kryphocron record is
     // written: a public-only run gets past it (to the PDS), a run for both
     // refuses it (exit 78) before any call.
     let missing = Path::new("/nonexistent/private.password");
@@ -504,7 +504,7 @@ async fn refusals_come_before_any_network_call(pool: PgPool) {
     assert_eq!(err.exit_code(), ExitCode::from(78), "{err}");
 }
 
-/// The private labeler's record: the one label value set, and the
+/// The kryphocron twin's record: the one label value set, and the
 /// three lists present and empty.
 #[test]
 fn the_private_record_lists_label_values_only() {
@@ -524,7 +524,7 @@ fn the_private_record_lists_label_values_only() {
 
 /// A moderation labeler with no twin lists the
 /// public collections and leaves `postPrivate` out; with one (the primary)
-/// the list is left out, so every collection, the private one included, is
+/// the list is left out, so every collection, the kryphocron one included, is
 /// offered for reports to the public DID.
 #[test]
 fn a_labeler_without_a_twin_offers_no_private_collection() {

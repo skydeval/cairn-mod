@@ -1493,7 +1493,7 @@ pub(crate) async fn event_subject(st: &AppState, r: &EventRow) -> Result<Value, 
                 "convoId": convo_id,
             }));
         }
-        // A hidden post is never shown on this surface.
+        // An Umbrae post is never shown on this surface.
         SubjectKind::Message { .. } | SubjectKind::Hidden(_) => {
             return Ok(json!({"$type": format!("{DEFS}#repoViewNotFound"), "did": did}));
         }

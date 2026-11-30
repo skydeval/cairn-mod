@@ -1,5 +1,5 @@
 //! Horizon's member methods on the direct surface, `/direct/xrpc/`:
-//! reports to Umbrae labelers, and reports about hidden posts to public
+//! reports to Umbrae labelers, and reports about Umbrae posts to public
 //! ones. Merged beside [`super::direct::router`], on the primary's public
 //! origin only.
 //!
@@ -10,19 +10,19 @@
 //!   `tools.cairn.moderation.defs#hiddenPostRef`. To an active Umbrae
 //!   moderation labeler: a report on its own case space (a
 //!   `tools.kryphocron.*` subject is `400 SubjectOutOfScope`). To an active
-//!   public moderation labeler: a hidden post only, filed on its author's
+//!   public moderation labeler: an Umbrae post only, filed on its author's
 //!   account with the post as evidence
 //!   ([`crate::intake::Intake::file_hidden_account_report`]); any other
 //!   subject is `400 InvalidRequest` (it goes through the PDS), and a
-//!   `reason` naming a hidden post is `400 HiddenPostUriInText`. An unknown
+//!   `reason` naming an Umbrae post is `400 HiddenPostUriInText`. An unknown
 //!   id, a labels-only, draft or retired labeler all get one answer, `400
 //!   InvalidRequest` "labeler not available". A `hiddenPostRef` while
-//!   hidden-post reads are off is `400 HiddenPostsUnavailable`.
+//!   Umbrae-post reads are off is `400 HiddenPostsUnavailable`.
 //! - **`POST tools.cairn.report.getMyDirectReports`** `{cursor?, limit?}`
 //!   (`limit` 1–100, default 50): the caller's own reports (the
 //!   `modEventReport`s they created) on Umbrae labelers, and on public
-//!   labelers where the report carries a hidden post, newest first. Each
-//!   has `labeler`, `subject` (a hidden post's `hiddenPostRef`, never its
+//!   labelers where the report carries an Umbrae post, newest first. Each
+//!   has `labeler`, `subject` (an Umbrae post's `hiddenPostRef`, never its
 //!   author's account), `state` (`open` until its report is closed) and
 //!   `updatedAt`. With Umbrae labelers off, Umbrae entries are left out.
 //!
@@ -101,7 +101,7 @@ use crate::outbox::rows::TargetResolver;
 pub const CREATE_DIRECT_REPORT: &str = "tools.cairn.report.createDirectReport";
 /// `tools.cairn.report.getMyDirectReports`.
 pub const GET_MY_DIRECT_REPORTS: &str = "tools.cairn.report.getMyDirectReports";
-/// A hidden post's subject reference.
+/// An Umbrae post's subject reference.
 pub const HIDDEN_POST_REF: &str = "tools.cairn.moderation.defs#hiddenPostRef";
 
 /// `getMyDirectReports`' default page.
@@ -306,15 +306,15 @@ pub(crate) fn membership_unavailable() -> XrpcError {
     )
 }
 
-/// `400 HiddenPostReportDirect`: a PDS-proxied report naming a hidden post.
+/// `400 HiddenPostReportDirect`: a PDS-proxied report naming an Umbrae post.
 pub fn hidden_post_report_direct() -> XrpcError {
     XrpcError::bad_request(
         "HiddenPostReportDirect",
-        "a hidden post is reported to this service directly, not through a PDS",
+        "an Umbrae post is reported to this service directly, not through a PDS",
     )
 }
 
-/// Whether a report's `subject` names an Umbrae hidden post: a
+/// Whether a report's `subject` names an Umbrae post: a
 /// `hiddenPostRef`, or any reference whose `uri` is in the Umbrae family.
 pub fn names_hidden_post(subject: &Value) -> bool {
     subject.get("$type").and_then(Value::as_str) == Some(HIDDEN_POST_REF)
@@ -341,7 +341,7 @@ struct Input {
 pub(crate) enum DirectSubject {
     /// An account or a public record (with its CID).
     Plain(Subject, Option<String>),
-    /// A hidden post (with the CID the member named): its subject too.
+    /// An Umbrae post (with the CID the member named): its subject too.
     Hidden(HiddenUri, Option<String>, Subject),
 }
 
@@ -372,7 +372,7 @@ fn hidden_ref(uri: impl serde::Serialize, cid: Option<&str>) -> Value {
 }
 
 /// The subject: one of the three references, each with the live bounds. A
-/// `hiddenPostRef` while hidden-post reads are off is refused first.
+/// `hiddenPostRef` while Umbrae-post reads are off is refused first.
 pub(crate) fn parse_subject(v: &Value, reads: HiddenPosts) -> Result<DirectSubject, XrpcError> {
     let field = |k: &str| v.get(k).and_then(Value::as_str);
     match field("$type") {
@@ -399,7 +399,7 @@ pub(crate) fn parse_subject(v: &Value, reads: HiddenPosts) -> Result<DirectSubje
         Some(STRONG_REF | REPO_REF) => {
             if names_hidden_post(v) {
                 return Err(XrpcError::invalid_request(
-                    "a hidden post is reported as a hiddenPostRef",
+                    "an Umbrae post is reported as a hiddenPostRef",
                 ));
             }
             let (s, c) = super::create_report::parse_subject(v)?;
@@ -415,7 +415,7 @@ pub(crate) fn parse_subject(v: &Value, reads: HiddenPosts) -> Result<DirectSubje
 /// moderation labeler by its Umbrae id (while Umbrae labelers are on), or
 /// an active public moderation labeler by its public DID. A moderation
 /// labeler's Umbrae twin has the labeler's public DID as its Umbrae id: a
-/// report on a hidden post (`hidden`) naming that DID goes to the twin when
+/// report on an Umbrae post (`hidden`) naming that DID goes to the twin when
 /// it is on, and any other report to the public labeler.
 fn reportable(st: &AppState, labeler: &str, hidden: bool) -> Option<Entry> {
     let on = umbrae_on(st);
@@ -521,7 +521,7 @@ where
     } else {
         let DirectSubject::Hidden(hidden, cid, _) = &subject else {
             return Err(XrpcError::invalid_request(
-                "only a hidden post is reported to this labeler directly; report anything \
+                "only an Umbrae post is reported to this labeler directly; report anything \
                  else through your PDS",
             ));
         };

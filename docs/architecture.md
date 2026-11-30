@@ -1,7 +1,7 @@
 # Architecture
 
 cairn is a moderation service for atproto communities that use kryphocron
-private posts alongside public `app.bsky.*` content. It takes reports,
+kryphocron posts alongside public `app.bsky.*` content. It takes reports,
 keeps a case history, signs and serves labels, pushes takedowns to the
 community's PDSes, and ships its own web UI. It reproduces Ozone's
 moderation semantics and serves Ozone's API, so the stock Ozone UI and
@@ -58,7 +58,7 @@ tells them apart by the request's `Host`.
   an Ozone instance of its own) or **labels-only** (publishes labels,
   nothing else).
 - A moderation labeler may have a **kryphocron twin**: a second identity that
-  signs labels on kryphocron private posts and serves them only to prism.
+  signs labels on kryphocron posts and serves them only to prism.
   The primary always has one.
 - An **Umbrae labeler**, in a build with Umbrae support, has no
   identity, host or key at all. Its labels are Umbrae records that prism
@@ -77,7 +77,7 @@ only describes what prism can serve. It does not change moderation policy:
 
 - The public labeler takes reports, labels and takedowns on any account and
   any `app.bsky.*` record, member or not, in every mode.
-- A private post's author must be a community member (checked with prism),
+- A kryphocron post's author must be a community member (checked with prism),
   in every mode.
 - cairn skips prism-side steps (such as asking prism to re-read a record)
   for public records prism doesn't index.
@@ -131,17 +131,17 @@ signed repo, and stores it. See [Relays](relays.md).
 | `tools.cairn.team.*` | the primary's public host | cairn's roles and permissions |
 | `tools.cairn.team.getRevealHolders` | each moderation labeler's public host | prism, for Reveal in Horizon |
 | `tools.cairn.verification.getTrustedVerifier` | each moderation labeler's public host | prism, for the verifier it trusts (Horizon's badges) |
-| `tools.cairn.labeler.*` | labeler hosts | the Locus trust link's notifications; twins' private profiles for prism |
+| `tools.cairn.labeler.*` | labeler hosts | the Locus trust link's notifications; kryphocron twins' profiles for prism |
 | `tools.cairn.instance.getPrimaryLabeler` | every host | the primary's public DID, for clients that need to find it |
 | `tools.cairn.report.reasonSet` | a record in each moderation labeler's repo | the report reasons, with groups and translations |
 | `/direct/xrpc/tools.cairn.umbrae.*`, `tools.cairn.team.getHiddenPostReaders` | the primary's public host only, never PDS-proxied | prism: Umbrae labelers' records and holder lists |
-| `/direct/xrpc/tools.cairn.report.createDirectReport`, `getMyDirectReports` | the primary's public host only, never PDS-proxied | Horizon: reports to Umbrae labelers and about hidden posts |
+| `/direct/xrpc/tools.cairn.report.createDirectReport`, `getMyDirectReports` | the primary's public host only, never PDS-proxied | Horizon: reports to Umbrae labelers and about Umbrae posts |
 | `/ui/` | the primary's public host | cairn's web UI |
 | `/metrics` | the primary's public host | Prometheus metrics (the shipped proxy templates pass it through; restrict it there if it shouldn't be public) |
 
 cairn also calls `tools.cairn.appview.*` methods that prism implements:
 `getMemberships`, `getRecordVersions`, `listPrivatePosts`,
-`getRestoreStates` and, for hidden posts, `getHiddenBlob`. Every `tools.cairn.*` lexicon is in
+`getRestoreStates` and, for Umbrae posts, `getHiddenBlob`. Every `tools.cairn.*` lexicon is in
 `cairn-mod/lexicons/`.
 
 ## Workers
@@ -196,14 +196,14 @@ labeler, its history, standing, captured versions, and the action panel.
 - **Labels are signed** by their labeler's key. Moderation events, label
   actions and configuration changes are linked into a tamper-evident hash
   chain, one per labeler; `cairn admin audit verify` checks it.
-- **Private posts.** Every member of the moderation team can read every
-  private post cairn has captured, decoded. cairn stores the encoded record
+- **Kryphocron posts.** Every member of the moderation team can read every
+  kryphocron post cairn has captured, decoded. cairn stores the encoded record
   and decodes it in memory when it shows it. Decoded content and media
   bytes never reach disk: swap must be off or encrypted, cairn disables its
   own core dumps, and the proxy must not buffer the UI to disk. See
-  [Private posts](private-posts.md).
+  [Kryphocron posts](kryphocron-posts.md).
 - **prism** is trusted to enforce labels and to answer membership and
-  scope truthfully. Private labels are served to prism alone.
+  scope truthfully. Kryphocron labels are served to prism alone.
 - **Umbrae labelers** are kept off every public surface and away from team
   members without a role on them. They are not hidden from the operator or
   the infrastructure: the database, the CLI, logs, backups and the proxy

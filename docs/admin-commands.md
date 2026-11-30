@@ -125,7 +125,7 @@ audit chain.
 **`cairn admin labels <did|at-uri>`**: a subject's current labels, read from
 the database: which labeler holds them, then one line per value with its
 state (`active`, `negated` or `expired`), creation time and expiry,
-private labels included. Use it instead of a twin's `queryLabels`, which
+kryphocron labels included. Use it instead of a twin's `queryLabels`, which
 answers prism only.
 
 **`cairn admin retry <row>`** / **`cairn admin retry --target <did>`**:

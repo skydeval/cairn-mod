@@ -87,7 +87,7 @@ struct FlagRow {
     report_path: String,
 }
 
-/// Whether `subject` can be flagged: an account, a record or a hidden post
+/// Whether `subject` can be flagged: an account, a record or an Umbrae post
 /// (an Umbrae labeler acts on no chat subject).
 fn flaggable(subject: &Subject) -> bool {
     match subject.kind() {
@@ -258,7 +258,7 @@ async fn file(
     let Some(subject) = parse_subject_in(f.get("subject"), None).filter(flaggable) else {
         return Ok(Err(refused(
             StatusCode::BAD_REQUEST,
-            "Not an account, a record or a hidden post.",
+            "Not an account, a record or an Umbrae post.",
         )));
     };
     let target: Option<(i64, String)> = match f.get("target").trim().parse::<i64>() {

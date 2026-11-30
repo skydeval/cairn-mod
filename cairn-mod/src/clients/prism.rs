@@ -7,8 +7,8 @@
 //!
 //! **Two labelers.** Every call is the public labeler's, with
 //! one exception: `getRestoreStates` for `tools.kryphocron.*` subjects goes
-//! through the private labeler's client ([`PrismClient::private_labeler`]),
-//! signed as the private labeler and drawing on its own bucket, which may
+//! through the kryphocron twin's client ([`PrismClient::private_labeler`]),
+//! signed as the kryphocron twin and drawing on its own bucket, which may
 //! call no other method.
 //!
 //! **Trust.** The base URL is the `#bsky_appview` endpoint of the
@@ -219,7 +219,7 @@ pub enum PrismReadError {
     /// prism answered `429`; the bucket is paused.
     #[error("prism answered 429")]
     RateLimited,
-    /// This client may not call the method (the private labeler's client
+    /// This client may not call the method (the kryphocron twin's client
     /// calls `getRestoreStates` only). Nothing was sent.
     #[error("this prism client may not call {0}")]
     NotAllowed(String),
@@ -240,8 +240,8 @@ pub struct PrismClient {
 }
 
 impl PrismClient {
-    /// The private labeler's client: its own signer (`iss =
-    /// <private DID>#atproto_labeler`, its own label key) and its own
+    /// The kryphocron twin's client: its own signer (`iss =
+    /// <kryphocron DID>#atproto_labeler`, its own label key) and its own
     /// bucket of the same size and rules, and it may call
     /// `getRestoreStates` only; any other method is refused before anything
     /// is sent.
@@ -358,7 +358,7 @@ impl PrismClient {
 
     /// `POST <endpoint>/xrpc/<nsid>` with the JSON `body`, service auth and
     /// the bucket, as [`Self::query`] sends a `GET`: for a parameter that
-    /// must not travel in a URL (a hidden post's URI).
+    /// must not travel in a URL (an Umbrae post's URI).
     ///
     /// # Errors
     ///
@@ -424,10 +424,10 @@ pub(crate) mod test_support {
     /// prism's DID in the tests.
     pub const PRISM: &str = "did:plc:prismzaaaaaaaaaaaaaaaaaa";
 
-    /// The private labeler's DID in the tests.
+    /// The kryphocron twin's DID in the tests.
     pub const PRIVATE: &str = "did:web:private.mod.example";
 
-    /// [`stub_prism`] plus the private labeler's client for the same stub
+    /// [`stub_prism`] plus the kryphocron twin's client for the same stub
     /// (its own key and bucket, `getRestoreStates` only).
     pub async fn stub_prism_pair() -> (StubServer, Arc<PrismClient>, Arc<PrismClient>) {
         let (stub, public) = stub_prism().await;

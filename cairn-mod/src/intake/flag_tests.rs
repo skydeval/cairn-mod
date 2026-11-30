@@ -1,5 +1,5 @@
 //! The flag: the Umbrae case's escalation, the target's plain report (an
-//! account report with evidence for a hidden post), the target's escalation
+//! account report with evidence for an Umbrae post), the target's escalation
 //! when asked, and the row joining them, in one transaction; every refusal
 //! before any write.
 
@@ -57,7 +57,7 @@ async fn umbrae_labeler(pool: &PgPool) -> i64 {
     .unwrap()
 }
 
-/// An intake whose E5 reads hidden posts when `reads` is `Read`.
+/// An intake whose E5 reads Umbrae posts when `reads` is `Read`.
 fn flag_intake(pool: &PgPool, reads: HiddenPosts) -> FakeIntake {
     let mut h = intake(pool, scoped(Mode::Community));
     let mut config = (*h.config).clone();
@@ -195,10 +195,10 @@ async fn a_flag_writes_the_escalation_and_a_plain_report(pool: PgPool) {
     );
 }
 
-/// A flag of a hidden post: the Umbrae case escalates the post itself, and
+/// A flag of an Umbrae post: the Umbrae case escalates the post itself, and
 /// the target gets an account report on its author with the post as its
-/// evidence; a comment naming a hidden post, and a hidden post while
-/// hidden-post reads are off, are refused writing nothing.
+/// evidence; a comment naming an Umbrae post, and an Umbrae post while
+/// Umbrae-post reads are off, are refused writing nothing.
 #[cfg(feature = "umbrae")]
 #[crate::testing::cairn_test]
 async fn a_hidden_post_is_flagged_as_its_authors_account(pool: PgPool) {

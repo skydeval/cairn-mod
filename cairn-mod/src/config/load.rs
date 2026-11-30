@@ -427,7 +427,7 @@ fn load_prism(
     let did = s.req_did("did")?;
     let url = s.strict_opt("url", |v| rules.https(v))?;
     let restore_grace_hours = s.opt_int("restore_grace_hours", 1..=i64::from(u32::MAX), 25, out);
-    // A bad value is set aside: `off` makes no hidden-post request.
+    // A bad value is set aside: `off` makes no Umbrae-post request.
     let hidden_posts = s
         .opt_string_with("hidden_posts", out, |v| {
             HiddenPosts::parse(v).ok_or_else(|| "expected \"off\" or \"read\"".to_owned())

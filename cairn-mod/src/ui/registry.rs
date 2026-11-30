@@ -13,9 +13,9 @@
 //!   appeal) need `cases.triage`, which the server checks and the Classic
 //!   panel does not;
 //! - on an Umbrae labeler, an event the server's Umbrae rule refuses
-//!   ([`umbrae_gate::admit_event`]: a conversation or message, a private
+//!   ([`umbrae_gate::admit_event`]: a conversation or message, a kryphocron
 //!   post, a takedown) is never offered, and on any other labeler no event
-//!   on a hidden post or repost is;
+//!   on an Umbrae post or repost is;
 //! - a message takes no label or takedown reversal, as the server refuses.
 //!
 //! So the registry offers at most what Classic offers, never more, and the
@@ -524,7 +524,7 @@ pub struct Offer {
     /// (`create`, `outcome`, `policy`, …); empty for the others.
     pub choices: Vec<(&'static str, String)>,
     /// What a [`Form::Fields`] form says before its submit, and has the
-    /// member confirm (a divert's service, blob count and private-post
+    /// member confirm (a divert's service, blob count and kryphocron-post
     /// line); empty for the others.
     pub confirm: Vec<String>,
     /// The words beside the confirmation's required checkbox ("Send them"
@@ -605,7 +605,7 @@ impl Build<'_> {
     /// Whether the selected labeler may emit an event of `kind` on
     /// `subject` (creating `create`): on an Umbrae labeler, by the server's
     /// own Umbrae rule; elsewhere the panel's flags have decided, except that
-    /// only an Umbrae labeler acts on a hidden post or repost.
+    /// only an Umbrae labeler acts on an Umbrae post or repost.
     fn emits(&self, kind: EventType, subject: &Subject, create: &[&str]) -> bool {
         if !self.panel.umbrae {
             return subject.hidden_uri().is_none();
@@ -760,7 +760,7 @@ pub fn offers(
     };
     let triage = role.has(Permission::CasesTriage);
     // The labeler acts on the subject at all (a loadable moderation labeler,
-    // with a twin for a private post); every change needs it.
+    // with a twin for a kryphocron post); every change needs it.
     let live = panel.open();
     let subject = c.subject;
     let message = matches!(subject.kind(), SubjectKind::Message { .. });

@@ -3,7 +3,7 @@
 //! through, and the Ozone views built from stored rows.
 //!
 //! **Redaction (the privacy invariant).** [`compat_value`] is the only way
-//! a stored record value reaches a compat answer. For a private-tier
+//! a stored record value reaches a compat answer. For a kryphocron-tier
 //! collection (`Tier::from_nsid` says `Private`), and for any value that
 //! carries `encodedContent` whatever its collection, it removes the gated
 //! fields (`text`, `facets`, `embed`, `encodedContent`) and puts one
@@ -29,7 +29,7 @@ use crate::model::record::{ENCODED_CONTENT, decode_block, value_to_json};
 use crate::model::snapshot::{StoredVersion, current_version};
 use crate::model::subject::{StatusKey, Subject, SubjectKind, SubjectType};
 
-/// The fields removed from a private-tier value.
+/// The fields removed from a kryphocron-tier value.
 pub const GATED_FIELDS: [&str; 4] = ["text", "facets", "embed", ENCODED_CONTENT];
 
 /// The marker's lexicon type.
@@ -44,7 +44,7 @@ pub const DEFS: &str = "tools.ozone.moderation.defs";
 /// The handle Ozone answers when none is known.
 pub const INVALID_HANDLE: &str = "handle.invalid";
 
-/// Whether `collection` is a private-tier collection.
+/// Whether `collection` is a kryphocron-tier collection.
 pub fn is_private_collection(collection: &str) -> bool {
     Nsid::new(collection)
         .ok()
@@ -104,7 +104,7 @@ pub fn split_uri(uri: &str) -> Option<(&str, &str, &str)> {
 /// `chat.bsky.convo.defs#messageRef` and `#convoRef` for chat subjects.
 pub fn subject_lex(subject: &Subject, cid: Option<&str>) -> Value {
     match subject.kind() {
-        // No `tools.ozone.*` answer carries a hidden post's URI: such a
+        // No `tools.ozone.*` answer carries an Umbrae post's URI: such a
         // subject, should one ever reach a wire view, shows as its author's
         // account.
         SubjectKind::Account | SubjectKind::Hidden(_) => {

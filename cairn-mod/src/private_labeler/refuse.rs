@@ -11,14 +11,14 @@
 //! | an email | `400 UmbraeLabelerNoEmail` |
 //! | age assurance; any event on a conversation or message | `400 UmbraeLabelerUnsupported` |
 //! | any event on a `tools.kryphocron.*` record | `400 SubjectOutOfScope` |
-//! | a label on a hidden record Umbrae takes no label on (anything but a hidden post or repost) | `400 SubjectOutOfScope` |
+//! | a label on an Umbrae record Umbrae takes no label on (anything but an Umbrae post or repost) | `400 SubjectOutOfScope` |
 //!
-//! One exception ([`event_as`]): a community labeler takes down a hidden
+//! One exception ([`event_as`]): a community labeler takes down an Umbrae
 //! post or repost in its own community's Umbrae, permanently, and reverses
 //! that takedown. Its takedown is a `!takedown` label there, which Umbrae
 //! counts as the community's takedown.
 //!
-//! A label on a hidden repost is taken here, and written only while cairn
+//! A label on an Umbrae repost is taken here, and written only while cairn
 //! holds a version of the repost that names the post it reposts
 //! ([`REPOST_NOT_HELD`], checked where the label is stored).
 
@@ -31,12 +31,12 @@ use crate::model::labeler::umbrae_gate;
 use crate::model::labels::identity::{LabelerKind, OUT_OF_SCOPE, kind_for_subject};
 use crate::model::subject::SubjectKind;
 
-/// The refusal text of a label on a hidden record Umbrae's rules take no
+/// The refusal text of a label on an Umbrae record Umbrae's rules take no
 /// label on.
 pub const HIDDEN_NOT_LABELABLE: &str =
-    "Umbrae takes labels on hidden posts and reposts only; flag the account instead";
+    "Umbrae takes labels on Umbrae posts and reposts only; flag the account instead";
 
-/// The refusal text of a label on a hidden repost cairn holds no version
+/// The refusal text of a label on an Umbrae repost cairn holds no version
 /// of: without one it can't name the reposted post, and a label on a repost
 /// is shown only to people who may see that post too.
 pub const REPOST_NOT_HELD: &str = "cairn holds no version of this repost yet, so its label \
@@ -58,8 +58,8 @@ pub fn policy_refused() -> XrpcError {
 }
 
 /// Whether a label event's subject is one Umbrae's rules take a label on:
-/// any subject but a hidden one, and a hidden one only when Umbrae reads it
-/// as a hidden post or repost ([`super::subject::hidden_kind`]).
+/// any subject but an Umbrae one, and an Umbrae one only when Umbrae reads it
+/// as an Umbrae post or repost ([`super::subject::hidden_kind`]).
 fn labelable(ev: &Event) -> bool {
     ev.subject.hidden_uri().is_none_or(|h| {
         h.label_uri()
@@ -68,7 +68,7 @@ fn labelable(ev: &Event) -> bool {
 }
 
 /// Whether the community labeler serving `community` may take down (or
-/// reverse the takedown of) `ev`'s subject: a hidden post or repost in its
+/// reverse the takedown of) `ev`'s subject: an Umbrae post or repost in its
 /// community's Umbrae, permanently (no duration). Its takedown is its
 /// `!takedown` label there, which Umbrae counts as the community's.
 pub fn community_takedown(ev: &Event, community: &super::community::Community) -> bool {
@@ -80,9 +80,9 @@ pub fn community_takedown(ev: &Event, community: &super::community::Community) -
             .is_some_and(|u| super::in_space::home(&u, community).is_some())
 }
 
-/// The refusal text of an Umbrae twin's event on anything but a hidden post
+/// The refusal text of an Umbrae twin's event on anything but an Umbrae post
 /// or repost.
-pub const TWIN_HIDDEN_ONLY: &str = "the Umbrae layer moderates hidden posts and reposts only; \
+pub const TWIN_HIDDEN_ONLY: &str = "the Umbrae layer moderates Umbrae posts and reposts only; \
      act on accounts and public records as the public labeler";
 
 /// `400 SubjectOutOfScope` with [`TWIN_HIDDEN_ONLY`].
@@ -90,7 +90,7 @@ pub fn twin_hidden_only() -> XrpcError {
     XrpcError::bad_request("SubjectOutOfScope", TWIN_HIDDEN_ONLY)
 }
 
-/// Whether an Umbrae twin may act on `ev`'s subject: an open hidden post or
+/// Whether an Umbrae twin may act on `ev`'s subject: an open Umbrae post or
 /// repost that Umbrae takes a label on ([`super::twin::hidden_only`]).
 pub fn twin_subject(ev: &Event) -> bool {
     ev.subject
@@ -102,7 +102,7 @@ pub fn twin_subject(ev: &Event) -> bool {
 /// `!takedown` counts as the community's (a community labeler's own
 /// community, or the communities listed for a twin); `twin` is whether it
 /// is an Umbrae twin. As [`event`], except that a [`community_takedown`] in
-/// one of `communities` is taken, and a twin acts on hidden posts and
+/// one of `communities` is taken, and a twin acts on Umbrae posts and
 /// reposts only ([`twin_hidden_only`]).
 ///
 /// # Errors
@@ -135,8 +135,8 @@ pub fn event(ev: &Event) -> Result<(), XrpcError> {
         SubjectKind::Message { .. } | SubjectKind::Convo { .. } => {
             return Err(umbrae_gate::unsupported());
         }
-        // An open hidden post or repost is a moderation Umbrae labeler's to
-        // act on (the hidden-post checks before this one refuse the rest).
+        // An open Umbrae post or repost is a moderation Umbrae labeler's to
+        // act on (the Umbrae-post checks before this one refuse the rest).
         SubjectKind::Account | SubjectKind::Record(_) | SubjectKind::Hidden(_) => {}
     }
     if kind_for_subject(&ev.subject) == LabelerKind::Kryphocron {

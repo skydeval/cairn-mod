@@ -979,7 +979,7 @@ async fn private_post_e5_no_record_goes_to_the_pds(pool: PgPool) {
     );
     assert!(
         state(&pool, &uri).await.live_from_fallback,
-        "a PDS live state of a private post"
+        "a PDS live state of a kryphocron post"
     );
 }
 
@@ -1394,7 +1394,7 @@ async fn a_dropped_pds_version_sets_no_live_state(pool: PgPool) {
     );
 }
 
-/// Nothing on the snapshot path decodes private content, and no path in
+/// Nothing on the snapshot path decodes kryphocron content, and no path in
 /// the crate deletes a stored version.
 #[test]
 fn no_decode_and_no_version_delete() {

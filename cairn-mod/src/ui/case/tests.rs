@@ -1,6 +1,6 @@
 //! The case model: grouping by subject, an appeal on its own, the order,
 //! and the visibility rules (strict-access queues, a labeler the member
-//! does not see, private posts read only by the team); the story's
+//! does not see, kryphocron posts read only by the team); the story's
 //! sentences for every event and activity type.
 
 use axum::http::HeaderMap;
@@ -408,7 +408,7 @@ async fn a_labeler_the_member_does_not_see_has_no_cases(pool: PgPool) {
     assert_eq!(holder.len(), usize::from(SUPPORTED), "{:?}", keys(&holder));
 }
 
-/// A private post's excerpt is decoded for a member of the moderation team
+/// A kryphocron post's excerpt is decoded for a member of the moderation team
 /// only, with its media; anyone else gets the not-shown line and no media.
 #[crate::testing::cairn_test]
 async fn a_private_posts_excerpt_is_the_teams_only(pool: PgPool) {
@@ -436,7 +436,7 @@ async fn a_private_posts_excerpt_is_the_teams_only(pool: PgPool) {
     assert!(!format!("{outsider:?}").contains(MARK_TEXT));
 }
 
-/// A hidden post's case (every work layout's) carries its text and its
+/// An Umbrae post's case (every work layout's) carries its text and its
 /// media for a team member, triage included; the not-shown line for anyone
 /// else; with no version held, the no-copy line.
 #[cfg(feature = "umbrae")]

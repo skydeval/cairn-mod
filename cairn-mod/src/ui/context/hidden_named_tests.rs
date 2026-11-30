@@ -1,4 +1,4 @@
-//! A hidden post's quoted hidden post on its subject screen: shown only
+//! An Umbrae post's quoted Umbrae post on its subject screen: shown only
 //! under the reveal basis, to the moderation team, as Umbrae's rules read
 //! the quoting post.
 
@@ -21,7 +21,7 @@ fn in_group(skey: &str, author: &str, rkey: &str) -> String {
     format!("at:space/{OWNER}/tools.umbrae.space/{skey}/{author}/tools.umbrae.post/{rkey}")
 }
 
-/// Store `value` as a version of the hidden post `uri` by `did`; its CID.
+/// Store `value` as a version of the Umbrae post `uri` by `did`; its CID.
 async fn store(pool: &PgPool, uri: &str, did: &str, value: &serde_json::Value) -> String {
     let cid = check_version(value, None).unwrap().cid.canonical();
     sqlx::query(
@@ -112,7 +112,7 @@ async fn a_quoted_hidden_post_shows_only_under_the_reveal_basis(pool: PgPool) {
             .is_none()
     );
 
-    // A post quoting a hidden post in another Umbrae: Umbrae refuses the
+    // A post quoting an Umbrae post in another Umbrae: Umbrae refuses the
     // version, so nothing is named. A quoted post cairn holds no copy of
     // (and cannot read here) shows as its link.
     let other = in_group("3kgroupbbbbb2", AUTHOR, "3kpostaaaaaa4");

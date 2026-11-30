@@ -15,8 +15,8 @@
 //! so the detail can step to the previous and next report), the subject
 //! (DID or at-URI and, for a record, its current version's clear fields
 //! only, through the same compat serializer as the subject header, so a
-//! private post's gated fields never reach the page; a private post is
-//! marked "private"), reason, reporter, status, queue, the permanent
+//! kryphocron post's gated fields never reach the page; a kryphocron post is
+//! marked "kryphocron"), reason, reporter, status, queue, the permanent
 //! assignee (marked "former member" when the DID is no longer an active
 //! member) and age (the database clock, one read per request). Every
 //! per-row read (queue names, members, clear fields) is one query for the
@@ -195,7 +195,7 @@ pub struct ReportLine {
     pub href: String,
     /// The DID or at-URI.
     pub subject: String,
-    /// A private post.
+    /// A kryphocron post.
     pub private: bool,
     /// The current version's clear fields, summarized, or empty.
     pub fields: String,
@@ -348,7 +348,7 @@ pub async fn active_members(
 
 /// The current version's clear fields of each record URI in `uris` (the
 /// current CID's version when held, else the newest), summarized: the
-/// compat serializer's output, so a private post shows its clear fields
+/// compat serializer's output, so a kryphocron post shows its clear fields
 /// only.
 ///
 /// # Errors

@@ -13,7 +13,7 @@
 //!    account check of "Reading the author's PDS" starts beside E5 once the
 //!    DID is resolved. The author's DID document is resolved beside the
 //!    first E5 read. When E5 answers a version whose CID is not the
-//!    reported one, the author's PDS is read too (a private post, or a
+//!    reported one, the author's PDS is read too (a kryphocron post, or a
 //!    public record whose answer came from `"prism"` with `"pds"` listed),
 //!    and a version it serves is stored `author_pds` with `e5_fallback`.
 //!    An **account** subject reads its DID document, its handle and
@@ -232,7 +232,7 @@ fn event_error(e: EventError) -> XrpcError {
     }
 }
 
-/// A record subject's URI, or a hidden post's (the lock key, the URI read
+/// A record subject's URI, or an Umbrae post's (the lock key, the URI read
 /// and the tracked-set entry); `None` for every other kind.
 pub(crate) fn record_uri(subject: &Subject) -> Option<String> {
     match subject.kind() {
@@ -547,7 +547,7 @@ where
             .public_sources
             .iter()
             .any(|s| matches!(s, PublicSource::Pds));
-        // A hidden post is never read from a PDS.
+        // An Umbrae post is never read from a PDS.
         if input.tier == ReadTier::Hidden || (input.tier == ReadTier::Public && !pds_listed) {
             return;
         }

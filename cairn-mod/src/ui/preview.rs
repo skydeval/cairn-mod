@@ -31,23 +31,23 @@
 //!   click or key on that control only; a video never autoplays and loads
 //!   nothing until played. `<html data-veil="off">` turns the blur off for
 //!   a member who chooses that (restricted media stays a placeholder);
-//! - **a private post** is decoded from the stored block as the card is
+//! - **a kryphocron post** is decoded from the stored block as the card is
 //!   built ([`crate::decode::decode`]) and shown as any post is, its media
-//!   through cairn's private media path
+//!   through cairn's kryphocron media path
 //!   ([`crate::media::private::private_path`]); a block that does not decode
 //!   says so. Decoded content lives only in this response. A viewer
 //!   who is not on the moderation team sees that it is not shown;
-//! - **an Umbrae hidden post** shows from the versions cairn holds (read
+//! - **an Umbrae post** shows from the versions cairn holds (read
 //!   from E5, never a public source), each read by Umbrae's own record rules
 //!   (`private_labeler::hidden::read`): its text, facets, embed and
-//!   languages, its media through cairn's hidden media path
+//!   languages, its media through cairn's Umbrae media path
 //!   ([`crate::media::hidden::hidden_path`]), its author its `<author>`
 //!   segment (never the Umbrae's owner). With no version held the card says
 //!   cairn holds no copy of it yet; a version Umbrae's rules refuse (and any
-//!   version, in a build without Umbrae support) says so. A hidden repost
+//!   version, in a build without Umbrae support) says so. An Umbrae repost
 //!   says it is a repost; its post shows in the Reposted post section and,
 //!   on a work layout, inside the case ([`Preview::reposted`]). As for a
-//!   private post, only the moderation team sees the content; anyone else
+//!   kryphocron post, only the moderation team sees the content; anyone else
 //!   sees [`NOT_SHOWN`];
 //! - **an account** shows its profile card (display name, handle, avatar,
 //!   bio) where cairn captured the profile record, else its handle and DID.
@@ -79,13 +79,13 @@ pub const PROFILE_PATH: &str = "app.bsky.actor.profile/self";
 /// How many posts above the focused one the thread shows.
 pub const ANCESTORS: usize = 2;
 
-/// A private post the viewer may not read (not on the moderation team).
-pub const NOT_SHOWN: &str = "A private post. Its content is shown to the moderation team only.";
+/// A kryphocron post the viewer may not read (not on the moderation team).
+pub const NOT_SHOWN: &str = "A kryphocron post. Its content is shown to the moderation team only.";
 
-/// A hidden post cairn holds no version of.
+/// An Umbrae post cairn holds no version of.
 pub const NO_COPY: &str = "cairn holds no copy of this post yet.";
 
-/// A hidden version Umbrae's rules do not read as a post or a repost.
+/// An Umbrae version Umbrae's rules do not read as a post or a repost.
 pub const REFUSED: &str = "cairn does not read this stored version as an Umbrae post.";
 
 /// Which media path a post's blobs load from.
@@ -93,9 +93,9 @@ pub const REFUSED: &str = "cairn does not read this stored version as an Umbrae 
 enum MediaTier {
     /// The public path.
     Public,
-    /// The private path (a private post's).
+    /// The kryphocron path (a kryphocron post's).
     Private,
-    /// The hidden path (an Umbrae hidden post's).
+    /// The Umbrae path (an Umbrae post's).
     Hidden,
 }
 
@@ -104,15 +104,15 @@ enum MediaTier {
 enum Unread {
     /// The block does not decode.
     Block,
-    /// A hidden version Umbrae's rules refuse.
+    /// An Umbrae version Umbrae's rules refuse.
     Refused,
-    /// A hidden repost: no text of its own (only a build with Umbrae
+    /// An Umbrae repost: no text of its own (only a build with Umbrae
     /// support reads one).
     #[cfg_attr(not(feature = "umbrae"), allow(dead_code))]
     Repost,
 }
 
-/// The author of `uri`: a hidden post's `<author>` segment (never the
+/// The author of `uri`: an Umbrae post's `<author>` segment (never the
 /// Umbrae's owner, its URI's authority; empty when it has none), else the
 /// URI's authority.
 pub fn author_of(uri: &str) -> String {
@@ -136,7 +136,7 @@ pub struct Segment {
 /// An image or video.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct MediaLine {
-    /// cairn's public or private media path.
+    /// cairn's public or kryphocron media path.
     pub src: String,
     /// The alt text, or empty.
     pub alt: String,
@@ -177,7 +177,7 @@ pub struct Quote {
     pub text: String,
     /// cairn captured a version of it.
     pub captured: bool,
-    /// A note in place of its text (a private post that does not decode or
+    /// A note in place of its text (a kryphocron post that does not decode or
     /// is not shown to this viewer), or empty.
     pub note: String,
 }
@@ -235,15 +235,15 @@ pub struct PostCard {
     pub external: Option<External>,
     /// A quoted record.
     pub quote: Option<Quote>,
-    /// A private-tier post (shown decoded).
+    /// A kryphocron-tier post (shown decoded).
     pub private: bool,
-    /// An Umbrae hidden post or repost.
+    /// An Umbrae post or repost.
     pub umbrae: bool,
-    /// A hidden repost (no text of its own).
+    /// An Umbrae repost (no text of its own).
     pub repost: bool,
-    /// A hidden version Umbrae's rules refuse ([`REFUSED`]).
+    /// An Umbrae version Umbrae's rules refuse ([`REFUSED`]).
     pub refused: bool,
-    /// A private or hidden post this viewer may not read ([`NOT_SHOWN`]).
+    /// A kryphocron or Umbrae post this viewer may not read ([`NOT_SHOWN`]).
     pub hidden: bool,
     /// Notes on the decoded content (a dropped field, clear fields that
     /// disagree with it).
@@ -270,12 +270,12 @@ pub struct ThreadPost {
 /// The Post card.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Preview {
-    /// A record or a hidden post (else an account's profile card).
+    /// A record or an Umbrae post (else an account's profile card).
     pub is_record: bool,
-    /// An Umbrae hidden post or repost: with no version held the card says
+    /// An Umbrae post or repost: with no version held the card says
     /// [`NO_COPY`].
     pub umbrae: bool,
-    /// A hidden repost's post, for the moderation team (a work layout's
+    /// An Umbrae repost's post, for the moderation team (a work layout's
     /// case shows it; the subject screen's Reposted post section does
     /// there).
     pub reposted: Option<ThreadPost>,
@@ -328,11 +328,11 @@ pub struct CompactTemplate<'a> {
     pub a: &'a ThreadPost,
 }
 
-/// What the card may show: whether this viewer reads private posts, and
+/// What the card may show: whether this viewer reads kryphocron posts, and
 /// the moment relative times count from.
 #[derive(Debug, Clone, Copy)]
 pub struct Viewing {
-    /// The viewer is on the moderation team: private posts are decoded.
+    /// The viewer is on the moderation team: kryphocron posts are decoded.
     pub decode: bool,
     /// Now (one database clock read per request).
     pub now: DateTime<Utc>,
@@ -359,8 +359,8 @@ impl Viewing {
 }
 
 /// cairn's media path of a blob ref (`{$type: blob, ref: {$link}}` or the
-/// legacy `{cid}`) of `did`: the public path, the private one for a
-/// private post's, the hidden one for a hidden post's.
+/// legacy `{cid}`) of `did`: the public path, the kryphocron one for a
+/// kryphocron post's, the Umbrae one for an Umbrae post's.
 fn blob_src(did: &str, v: &Value, tier: MediaTier) -> Option<String> {
     let link = v
         .get("ref")
@@ -534,7 +534,7 @@ fn collection_of(uri: &str) -> &str {
     compat::split_uri(uri).map_or("", |(_, c, _)| c)
 }
 
-/// A hidden post's stored value as Umbrae's rules read it: its text,
+/// An Umbrae post's stored value as Umbrae's rules read it: its text,
 /// `createdAt` and languages from that reading, beside the facets, embed and
 /// reply the same rules checked.
 #[cfg(feature = "umbrae")]
@@ -561,16 +561,16 @@ fn hidden_value(uri: &str, mut value: Value) -> Result<Value, Unread> {
     }
 }
 
-/// A build without Umbrae support reads no hidden version.
+/// A build without Umbrae support reads no Umbrae version.
 #[cfg(not(feature = "umbrae"))]
 fn hidden_value(_uri: &str, _value: Value) -> Result<Value, Unread> {
     Err(Unread::Refused)
 }
 
-/// The post a stored block shows: its value with, for a private post, the
+/// The post a stored block shows: its value with, for a kryphocron post, the
 /// decoded `text`, `facets` and `embed` in place of the gated fields, and
-/// the notes on the decode; for a hidden post, the value as Umbrae's rules
-/// read it ([`hidden_value`]). The flag: a private or hidden post this
+/// the notes on the decode; for an Umbrae post, the value as Umbrae's rules
+/// read it ([`hidden_value`]). The flag: a kryphocron or Umbrae post this
 /// viewer may not read.
 async fn readable(
     uri: &str,
@@ -692,7 +692,7 @@ fn media_of(did: &str, embed: &Value, card: &mut PostCard, tier: MediaTier) {
 
 /// The web links a post carries, each once in the order they come: its link
 /// facets' (only `http(s)` URLs, as [`segments`] keeps them), then its
-/// external link card's. None for a private post this viewer may not read.
+/// external link card's. None for a kryphocron post this viewer may not read.
 #[must_use]
 pub fn links_of(c: &PostCard) -> Vec<String> {
     let external = c.external.as_ref().map(|e| e.href.as_str());
@@ -741,9 +741,9 @@ fn parent_of(v: &Value) -> Option<String> {
 }
 
 /// One stored version of `uri` (by `did`), as a client shows it: a public
-/// post's media through the public path; a private post decoded, its media
-/// through the private path; a hidden post as Umbrae's rules read it, its
-/// media through the hidden path under its `<author>` segment.
+/// post's media through the public path; a kryphocron post decoded, its media
+/// through the kryphocron path; an Umbrae post as Umbrae's rules read it, its
+/// media through the Umbrae path under its `<author>` segment.
 ///
 /// # Errors
 ///
@@ -864,7 +864,7 @@ pub async fn compact(
     compact_by(conn, uri, &author_of(uri), viewing).await
 }
 
-/// [`compact`] with the author `did` given: a hidden post's author is its
+/// [`compact`] with the author `did` given: an Umbrae post's author is its
 /// `<author>` segment, never its URI's authority (the Umbrae's owner).
 ///
 /// # Errors
@@ -890,7 +890,7 @@ pub async fn compact_by(
     Ok(t)
 }
 
-/// The post the hidden repost `repost` reposts, as Umbrae's rules read the
+/// The post the Umbrae repost `repost` reposts, as Umbrae's rules read the
 /// versions cairn holds of it (`private_labeler::hidden::reposted_post`):
 /// `None` when they name none, or more than one.
 ///
@@ -905,7 +905,7 @@ pub async fn reposted_post(
     crate::private_labeler::hidden::reposted_post(conn, repost).await
 }
 
-/// A build without Umbrae support reads no hidden repost.
+/// A build without Umbrae support reads no Umbrae repost.
 ///
 /// # Errors
 ///
@@ -946,7 +946,7 @@ async fn ancestors(
 }
 
 /// The post in Horizon (`<horizon_url>/profile/<did>/post/<rkey>`, `ppost`
-/// for a private post), or empty without a link or a record.
+/// for a kryphocron post), or empty without a link or a record.
 pub fn horizon_link(horizon_url: Option<&str>, subject: &Subject) -> String {
     let (Some(base), SubjectKind::Record(path)) = (horizon_url, subject.kind()) else {
         return String::new();
@@ -1001,7 +1001,7 @@ pub async fn gather(
             format!("at://{did}/{}", r.path()),
             r.collection().to_owned(),
         ),
-        // A hidden post or repost: its author is the subject's DID (its
+        // An Umbrae post or repost: its author is the subject's DID (its
         // `<author>` segment), its versions are the ones cairn holds.
         SubjectKind::Hidden(h) => {
             if viewing.decode
@@ -1031,7 +1031,7 @@ pub async fn gather(
     let shown = shown_version(conn, &uri).await?;
     if let Some((cid, block)) = &shown {
         p.post = Some(card(conn, &uri, cid, block, viewing).await?);
-        // A hidden post's thread names hidden posts: the moderation team's
+        // An Umbrae post's thread names Umbrae posts: the moderation team's
         // only.
         if !p.umbrae || viewing.decode {
             p.ancestors = ancestors(conn, block, viewing).await?;

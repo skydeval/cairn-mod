@@ -370,7 +370,7 @@ async fn member_view(st: &AppState, did: &str) -> Response {
     }
 }
 
-/// The private labeler's DID is never a member: it signs labels
+/// The kryphocron twin's DID is never a member: it signs labels
 /// and nothing else. (After the import the roster rule of
 /// [`crate::model::team::identity_refusal`] also covers it.)
 fn not_private_labeler(st: &AppState, did: &str) -> Result<(), XrpcError> {

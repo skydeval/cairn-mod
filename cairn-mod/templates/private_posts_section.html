@@ -1,10 +1,10 @@
-<section id="private-posts" class="card private-posts post-view">
-<h2>Private posts</h2>
+<section id="kryphocron-posts" class="card kryphocron-posts post-view">
+<h2>Kryphocron posts</h2>
 <h3>Held by cairn</h3>
-{% if held.is_empty() %}<p class="empty">cairn holds no private post by this account.</p>{% endif %}
+{% if held.is_empty() %}<p class="empty">cairn holds no kryphocron post by this account.</p>{% endif %}
 {% for e in held %}<div class="context-post held-post">{% if e.html.is_empty() %}<p class="listed-ref"><a href="{{ e.href }}">{{ e.uri }}</a></p>{% else %}{{ e.html|safe }}{% endif %}</div>
 {% endfor %}
-{% if more %}<p class="muted">cairn holds more private posts by this account than are shown here; the listing below pages through them.</p>{% endif %}
+{% if more %}<p class="muted">cairn holds more kryphocron posts by this account than are shown here; the listing below pages through them.</p>{% endif %}
 <h3>Listed by prism</h3>
 <div hx-target="this" hx-get="{{ listing }}" hx-trigger="load" hx-swap="innerHTML"></div>
 </section>

@@ -12,10 +12,10 @@
 //! In this order, every refusal writing no row:
 //!
 //! 0. **The labeler**: a public labeler's identity for the subject (`400
-//!    SubjectOutOfScope`), no audience, and no hidden post named in the
+//!    SubjectOutOfScope`), no audience, and no Umbrae post named in the
 //!    comment, tags or `reportAction` note (`400 HiddenPostUriInText`); an
 //!    Umbrae labeler's refusals instead (no takedown, email, chat, age
-//!    assurance or private post) and a live audience;
+//!    assurance or kryphocron post) and a live audience;
 //! 1. **The label hold**: a takedown, reverseTakedown or label event
 //!    while labels are held after a restore is `503 LabelsHeldAfterRestore`,
 //!    before any read or lock; and such an event whose subject's labeler is
@@ -194,7 +194,7 @@ pub struct EmitOptions<'a, I> {
     /// are restricted to: the action panel's audience field, on an Umbrae
     /// labeler only. Never part of the event, so nothing hashed changes.
     pub audience: Option<&'a str>,
-    /// A hidden post carried as evidence on this `modEventReport` (its URI
+    /// An Umbrae post carried as evidence on this `modEventReport` (its URI
     /// and CID): written as a `hidden_evidence` row keyed by the event's
     /// id, in the event's own transaction. `None` for every other caller;
     /// set on any other event type it is refused before the transaction,
@@ -202,19 +202,19 @@ pub struct EmitOptions<'a, I> {
     pub hidden_evidence: Option<(HiddenUri, Option<String>)>,
 }
 
-/// `400 HiddenPostsUnavailable`: hidden-post reads are off (`[prism]
-/// hidden_posts = "off"`), so no write may name a hidden post.
+/// `400 HiddenPostsUnavailable`: Umbrae-post reads are off (`[prism]
+/// hidden_posts = "off"`), so no write may name an Umbrae post.
 pub fn hidden_posts_unavailable() -> XrpcError {
     XrpcError::bad_request(
         "HiddenPostsUnavailable",
-        "hidden posts are not available on this instance",
+        "Umbrae posts are not available on this instance",
     )
 }
 
-/// The hidden-post refusals, before any read, lock or write: a write that
-/// names a hidden post (its subject or its evidence) while hidden-post
-/// reads are off; a hidden subject this build cannot parse; a takedown or
-/// its reversal on one (a hidden post is never taken down); evidence on an
+/// The Umbrae-post refusals, before any read, lock or write: a write that
+/// names an Umbrae post (its subject or its evidence) while Umbrae-post
+/// reads are off; an Umbrae subject this build cannot parse; a takedown or
+/// its reversal on one (an Umbrae post is never taken down); evidence on an
 /// event that is not a report.
 pub(super) fn check_hidden(
     ev: &Event,
@@ -249,12 +249,12 @@ pub(super) fn check_hidden_for(
     }
     if !h.is_open() {
         return Err(XrpcError::invalid_request(
-            "this hidden post cannot be acted on here",
+            "this Umbrae post cannot be acted on here",
         ));
     }
     if matches!(ev.kind, EventType::Takedown | EventType::ReverseTakedown) && !community_takedown {
         return Err(XrpcError::invalid_request(
-            "a hidden post is never taken down",
+            "an Umbrae post is never taken down",
         ));
     }
     Ok(())
@@ -618,7 +618,7 @@ where
         // 4 and 5.
         // A conversation's takedown writes the event and its fold only: no
         // capture, label or outbox row (the transaction is the common one).
-        // A community labeler's takedown of a hidden post is its label
+        // A community labeler's takedown of an Umbrae post is its label
         // there: the common path.
         match ev.kind {
             EventType::Takedown if !is_chat(&ev.subject) && ev.subject.hidden_uri().is_none() => {
@@ -644,11 +644,11 @@ where
         taken_down: bool,
     ) -> Result<Prelude, XrpcError> {
         // 0. The event's labeler must have an identity for
-        // the subject (a private post needs its twin), before any read or
+        // the subject (a kryphocron post needs its twin), before any read or
         // lock: `400 SubjectOutOfScope`. An Umbrae labeler has none: it
         // runs its refusals instead, and its labels are its own records. A
-        // public labeler's text that public moderators read must not name a
-        // hidden post.
+        // public labeler's text that public moderators read must not name an
+        // Umbrae post.
         let identity = match opts.labelers.umbrae_id(ev.labeler_id) {
             Some(_) => {
                 let layer = {
@@ -1694,9 +1694,9 @@ where
                     .await
                     .map_err(label_error)?;
             }
-            // A community labeler's takedown of a hidden post, or its
+            // A community labeler's takedown of an Umbrae post, or its
             // reversal: its `!takedown` label there (the prelude refused
-            // every other takedown of a hidden post).
+            // every other takedown of an Umbrae post).
             EventType::Takedown | EventType::ReverseTakedown
                 if ev.subject.hidden_uri().is_some() =>
             {

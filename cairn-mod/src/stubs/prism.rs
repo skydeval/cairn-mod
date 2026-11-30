@@ -29,14 +29,14 @@
 //!   answered (the token check included), so one method can time out while
 //!   the others answer at once. A URI in `uriDelayMs` stalls E5's answer
 //!   for that URI alone (the longer of the two stalls applies).
-//! - The caller is the token's `iss` without its fragment. The private
-//!   labeler (`privateLabeler`) may call E6 only: `401 InvalidToken` on every
+//! - The caller is the token's `iss` without its fragment. The kryphocron
+//!   twin (`privateLabeler`) may call E6 only: `401 InvalidToken` on every
 //!   other method. E6 admits it and the public labeler (`publicLabeler`; any
 //!   other caller while that is null).
 //! - E6: above 100 subjects is `400 InvalidRequest`; each distinct subject
 //!   once, in the order first asked; a subject answers its scripted fields
 //!   (times kept as scripted) only for the caller it is scripted under and
-//!   only in that caller's role (the private labeler: `tools.kryphocron.*`
+//!   only in that caller's role (the kryphocron twin: `tools.kryphocron.*`
 //!   records; the public one: everything else), else `none`.
 //! - E1: above 100 DIDs is `400 InvalidRequest`; duplicates answered once;
 //!   unknown DIDs `notMember`; `dids` absent answers the scope alone.
@@ -60,7 +60,7 @@
 //! **prism's labeler lists.** `labelers` (`{"did:web:l2.example": "public", "did:web:l2-twin…":
 //! "private"}`) lists more identities beside `publicLabeler` and
 //! `privateLabeler`, each in its role: a listed `private` one is treated as
-//! the private labeler is (E6 only, `tools.kryphocron.*` subjects), a
+//! the kryphocron twin is (E6 only, `tools.kryphocron.*` subjects), a
 //! listed `public` one as the public labeler. Once `publicLabeler` or
 //! `labelers` is set, E6 refuses every unlisted caller with `401
 //! InvalidToken`: an identity prism does not list, whose confirmation
@@ -148,7 +148,7 @@ async fn xrpc(
     }
     let st = c.state();
     let caller = caller_of(&headers).unwrap_or_default();
-    // The private labeler may call getRestoreStates only; only the
+    // The kryphocron twin may call getRestoreStates only; only the
     // two labelers may call it.
     if is_private(&st, &caller) && nsid != E6 {
         return xrpc_error(401, "InvalidToken");
@@ -236,7 +236,7 @@ fn caller_of(headers: &HeaderMap) -> Option<String> {
     Some(iss.split('#').next().unwrap_or_default().to_owned())
 }
 
-/// Whether `caller` is in the private labeler's role (`privateLabeler`, or
+/// Whether `caller` is in the kryphocron twin's role (`privateLabeler`, or
 /// listed `private` in `labelers`).
 fn is_private(st: &Value, caller: &str) -> bool {
     st["privateLabeler"].as_str() == Some(caller)
@@ -272,7 +272,7 @@ async fn edit_labelers(State(c): State<Ctl>, axum::Json(v): axum::Json<Value>) -
     StatusCode::NO_CONTENT
 }
 
-/// A `tools.kryphocron.*` record: the private labeler's role at E6.
+/// A `tools.kryphocron.*` record: the kryphocron twin's role at E6.
 fn private_subject(subject: &str) -> bool {
     subject
         .strip_prefix("at://")

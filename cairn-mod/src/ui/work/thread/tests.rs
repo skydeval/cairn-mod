@@ -1,5 +1,5 @@
 //! The Thread lens: the appview answers parse into the conversation and the
-//! author's replies; a private post's conversation comes from E5 and what
+//! author's replies; a kryphocron post's conversation comes from E5 and what
 //! cairn holds, never from the appview; the page carries only the lazy
 //! partials' triggers; and each message's actions are exactly its offers.
 
@@ -209,7 +209,7 @@ fn listed(uri: &str, value: Value) -> ListedPost {
     }
 }
 
-/// A private post's conversation and its author's private replies come from
+/// A kryphocron post's conversation and its author's kryphocron replies come from
 /// E5 only, under the reveal basis; a public post's from the appview only.
 #[crate::testing::cairn_test]
 async fn a_private_anchor_goes_to_e5_only(pool: PgPool) {
@@ -218,7 +218,7 @@ async fn a_private_anchor_goes_to_e5_only(pool: PgPool) {
     let svc = Recording {
         listed: vec![
             listed(&reply, json!({"reply": {"parent": {"uri": anchor_uri}}})),
-            // A public post in a private listing is dropped.
+            // A public post in a kryphocron listing is dropped.
             listed(&post(REPLIER, "3"), json!({})),
         ],
         ..Recording::default()
@@ -248,11 +248,11 @@ async fn a_private_anchor_goes_to_e5_only(pool: PgPool) {
         [ListBy::ReplyParent(anchor_uri.clone())]
     );
     assert!(svc.appview.lock().unwrap().is_empty(), "never the appview");
-    assert!(f.stored, "private text only from cairn's copy");
+    assert!(f.stored, "kryphocron text only from cairn's copy");
     let uris: Vec<(&str, i32)> = f.items.iter().map(|i| (i.uri.as_str(), i.depth)).collect();
     assert_eq!(uris, [(anchor_uri.as_str(), 0), (reply.as_str(), 1)]);
 
-    // The author's private replies: E5 author, under the account basis.
+    // The author's kryphocron replies: E5 author, under the account basis.
     svc.e5.lock().unwrap().clear();
     let r = read_author(Some(dynsvc), &mut conn, REPLIER, true, None).await;
     assert!(
@@ -406,7 +406,7 @@ async fn the_lazy_partials_never_load_on_first_paint(pool: PgPool) {
         assert!(!html.contains(QUOTES_PATH), "{html}");
     }
 
-    // A private post's case: the quotes partial is only its trigger on
+    // A kryphocron post's case: the quotes partial is only its trigger on
     // first paint, and with no service it lists nothing.
     let private_uri = private(AUTHOR, "q");
     ReportFixture::new(&TestSubject::private_post(AUTHOR, "q"))
@@ -453,7 +453,7 @@ async fn the_lazy_partials_never_load_on_first_paint(pool: PgPool) {
     assert!(html.contains("cannot list the author's replies"), "{html}");
 }
 
-/// A private post's quotes come from E5 `quoteOf` with its URI only, never
+/// A kryphocron post's quotes come from E5 `quoteOf` with its URI only, never
 /// the appview, and only under the reveal basis: without one nothing is
 /// read and no row is listed. A public post's quotes read nothing at all.
 #[crate::testing::cairn_test]
@@ -503,7 +503,7 @@ async fn quotes_come_from_e5_quote_of_under_the_basis(pool: PgPool) {
         [ListBy::QuoteOf(anchor_uri.clone())]
     );
     assert!(svc.appview.lock().unwrap().is_empty(), "never the appview");
-    assert!(f.stored, "private text only from cairn's copy");
+    assert!(f.stored, "kryphocron text only from cairn's copy");
     let uris: Vec<(&str, &str)> = f
         .items
         .iter()
@@ -512,8 +512,8 @@ async fn quotes_come_from_e5_quote_of_under_the_basis(pool: PgPool) {
     assert_eq!(uris, [(quoting.as_str(), REPLIER)]);
 }
 
-/// A hidden post's quotes: E5 `quoteOf` with its URI, under the reveal
-/// basis; only hidden posts in its own Umbrae are kept; each row shows the
+/// An Umbrae post's quotes: E5 `quoteOf` with its URI, under the reveal
+/// basis; only Umbrae posts in its own Umbrae are kept; each row shows the
 /// text cairn holds, its author the quoting post's own, and carries only a
 /// message row's offers.
 #[cfg(feature = "umbrae")]
@@ -555,7 +555,7 @@ async fn a_hidden_posts_quotes_are_its_own_umbrae_s_posts(pool: PgPool) {
     let svc = Recording {
         listed: vec![
             listed(&quoting, json!({})),
-            // Another Umbrae's post and a private post are dropped.
+            // Another Umbrae's post and a kryphocron post are dropped.
             listed(&elsewhere, json!({})),
             listed(&private(REPLIER, "5"), json!({})),
         ],

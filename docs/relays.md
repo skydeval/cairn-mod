@@ -51,8 +51,8 @@ consumer.
   after turning it back on, begin at the newest change in the log. Older
   changes are never written as events; they stay in the relay log and in
   the subject screen's hosting log.
-- **Bookkeeping only.** A hosting event never opens a case, never makes a
-  hidden post revealable and never changes a takedown, a label or what is
+- **Bookkeeping only.** A hosting event never opens a case, never makes an
+  Umbrae post revealable and never changes a takedown, a label or what is
   pushed. A deleted account's purge is never stopped by one.
 - **Each change is written once.** The worker reads a change a minute
   after it arrives, so the relay consumer's transactions have committed

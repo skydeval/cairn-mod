@@ -3,7 +3,7 @@
 //! and no list, switcher or labels panel shows it. A role holder, an owner
 //! and an instance-role holder see it, in a build with Umbrae support only:
 //! a build without it shows an Umbrae labeler to nobody. The wizard's
-//! private path, and a delete that takes the Umbrae tables with it.
+//! kryphocron path, and a delete that takes the Umbrae tables with it.
 
 use std::net::SocketAddr;
 use std::sync::Arc;
@@ -400,7 +400,7 @@ async fn the_labels_panel_shows_an_umbrae_label_to_its_holders_only(pool: PgPool
     assert!(view(OWNER).await.labels.iter().any(|l| l.val == "she-her"));
 }
 
-/// The wizard's private path: offered with Umbrae labelers on, it makes a
+/// The wizard's kryphocron path: offered with Umbrae labelers on, it makes a
 /// draft with a random Umbrae id and its three singleton records, skips
 /// every identity, account, key, proxy, twin and publish step, and
 /// activates from its lists. Off, or in a build without Umbrae support, it
@@ -521,7 +521,7 @@ async fn the_wizard_makes_an_umbrae_labeler_with_no_identity(pool: PgPool) {
 
 /// Deleting a flagged public target drops the flag and keeps the Umbrae
 /// case's escalate event; deleting an Umbrae labeler takes its records,
-/// images, flags and hidden-post evidence with it.
+/// images, flags and Umbrae-post evidence with it.
 #[crate::testing::cairn_test]
 async fn a_delete_takes_the_umbrae_tables_in_order(pool: PgPool) {
     use crate::model::labeler::keys::KeyDir;

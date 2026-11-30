@@ -70,7 +70,7 @@
 </section>
 {% if view.is_record && !view.views.is_empty() %}<section class="card views">
 <h3>Reveal history</h3>
-<p class="muted">Reveals recorded before cairn showed private posts decoded on capture.</p>
+<p class="muted">Reveals recorded before cairn showed kryphocron posts decoded on capture.</p>
 <ul>{% for w in view.views %}<li>{{ w.at }} {{ w.by }} revealed {{ w.cid }} ({{ w.basis }}): {{ w.rationale }}</li>
 {% endfor %}</ul>
 </section>{% endif %}

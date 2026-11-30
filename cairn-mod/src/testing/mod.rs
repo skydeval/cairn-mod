@@ -39,7 +39,7 @@ pub use self::stub::{Recorded, Reply, StubServer};
 
 /// The public labeler DID of [`own_takedown_rule`].
 pub const TEST_PUBLIC_LABELER: &str = "did:web:labeler.test";
-/// The private labeler DID of [`own_takedown_rule`].
+/// The kryphocron twin DID of [`own_takedown_rule`].
 pub const TEST_PRIVATE_LABELER: &str = "did:web:private-labeler.test";
 
 /// The own-takedown rule with no `[[enforcement.pds]]` target, the default
@@ -114,12 +114,12 @@ pub fn key_file() -> std::path::PathBuf {
     path
 }
 
-/// The test private labeler's key, as 64 hex characters (a different key
+/// The test kryphocron twin's key, as 64 hex characters (a different key
 /// from [`key_file`]'s).
 pub const PRIVATE_KEY_HEX: &str =
     "5c1a9e3d7f20486b91ce0a2d4f6b8e1037a5c9d2e4f60718293a4b5c6d7e8f90";
 
-/// Write the test private labeler's key file (mode 0600) and return its
+/// Write the test kryphocron twin's key file (mode 0600) and return its
 /// path.
 pub fn private_key_file() -> std::path::PathBuf {
     use std::os::unix::fs::PermissionsExt;

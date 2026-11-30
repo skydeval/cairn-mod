@@ -291,7 +291,7 @@ where
             let mut c = self.pool.acquire().await?;
             chain::e5_send_stamp(&mut c).await?
         };
-        // A hidden post's goes by `POST`, and not at all while hidden-post
+        // An Umbrae post's goes by `POST`, and not at all while Umbrae-post
         // reads are off.
         let hidden = read_tier(uri) == ReadTier::Hidden;
         let e5 = chain::e5_versions(uri, index, Some(deadline), None).await;
@@ -307,7 +307,7 @@ where
             let mut c = self.pool.acquire().await?;
             live_state(&mut c, uri).await?
         };
-        // A hidden post is never read from its author's PDS.
+        // An Umbrae post is never read from its author's PDS.
         let disagrees = !hidden
             && !e5.is_degraded()
             && matches!(says, E5Says::Current { .. })
@@ -548,7 +548,7 @@ where
         Ok(())
     }
 
-    /// A moderator's manual re-read of `uri`: for a private post whose live
+    /// A moderator's manual re-read of `uri`: for a kryphocron post whose live
     /// state came from its PDS, or with an episode running or stopped, a new
     /// episode; then an ordinary read like any other.
     ///
@@ -556,7 +556,7 @@ where
     ///
     /// A database or lock-order error.
     pub async fn manual_reread(&self, uri: &str, did: &str) -> Result<(), TxError> {
-        // A hidden post's live state never comes from a PDS: no episode,
+        // An Umbrae post's live state never comes from a PDS: no episode,
         // only the ordinary read (E5 alone).
         if read_tier(uri) == ReadTier::Private {
             let mut tx = OrderedTx::begin(&self.pool).await?;

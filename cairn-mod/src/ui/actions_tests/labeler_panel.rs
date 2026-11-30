@@ -22,7 +22,7 @@ async fn env_labelers(pool: &PgPool) -> (Env, i64, i64) {
 }
 
 /// [`env_labelers`]; with `layer`, labeler 2's Umbrae layer is on and loaded
-/// in the routing labelers, and hidden posts are read.
+/// in the routing labelers, and Umbrae posts are read.
 async fn env_labelers_with(pool: &PgPool, layer: bool) -> (Env, i64, i64) {
     let xrpc = crate::xrpc::tests::env(pool).await;
     let l2 = second_moderation_labeler(pool).await;
@@ -332,8 +332,8 @@ async fn the_panel_acts_as_the_selected_labeler(pool: PgPool) {
     );
 }
 
-/// A private post on a labeler with no twin shows "this labeler does
-/// not moderate private posts" and no label or takedown control; the
+/// A kryphocron post on a labeler with no twin shows "this labeler does
+/// not moderate kryphocron posts" and no label or takedown control; the
 /// server refuses the hidden control too, writing nothing. A triage member
 /// sees no label control on labeler 2 and is refused it.
 #[crate::testing::cairn_test]
@@ -399,7 +399,7 @@ async fn hidden_controls_are_refused_server_side(pool: PgPool) {
 }
 
 /// One labeler, three layers. With labeler 2 selected (never its Umbrae
-/// layer), a label with a value only labeler 2 defines on a hidden post in a
+/// layer), a label with a value only labeler 2 defines on an Umbrae post in a
 /// followers Umbrae is taken: the panel offers the value, the event and the
 /// label are stored on the Umbrae layer's row, and nothing of it is on
 /// labeler 2's own row or in `label` (so nothing reaches its public API or
@@ -449,7 +449,7 @@ async fn a_hidden_post_is_handled_on_the_umbrae_layer(pool: PgPool) {
         ("create", "misogyny"),
     ];
 
-    // The panel on the hidden post, labeler 2 selected: its own value.
+    // The panel on the Umbrae post, labeler 2 selected: its own value.
     let page = e.screen(&cookie, &post).await;
     assert!(
         form(&page, "action-label").contains("name=\"create\" value=\"misogyny\""),
@@ -484,7 +484,7 @@ async fn a_hidden_post_is_handled_on_the_umbrae_layer(pool: PgPool) {
         "no case on labeler 2's own row"
     );
 
-    // Manual labeling: the hidden post by its address, on the Umbrae layer.
+    // Manual labeling: the Umbrae post by its address, on the Umbrae layer.
     let (status, page) = e.get(&cookie, MANUAL_PATH, &[("q", post.as_str())]).await;
     assert_eq!(status, 200, "{page}");
     assert!(page.contains("<h1>Manual labeling</h1>"), "{page}");

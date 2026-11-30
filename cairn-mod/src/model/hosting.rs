@@ -19,7 +19,7 @@
 //!   `hosting_updated_at`, and a tombstone `tombstoned` and
 //!   `hosting_deleted_at`.
 //! - **Not a reveal basis** ([`not_hosting_sql`]): a hosting event is
-//!   bookkeeping, so it never makes a private post revealable.
+//!   bookkeeping, so it never makes a kryphocron post revealable.
 
 #![deny(clippy::wildcard_enum_match_arm)]
 

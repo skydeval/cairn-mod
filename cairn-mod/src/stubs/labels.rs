@@ -23,7 +23,7 @@
 //!
 //! - `cairn`: the public labeler's stream, no auth;
 //! - `cairnPrivate` (with `privateHost`, the `Host` to send, since the stub
-//!   reaches cairn's loopback address): the private labeler's stream, with
+//!   reaches cairn's loopback address): the kryphocron twin's stream, with
 //!   `Authorization: Bearer <token>` shaped as prism sends it: `iss` =
 //!   `prismDid` (bare), ES256K low-S with the stub's own `#atproto` key
 //!   (`prismKey`, the multikey to publish in prism's DID document at the
@@ -100,7 +100,7 @@ fn prism_key(hex_key: &str) -> Option<SigningKey> {
     Some(SigningKey::from_bytes(bytes))
 }
 
-/// The private stream's subscribe token, shaped as prism sends it:
+/// The kryphocron stream's subscribe token, shaped as prism sends it:
 /// `None` while `prismDid`, `privateDid` or the key is missing.
 pub fn prism_token(state: &Value) -> Option<String> {
     let key = prism_key(state["prismKeyHex"].as_str()?)?;
@@ -465,7 +465,7 @@ pub fn future_cursor(body: &LexValue) -> bool {
         == Some("FutureCursor")
 }
 
-/// The connect request of one stream: the public one as is; the private one
+/// The connect request of one stream: the public one as is; the kryphocron one
 /// with prism's Bearer token and, when set, `privateHost` as `Host`.
 fn request(
     st: &Value,
@@ -492,7 +492,7 @@ fn request(
 }
 
 /// Consume one labeler's stream for the life of the task: reconnects every
-/// second (a fresh token each time on the private one), resuming after the
+/// second (a fresh token each time on the kryphocron one), resuming after the
 /// last `seq` that labeler sent, or from 0 after a `FutureCursor` answer
 /// (counted in `futureCursor`), as prism replays a restored labeler. prism
 /// also drops what the new generation does not re-issue; the stub keeps

@@ -1,4 +1,4 @@
-//! The media routes and gates: the gate cases on the private
+//! The media routes and gates: the gate cases on the kryphocron
 //! path and the public-path cases, with a recording [`Serve`] standing
 //! in for the fetch, so "the source sees no request" is "the gate never
 //! reached it".
@@ -73,7 +73,7 @@ struct Fixture {
     post: String,
 }
 
-/// A content-form private post with the shape above, held, with a basis.
+/// A content-form kryphocron post with the shape above, held, with a basis.
 async fn private_post(pool: &PgPool, rkey: &str) -> Fixture {
     let (a, b, d) = (blob("image a"), blob("image b"), blob("video d"));
     let v = post_with(
@@ -118,7 +118,7 @@ async fn get(e: &super::private_tests::Env, cookie: Option<&str>, path: &str) ->
     r.send().await.unwrap()
 }
 
-/// A decoded private post's media loads from the private path like public
+/// A decoded kryphocron post's media loads from the kryphocron path like public
 /// media: shown on its card, served to every role of the team for the CIDs
 /// its stored versions reference (held or decoded), no row written, no CID
 /// logged; refused before the fetch otherwise.
@@ -132,7 +132,7 @@ async fn the_private_path_serves_a_decoded_posts_media(pool: PgPool) {
     let x = sign_in(&pool, MODERATOR, Role::Moderator).await;
     let t = sign_in(&pool, TRIAGE, Role::Triage).await;
 
-    // The card shows the decoded embed's media through the private path.
+    // The card shows the decoded embed's media through the kryphocron path.
     let screen = e.screen(&t.0, &f.post).await;
     assert!(
         screen.contains(&format!("src=\"{}\"", private_path(AUTHOR, &f.d))),
@@ -176,7 +176,7 @@ async fn the_private_path_serves_a_decoded_posts_media(pool: PgPool) {
     assert!(!d.declared.declares_image());
 
     // Refused before the fetch: a CID no stored version names, the CIDs
-    // under another DID, the public path for the private CIDs, a CID that
+    // under another DID, the public path for the kryphocron CIDs, a CID that
     // does not parse, no session, a removed member.
     let stray = blob("not referenced");
     assert_eq!(
@@ -277,7 +277,7 @@ async fn the_public_path_serves_only_public_refs_to_every_role(pool: PgPool) {
             .all(|s| s.cid == public && s.path == PathKind::Public && s.stored_value)
     );
     assert!(seen[0].declared.declares_image());
-    // The private post's CIDs, by any role, are refused; so is a CID under
+    // The kryphocron post's CIDs, by any role, are refused; so is a CID under
     // another DID, a CID that does not parse, no session, and a removed member.
     let mod_ = sign_in(&pool, MODERATOR, Role::Moderator).await;
     for who in [&triage, &mod_] {
@@ -337,7 +337,7 @@ async fn the_public_path_serves_only_public_refs_to_every_role(pool: PgPool) {
     assert!(!log.contains(&public.canonical()), "{log}");
 
     // The public subject screen renders the image through the public path;
-    // the private post's screen renders its media through the private path
+    // the kryphocron post's screen renders its media through the kryphocron path
     // only.
     let screen = e
         .screen(
@@ -574,7 +574,7 @@ impl crate::media::hidden::HiddenBlobs for FakeHiddenBlobs {
     }
 }
 
-/// A hidden post by [`AUTHOR`] whose stored version references `image`
+/// An Umbrae post by [`AUTHOR`] whose stored version references `image`
 /// and `other`; its URI.
 async fn hidden_post(pool: &PgPool, image: &BlobCid, other: &BlobCid) -> String {
     let uri = format!(
@@ -602,13 +602,13 @@ async fn hidden_post(pool: &PgPool, image: &BlobCid, other: &BlobCid) -> String 
     uri
 }
 
-/// The hidden media route over HTTP: a member of the team gets a hidden
+/// The Umbrae media route over HTTP: a member of the team gets an Umbrae
 /// post's image from prism's `getHiddenBlob` alone, one call naming the post
 /// and the CID, its bytes checked against the CID; never through the
 /// ordinary fetch (a PDS or a `[media] sources` host). Refused before any
-/// fetch: an unreferenced CID, another DID, the private and public paths
+/// fetch: an unreferenced CID, another DID, the kryphocron and public paths
 /// for the same CID, no session. Bytes that do not hash to the CID are
-/// `404`. With hidden-post reads off, `404` and no call at all. A build
+/// `404`. With Umbrae-post reads off, `404` and no call at all. A build
 /// without Umbrae support never serves it, whatever the database holds.
 #[crate::testing::cairn_test]
 async fn the_hidden_path_serves_only_through_get_hidden_blob(pool: PgPool) {
@@ -617,7 +617,7 @@ async fn the_hidden_path_serves_only_through_get_hidden_blob(pool: PgPool) {
     let image = BlobCid::from_cid(&Cid::for_raw(&png)).unwrap();
     let digest: [u8; 32] = <sha2::Sha256 as sha2::Digest>::digest(&png).into();
     assert_eq!(image.digest(), &digest, "the fixture's CID is the bytes'");
-    let other = blob("another hidden image");
+    let other = blob("another Umbrae image");
     let rec = Arc::new(Recording::default());
     let fake = Arc::new(FakeHiddenBlobs {
         reads: true,
@@ -667,7 +667,7 @@ async fn the_hidden_path_serves_only_through_get_hidden_blob(pool: PgPool) {
         .unwrap();
     assert_eq!(blobs, 0);
 
-    // Hidden-post reads off: 404, and prism is never asked.
+    // Umbrae-post reads off: 404, and prism is never asked.
     let off = Arc::new(FakeHiddenBlobs {
         reads: false,
         bytes: png,

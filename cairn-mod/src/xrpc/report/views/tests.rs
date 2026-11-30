@@ -90,7 +90,7 @@ async fn activity_row(pool: &PgPool, id: i64) -> ActivityRow {
     .unwrap()
 }
 
-/// Every view the report layer serves, for both private posts' reports.
+/// Every view the report layer serves, for both kryphocron posts' reports.
 async fn every_view(e: &Env, reports: &[i64], activities: &[i64], q: i32) -> Vec<Value> {
     let pool = &e.state.pool;
     let mut out = Vec::new();
@@ -127,11 +127,11 @@ async fn no_report_view_carries_private_content(pool: PgPool) {
         .fetch_one(&pool)
         .await
         .unwrap();
-    // A label on the private post: stored on the private labeler.
+    // A label on the kryphocron post: stored on the kryphocron twin.
     label_event(&e, &text_uri, Some(&cid), &["!hide"], &[]).await;
     let plc_before = e.plc.requests().len();
 
-    let q = queue(&pool, "private posts").await;
+    let q = queue(&pool, "kryphocron posts").await;
     let text_report = report(&pool, s.events[0], &s.text, q).await;
     let encoded_report = report(&pool, s.events[1], &s.encoded, q).await;
     // The encoded post's report was actioned by the takedown.
@@ -182,7 +182,7 @@ async fn no_report_view_carries_private_content(pool: PgPool) {
     // The linked takedown as a modEventView, on request only.
     assert_eq!(encoded_view["actions"][0]["id"], s.events[3]);
     assert!(views[3].get("actions").is_none());
-    // Private labels show as the service's own, unsigned.
+    // Kryphocron labels show as the service's own, unsigned.
     let labels = record["labels"].as_array().unwrap();
     assert_eq!(labels.len(), 1);
     assert_eq!(labels[0]["val"], "!hide");

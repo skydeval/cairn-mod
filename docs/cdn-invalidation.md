@@ -20,9 +20,9 @@ reversals (a purge has no inverse; the CDN fetches the media again once it
 is served), not labels, and not events brought over by `cairn import
 ozone`. The caller's `targetServices` does not narrow it.
 
-A takedown of a **private post** invalidates too. Each configured sender
-then learns that this author had a private post blob with that CID taken
-down. If a sender does not front private media, leave it unconfigured.
+A takedown of a **kryphocron post** invalidates too. Each configured sender
+then learns that this author had a kryphocron post blob with that CID taken
+down. If a sender does not front kryphocron media, leave it unconfigured.
 
 ## Configuration
 

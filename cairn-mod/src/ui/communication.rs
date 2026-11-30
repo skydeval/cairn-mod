@@ -41,7 +41,7 @@ pub const TEMPLATES_PATH: &str = "/ui/communication-templates";
 
 /// The fixed note on the editor, word for word.
 pub const TEMPLATE_NOTE: &str = "Templates are sent to many accounts and are visible to every \
-     moderator. Do not put the text of any private post in a template.";
+     moderator. Do not put the text of any kryphocron post in a template.";
 
 /// The placeholders cairn's composer fills.
 pub const PLACEHOLDERS: &str = "{{handle}}";

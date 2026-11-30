@@ -3,8 +3,8 @@
 //! In this order, each refusal writing no row:
 //!
 //! 1. the service JWT for this method, `aud` the public labeler's DID (the
-//!    service identity) in either form; a token addressed to the private
-//!    labeler is the one `401`; any caller may report,
+//!    service identity) in either form; a token addressed to the kryphocron
+//!    twin is the one `401`; any caller may report,
 //!    unless the labeler is set to "community only": then only a token with
 //!    an accepted community claim, else `403 CommunityOnly`
 //!    ([`crate::model::labeler::reporting`]);
@@ -13,7 +13,7 @@
 //!    `com.atproto.repo.strongRef` (a moderable collection, a record CID),
 //!    `chat.bsky.convo.defs#messageRef` or `#convoRef` subject (a chat
 //!    subject answers `503 ContractPending` until the contract step has
-//!    run; a subject naming an Umbrae hidden post is `400
+//!    run; a subject naming an Umbrae post is `400
 //!    HiddenPostReportDirect`, since those go to cairn directly,
 //!    [`super::direct_report`]), and an optional `modTool` (kept losslessly by
 //!    [`crate::model::events::mod_tool::parse_wire`], stored on the event);
@@ -291,7 +291,7 @@ where
         )?;
     }
     let input: Input = read_json(body, DEFAULT_JSON_LIMIT)?;
-    // A hidden post is reported only directly to cairn, never through a
+    // An Umbrae post is reported only directly to cairn, never through a
     // PDS.
     if super::direct_report::names_hidden_post(&input.subject) {
         return Err(super::direct_report::hidden_post_report_direct());
@@ -299,7 +299,7 @@ where
     let (subject, cid) = parse_subject(&input.subject)?;
     st.app.chat_gate.check(&subject)?;
     // The labeler reported to, and its identity for
-    // the subject, before any read or lock; a private post on a labeler
+    // the subject, before any read or lock; a kryphocron post on a labeler
     // with no twin is `400 SubjectOutOfScope`.
     st.app
         .labelers
@@ -311,7 +311,7 @@ where
         }
         check_no_nul("reason", r)?;
         // This labeler is public (it has an origin): its moderators read the
-        // reason through their PDS, so it must not name a hidden post.
+        // reason through their PDS, so it must not name an Umbrae post.
         crate::model::labeler::umbrae_gate::check_public_text([r.as_str()])?;
     }
     // `modTool` is checked with the body, before any read.

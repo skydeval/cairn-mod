@@ -112,7 +112,7 @@ pub struct ReportForm {
     /// A report on a subject other than the account (a record, a message or
     /// a conversation): the form offers "apply to the account".
     pub not_account: bool,
-    /// The note-to-the-reporter warning on a private post's report
+    /// The note-to-the-reporter warning on a kryphocron post's report
     /// ([`super::report::PUBLIC_NOTE_WARNING`]), or empty.
     pub reporter_warning: String,
 }

@@ -13,25 +13,25 @@
 //!   with its author (shown by handle) and its own actions.
 //!   - A public post: a live `app.bsky.feed.getPostThread` through the
 //!     hydration appviews ([`UiService::appview_thread`]).
-//!   - A private (Umbrae) post: never the public appview. Its parent and
+//!   - A kryphocron or Umbrae post: never the public appview. Its parent and
 //!     root from the versions cairn holds, its replies from E5
 //!     `replyParent` ([`ListBy::ReplyParent`]), only when the post has a
 //!     basis of its own in cairn's log, as the Context section rules
-//!     ([`own_basis`]). Each private post's text is decoded from what cairn
+//!     ([`own_basis`]). Each kryphocron post's text is decoded from what cairn
 //!     holds, for the moderation team only ([`preview::compact`]).
 //! - **`GET /ui/work/thread/author?did=&source=&cursor=`**
 //!   ([`AUTHOR_PATH`], [`author`]): loaded on request, one page at a time.
 //!   The account's public replies (`getAuthorFeed`,
 //!   [`UiService::appview_author_replies`]), or with `source=umbrae` (the
-//!   page asks for it on a private post's case) its private replies from E5
+//!   page asks for it on a kryphocron post's case) its kryphocron replies from E5
 //!   `author` ([`ListBy::Author`]) under the account basis.
 //! - **`GET /ui/work/thread/quotes?uri=&cursor=`** ([`QUOTES_PATH`],
 //!   [`quotes`]): loaded once the page is shown, one page at a time, for an
-//!   Umbrae hidden post or a private post only ([`read_quotes`]). The posts
+//!   Umbrae post or a kryphocron post only ([`read_quotes`]). The posts
 //!   quoting it from E5 `quoteOf` ([`ListBy::QuoteOf`]), never the public
 //!   appview, only when the post has a basis of its own in cairn's log
-//!   ([`own_basis`]). A hidden post's quotes are kept only when they are
-//!   hidden posts in its own Umbrae, or in a community, in another member's
+//!   ([`own_basis`]). An Umbrae post's quotes are kept only when they are
+//!   Umbrae posts in its own Umbrae, or in a community, in another member's
 //!   Umbrae of the same community. Each one's text comes from the versions
 //!   cairn holds, for the moderation team only. A public post's quotes are
 //!   not listed.
@@ -41,7 +41,7 @@
 //!   ([`row_offers`]). They go back to this case.
 //!
 //! The partials list their messages in sections ([`Section`]), so other
-//! kinds of related posts (hidden reposts) can be added beside the
+//! kinds of related posts (Umbrae reposts) can be added beside the
 //! conversation and the quotes. Nothing here writes a row or logs a post's
 //! content.
 
@@ -186,7 +186,7 @@ fn link(path: &str, pairs: &[(&str, &str)]) -> String {
 }
 
 /// Whether `subject` is a post with a conversation: a public
-/// `app.bsky.feed.post` or a private post.
+/// `app.bsky.feed.post` or a kryphocron post.
 #[must_use]
 pub fn is_post(subject: &Subject) -> bool {
     match subject.kind() {
@@ -199,14 +199,14 @@ pub fn is_post(subject: &Subject) -> bool {
 }
 
 /// Whether the Thread lens lists the posts quoting `subject`: an open
-/// Umbrae hidden post (not a repost) or a private post. A public post's
+/// Umbrae post (not a repost) or a kryphocron post. A public post's
 /// quotes are not listed.
 #[must_use]
 pub fn has_quotes(subject: &Subject) -> bool {
     subject.is_private_post() || subject.hidden_uri().is_some_and(open_hidden_post)
 }
 
-/// Whether `h` is a hidden post this build parsed (not a repost).
+/// Whether `h` is an Umbrae post this build parsed (not a repost).
 fn open_hidden_post(h: &HiddenUri) -> bool {
     h.is_open() && h.is_post()
 }
@@ -390,7 +390,7 @@ pub struct Fetched {
     /// The posts.
     pub items: Vec<ThreadItem>,
     /// Their text is cairn's own copy ([`preview::compact`]), not the
-    /// listing's: every private post, and a public one no appview answered
+    /// listing's: every kryphocron post, and a public one no appview answered
     /// for.
     pub stored: bool,
     /// A note above them, or empty.
@@ -399,7 +399,7 @@ pub struct Fetched {
     pub cursor: Option<String>,
 }
 
-/// Whether `uri` is a private post's URI.
+/// Whether `uri` is a kryphocron post's URI.
 fn private_uri(uri: &str) -> bool {
     Subject::record(uri).is_ok_and(|s| s.is_private_post())
 }
@@ -414,12 +414,12 @@ fn anchor_item(anchor: &Subject) -> ThreadItem {
 }
 
 /// The conversation around the post `anchor` (see the module docs): a
-/// private post from what cairn holds and E5 only, a public one from the
+/// kryphocron post from what cairn holds and E5 only, a public one from the
 /// appviews.
 ///
 /// # Errors
 ///
-/// `403 NotRevealable` for a private post with no basis of its own, or a
+/// `403 NotRevealable` for a kryphocron post with no basis of its own, or a
 /// database error.
 pub async fn read_conversation(
     svc: Option<&dyn UiService>,
@@ -506,11 +506,11 @@ pub async fn read_conversation(
 }
 
 /// One page of `did`'s other replies: public ones from the appviews, or with
-/// `umbrae` private ones from E5 under the account basis.
+/// `umbrae` the kryphocron and Umbrae ones from E5 under the account basis.
 ///
 /// # Errors
 ///
-/// `403 NoAccountBasis` for private replies of an account with no event in
+/// `403 NoAccountBasis` for kryphocron replies of an account with no event in
 /// cairn's log, or a database error.
 pub async fn read_author(
     svc: Option<&dyn UiService>,
@@ -557,7 +557,7 @@ pub async fn read_author(
                     cursor,
                 },
                 ListAnswer::Failed(_) => Fetched {
-                    note: "The author's private replies could not be listed from prism.".to_owned(),
+                    note: "The author's kryphocron replies could not be listed from prism.".to_owned(),
                     stored: true,
                     ..Fetched::default()
                 },
@@ -578,7 +578,7 @@ pub async fn read_author(
     })
 }
 
-/// The Umbrae a hidden record's URI is in: its owner, group type and group
+/// The Umbrae an Umbrae record's URI is in: its owner, group type and group
 /// key (`at:space/<owner>/<type>/<key>/…`, or the old
 /// `at://<owner>/space/<type>/<key>/…`), or `None` for another shape.
 fn umbrae_of(uri: &str) -> Option<[&str; 3]> {
@@ -596,7 +596,7 @@ fn umbrae_of(uri: &str) -> Option<[&str; 3]> {
     }
 }
 
-/// Whether two hidden records' Umbrae ([`umbrae_of`]) are one for a quote:
+/// Whether two Umbrae records' Umbrae ([`umbrae_of`]) are one for a quote:
 /// the same Umbrae, or two members' Umbrae of one community (the same type
 /// and community key, each member writing in their own). Which community a
 /// key is, prism checks before it serves either.
@@ -613,11 +613,11 @@ fn same_umbrae(a: Option<[&str; 3]>, b: Option<[&str; 3]>) -> bool {
 }
 
 /// One page of the posts quoting `anchor` (see the module docs): from E5
-/// `quoteOf` only, never the public appview, for a hidden post or a
-/// private post with a basis of its own. A hidden post's quotes are kept
-/// only when they are hidden posts in its own Umbrae (or another member's
-/// Umbrae of the same community); a private post's only
-/// when they are private posts. A public post's are not listed, and nothing
+/// `quoteOf` only, never the public appview, for an Umbrae post or a
+/// kryphocron post with a basis of its own. An Umbrae post's quotes are kept
+/// only when they are Umbrae posts in its own Umbrae (or another member's
+/// Umbrae of the same community); a kryphocron post's only
+/// when they are kryphocron posts. A public post's are not listed, and nothing
 /// is read for it.
 ///
 /// # Errors
@@ -632,7 +632,7 @@ pub async fn read_quotes(
 ) -> Result<Fetched, Error> {
     if !has_quotes(anchor) {
         return Ok(Fetched {
-            note: "Quotes are listed here for Umbrae and private posts only.".to_owned(),
+            note: "Quotes are listed here for Umbrae and kryphocron posts only.".to_owned(),
             stored: true,
             ..Fetched::default()
         });
@@ -829,8 +829,8 @@ async fn stored_text(
     })
 }
 
-/// The subject a message row acts on: a post, or a hidden post this build
-/// parsed (a closed one, or a hidden repost, gets no actions).
+/// The subject a message row acts on: a post, or an Umbrae post this build
+/// parsed (a closed one, or an Umbrae repost, gets no actions).
 fn row_subject(uri: &str) -> Option<Subject> {
     if is_hidden_uri(uri) {
         return Subject::hidden_screen(uri)
@@ -871,7 +871,7 @@ async fn rows_of(
             || is_hidden_uri(&item.uri)
             || subject.as_ref().is_some_and(Subject::is_private_post)
         {
-            // A private or hidden post's text only ever comes from cairn's
+            // A kryphocron or Umbrae post's text only ever comes from cairn's
             // own copy.
             let (text, note, created) = stored_text(&mut *conn, &item.uri, viewing).await?;
             m.text = text;
@@ -933,10 +933,10 @@ fn refusal(kind: &str, e: &Error) -> Option<String> {
             "This post has no basis of its own in cairn's log, so the posts quoting it are not listed."
         }
         "NotRevealable" => {
-            "This private post has no basis of its own in cairn's log, so its conversation is not listed."
+            "This kryphocron post has no basis of its own in cairn's log, so its conversation is not listed."
         }
         "NoAccountBasis" => {
-            "This account has no event in cairn's log, so its private replies are not listed."
+            "This account has no event in cairn's log, so its kryphocron replies are not listed."
         }
         _ => "Not listed for you.",
     };
@@ -1049,7 +1049,7 @@ pub async fn author(
 }
 
 /// `GET /ui/work/thread/quotes?uri=&cursor=`: one page of the posts quoting
-/// a hidden or private post (see the module docs).
+/// a Umbrae or kryphocron post (see the module docs).
 pub async fn quotes(
     State(st): State<UiState>,
     headers: HeaderMap,

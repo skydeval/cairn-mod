@@ -389,7 +389,7 @@ async fn the_prism_stub_answers_e6_only_for_the_labelers_it_lists() {
     assert_eq!(s, 200);
     assert_eq!(b["states"][0], json!({"subject": l2, "state": "none"}));
     assert_eq!(call(twin).await.0, 200);
-    // A listed private identity may call E6 only, as the private labeler.
+    // A listed kryphocron identity may call E6 only, as the kryphocron twin.
     let payload = URL_SAFE_NO_PAD
         .encode(json!({"lxm": "tools.cairn.appview.getMemberships", "iss": twin}).to_string());
     let r = reqwest::Client::new()

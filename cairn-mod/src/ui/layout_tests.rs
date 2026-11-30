@@ -3,7 +3,7 @@
 //! predecessor, a card not
 //! shown keeping its place), Reset, the CSRF and refusal paths, the closed
 //! drawers, and the Post card of a public post (facets escaped, images with
-//! alt text, the reported version when edited since) and of a private post
+//! alt text, the reported version when edited since) and of a kryphocron post
 //! (decoded, with the thread above it).
 
 use serde_json::json;
@@ -269,7 +269,7 @@ async fn the_report_screen_shows_the_post_and_closed_drawers(pool: PgPool) {
     assert!(ack.contains("class=\"action-acknowledge\""));
 }
 
-/// A captured private post renders decoded on the report page, with no
+/// A captured kryphocron post renders decoded on the report page, with no
 /// POST and no audit row; the posts it replies to show above it, oldest
 /// first, a parent cairn has not captured as a stub with a link.
 #[crate::testing::cairn_test]

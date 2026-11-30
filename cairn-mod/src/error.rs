@@ -105,7 +105,7 @@ impl XrpcError {
     }
 
     /// `401 AuthenticationRequired` with "service auth required": the one
-    /// answer of the private label endpoints to every refusal.
+    /// answer of the kryphocron label endpoints to every refusal.
     pub fn service_auth_required() -> Self {
         Self::new(
             StatusCode::UNAUTHORIZED,

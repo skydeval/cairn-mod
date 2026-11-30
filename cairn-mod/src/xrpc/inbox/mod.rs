@@ -62,7 +62,7 @@ pub const GET_REPORT: &str = "tools.ozone.inbox.getReport";
 pub const APPEAL_ACTIONED_SUBJECT: &str = "tools.ozone.inbox.appealActionedSubject";
 
 /// One moderation labeler as the inbox reads it: its items
-/// name its public DID as `src`, and a private post's labels are its
+/// name its public DID as `src`, and a kryphocron post's labels are its
 /// twin's.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct InboxLabeler {

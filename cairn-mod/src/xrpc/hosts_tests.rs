@@ -385,7 +385,7 @@ async fn a_token_for_one_labeler_is_refused_on_anothers_origin(pool: PgPool) {
     assert_eq!(status, 401);
 }
 
-/// Private labeler access for every twin: L2's twin host serves its
+/// Kryphocron twin access for every twin: L2's twin host serves its
 /// `did.json` and its two label routes only, those only to prism's service
 /// JWT addressed to that twin, with
 /// the one 401 for every refusal; every other path is `404` with no body.

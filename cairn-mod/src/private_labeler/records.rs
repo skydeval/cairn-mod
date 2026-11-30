@@ -150,9 +150,9 @@ pub fn profile(p: &Profile<'_>, created_at: &str) -> Value {
 /// The `tools.umbrae.labelerPolicies` record: the label values and their
 /// definitions, as the public service record carries them, and the report
 /// lists. A moderation labeler takes reports on accounts and records, on
-/// the public collections apps report and on hidden posts and reposts; a labels-only
+/// the public collections apps report and on Umbrae posts and reposts; a labels-only
 /// labeler's three lists are present and empty. An Umbrae twin
-/// (`hidden_only`) takes reports on hidden posts and reposts only. No
+/// (`hidden_only`) takes reports on Umbrae posts and reposts only. No
 /// `labelKey`: Umbrae labels carry no signature.
 pub fn policies(
     kind: Kind,
@@ -256,7 +256,7 @@ pub fn audience(name: Option<&str>, members: &BTreeSet<String>, created_at: &str
 pub struct Label<'a> {
     /// The labeler's Umbrae id.
     pub src: &'a str,
-    /// The subject: a DID, a public record's URI or a hidden post's.
+    /// The subject: a DID, a public record's URI or an Umbrae post's.
     pub uri: &'a str,
     /// The value.
     pub val: &'a str,

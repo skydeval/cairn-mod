@@ -17,7 +17,7 @@
 //! - [`enforce`]: a **public subject** (any account, any
 //!   public record) is admitted on every path in every mode, member or not,
 //!   with no E1 call: policy is mode-independent, and the mode only says what
-//!   prism can serve. A **private post** (`tools.kryphocron.feed.postPrivate`,
+//!   prism can serve. A **kryphocron post** (`tools.kryphocron.feed.postPrivate`,
 //!   routed to the twin) keeps the path table: `400 SubjectOutOfScope`
 //!   for a non-member, `503 MembershipUnavailable` (a 5 s E1 budget) and
 //!   `503 ScopeUnavailable` (unscoped: first boot with E1 unreachable). A
@@ -363,7 +363,7 @@ impl<S: MembershipSource> ScopeWatcher<S> {
             } else {
                 tracing::warn!(
                     event = "scope_unavailable",
-                    "prism's scope is unknown; admitting no new private posts until it is read (public subjects are not affected)"
+                    "prism's scope is unknown; admitting no new kryphocron posts until it is read (public subjects are not affected)"
                 );
             }
         }
@@ -487,8 +487,8 @@ pub fn checks_membership(mode: Mode) -> bool {
 }
 
 /// Whether `subject` is a public subject: an account, or a
-/// record of a public collection. A private post is not, nor is an Umbrae
-/// hidden post (members only, as a private post is).
+/// record of a public collection. A kryphocron post is not, nor is an Umbrae
+/// Umbrae post (members only, as a kryphocron post is).
 pub fn is_public(subject: &Subject) -> bool {
     // Chat subjects are admitted as an account is.
     match subject.kind() {
@@ -503,7 +503,7 @@ pub fn is_public(subject: &Subject) -> bool {
 /// indexes every account; `kryphocron_only` indexes no public record; in
 /// `community`, the author's E1 status (the background class, 5 s). An
 /// unknown answer (unscoped, E1 down, the DID missing from the answer) is
-/// `true`: the step runs as before. A private post is always `true`.
+/// `true`: the step runs as before. A kryphocron post is always `true`.
 pub async fn prism_may_hold<S: MembershipSource>(
     mode: &ModeView,
     subject: &Subject,
@@ -546,11 +546,11 @@ fn membership_unavailable() -> XrpcError {
 
 /// Apply the scope rule for one subject on one path, with the mode the
 /// request read (module docs): a public subject is always admitted; a
-/// private post follows the path table.
+/// kryphocron post follows the path table.
 ///
 /// # Errors
 ///
-/// For a private post only: `400 SubjectOutOfScope`, `503
+/// For a kryphocron post only: `400 SubjectOutOfScope`, `503
 /// MembershipUnavailable` (E1 failed or took over 5 s), `503
 /// ScopeUnavailable` (unscoped, a subject-admitting path).
 pub async fn enforce<S: MembershipSource>(
@@ -579,7 +579,7 @@ pub async fn enforce<S: MembershipSource>(
             Requirement::Membership | Requirement::ModerableOnly => membership_unavailable(),
         });
     };
-    // A private post is in every mode's collections: only its author's
+    // A kryphocron post is in every mode's collections: only its author's
     // membership is left to check.
     if !checks_membership(effective) {
         return Ok(());

@@ -1,4 +1,4 @@
-//! Private posts decoded on capture: a captured private post shows decoded
+//! Kryphocron posts decoded on capture: a captured kryphocron post shows decoded
 //! on its screens with no reveal step and no audit row; Capture
 //! (`POST /ui/capture`) of a post cairn does not hold, its basis and its
 //! refusals; and the markers (no decoded value in any table, column or
@@ -401,7 +401,7 @@ pub(super) async fn views(pool: &PgPool) -> Vec<(String, String, String, String,
     .unwrap()
 }
 
-/// A captured private post shows decoded on its subject screen to every
+/// A captured kryphocron post shows decoded on its subject screen to every
 /// role of the moderation team, with no POST, no form and no audit row;
 /// nothing decoded is at rest or in a log line.
 #[crate::testing::cairn_test]
@@ -594,7 +594,7 @@ async fn a_capture_that_reads_no_version_says_why(pool: PgPool) {
     assert!(views(&pool).await.is_empty());
 }
 
-/// The subject screen's panel offers a private post's gated-field blob CIDs
+/// The subject screen's panel offers a kryphocron post's gated-field blob CIDs
 /// of the covered set on the label and mute checkboxes, marked gated, with
 /// the warning; no comment warning is shown.
 #[crate::testing::cairn_test]

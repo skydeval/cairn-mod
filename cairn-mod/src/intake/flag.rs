@@ -8,7 +8,7 @@
 //!    comment "Flagged to `<target>`";
 //! 2. on the target, a `modEventReport` with `created_by` the moderator, the
 //!    reason type, the moderator's comment and nothing else: served as any
-//!    team member's report, with no marker. A hidden post is reported as its
+//!    team member's report, with no marker. An Umbrae post is reported as its
 //!    author's account, with the post as its `hidden_evidence` and the
 //!    comment ending with [`super::hidden::HIDDEN_ATTACHED`];
 //! 3. when asked (and the caller checked the moderator's `cases.triage` on
@@ -16,15 +16,15 @@
 //! 4. the `umbrae_flag` row joining the escalation and the report, the only
 //!    link between them.
 //!
-//! Every refusal comes before any read or write: the comment naming a hidden
+//! Every refusal comes before any read or write: the comment naming an Umbrae
 //! post (`400 HiddenPostUriInText`, since the target's moderators read it
-//! through their PDS), a hidden post while hidden-post reads are off (`400
-//! HiddenPostsUnavailable`), the Umbrae labeler's own refusals (a private
+//! through their PDS), an Umbrae post while Umbrae-post reads are off (`400
+//! HiddenPostsUnavailable`), the Umbrae labeler's own refusals (a kryphocron
 //! post or a chat subject), the target's identity for the subject, and the
 //! scope rule for each event.
 //!
 //! The subject's sources are read once, outside the transaction, when the
-//! Umbrae labeler does not track it yet (a hidden post through E5 alone).
+//! Umbrae labeler does not track it yet (an Umbrae post through E5 alone).
 //! The transaction takes the one per-URI lock: the read's, else the
 //! subject's record URI.
 
@@ -87,8 +87,8 @@ pub fn flagged_comment(target_name: &str) -> String {
 
 impl Flag {
     /// The three events, unwritten: the Umbrae escalation, the target's
-    /// report (on the author's account for a hidden post), and the target's
-    /// escalation when asked; and the hidden post carried as evidence.
+    /// report (on the author's account for an Umbrae post), and the target's
+    /// escalation when asked; and the Umbrae post carried as evidence.
     fn events(&self) -> Result<(Event, Event, Option<Event>, Option<HiddenUri>), XrpcError> {
         let mut esc = Event::new(EventType::Escalate, self.subject.clone(), &self.moderator);
         esc.labeler_id = self.labeler_id;
@@ -98,7 +98,7 @@ impl Flag {
         let (subject, comment, cid) = match &hidden {
             Some(h) => {
                 let author = h.author().ok_or_else(|| {
-                    XrpcError::invalid_request("this hidden post cannot be acted on here")
+                    XrpcError::invalid_request("this Umbrae post cannot be acted on here")
                 })?;
                 let account = Subject::account(author).map_err(XrpcError::from)?;
                 (

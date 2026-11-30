@@ -282,7 +282,7 @@ async fn refusals_write_nothing(pool: PgPool) {
             "{s}"
         );
     }
-    // Even a hand-built private subject is refused by routing, before any
+    // Even a hand-built kryphocron subject is refused by routing, before any
     // read: the labeler has no twin.
     let private = HoldSubject {
         did: "did:plc:azaaaaaaaaaaaaaaaaaaaaaa".into(),

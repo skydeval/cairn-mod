@@ -24,7 +24,7 @@
 //!   `privateKey` are their multikeys); any other `src` is sent as given,
 //!   signed with the stream's key.
 //! - No auth is checked; each connect is logged with its bearer token's
-//!   claims, so the consumer's private-stream token can be read back.
+//!   claims, so the consumer's kryphocron-stream token can be read back.
 
 use std::collections::BTreeMap;
 use std::time::Duration;

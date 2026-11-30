@@ -7,7 +7,7 @@
 //! writes has `src` that DID, and a client that knows the public labeler
 //! knows its Umbrae side; there is no second DID and no link field.
 //!
-//! - **Hidden subjects only.** A twin labels hidden posts and reposts and
+//! - **Umbrae subjects only.** A twin labels Umbrae posts and reposts and
 //!   nothing else: never an account, never a public record
 //!   ([`hidden_only`], checked where its labels are stored and where its
 //!   events are admitted).
@@ -98,9 +98,9 @@ pub fn check(did: &str, policy: &Value) -> Result<(), PolicyRefused> {
     }
 }
 
-/// Whether a twin may label `uri`: a hidden post or a hidden repost, by
+/// Whether a twin may label `uri`: an Umbrae post or an Umbrae repost, by
 /// Umbrae's own subject rule, and nothing else (an account, a public
-/// record, any other hidden record, a kind a later Umbrae adds).
+/// record, any other Umbrae record, a kind a later Umbrae adds).
 pub fn hidden_only(uri: &str) -> bool {
     match label_subject(uri) {
         Some(LabelSubject::HiddenPost(_) | LabelSubject::HiddenRepost(_)) => true,

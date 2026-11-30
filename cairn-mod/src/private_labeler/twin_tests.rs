@@ -1,5 +1,5 @@
 //! Umbrae twins: the same-DID labeler Umbrae of a moderation labeler. The
-//! safety rules: a twin labels hidden posts and reposts only, never an
+//! safety rules: a twin labels Umbrae posts and reposts only, never an
 //! account or a public record; its labels are Umbrae records with `src` the
 //! public DID and never reach `label` (so never subscribeLabels); its policy
 //! is checked before every write; its records follow the parent's; its
@@ -131,8 +131,8 @@ fn the_twin_policy_is_a_private_memberspace() {
     );
 }
 
-/// Only a hidden post or repost is a twin's subject: never an account, a
-/// public record, another hidden record or an Umbrae URI Umbrae can't read.
+/// Only an Umbrae post or repost is a twin's subject: never an account, a
+/// public record, another Umbrae record or an Umbrae URI Umbrae can't read.
 #[test]
 fn a_twin_labels_hidden_posts_and_reposts_only() {
     assert!(twin::hidden_only(&group_post()));
@@ -243,7 +243,7 @@ async fn turning_the_twin_on_writes_its_records_from_the_parent(pool: PgPool) {
 }
 
 /// The hard rule at the store: a twin's label on an account or a public
-/// record is refused and writes nothing; one on a hidden post is an Umbrae
+/// record is refused and writes nothing; one on an Umbrae post is an Umbrae
 /// record with `src` the public DID, and no `label` row exists (nothing for
 /// subscribeLabels).
 #[crate::testing::cairn_test]
@@ -353,14 +353,14 @@ fn followers_post() -> String {
 }
 
 /// A label with a value only the labeler defines (`misogyny`, added after
-/// its Umbrae layer was turned on) on a hidden post in a followers Umbrae.
-/// As the labeler itself the event is refused: a hidden subject routes to no
+/// its Umbrae layer was turned on) on an Umbrae post in a followers Umbrae.
+/// As the labeler itself the event is refused: an Umbrae subject routes to no
 /// public identity (`this subject is not labeled here`). Its Umbrae layer
-/// takes the same event, and the labeler hands a hidden subject to it
+/// takes the same event, and the labeler hands an Umbrae subject to it
 /// ([`crate::model::labeler::umbrae_gate::acting_for`]). The event and the
 /// label are stored on the layer's row only: nothing is in `label`, and the
 /// labeler's own event log (its public API's) holds nothing. With the layer
-/// off, nothing carries a hidden subject out; any other subject of the
+/// off, nothing carries an Umbrae subject out; any other subject of the
 /// layer's is its labeler's.
 #[crate::testing::cairn_test]
 async fn a_labeler_hands_a_hidden_post_to_its_umbrae_layer(pool: PgPool) {
@@ -508,7 +508,7 @@ async fn a_labeler_hands_a_hidden_post_to_its_umbrae_layer(pool: PgPool) {
         .unwrap();
     assert_eq!(rows.len(), on.len());
 
-    // With the layer off, nothing carries a hidden subject out.
+    // With the layer off, nothing carries an Umbrae subject out.
     twin::disable(&pool, "operator", parent).await.unwrap();
     let mut conn = pool.acquire().await.unwrap();
     assert_eq!(

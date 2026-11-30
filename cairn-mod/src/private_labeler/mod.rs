@@ -13,7 +13,7 @@
 //! current-label rule ([`labels`]). Every write of one is in [`store`],
 //! under the chain-tip lock, and the settings saves (profile, audiences) in
 //! [`settings`]; what an Umbrae labeler refuses is in [`refuse`]. Umbrae's
-//! reading of the hidden posts and reposts cairn reads from prism is in
+//! reading of the Umbrae posts and reposts cairn reads from prism is in
 //! [`hidden`]. A community labeler, serving one Umbrae community, is in
 //! [`community`], and its labels' second home in the community's own
 //! Umbrae, written through the labeler account's kept session, in

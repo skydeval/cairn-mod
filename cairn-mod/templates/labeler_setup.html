@@ -97,7 +97,7 @@
 <button>Save and continue</button></form>
 {% else if step == 8 %}<h2>Kryphocron twin</h2>
 {% if let Some(r) = facts.reportable %}<p class="banner reportable-warning">As set up now, apps could not send reports about posts to this labeler. Reportable in apps: {{ r.what }}.{% if !r.why.is_empty() %} {{ r.why }}{% endif %}</p>{% endif %}
-{% if moderation %}<p>A twin labels private posts (<code>tools.kryphocron.*</code>) on a label stream only prism reads. Without one, this labeler does not moderate private posts. A twin needs no account and no handle: cairn makes its <code>did:web</code>, generates its key and serves its document.</p>
+{% if moderation %}<p>A twin labels kryphocron posts (<code>tools.kryphocron.*</code>) on a label stream only prism reads. Without one, this labeler does not moderate kryphocron posts. A twin needs no account and no handle: cairn makes its <code>did:web</code>, generates its key and serves its document.</p>
 {% if facts.has_kryphocron_twin %}<section class="twin-added">
 <p>Kryphocron twin <code data-did-raw>{{ facts.did }}</code> on <code>{{ facts.host }}</code>{% if !facts.active_key.is_empty() %}, key <code>{{ facts.active_key }}</code>{% endif %}.</p>
 <p class="twin-manual"><strong>Left for you:</strong> a DNS record for <code>{{ facts.host }}</code> pointing at this server (as for the labeler's own host), and this block in its reverse proxy. A wildcard certificate that covers the host serves its TLS; otherwise the proxy needs a certificate for it.</p>
@@ -113,7 +113,7 @@
 </section>
 {% else %}<form method="post" action="{{ action }}" class="stack add-twin" hx-post="{{ action }}">{% call csrf_input() %}<input type="hidden" name="op" value="add">
 <label>Kryphocron twin host <input name="host" value="{{ facts.kryphocron_twin_host_default }}" required></label>
-<button>Add a kryphocron twin (recommended for kryphocron private posts)</button></form>
+<button>Add a kryphocron twin (recommended for kryphocron posts)</button></form>
 <form method="post" action="{{ action }}" hx-post="{{ action }}">{% call csrf_input() %}<input type="hidden" name="op" value="skip"><button class="secondary">No twin</button></form>
 <p class="muted">Or <a href="/ui/labelers/{{ id }}/setup/2?side=kryphocron">set the twin up by hand</a> (a did:plc, a document hosted elsewhere, or an account of its own).</p>{% endif %}
 {% endif %}

@@ -47,7 +47,7 @@ pub const MAX_RETURN: usize = 2048;
 const OUTCOMES: [(&str, &str); 17] = [
     (
         "umbrae-layer-on",
-        "The Umbrae layer is on: this labeler's labels and reports on hidden posts go to it, \
+        "The Umbrae layer is on: this labeler's labels and reports on Umbrae posts go to it, \
          under the labeler's own DID.",
     ),
     (
@@ -249,7 +249,7 @@ const SUBJECT_VIEWS: [&str; 6] = [
     "/ui/subject/standing",
     "/ui/capture",
     "/ui/context",
-    "/ui/private-posts",
+    "/ui/kryphocron-posts",
 ];
 
 /// The way back from a subject's screen: the query's `return_to`, else the
@@ -315,8 +315,8 @@ pub fn label_of(to: impl AsRef<str>) -> &'static str {
         .map_or("Back", |(_, n)| n)
 }
 
-/// The account DID of a subject (a DID, a record at-URI's authority, or a
-/// hidden record's author; `''` for another Umbrae URI).
+/// The account DID of a subject (a DID, a record at-URI's authority, or an
+/// Umbrae record's author; `''` for another Umbrae URI).
 #[must_use]
 pub fn account_of(subject: impl AsRef<str>) -> String {
     let subject = subject.as_ref();

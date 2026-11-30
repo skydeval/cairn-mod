@@ -1,4 +1,4 @@
-//! Migration 0035 and the one identity of a hidden post across its two
+//! Migration 0035 and the one identity of an Umbrae post across its two
 //! spellings, against the database.
 
 use sqlx::PgPool;
@@ -33,7 +33,7 @@ async fn one(pool: &PgPool, sql: &str) -> String {
     sqlx::query_scalar(sql).fetch_one(pool).await.unwrap()
 }
 
-/// An event row on the hidden post, its URI spelled `uri`, as a chain link
+/// An event row on the Umbrae post, its URI spelled `uri`, as a chain link
 /// (zero hashes: the chain is not verified here).
 async fn event(pool: &PgPool, uri: &str) -> i64 {
     sqlx::query_scalar(

@@ -74,8 +74,8 @@ Ozone's verifier role is not implemented.
 | `labeler.definitions` | edit definitions, reasons and the profile |
 | `labeler.setup` | identity, kryphocron twin, reporting settings, accounts |
 | `labeler.publish` | publish the labeler's records |
-| `horizon.reveal` | use Reveal in Horizon (through prism) on this labeler's private posts |
-| `horizon.hidden_posts` | read Umbrae hidden posts in Horizon (through prism); counts on moderation labelers only |
+| `horizon.reveal` | use Reveal in Horizon (through prism) on this labeler's kryphocron posts |
+| `horizon.hidden_posts` | read Umbrae posts in Horizon (through prism); counts on moderation labelers only |
 
 Two choices differ from stock Ozone on purpose: muting needs `mutes`
 (Ozone lets triage mute, and a mute hides a subject from the queue), and a
@@ -137,15 +137,15 @@ Without `--instance` or `--labeler`, the role is on the primary. Owner
 recovery is `cairn admin member add <did> owner --instance`. See
 [`cairn admin`](admin-commands.md).
 
-## Private content
+## Kryphocron content
 
-Every member of the moderation team can read every private post cairn has
+Every member of the moderation team can read every kryphocron post cairn has
 captured, decoded, whatever their role. That's a fixed design rule, not a
-permission: moderating private posts means reading them. Give team access
+permission: moderating kryphocron posts means reading them. Give team access
 accordingly.
 
 `horizon.reveal` is separate. It decides who may use Reveal in Horizon,
-where prism shows a moderator a private post's placeholder. prism reads
+where prism shows a moderator a kryphocron post's placeholder. prism reads
 the holder list from each moderation labeler
 (`tools.cairn.team.getRevealHolders`, prism's token only) and keeps a copy,
 so Reveal keeps working while cairn is down. Only `owner` holds it by
@@ -153,15 +153,15 @@ default; to grant it, make a role that includes it. On an Umbrae
 moderation labeler it works the same way, through
 `tools.cairn.umbrae.getRevealHolders`.
 
-`horizon.hidden_posts` decides who may read Umbrae hidden posts in Horizon.
+`horizon.hidden_posts` decides who may read Umbrae posts in Horizon.
 prism reads one list for the whole instance
 (`tools.cairn.team.getHiddenPostReaders`, prism's token only): every member
 who holds it on any moderation labeler, public or Umbrae, through a role
 there or an instance role. A role on a labels-only labeler doesn't count.
 The built-in `owner`, `admin`, `moderator` and `triage` hold it by default,
-and a new role has it ticked. Inside cairn it changes nothing: as with private posts, every
-member of the moderation team can read a hidden post in a cairn workflow.
-See [Labelers](labelers.md#hidden-posts).
+and a new role has it ticked. Inside cairn it changes nothing: as with kryphocron posts, every
+member of the moderation team can read an Umbrae post in a cairn workflow.
+See [Labelers](labelers.md#umbrae-posts).
 
 On an Umbrae labeler, takedowns, scheduled takedowns, email and the other
 actions an Umbrae labeler doesn't take are refused whatever the role holds.

@@ -234,7 +234,7 @@ fn a_bad_record_is_refused() {
         refused(Collection::Profile, &rkey, &v),
         RecordError::Invalid(_)
     ));
-    // A subject inside an Umbrae that is not a hidden post.
+    // A subject inside an Umbrae that is not an Umbrae post.
     let like = hidden_post().replace(umbrae_lexicons::POST, umbrae_lexicons::LIKE);
     let v = records::label(&Label { uri: &like, ..good });
     assert!(matches!(
@@ -341,8 +341,8 @@ fn rkeys_are_tids() {
     assert_eq!(Collection::parse("tools.umbrae.post"), None);
 }
 
-/// Routing with Umbrae's subject rule: a hidden post routes nowhere; the
-/// private-post test still runs first, and public subjects stay public.
+/// Routing with Umbrae's subject rule: an Umbrae post routes nowhere; the
+/// kryphocron-post test still runs first, and public subjects stay public.
 #[test]
 fn hidden_posts_route_nowhere() {
     let hidden = hidden_post();
@@ -500,7 +500,7 @@ fn hidden_in(skey: &str, collection: &str, rkey: &str) -> String {
 /// subscriptions among them) is refused as a
 /// subject, read as no label subject, and refused by Umbrae's reading of a
 /// version. A label on a repost passes the record check and the Umbrae
-/// refusals, read as Umbrae's hidden-repost subject.
+/// refusals, read as Umbrae's repost subject.
 #[test]
 fn only_posts_and_reposts_are_hidden_subjects() {
     use crate::model::subject::{HiddenKind, ReadTier, Subject, SubjectError};
@@ -550,7 +550,7 @@ fn only_posts_and_reposts_are_hidden_subjects() {
     assert!(repost.enforceable().is_none());
     // Never a parent, a quote or a listing's item.
     assert!(crate::model::subject::HiddenUri::parse_post(&repost_uri).is_none());
-    // Umbrae takes a label on it, as a hidden repost; it routes nowhere.
+    // Umbrae takes a label on it, as an Umbrae repost; it routes nowhere.
     assert!(!subject::is_hidden_post(&repost_uri));
     assert_eq!(subject::hidden_kind(&repost_uri), Some(HiddenKind::Repost));
     assert_eq!(subject::hidden_kind(&hidden_post()), Some(HiddenKind::Post));
@@ -595,9 +595,9 @@ fn only_posts_and_reposts_are_hidden_subjects() {
     assert!(super::refuse::event(&ev).is_ok());
 }
 
-/// Umbrae's reading of a hidden version: a post, with its quote of a
-/// hidden post in its own Umbrae; a repost, with its post. A quote of a
-/// hidden post in another Umbrae, a repost of one, a version whose type is
+/// Umbrae's reading of an Umbrae version: a post, with its quote of an
+/// Umbrae post in its own Umbrae; a repost, with its post. A quote of an
+/// Umbrae post in another Umbrae, a repost of one, a version whose type is
 /// not its URI's collection, and a like are refused.
 #[test]
 fn hidden_versions_are_read_by_umbrae_rules() {
@@ -625,7 +625,7 @@ fn hidden_versions_are_read_by_umbrae_rules() {
             quote: Some(named.clone())
         })
     );
-    // A quote of a public post names no hidden post.
+    // A quote of a public post names no Umbrae post.
     assert_eq!(
         classify(&quoting, &quote(POST)),
         Some(HiddenRecord::Post { quote: None })
@@ -645,7 +645,7 @@ fn hidden_versions_are_read_by_umbrae_rules() {
     assert_eq!(classify(&like_uri, &like), None);
 }
 
-/// A hidden post's self-labels (Umbrae) are read as on a public
+/// An Umbrae post's self-labels (Umbrae) are read as on a public
 /// post: a post carrying them is still a post, its text on the Post card;
 /// malformed ones refuse the version, as Umbrae's rules do.
 #[test]
@@ -668,8 +668,8 @@ fn a_hidden_post_with_self_labels_is_read() {
 
 /// `can_view_label` reads every existing kind as an earlier release: a label on
 /// an account or a public record shows to anyone the labeler is shown to;
-/// one on a hidden post only to those who may see the post (never without
-/// its Umbrae's state); one on anything else, a hidden repost included, to
+/// one on an Umbrae post only to those who may see the post (never without
+/// its Umbrae's state); one on anything else, an Umbrae repost included, to
 /// nobody.
 #[test]
 fn can_view_label_is_unchanged_for_the_existing_kinds() {
@@ -728,7 +728,7 @@ fn can_view_label_is_unchanged_for_the_existing_kinds() {
     assert!(!sees(Some(AUTHOR), &repost, Some(&state)));
 }
 
-/// A label on a hidden repost, read as its server must read it: the
+/// A label on an Umbrae repost, read as its server must read it: the
 /// reposted post is the one a held version of the repost names (Umbrae's
 /// reading, [`super::hidden::classify`]), and `can_view_repost_label` shows
 /// the label only to people who may see the repost and that post, in the
@@ -1022,8 +1022,8 @@ fn community_repost_labels_take_both_umbrae() {
     assert!(!sees(MEMBER, &reposters, &reposters));
 }
 
-/// Hidden profiles are not subjects. Under Umbrae an account has one
-/// hidden profile, in its profile Umbrae; the per-audience copies of 0.7
+/// Umbrae profiles are not subjects. Under Umbrae an account has one
+/// Umbrae profile, in its profile Umbrae; the per-audience copies of 0.7
 /// (in its followers, group and everyone Umbrae) are legacy. Each is a URI
 /// of its own: hidden (never read or routed as public), refused as a
 /// subject, and taking no label (Umbrae's `label_subject` refuses a

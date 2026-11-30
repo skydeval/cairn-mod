@@ -600,8 +600,8 @@ async fn each_labeler_schedules_lists_and_cancels_its_own(pool: PgPool) {
     assert_eq!(v["succeeded"], json!([AUTHOR]));
 }
 
-/// The three methods are on the public origin only: the private
-/// labeler's host answers 404, the public one serves them.
+/// The three methods are on the public origin only: the kryphocron
+/// twin's host answers 404, the public one serves them.
 #[crate::testing::cairn_test]
 async fn absent_from_the_private_origin(pool: PgPool) {
     let e = env(&pool).await;

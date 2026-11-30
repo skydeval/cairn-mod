@@ -6,7 +6,7 @@ Aurora Locus, which host the community's accounts and carry out its
 takedowns; and **Horizon**, the client that sends reports and shows labels.
 Each has its own operator, so much of this page is what to ask them for.
 
-**Umbrae** labelers and hidden posts (see
+**Umbrae** labelers and Umbrae posts (see
 [Labelers](labelers.md#umbrae-labelers)) use a fourth surface,
 `/direct/xrpc/` on the primary's public host, which only prism and
 Horizon call. Nothing under it is reachable through a PDS proxy.
@@ -57,8 +57,8 @@ host isn't reachable, or if the proxy rewrites `Host`.
 
 ### What to watch at prism
 
-- **The private subscriptions' "behind since".** See
-  [Private posts](private-posts.md#enforcement).
+- **The kryphocron label subscriptions' "behind since".** See
+  [Kryphocron posts](kryphocron-posts.md#enforcement).
 - **`restore_states_unavailable`** in cairn's log: a call to prism's
   `getRestoreStates` failed after one succeeded. For a twin, the usual
   cause is that its DID is missing from `moderation.kryphocron_services`.
@@ -88,7 +88,7 @@ once no takedown of cairn's stands at the PDS, take the subject down
 **without a duration** (`!takedown`; a `!suspend` doesn't make prism fetch
 again) and reverse it again.
 
-Where prism gives no answer, cairn checks private posts and accounts
+Where prism gives no answer, cairn checks kryphocron posts and accounts
 itself, through prism's record endpoint and the author's PDS:
 
 - it gives up after 7 days of failed reads and writes the note
@@ -109,12 +109,12 @@ Outbox screen, or with `cairn admin reindex-note resolve`.
 
 ### Reveal in Horizon
 
-prism's Reveal, which shows a moderator a private post's placeholder in
+prism's Reveal, which shows a moderator a kryphocron post's placeholder in
 Horizon, is granted per labeler by the `horizon.reveal` permission. prism
 reads the holders from each moderation labeler
 (`tools.cairn.team.getRevealHolders`, prism's token only) and keeps a copy.
 Nothing to configure in cairn beyond `[prism] did`. See
-[Roles and permissions](roles-and-permissions.md#private-content).
+[Roles and permissions](roles-and-permissions.md#kryphocron-content).
 
 ### The trusted verifier
 
@@ -125,7 +125,7 @@ its Reveal polling. The answer names `[verification] did` unless
 `publish_to_prism = false`. Configure → Verification shows whether prism has
 read the current value. See [Verification](verification.md#prism-and-horizon).
 
-### Umbrae labelers and hidden posts
+### Umbrae labelers and Umbrae posts
 
 prism pulls Umbrae labelers from cairn, and serves them to Horizon's
 members only. There is no prism setting listing them: prism learns them
@@ -146,12 +146,12 @@ from `listLabelers`. The methods are on the primary's public host
   `Cache-Control: no-store`; the two holder lists carry an `ETag`.
 - **Off.** Without Umbrae support in the build, or with `[umbrae] enabled =
   false`, the methods answer as if no Umbrae labeler exists: no labelers,
-  an empty pull, no images, and no Umbrae roles among the hidden-post
+  an empty pull, no images, and no Umbrae roles among the Umbrae-post
   readers.
 - **The proxy** must pass `/direct/` on the primary's host through to
   cairn. The shipped templates do.
 
-**Hidden posts.** cairn reads hidden posts from prism alone, over cairn's
+**Umbrae posts.** cairn reads Umbrae posts from prism alone, over cairn's
 usual service-auth calls to prism, and only with:
 
 ```toml
@@ -159,19 +159,19 @@ usual service-auth calls to prism, and only with:
 hidden_posts = "read"
 ```
 
-Set it once prism serves hidden posts to cairn. Until then leave it at
-`"off"` (the default): cairn makes no request about a hidden post, and
+Set it once prism serves Umbrae posts to cairn. Until then leave it at
+`"off"` (the default): cairn makes no request about an Umbrae post, and
 refuses every report, flag or event that names one
-(`400 HiddenPostsUnavailable`). With `"read"`, cairn sends a hidden post's
+(`400 HiddenPostsUnavailable`). With `"read"`, cairn sends an Umbrae post's
 URI to prism only in `POST` bodies (`getRecordVersions`,
 `listPrivatePosts`) and fetches its media only with
 `tools.cairn.appview.getHiddenBlob`.
 
 **What prism's operator does:** pull on prism's own schedule, take
 `getRevealHolders` from each Umbrae moderation labeler as well as from the
-public labelers, take hidden-post readers from `getHiddenPostReaders`, and
+public labelers, take Umbrae-post readers from `getHiddenPostReaders`, and
 show Umbrae labels and profiles to member viewers only, on calls Horizon
-makes to prism directly. A label on a hidden repost is shown only through
+makes to prism directly. A label on an Umbrae repost is shown only through
 Umbrae's `can_view_repost_label`, with the repost's Umbrae and the
 reposted post's (in a community, two members' Umbrae of it); without
 either, to nobody.
@@ -309,8 +309,8 @@ Horizon sends reports to cairn and shows its labels. Point it at the
 **public** labeler only:
 
 - Set `EXPO_PUBLIC_CAIRN_LABELER_DID` to cairn's public labeler DID
-  (`[service] did`). Never a twin's: Horizon can't read private labels, and
-  every call it makes to cairn, private posts included, goes to the public
+  (`[service] did`). Never a twin's: Horizon can't read kryphocron labels, and
+  every call it makes to cairn, kryphocron posts included, goes to the public
   labeler.
 - `EXPO_PUBLIC_*` values are fixed at build time, so rebuild Horizon after
   changing it. Then check that the report dialog lists cairn's reasons.
@@ -322,21 +322,21 @@ Horizon sends reports to cairn and shows its labels. Point it at the
 ### Direct reports
 
 Horizon sends two kinds of report to cairn **directly**, never through the
-member's PDS: every report to an Umbrae labeler, and every report about a
-hidden post, to any labeler. Both methods are `POST` on the primary's
+member's PDS: every report to an Umbrae labeler, and every report about an
+Umbrae post, to any labeler. Both methods are `POST` on the primary's
 public host under `/direct/xrpc/`.
 
 | Method | Does |
 |---|---|
-| `tools.cairn.report.createDirectReport` `{labeler, subject, reasonType, reason?}` | `labeler` is an Umbrae id or a public labeler's DID. `subject` is a `com.atproto.admin.defs#repoRef`, a `com.atproto.repo.strongRef` or a `tools.cairn.moderation.defs#hiddenPostRef` (`{uri, cid?}`); a hidden post goes only as the last. To an active Umbrae moderation labeler, any of the three. To an active public moderation labeler, a hidden post only, filed on its author's account with the post attached; anything else goes through the PDS as usual (`400 InvalidRequest`). |
-| `tools.cairn.report.getMyDirectReports` `{cursor?, limit?}` | The caller's own reports filed this way (a flagging moderator's hidden-post reports included), newest first, each with `labeler`, `subject`, `state` (`open` or `closed`) and `updatedAt`. A hidden-post entry's `subject` is the `hiddenPostRef` that was sent, never the author's account. `limit` is 1 to 100 (default 50). |
+| `tools.cairn.report.createDirectReport` `{labeler, subject, reasonType, reason?}` | `labeler` is an Umbrae id or a public labeler's DID. `subject` is a `com.atproto.admin.defs#repoRef`, a `com.atproto.repo.strongRef` or a `tools.cairn.moderation.defs#hiddenPostRef` (`{uri, cid?}`); an Umbrae post goes only as the last. To an active Umbrae moderation labeler, any of the three. To an active public moderation labeler, an Umbrae post only, filed on its author's account with the post attached; anything else goes through the PDS as usual (`400 InvalidRequest`). |
+| `tools.cairn.report.getMyDirectReports` `{cursor?, limit?}` | The caller's own reports filed this way (a flagging moderator's Umbrae-post reports included), newest first, each with `labeler`, `subject`, `state` (`open` or `closed`) and `updatedAt`. An Umbrae-post entry's `subject` is the `hiddenPostRef` that was sent, never the author's account. `limit` is 1 to 100 (default 50). |
 
 - **Auth.** The member's own service JWT, from their PDS's
   `com.atproto.server.getServiceAuth`, with `aud` exactly `[service] did`
   (bare) and `lxm` the method. The reporter is the token's `iss`. Anything
   else is `401 AuthenticationRequired`. Both methods are under
   `tools.cairn.report.*`, so the member's PDS sees the same `lxm` for a
-  report to an Umbrae labeler as for a hidden-post report to a public one.
+  report to an Umbrae labeler as for an Umbrae-post report to a public one.
 - **Membership first.** cairn checks the caller's community membership with
   prism before it reads the body. A non-member gets `400 InvalidRequest`
   "labeler not available" from `createDirectReport`, whatever it names, and
@@ -355,15 +355,15 @@ public host under `/direct/xrpc/`.
   off, all get `400 InvalidRequest` "labeler not available".
 - **Other refusals:** a `tools.kryphocron.*` subject to an Umbrae labeler,
   `400 SubjectOutOfScope`; a `hiddenPostRef` while `[prism] hidden_posts =
-  "off"`, `400 HiddenPostsUnavailable`; a `reason` naming a hidden post on a
+  "off"`, `400 HiddenPostsUnavailable`; a `reason` naming an Umbrae post on a
   public labeler, `400 HiddenPostUriInText` (Horizon should check before
   sending).
-- **The PDS route refuses hidden posts.** A PDS-proxied
-  `com.atproto.moderation.createReport` naming a hidden post is refused
+- **The PDS route refuses Umbrae posts.** A PDS-proxied
+  `com.atproto.moderation.createReport` naming an Umbrae post is refused
   `400 HiddenPostReportDirect`. It can't reach an Umbrae labeler at all:
   that has no DID for the proxy to address.
 - **No notifications on an Umbrae labeler.** The reporter follows the
-  report through `getMyDirectReports`. A hidden-post report to a public
+  report through `getMyDirectReports`. An Umbrae-post report to a public
   labeler is an ordinary account report there and notifies its reporter on
   close as usual.
 - **CORS.** A browser call is allowed from `[service] horizon_url`, and from
@@ -406,13 +406,13 @@ member exactly what cairn's own action panel grants them on that labeler.
 - **What an Umbrae labeler refuses** stays refused: a takedown, its reversal
   or a `!takedown` / `!suspend` value (`400 UmbraeLabelerCannotTakeDown`),
   an email (`400 UmbraeLabelerNoEmail`), a chat subject (`400
-  UmbraeLabelerUnsupported`), a private post (`400 SubjectOutOfScope`). Any
+  UmbraeLabelerUnsupported`), a kryphocron post (`400 SubjectOutOfScope`). Any
   other event type, or anything but a label on a labels-only labeler, is
   `400 UnsupportedEvent`. An event's `policies` and `severityLevel` go only
   with a takedown or its reversal, so on any event taken here they are
   `400 InvalidRequest`. An audience that isn't one of the labeler's is
   `400 UnknownAudience`; a `hiddenPostRef` while `[prism] hidden_posts =
-  "off"` is `400 HiddenPostsUnavailable`; a flag's comment naming a hidden
+  "off"` is `400 HiddenPostsUnavailable`; a flag's comment naming an Umbrae
   post is `400 HiddenPostUriInText`.
 - **CORS** and `no-store` as for direct reports.
 - The NSIDs are under `tools.cairn.moderation.*`, so the member's PDS, which

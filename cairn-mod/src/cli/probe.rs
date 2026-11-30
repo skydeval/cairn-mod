@@ -26,7 +26,7 @@
 //!   prism's answer to each;
 //! - `record`: a test record's `{uri, cid, value}` for stub state;
 //! - `prism-token`: a service JWT shaped as prism sends one, signed with a
-//!   test key (the label-consumer stub's), for the private stream checks.
+//!   test key (the label-consumer stub's), for the kryphocron stream checks.
 //!
 //! Nothing here prints a record value or blob bytes: only statuses, XRPC
 //! error names, CIDs, `$type`s and sizes.
@@ -186,7 +186,7 @@ pub enum ProbeCommand {
         /// The issuer.
         #[arg(long, default_value = "did:plc:prismstubzaaaaaaaaaaaaaa")]
         iss: String,
-        /// The audience (the private labeler's DID for its stream).
+        /// The audience (the kryphocron twin's DID for its stream).
         #[arg(long)]
         aud: String,
         /// The method binding.

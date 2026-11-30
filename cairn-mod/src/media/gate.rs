@@ -1,8 +1,8 @@
 //! The two media routes and their gates.
 //!
-//! - `GET /ui/media/private/<did>/<cid>`: a decoded private post's media.
+//! - `GET /ui/media/private/<did>/<cid>`: a decoded kryphocron post's media.
 //!   Served only to a member of the moderation team, for a CID that a stored
-//!   private-tier version of that DID references, held or decoded
+//!   kryphocron-tier version of that DID references, held or decoded
 //!   ([`super::private::private_refs`]).
 //! - `GET /ui/media/public/<did>/<cid>`: served only for a CID that a stored
 //!   version of an `app.bsky.*` record of that DID references anywhere in
@@ -61,7 +61,7 @@ pub fn busy() -> Response {
 
 /// Set every media response's headers: the detected type,
 /// `nosniff`, an inline disposition (`<cid>.<ext>` on the public path,
-/// `media.<ext>` on the private path, so no header carries a private CID), the
+/// `media.<ext>` on the kryphocron path, so no header carries a kryphocron CID), the
 /// sandbox CSP, `same-origin` CORP and `no-store`.
 pub fn set_headers(h: &mut HeaderMap, ty: MediaType, path: PathKind, cid: &BlobCid) {
     let name = match path {
@@ -293,10 +293,10 @@ pub async fn public_route(
         .await
 }
 
-/// `GET /ui/media/hidden/<did>/<cid>`: an Umbrae hidden post's media. The
-/// private route's gate (a member of the moderation team), with the refs
-/// of the DID's stored hidden-post versions ([`hidden_refs`]); `404` while
-/// hidden-post reads are off. Its one fetch is prism's `getHiddenBlob`
+/// `GET /ui/media/hidden/<did>/<cid>`: an Umbrae post's media. The
+/// kryphocron route's gate (a member of the moderation team), with the refs
+/// of the DID's stored Umbrae-post versions ([`hidden_refs`]); `404` while
+/// Umbrae-post reads are off. Its one fetch is prism's `getHiddenBlob`
 /// for a stored version that references the CID, the CID checked against
 /// the bytes and the type against the allowlist. A whole response: no
 /// range, and no other source.
@@ -331,7 +331,7 @@ pub async fn hidden_route(
             return refusal(StatusCode::INTERNAL_SERVER_ERROR);
         }
     };
-    // prism serves the blobs of hidden posts only (a repost has none).
+    // prism serves the blobs of Umbrae posts only (a repost has none).
     let Some(uri) = crate::model::subject::HiddenUri::parse_post(&uri) else {
         return refusal(StatusCode::NOT_FOUND);
     };

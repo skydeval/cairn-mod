@@ -1,9 +1,9 @@
-//! A hidden-post report to a public labeler.
+//! An Umbrae-post report to a public labeler.
 //!
-//! A public labeler never holds an Umbrae hidden post as a subject. A
+//! A public labeler never holds an Umbrae post as a subject. A
 //! report about one, or a flag from an Umbrae moderation labeler, is filed
 //! as an ordinary `modEventReport` on the **author's account** at the
-//! public labeler ([`Intake::file_hidden_account_report`]), with the hidden
+//! public labeler ([`Intake::file_hidden_account_report`]), with the Umbrae
 //! post attached as a `hidden_evidence` row keyed by that event's id and
 //! written in the event's transaction
 //! ([`super::emit::EmitOptions::hidden_evidence`]). The report's comment
@@ -24,15 +24,15 @@ use crate::model::snapshot::chain::{AppviewSource, IndexSource};
 use crate::model::subject::{HiddenUri, Subject};
 use crate::outbox::rows::TargetResolver;
 
-/// The sentence every hidden-post account report's comment ends with.
-pub const HIDDEN_ATTACHED: &str = "A hidden post is attached; open this report in cairn.";
+/// The sentence every Umbrae-post account report's comment ends with.
+pub const HIDDEN_ATTACHED: &str = "An Umbrae post is attached; open this report in cairn.";
 
-/// What a hidden-post account report files.
+/// What an Umbrae-post account report files.
 #[derive(Debug, Clone)]
 pub struct HiddenReport {
     /// The public moderation labeler reported to.
     pub labeler_id: i64,
-    /// The hidden post (open: parsed by Umbrae's rules).
+    /// The Umbrae post (open: parsed by Umbrae's rules).
     pub hidden: HiddenUri,
     /// The post's CID, when the reporter named one.
     pub cid: Option<String>,
@@ -44,7 +44,7 @@ pub struct HiddenReport {
     pub reason: Option<String>,
 }
 
-/// The comment of a hidden-post account report: the reporter's text, then
+/// The comment of an Umbrae-post account report: the reporter's text, then
 /// [`HIDDEN_ATTACHED`].
 pub fn hidden_report_comment(reason: Option<&str>) -> String {
     match reason.map(str::trim).filter(|r| !r.is_empty()) {
@@ -61,16 +61,16 @@ where
     A: AppviewSource,
     D: AuthorResolver + TargetResolver,
 {
-    /// File `report` as a `modEventReport` on the hidden post's author's
+    /// File `report` as a `modEventReport` on the Umbrae post's author's
     /// account at `report.labeler_id`, with the post as its evidence (module
     /// docs), through [`Intake::emit`] and its refusals
-    /// (`HiddenPostsUnavailable` while hidden-post reads are off among
+    /// (`HiddenPostsUnavailable` while Umbrae-post reads are off among
     /// them). The caller has checked that the labeler is a public
     /// moderation labeler.
     ///
     /// # Errors
     ///
-    /// `400 InvalidRequest` for a hidden post that is not open, or whose
+    /// `400 InvalidRequest` for an Umbrae post that is not open, or whose
     /// author is not a DID within the live bound; then [`Intake::emit`]'s.
     pub async fn file_hidden_account_report(
         &self,
@@ -80,7 +80,7 @@ where
         deadline: Instant,
     ) -> Result<Emitted, XrpcError> {
         let author = report.hidden.author().ok_or_else(|| {
-            XrpcError::invalid_request("this hidden post cannot be reported here")
+            XrpcError::invalid_request("this Umbrae post cannot be reported here")
         })?;
         let account = Subject::account(author).map_err(XrpcError::from)?;
         let mut ev = Event::new(EventType::Report, account, &report.reporter);

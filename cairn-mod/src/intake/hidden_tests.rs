@@ -1,8 +1,8 @@
-//! Umbrae hidden posts on the read paths: E5 alone, by `POST`, and nothing
-//! while hidden-post reads are off. Never the author's PDS, a record cache,
+//! Umbrae posts on the read paths: E5 alone, by `POST`, and nothing
+//! while Umbrae-post reads are off. Never the author's PDS, a record cache,
 //! the AppView or a media host.
 
-// The full path needs a build that parses hidden posts; the rest of this
+// The full path needs a build that parses Umbrae posts; the rest of this
 // file serves it there.
 #![cfg_attr(not(feature = "umbrae"), allow(dead_code, unused_imports))]
 
@@ -29,11 +29,11 @@ fn hidden_uri() -> String {
     )
 }
 
-/// A hidden post's value, with an image.
+/// An Umbrae post's value, with an image.
 fn hidden_value() -> serde_json::Value {
     json!({
         "$type": "tools.umbrae.post",
-        "text": "a hidden post",
+        "text": "an Umbrae post",
         "createdAt": "2026-01-01T00:00:00.000Z",
         "embed": {"$type": "app.bsky.embed.images", "images": [{
             "alt": "",
@@ -46,9 +46,9 @@ fn deadline() -> Instant {
     Instant::now() + Duration::from_secs(10)
 }
 
-/// An intake over the fakes with every public source a hidden post must
+/// An intake over the fakes with every public source an Umbrae post must
 /// never reach (`prism`, the author's PDS, a record cache, an AppView), and
-/// `[prism] hidden_posts` set to `reads`; its E5 fake reads hidden posts
+/// `[prism] hidden_posts` set to `reads`; its E5 fake reads Umbrae posts
 /// when `reads` is `Read`.
 fn hidden_intake(pool: &PgPool, reads: HiddenPosts) -> super::tests::FakeIntake {
     let mut h = intake(pool, scoped(Mode::Community));
@@ -65,8 +65,8 @@ fn hidden_intake(pool: &PgPool, reads: HiddenPosts) -> super::tests::FakeIntake 
     h
 }
 
-/// Nothing but E5's `POST` named the hidden post: no `GET`, no PDS or
-/// record-cache `getRecord`, no AppView read. A record read of a hidden
+/// Nothing but E5's `POST` named the Umbrae post: no `GET`, no PDS or
+/// record-cache `getRecord`, no AppView read. A record read of an Umbrae
 /// URI on a public path would name its `space` segment.
 fn only_posts(h: &super::tests::FakeIntake) {
     let uri = hidden_uri();
@@ -117,12 +117,12 @@ fn report_on(subject: Subject) -> Report {
     }
 }
 
-/// The whole read path of a hidden post that references a blob: the
+/// The whole read path of an Umbrae post that references a blob: the
 /// report's capture read, its snapshot's retries, a Reveal fetch, then an
 /// account takedown's capture of its author. E5 sees the URI only by
 /// `POST`; no PDS, record cache, AppView or media source is asked about it;
 /// no blob row is written; the account capture and the takedown re-reads
-/// leave it out. Then, with hidden-post reads off, the same reads ask
+/// leave it out. Then, with Umbrae-post reads off, the same reads ask
 /// nothing at all.
 #[cfg(feature = "umbrae")]
 #[crate::testing::cairn_test]
@@ -159,7 +159,7 @@ async fn a_hidden_post_is_read_only_from_e5_by_post(pool: PgPool) {
     h.reveal_read(&uri, AUTHOR).await.unwrap();
     assert_eq!(h.index.hidden_calls.lock().unwrap().len(), 3);
     // The stored version names a blob, yet no blob row is written, so the
-    // blob check never fetches it; the hidden route serves it from the
+    // blob check never fetches it; the Umbrae route serves it from the
     // stored versions alone.
     assert_eq!(blob_rows(&pool).await, 0);
     let refs = crate::media::hidden::hidden_refs(&pool, AUTHOR)
@@ -168,7 +168,7 @@ async fn a_hidden_post_is_read_only_from_e5_by_post(pool: PgPool) {
     assert_eq!(refs.len(), 1);
     assert_eq!(refs.values().next().unwrap(), &uri);
     // A public labeler's account takedown of the author captures its
-    // profile and records, never the hidden post.
+    // profile and records, never the Umbrae post.
     let uris = h.account_capture_uris(AUTHOR).await.unwrap();
     assert!(!uris.contains(&uri), "{uris:?}");
     let background = Index::default();
@@ -197,7 +197,7 @@ async fn a_hidden_post_is_read_only_from_e5_by_post(pool: PgPool) {
     assert!(!tracked.contains(&uri), "{tracked:?}");
     only_posts(&h);
 
-    // Hidden-post reads off: the same reads ask nothing about it.
+    // Umbrae-post reads off: the same reads ask nothing about it.
     let off = hidden_intake(&pool, HiddenPosts::Off);
     *off.index.answer.lock().unwrap() = Some(e5_version(&hidden_value()));
     off.read(&subject, None, deadline()).await.unwrap();
@@ -216,8 +216,8 @@ async fn a_hidden_post_is_read_only_from_e5_by_post(pool: PgPool) {
     assert_eq!(*off.appview.calls.lock().unwrap(), 0);
 }
 
-/// A build without Umbrae support parses no hidden post, so even with its
-/// E5 source reading hidden posts it asks nothing about one, and acts on
+/// A build without Umbrae support parses no Umbrae post, so even with its
+/// E5 source reading Umbrae posts it asks nothing about one, and acts on
 /// none.
 #[cfg(not(feature = "umbrae"))]
 #[crate::testing::cairn_test]
@@ -285,10 +285,10 @@ async fn count(pool: &PgPool, table: &str) -> i64 {
 }
 
 /// The whole path through the event pipeline: an Umbrae moderation
-/// labeler's event on a hidden post whose stored version references a blob,
+/// labeler's event on an Umbrae post whose stored version references a blob,
 /// then a public labeler's full account takedown of the author (the emitted
 /// event, its capture and its re-read flags). The takedown never reads the
-/// hidden post: no E5 call on either class, no PDS, record-cache or AppView
+/// Umbrae post: no E5 call on either class, no PDS, record-cache or AppView
 /// request naming it, no re-read row or blob row for it, and the takedown's
 /// own rows name only the account.
 #[cfg(feature = "umbrae")]
@@ -357,7 +357,7 @@ async fn a_public_account_takedown_leaves_a_hidden_post_out(pool: PgPool) {
     .fetch_one(&pool)
     .await
     .unwrap();
-    assert_eq!(flagged, 0, "no takedown re-read for the hidden post");
+    assert_eq!(flagged, 0, "no takedown re-read for the Umbrae post");
     assert_eq!(blob_rows(&pool).await, 0);
     let named: i64 = sqlx::query_scalar(
         "SELECT (SELECT count(*) FROM enforcement_outbox
@@ -372,7 +372,7 @@ async fn a_public_account_takedown_leaves_a_hidden_post_out(pool: PgPool) {
     assert_eq!(named, 0, "the public labeler's rows never name it");
 }
 
-/// A hidden repost is a hidden subject like a post: a report on it reads it
+/// An Umbrae repost is an Umbrae subject like a post: a report on it reads it
 /// from E5 alone, by `POST`, and stores the version E5 served; filed to a
 /// public labeler, it is an ordinary report on the reposter's account with
 /// the repost as evidence, the repost itself not read for it.
@@ -447,10 +447,10 @@ async fn a_hidden_repost_is_read_only_from_e5_and_filed_on_the_account(pool: PgP
     assert!(background.hidden_calls.lock().unwrap().is_empty());
 }
 
-/// While hidden-post reads are off, an event on a hidden post and a report
+/// While Umbrae-post reads are off, an event on an Umbrae post and a report
 /// carrying one as evidence are refused `HiddenPostsUnavailable` before
 /// anything is read or written; evidence on any other event type is a bug
-/// (`500`); and a hidden post this build cannot parse is never acted on.
+/// (`500`); and an Umbrae post this build cannot parse is never acted on.
 #[crate::testing::cairn_test]
 async fn hidden_writes_are_refused_before_any_write(pool: PgPool) {
     let uri = hidden_uri();
@@ -499,8 +499,8 @@ async fn hidden_writes_are_refused_before_any_write(pool: PgPool) {
     assert!(on.index.hidden_calls.lock().unwrap().is_empty());
 }
 
-/// A hidden-post report to a public labeler: an ordinary report on the
-/// author's account, with the hidden post as a `hidden_evidence` row keyed
+/// An Umbrae-post report to a public labeler: an ordinary report on the
+/// author's account, with the Umbrae post as a `hidden_evidence` row keyed
 /// by the report event's id, written in its transaction; the post itself
 /// is not read for it.
 #[cfg(feature = "umbrae")]

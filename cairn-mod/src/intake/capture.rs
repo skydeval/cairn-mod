@@ -10,8 +10,8 @@
 //!   The PDS read starts once DID resolution returns, concurrently with E5,
 //!   and each gets the rest of the budget (no E5 cap). Under `e5 =
 //!   "absent"` only the PDS is read;
-//! - an Umbrae hidden post: E5 alone, by `POST` ([`chain::read_hidden`]),
-//!   and nothing while hidden-post reads are off;
+//! - an Umbrae post: E5 alone, by `POST` ([`chain::read_hidden`]),
+//!   and nothing while Umbrae-post reads are off;
 //! - a public record: `public_sources` in order, as a capture read; when
 //!   `"prism"` answered with a version (or a `live` field) and `"pds"` is
 //!   listed, the author's PDS is read too, after `"prism"`'s answer. A source
@@ -39,7 +39,7 @@
 //!
 //! **An account takedown** ([`Intake::capture_account`]) captures the
 //! account's profile and every tracked record of the DID (a record with any
-//! event; never a hidden post, whose events carry the author's DID too),
+//! event; never an Umbrae post, whose events carry the author's DID too),
 //! started in this order: the profile, records with an open or
 //! escalated status row, then the rest by their latest event, newest first.
 //! At most 8 E5 calls and 8 PDS reads are in flight; the first
@@ -422,7 +422,7 @@ where
             },
             doc: None,
         };
-        // A hidden post: E5 alone, by `POST`. The resolution and PDS
+        // An Umbrae post: E5 alone, by `POST`. The resolution and PDS
         // futures above are dropped unpolled, so nothing else is sent.
         if tier == ReadTier::Hidden {
             let mut o = chain::read_hidden(uri, index, e5_absent, Some(deadline), None).await;
@@ -546,9 +546,9 @@ where
     pub async fn account_capture_uris(&self, did: &str) -> Result<Vec<String>, sqlx::Error> {
         let profile = profile_uri(did);
         // Record events only (a record event's URI is set); each paired
-        // with the status it folds into. A hidden post's events carry its
+        // with the status it folds into. An Umbrae post's events carry its
         // author's DID, and are left out: a public labeler's account
-        // takedown never captures or re-reads a hidden post.
+        // takedown never captures or re-reads an Umbrae post.
         let rest: Vec<String> = sqlx::query_scalar(&format!(
             "SELECT e.subject_uri
              FROM moderation_event e

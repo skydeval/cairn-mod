@@ -37,7 +37,7 @@
 //!   Preferences forms and the layout switcher (the page draws in the new
 //!   theme, the menu or the new layout), publish and
 //!   unpublish (they leave for the account's OAuth), Add and Recreate
-//!   account (the whole Publish screen changes), a reveal of private
+//!   account (the whole Publish screen changes), a reveal of kryphocron
 //!   content (its own `no-store` page, kept out of htmx's history with
 //!   `hx-history="false"`), the wizard's steps, and Link safety's Events
 //!   button (it opens the Events view for one rule).

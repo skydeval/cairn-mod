@@ -15,8 +15,8 @@
 //!   (`/ui/analytics`);
 //! - [`subject`]: the Subject screen;
 //! - [`actions`]: the Subject screen's action panels;
-//! - [`capture`]: capturing a private post cairn does not hold yet;
-//! - [`context`]: the Context section and the Private posts listing;
+//! - [`capture`]: capturing a kryphocron post cairn does not hold yet;
+//! - [`context`]: the Context section and the Kryphocron posts listing;
 //! - [`outbox`]: the Outbox screen and re-index note resolution;
 //! - [`labelers`]: Configure → Labelers, a labeler's pages and the
 //!   new-labeler wizard, under `/ui/configure/labelers`
@@ -80,7 +80,7 @@
 //! `GET /ui/subject/suspension-warning`, `GET /ui/subject/strike-preview`,
 //! `POST /ui/subject/strike-retry`, `POST /ui/subject/reread`,
 //! `POST /ui/capture`, `GET /ui/context`,
-//! `GET /ui/private-posts`, `GET /ui/outbox`,
+//! `GET /ui/kryphocron-posts`, `GET /ui/outbox`,
 //! `POST /ui/reindex-note/resolve`, `POST /ui/cdn/retry`, `GET /ui/configure`
 //! and the Link safety
 //! routes under `/ui/configure/safelink` ([`safelink`]), the media routes
@@ -189,7 +189,7 @@ pub struct UiState {
     pub reasons: Live<ReasonList>,
     /// cairn's service DID (its member row is never changed).
     pub service_did: String,
-    /// The private labeler's DID: a label of its marks "private".
+    /// The kryphocron twin's DID: a label of its marks "kryphocron".
     pub private_labeler_did: String,
     /// `[snapshot] public_sources` (the re-read note's source test).
     pub public_sources: Arc<Vec<crate::config::PublicSource>>,
@@ -989,7 +989,7 @@ mod proxy_template_tests {
         );
     }
 
-    /// The private labeler's routes: its DID document and the
+    /// The kryphocron twin's routes: its DID document and the
     /// two `com.atproto.label.*` paths, nothing else.
     const PRIVATE_PATHS: [&str; 3] = [
         "/.well-known/did.json",
@@ -1099,7 +1099,7 @@ mod proxy_template_tests {
         assert!(!n.to_ascii_lowercase().contains("$http_authorization"));
     }
 
-    /// The media routes whose paths name a private or hidden post's blob.
+    /// The media routes whose paths name a kryphocron or Umbrae post's blob.
     const UNLOGGED_MEDIA: [&str; 2] = [
         crate::media::private::PRIVATE_PREFIX,
         crate::media::hidden::HIDDEN_PREFIX,

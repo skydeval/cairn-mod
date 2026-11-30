@@ -1,9 +1,9 @@
-//! Umbrae's own reading of a hidden record cairn reads from prism.
+//! Umbrae's own reading of an Umbrae record cairn reads from prism.
 //!
-//! Every version E5 serves for a hidden subject is checked here with
+//! Every version E5 serves for an Umbrae subject is checked here with
 //! Umbrae's record rules (`umbrae_lexicons::validate_record`) before cairn
-//! keeps it, and the subject screen takes a hidden post's quote, or a
-//! repost's post, from the same reading, as the Post card takes a hidden
+//! keeps it, and the subject screen takes an Umbrae post's quote, or a
+//! repost's post, from the same reading, as the Post card takes an Umbrae
 //! post's text ([`read`]). Only a post and a repost are
 //! moderable; every other Umbrae record (a like, a list, a profile, a
 //! follow, a gate, a community feed, a list subscription) and any type a
@@ -19,7 +19,7 @@ use umbrae_lexicons::{Record, StrongRef, validate_record};
 
 use super::lex::to_drisl;
 
-/// A hidden post another hidden record names: its URI and CID.
+/// An Umbrae post another Umbrae record names: its URI and CID.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct HiddenRef {
     /// The post's URI.
@@ -28,17 +28,17 @@ pub struct HiddenRef {
     pub cid: String,
 }
 
-/// A moderable hidden record, as Umbrae's rules read it.
+/// A moderable Umbrae record, as Umbrae's rules read it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum HiddenRecord {
-    /// A hidden post, and the hidden post it quotes, if any (one in its own
+    /// An Umbrae post, and the Umbrae post it quotes, if any (one in its own
     /// Umbrae, or in a community, in the same community: Umbrae refuses any
     /// other).
     Post {
-        /// The quoted hidden post. A quote of a public record is `None`.
+        /// The quoted Umbrae post. A quote of a public record is `None`.
         quote: Option<HiddenRef>,
     },
-    /// A hidden repost, and the post it reposts (in its own Umbrae, or in a
+    /// An Umbrae repost, and the post it reposts (in its own Umbrae, or in a
     /// community, in the same community).
     Repost {
         /// The reposted post.
@@ -56,7 +56,7 @@ fn hidden_ref(r: &StrongRef) -> Option<HiddenRef> {
 /// `uri` and `value` as Umbrae's rules read them: the URI in its new form
 /// and the value with its old-form Umbrae URIs in theirs. A PDS keeps a
 /// record value as it was written, so a record written before the
-/// `at:space/` form names other hidden records in the old one
+/// `at:space/` form names other Umbrae records in the old one
 /// (`umbrae_lexicons::upgrade_space_uris`); a stored URI may be old too.
 fn upgraded(
     uri: &str,
@@ -74,7 +74,7 @@ fn upgraded(
     }
 }
 
-/// The record `value` at the hidden URI `uri`, as Umbrae's rules read it:
+/// The record `value` at the Umbrae URI `uri`, as Umbrae's rules read it:
 /// `None` for a URI or value they refuse, and for any record but a post or
 /// a repost. The URIs it names are in the new form.
 pub fn classify(uri: &str, value: &serde_json::Value) -> Option<HiddenRecord> {
@@ -121,7 +121,7 @@ pub fn classify(uri: &str, value: &serde_json::Value) -> Option<HiddenRecord> {
     }
 }
 
-/// A hidden post's own fields, as Umbrae's rules read them: what the Post
+/// An Umbrae post's own fields, as Umbrae's rules read them: what the Post
 /// card shows of it besides its facets and embed (which the same rules
 /// checked).
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -134,7 +134,7 @@ pub struct HiddenPost {
     pub langs: Vec<String>,
 }
 
-/// What one stored version of a hidden record is, for the Post card.
+/// What one stored version of an Umbrae record is, for the Post card.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum HiddenRead {
     /// A post Umbrae's rules accept.
@@ -145,7 +145,7 @@ pub enum HiddenRead {
     Refused,
 }
 
-/// The version `value` of the hidden record `uri`, as Umbrae's rules read
+/// The version `value` of the Umbrae record `uri`, as Umbrae's rules read
 /// it for the Post card.
 pub fn read(uri: &str, value: &serde_json::Value) -> HiddenRead {
     let Some((parsed, map)) = upgraded(uri, value) else {
@@ -162,7 +162,7 @@ pub fn read(uri: &str, value: &serde_json::Value) -> HiddenRead {
     }
 }
 
-/// The post the hidden repost `repost` reposts, from the versions of it
+/// The post the Umbrae repost `repost` reposts, from the versions of it
 /// cairn holds (`subject_snapshot`), each read by Umbrae's rules
 /// ([`classify`]). `None` when cairn holds no version Umbrae reads as a
 /// repost, or when the versions it holds name different posts: either way

@@ -224,8 +224,8 @@ fn parse_action(a: &Value) -> Result<ActionRef, XrpcError> {
     }
 }
 
-/// Whether `s` is a kind an inbox appeal takes: an account or a record. A
-/// hidden post has no author items, so no appeal.
+/// Whether `s` is a kind an inbox appeal takes: an account or a record. An
+/// Umbrae post has no author items, so no appeal.
 pub fn appealable_kind(s: &Subject) -> bool {
     match s.kind() {
         SubjectKind::Account | SubjectKind::Record(_) => true,

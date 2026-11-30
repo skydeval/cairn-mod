@@ -4,12 +4,12 @@
 //! set of panels ([`SubjectView`], rendered by `subject_panel.html`) that a
 //! report page can embed unchanged:
 //!
-//! - the status row, the current labels (each marked public or private by
+//! - the status row, the current labels (each marked public or kryphocron by
 //!   its labeler), the pending-negation or release note, and
 //!   the account's rows at its PDS targets or the label-only note;
 //! - for a record: the history of **what cairn captured**, newest
 //!   first, with CID, source, provenance, `observed_at`, the fallback mark
-//!   and the `e5_reread_due` note; for a private post each version
+//!   and the `e5_reread_due` note; for a kryphocron post each version
 //!   shows its clear fields, marked encoder-asserted (the Post card
 //!   above shows it decoded), the gated
 //!   fields never reaching the page; the live state (current, changed,
@@ -22,7 +22,7 @@
 //! - cairn's hosting log for the URI and its DID, "per the relay log",
 //!   worded by each row's class, and the purge line;
 //! - the event history and, where there is one, the `private_view` history
-//!   of reveals recorded before cairn decoded private posts on capture.
+//!   of reveals recorded before cairn decoded kryphocron posts on capture.
 //!
 //! Below the panels, outside the refreshed part, the action panels
 //! ([`super::actions`]).
@@ -111,7 +111,7 @@ pub fn parse_subject_in(s: &str, convo: Option<&str>) -> Option<Subject> {
 /// so a stored subject a live bound would refuse still opens; a message's
 /// convo id from `convo`.
 pub fn parse_shown(s: &str, convo: Option<&str>) -> Option<Subject> {
-    // A hidden post opens by its URI (closed when this build cannot parse
+    // An Umbrae post opens by its URI (closed when this build cannot parse
     // it, so no action is offered on it).
     if crate::model::subject::is_hidden_uri(s) {
         return Subject::hidden_screen(s);
@@ -137,7 +137,7 @@ pub fn parse_shown(s: &str, convo: Option<&str>) -> Option<Subject> {
     })
 }
 
-/// A record subject's URI, or a hidden post's (for reads of what cairn
+/// A record subject's URI, or an Umbrae post's (for reads of what cairn
 /// stores about it).
 pub(crate) fn record_uri(subject: &Subject) -> Option<String> {
     match subject.kind() {
@@ -203,12 +203,12 @@ pub struct VersionLine {
     pub proof: String,
     /// A report named it.
     pub reported: bool,
-    /// The fields shown: a private post's clear fields only.
+    /// The fields shown: a kryphocron post's clear fields only.
     pub fields: Vec<FieldLine>,
     /// The stored block does not decode.
     pub unreadable: bool,
     /// A public (`app.bsky.*`) version's media, through cairn's public path;
-    /// a private post's show on its Post card.
+    /// a kryphocron post's show on its Post card.
     pub media: Vec<crate::media::private::MediaItem>,
 }
 
@@ -334,7 +334,7 @@ pub struct SubjectView {
     pub handle: String,
     /// A record subject.
     pub is_record: bool,
-    /// A private post.
+    /// A kryphocron post.
     pub private: bool,
     /// The review state, or `none` with no status row.
     pub review: String,
@@ -395,7 +395,7 @@ pub struct SubjectView {
 pub struct GatherCtx<'a> {
     /// The selected labeler: its status row and its reports.
     pub labeler_id: i64,
-    /// The private labeler's DID (any other `src` is the public one's).
+    /// The kryphocron twin's DID (any other `src` is the public one's).
     pub private_labeler: &'a str,
     /// `[snapshot] public_sources`.
     pub public_sources: &'a [PublicSource],
@@ -406,7 +406,7 @@ pub struct GatherCtx<'a> {
     pub viewer: &'a str,
 }
 
-/// Words for a stored version's clear fields: the decoded value, a private
+/// Words for a stored version's clear fields: the decoded value, a kryphocron
 /// post's (or any encoded record's) through the compat serializer, so the
 /// gated fields never reach the page.
 pub(crate) fn version_fields(
@@ -1392,7 +1392,7 @@ pub struct SubjectTemplate<'a> {
     /// The action panels, rendered ([`super::actions::ActionPanelTemplate`]),
     /// outside the refreshed panel so a refresh never clears a form.
     pub actions: &'a str,
-    /// The Context or Private posts section
+    /// The Context or Kryphocron posts section
     /// ([`super::context::section_for`]), rendered, or empty.
     pub reveal: &'a str,
     /// An account's inbox preview tab ([`super::inbox::inbox_link`]), or
@@ -1555,7 +1555,7 @@ pub(crate) async fn screen_of(
     subject: Subject,
     manual: String,
 ) -> Response {
-    // A hidden post or repost is the labeler's Umbrae layer's; every other
+    // An Umbrae post or repost is the labeler's Umbrae layer's; every other
     // subject is the labeler's own ([`super::layer`]).
     let s = match super::layer::for_subject(&st.pool, &s, &subject).await {
         Ok(s) => s,
@@ -1722,7 +1722,7 @@ pub async fn refresh(
     let Some(subject) = parse_shown(&q.subject, q.convo.as_deref()) else {
         return bad_subject();
     };
-    // A hidden post or repost is the labeler's Umbrae layer's; every other
+    // An Umbrae post or repost is the labeler's Umbrae layer's; every other
     // subject is the labeler's own ([`super::layer`]).
     let s = match super::layer::for_subject(&st.pool, &s, &subject).await {
         Ok(s) => s,
@@ -1735,7 +1735,7 @@ pub async fn refresh(
         && st.refresh_gate.take(&subject.to_param())
         && let Err(e) = svc.refresh(&subject).await
     {
-        // A hidden post's URI is not logged (its author's DID is).
+        // An Umbrae post's URI is not logged (its author's DID is).
         let named = match subject.hidden_uri() {
             Some(_) => subject.did().to_owned(),
             None => subject.to_param(),

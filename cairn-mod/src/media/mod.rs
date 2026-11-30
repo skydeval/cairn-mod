@@ -1,15 +1,15 @@
 //! Media: blob fetch and serving to
-//! moderators, the image check, the private path and blob facts. **No media bytes are
+//! moderators, the image check, the kryphocron path and blob facts. **No media bytes are
 //! kept**: not in the database, on disk, in a cache or a log. Bytes exist
 //! only in process memory, for the one response that fetched them.
 //!
 //! - [`kind`]: the type allowlist, from magic numbers;
-//! - [`private`]: what the private path serves for a DID (held and decoded
-//!   refs of its stored private posts);
+//! - [`private`]: what the kryphocron path serves for a DID (held and decoded
+//!   refs of its stored kryphocron posts);
 //! - [`gate`]: the routes `/ui/media/private/<did>/<cid>`,
 //!   `/ui/media/public/<did>/<cid>` and `/ui/media/hidden/<did>/<cid>`,
 //!   their gates and the response headers;
-//! - [`hidden`]: what the hidden path serves (an Umbrae hidden post's
+//! - [`hidden`]: what the Umbrae path serves (an Umbrae post's
 //!   blobs, fetched from prism alone);
 //! - [`fetch`]: the sources, the head, video streaming with the withheld
 //!   tail and the check at the end, and range responses;
@@ -58,7 +58,7 @@ pub enum PathKind {
     Public,
     /// `/ui/media/private/<did>/<cid>`.
     Private,
-    /// `/ui/media/hidden/<did>/<cid>`: an Umbrae hidden post's media,
+    /// `/ui/media/hidden/<did>/<cid>`: an Umbrae post's media,
     /// through prism alone ([`hidden`]).
     Hidden,
 }
@@ -120,7 +120,7 @@ impl Serve for NoSources {
 pub struct Media {
     /// What serves a gated request.
     pub serve: Arc<dyn Serve>,
-    /// Where a hidden post's media comes from (prism alone; nothing by
+    /// Where an Umbrae post's media comes from (prism alone; nothing by
     /// default).
     pub hidden: Arc<dyn hidden::HiddenBlobs>,
     /// `[dev] media_allow_http10` (a `stubs` build only): answer
@@ -161,7 +161,7 @@ impl Media {
         }
     }
 
-    /// The same state with hidden-post media from `hidden`.
+    /// The same state with Umbrae-post media from `hidden`.
     #[must_use]
     pub fn with_hidden(mut self, hidden: Arc<dyn hidden::HiddenBlobs>) -> Self {
         self.hidden = hidden;

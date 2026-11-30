@@ -12,7 +12,7 @@
 //!
 //! **What a tagger reads.** The record taggers read cairn's stored
 //! snapshot (the event's CID, else the URI's current version), always
-//! through [`crate::xrpc::compat::compat_value`], so a private-tier value
+//! through [`crate::xrpc::compat::compat_value`], so a kryphocron-tier value
 //! reaches them with its gated fields (`text`, `facets`, `embed`,
 //! `encodedContent`) removed: nothing here can read or decode them. The
 //! account language comes from an author feed fetched before the
@@ -433,7 +433,7 @@ mod tests {
             detect("").is_none() && text_of(&json!({"$type": "app.bsky.feed.like"})).is_none(),
             "no text, no detection"
         );
-        // A redacted private post has no text or embed: nothing to read.
+        // A redacted kryphocron post has no text or embed: nothing to read.
         let private = compat_value(
             "tools.kryphocron.feed.postPrivate",
             json!({"$type": "tools.kryphocron.feed.postPrivate", "text": "secret words here",
@@ -448,7 +448,7 @@ mod tests {
         );
         assert!(
             record_langs(&bare).is_empty(),
-            "never detected from a private post"
+            "never detected from a kryphocron post"
         );
     }
 }

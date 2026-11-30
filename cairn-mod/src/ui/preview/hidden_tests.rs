@@ -1,6 +1,6 @@
-//! An Umbrae hidden post's Post card: its text, links and media for the
+//! An Umbrae post's Post card: its text, links and media for the
 //! moderation team (triage included), [`NOT_SHOWN`] for anyone else, the
-//! "no copy yet" line with no version held, a hidden repost's post, and
+//! "no copy yet" line with no version held, an Umbrae repost's post, and
 //! nothing read from any source but what cairn holds.
 
 use std::sync::Mutex;
@@ -30,7 +30,7 @@ fn hidden(author: &str, collection: &str, rkey: &str) -> String {
     format!("at:space/{OWNER}/tools.umbrae.space/3kgroupaaaaa2/{author}/{collection}/{rkey}")
 }
 
-/// Store `value` as a version of the hidden record `uri` by `did`, as an E5
+/// Store `value` as a version of the Umbrae record `uri` by `did`, as an E5
 /// read stores it; its CID.
 async fn store(pool: &PgPool, uri: &str, did: &str, value: &serde_json::Value) -> String {
     let cid = check_version(value, None).unwrap().cid.canonical();
@@ -51,7 +51,7 @@ async fn store(pool: &PgPool, uri: &str, did: &str, value: &serde_json::Value) -
     cid
 }
 
-/// A hidden post with a link facet and an image.
+/// An Umbrae post with a link facet and an image.
 fn post_value() -> serde_json::Value {
     json!({
         "$type": "tools.umbrae.post",
@@ -132,8 +132,8 @@ impl UiService for Reads {
     }
 }
 
-/// A team member (triage) reads a held hidden post's text, its link and its
-/// image (veiled, through the hidden media path, under the post's author);
+/// A team member (triage) reads a held Umbrae post's text, its link and its
+/// image (veiled, through the Umbrae media path, under the post's author);
 /// anyone off the team gets the not-shown line and nothing of the post; a
 /// post cairn holds no version of says so.
 #[crate::testing::cairn_test]
@@ -167,7 +167,7 @@ async fn a_hidden_posts_card_shows_its_content_to_the_team_only(pool: PgPool) {
     assert!(none.contains(NO_COPY), "{none}");
 }
 
-/// A hidden repost shows the post it reposts: inside the case's card on a
+/// An Umbrae repost shows the post it reposts: inside the case's card on a
 /// work layout and in the Reposted post section, with the post's text, and
 /// nothing is read from any source (the post is held), above all no public
 /// appview.

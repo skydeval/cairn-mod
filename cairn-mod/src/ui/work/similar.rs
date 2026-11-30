@@ -16,7 +16,7 @@
 //!   is unknown, matches nothing, and is never fetched on render.
 //!
 //! Everything is read from stored rows; nothing here fetches over the
-//! network. A private post's links are read only for a member who may read
+//! network. A kryphocron post's links are read only for a member who may read
 //! it, as the Post card is built ([`preview::Viewing`]).
 
 #![deny(clippy::wildcard_enum_match_arm)]

@@ -152,7 +152,7 @@ where
             deletion_stands(&mut c, uri).await?
         };
         // prism is never a source while the takedown stands: E5 is treated
-        // as absent, so `"prism"` is skipped; a private post is read from
+        // as absent, so `"prism"` is skipped; a kryphocron post is read from
         // the author's PDS as an ordinary reading.
         let pds_only = [PublicSource::Pds];
         let sources: &[PublicSource] = if private {
@@ -161,8 +161,8 @@ where
             &self.config.snapshot.public_sources
         };
         let mut read = ChainInput::new(uri, did, collection, rkey, sources);
-        // A private post is read as an ordinary public reading of its
-        // author's PDS; a hidden post keeps its tier, which with E5 absent
+        // A kryphocron post is read as an ordinary public reading of its
+        // author's PDS; an Umbrae post keeps its tier, which with E5 absent
         // reads nothing at all.
         if private {
             read.tier = ReadTier::Public;

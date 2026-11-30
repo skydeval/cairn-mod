@@ -12,11 +12,11 @@
 //! - **Actioned subjects**: `listActionedSubjects` with its filter and sort;
 //!   each row expands (`<details>`) to `getActionedSubject`'s enforcement,
 //!   labels, action history with reversals, appeal state with
-//!   `appealableUntil` and outcome, and the reports summary. A private post
+//!   `appealableUntil` and outcome, and the reports summary. A kryphocron post
 //!   shows its URI and the clear fields of its newest stored snapshot, read
 //!   here from the snapshot (the inbox response carries none), never a
 //!   gated field; the subject link opens the subject screen, where a
-//!   private post shows decoded.
+//!   kryphocron post shows decoded.
 //! - **Reports filed**: `listReports`, each expanding to `getReport`'s
 //!   resolution, linking to the report screen.
 //! - **Notifications**: `listNotifications` with section, reason and unread
@@ -134,9 +134,9 @@ pub struct SubjectRow {
     pub subject: String,
     /// Its subject screen.
     pub link: String,
-    /// A private post.
+    /// A kryphocron post.
     pub private: bool,
-    /// A private post's clear fields from its newest stored snapshot.
+    /// A kryphocron post's clear fields from its newest stored snapshot.
     pub clear: Vec<FieldLine>,
     /// The latest action's type.
     pub latest: String,
@@ -299,7 +299,7 @@ fn enforcement_words(e: &Value) -> (String, String) {
     (s, labels)
 }
 
-/// A private post's clear fields from its newest stored snapshot:
+/// A kryphocron post's clear fields from its newest stored snapshot:
 /// the compat serializer's, so the gated fields never reach the page.
 async fn clear_fields(conn: &mut PgConnection, uri: &str) -> Result<Vec<FieldLine>, sqlx::Error> {
     let block: Option<Vec<u8>> = sqlx::query_scalar(

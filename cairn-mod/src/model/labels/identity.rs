@@ -17,7 +17,7 @@
 //! [`Labelers::route`]: (acting labeler, subject) → identity. A
 //! `tools.kryphocron.*` record goes to the labeler's kryphocron twin, anything
 //! else (every DID included) to its public identity; a labeler with no twin
-//! is refused a private subject before any read or lock
+//! is refused a kryphocron subject before any read or lock
 //! ([`RouteError::NoKryphocronTwin`], `400 SubjectOutOfScope`). A record inside an
 //! Umbrae (`at:space/…`, or the old `at://<did>/space/…`) routes to no identity on any
 //! labeler ([`RouteError::OutOfScope`], `400 SubjectOutOfScope`).
@@ -40,7 +40,7 @@ use crate::model::subject::{Subject, SubjectKind};
 /// The `service_state` key holding both labelers' DIDs.
 pub const LABELER_DIDS_KEY: &str = "labeler_dids";
 
-/// The collection prefix whose records the private labeler labels (exactly
+/// The collection prefix whose records the kryphocron twin labels (exactly
 /// prism's source binding).
 pub const PRIVATE_COLLECTION_PREFIX: &str = "tools.kryphocron.";
 
@@ -50,7 +50,7 @@ pub const PRIVATE_COLLECTION_PREFIX: &str = "tools.kryphocron.";
 pub const SPACE_SEGMENT: &str = "space";
 
 /// The labeler of a subject: a record whose collection
-/// starts with `tools.kryphocron.` goes to the private labeler; any other
+/// starts with `tools.kryphocron.` goes to the kryphocron twin; any other
 /// record and every account (DID) to the public one. By subject, never by
 /// value. A [`Subject`]'s collection is always a moderable NSID, so it is
 /// never an Umbrae URI.
@@ -59,7 +59,7 @@ pub fn kind_for_subject(subject: &Subject) -> LabelerKind {
         SubjectKind::Record(r) if r.collection().starts_with(PRIVATE_COLLECTION_PREFIX) => {
             LabelerKind::Kryphocron
         }
-        // A hidden post never routes ([`Labelers::route`] refuses it); it
+        // An Umbrae post never routes ([`Labelers::route`] refuses it); it
         // reads as public here, for the readers that only name a side.
         SubjectKind::Record(_)
         | SubjectKind::Account
@@ -78,9 +78,9 @@ pub fn kind_for_subject(subject: &Subject) -> LabelerKind {
 /// [`RouteError::OutOfScope`] for an Umbrae URI in either form
 /// ([`crate::model::subject::is_hidden_uri`]) and for a URI whose first path
 /// segment is [`SPACE_SEGMENT`]: it never routes to the public identity. A build with
-/// Umbrae support also asks Umbrae's own subject rule, after the private-post
+/// Umbrae support also asks Umbrae's own subject rule, after the kryphocron-post
 /// test (that rule reads a `tools.kryphocron.*` URI as a public record), and
-/// refuses whatever it reads as a hidden post or repost.
+/// refuses whatever it reads as an Umbrae post or repost.
 pub fn kind_for_uri(uri: &str) -> Result<LabelerKind, RouteError> {
     // First: an Umbrae URI in either form, in any case, never routes (the
     // `at:space/` form has no `at://` collection to read).
@@ -117,7 +117,7 @@ pub fn labeler_did(config: &Config, kind: LabelerKind) -> &str {
 pub enum LabelerKind {
     /// The public labeler (`[service]`).
     Public,
-    /// The private labeler (`[private_labeler]`).
+    /// The kryphocron twin (`[private_labeler]`).
     Kryphocron,
 }
 
@@ -187,7 +187,7 @@ pub struct LabelerPair {
 pub enum RouteError {
     /// A `tools.kryphocron.*` subject on a labeler with no kryphocron twin (a
     /// labels-only labeler included).
-    #[error("this labeler does not moderate private posts")]
+    #[error("this labeler does not moderate kryphocron posts")]
     NoKryphocronTwin,
     /// The labeler's keys are not loaded: it cannot sign now.
     #[error("this labeler cannot sign labels now")]
@@ -198,9 +198,9 @@ pub enum RouteError {
     OutOfScope,
 }
 
-/// The refusal text of a private subject on a labeler with no twin.
+/// The refusal text of a kryphocron subject on a labeler with no twin.
 pub const NO_KRYPHOCRON_TWIN: &str =
-    "this labeler does not moderate private posts; report to another labeler";
+    "this labeler does not moderate kryphocron posts; report to another labeler";
 
 /// The refusal text of a subject no labeler identity serves.
 pub const OUT_OF_SCOPE: &str = "this subject is not labeled here";
@@ -368,7 +368,7 @@ impl Labelers {
     ///
     /// # Errors
     ///
-    /// [`RouteError::NoKryphocronTwin`] for a private subject of a labeler with no
+    /// [`RouteError::NoKryphocronTwin`] for a kryphocron subject of a labeler with no
     /// twin; [`RouteError::Unavailable`] for a labeler whose keys are not
     /// loaded; [`RouteError::OutOfScope`] as [`kind_for_uri`].
     pub fn route_uri(&self, labeler_id: i64, uri: &str) -> Result<LabelerIdentity, RouteError> {
@@ -396,7 +396,7 @@ impl Labelers {
     ///
     /// As [`Labelers::route_uri`].
     pub fn route(&self, labeler_id: i64, subject: &Subject) -> Result<LabelerIdentity, RouteError> {
-        // A hidden post, open or closed, never routes to an identity: no
+        // An Umbrae post, open or closed, never routes to an identity: no
         // labeler identity serves it (and a closed one has no label URI, so
         // it must not fall back to its author's DID).
         if subject.hidden_uri().is_some() {
@@ -501,7 +501,7 @@ pub enum RecordedDids {
     Changed {
         /// The recorded public DID.
         public: String,
-        /// The recorded private DID.
+        /// The recorded kryphocron DID.
         private: String,
     },
 }
@@ -676,7 +676,7 @@ mod tests {
     }
 
     /// (labeler, subject) → identity. The primary routes
-    /// exactly as before; a labeler with a twin routes private posts to it;
+    /// exactly as before; a labeler with a twin routes kryphocron posts to it;
     /// one with no twin is refused them `400 SubjectOutOfScope`; a labeler
     /// whose keys are not loaded is `503 LabelerKeyUnavailable`.
     #[test]

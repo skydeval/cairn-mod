@@ -303,7 +303,7 @@ call it for its own data. A team member can preview another account's inbox
 
 A reporter or author never sees moderators' notes, who acted, or other
 reporters. A reporter never sees label values, only the type of action. An
-author sees the labels on their own posts and account. A private post's
+author sees the labels on their own posts and account. A kryphocron post's
 record is never served, only its URI. The inbox holds no post content.
 
 **Appeals.** An author may appeal a takedown or label for

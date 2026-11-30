@@ -59,7 +59,7 @@ pub enum StoreError {
     /// A takedown value or event reached the store (refused before it).
     #[error("an Umbrae labeler writes no takedown")]
     TakedownValue,
-    /// A label on a hidden repost whose reposted post cairn can't name: it
+    /// A label on an Umbrae repost whose reposted post cairn can't name: it
     /// holds no version of the repost, or its versions disagree.
     #[error("no version of the repost is held")]
     RepostNotHeld,
@@ -67,9 +67,9 @@ pub enum StoreError {
     /// ([`super::community::gate`]).
     #[error(transparent)]
     Policy(#[from] super::community::PolicyRefused),
-    /// A label of an Umbrae twin on anything but a hidden post or repost
+    /// A label of an Umbrae twin on anything but an Umbrae post or repost
     /// (refused before it).
-    #[error("an Umbrae twin labels hidden posts and reposts only")]
+    #[error("an Umbrae twin labels Umbrae posts and reposts only")]
     TwinSubject,
 }
 
@@ -213,7 +213,7 @@ pub async fn audience_live(
 /// One label record, with a new change cursor and the TID of its `cts`.
 /// Returns its `seq`.
 ///
-/// A label on a hidden repost is shown only to people who may see the
+/// A label on an Umbrae repost is shown only to people who may see the
 /// repost and the post it reposts, which the label doesn't carry: it is
 /// written only while cairn holds a version of the repost naming that post
 /// ([`super::hidden::reposted_post`]), so no label goes out that nobody
@@ -224,7 +224,7 @@ async fn label(
     l: &records::Label<'_>,
     event_id: Option<i64>,
 ) -> Result<i64, StoreError> {
-    // An Umbrae twin labels hidden posts and reposts only: never an account
+    // An Umbrae twin labels Umbrae posts and reposts only: never an account
     // or a public record, whoever asks.
     if super::twin::of(&mut *conn, labeler_id).await?.is_some() && !super::twin::hidden_only(l.uri)
     {
@@ -881,7 +881,7 @@ pub async fn delete_audience(
 pub const REISSUE_KEY: &str = "umbrae_label_reissue";
 
 /// Issue again, in the `at:space/` form, every Umbrae label cairn wrote on
-/// the old spelling of a hidden URI that is still in force, once: Umbrae's
+/// the old spelling of an Umbrae URI that is still in force, once: Umbrae's
 /// rules no longer read the old form, so prism drops those labels. Each
 /// gets a new record with the same `val`, `exp`, `audience` and event, its
 /// subject's new form, and `cts` now. The old records are kept and never

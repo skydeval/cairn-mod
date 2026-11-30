@@ -33,7 +33,7 @@
 <label>Labeler <select name="target" required><option value="">pick one</option>{% for t in panel.flag_targets %}<option value="{{ t.id }}">{{ t.name }}</option>{% endfor %}</select></label>
 <label>Reason <select name="reason" required><option value="">pick one</option>{% for t in panel.flag_targets %}<optgroup label="{{ t.name }}">{% for r in t.reasons %}<option value="{{ r.token }}">{{ r.name }}</option>{% endfor %}</optgroup>{% endfor %}</select></label>
 <label>Comment for its moderators <textarea name="comment"></textarea></label>
-<p class="muted flag-note">The comment must not name a hidden post. Its moderators see a report from you, and nothing of this labeler.</p>
+<p class="muted flag-note">The comment must not name an Umbrae post. Its moderators see a report from you, and nothing of this labeler.</p>
 {% if panel.flag_escalate %}<label><input type="checkbox" name="escalate"> Also escalate its case (where you hold cases.triage)</label>{% endif %}
 <button>Flag</button></form></details>{% endif %}
 {% call drawer("comment", "Comment", "Add a comment to the subject's history; a sticky one stays on it.") %}<form method="post" action="{% call target() %}" class="action-comment" hx-post="{% call target() %}">{% call hidden("modEventComment") %}

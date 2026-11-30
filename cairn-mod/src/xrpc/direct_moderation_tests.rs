@@ -755,7 +755,7 @@ async fn an_audience_label_is_a_record_with_its_audience_and_is_pulled(pool: PgP
 
 /// One case per method: the permissions list, the labeler's values,
 /// audiences and flag targets, the subject's labels, status and open
-/// reports, a flag, a labels-only label, and a hidden post while hidden-post
+/// reports, a flag, a labels-only label, and an Umbrae post while Umbrae-post
 /// reads are off.
 #[cfg(feature = "umbrae")]
 #[crate::testing::cairn_test]
@@ -939,7 +939,7 @@ async fn each_method_answers_for_the_labeler(pool: PgPool) {
     assert_eq!(a.status, 200, "{}", a.body);
     let a = ask(&t, &moderator, GET_DIRECT_SUBJECT, &tags_subject).await;
     assert_eq!(a.body["labels"], json!([]), "{}", a.body);
-    // Hidden-post reads off: a hiddenPostRef is refused, writing nothing.
+    // Umbrae-post reads off: a hiddenPostRef is refused, writing nothing.
     let off = with_config(&t, |c| c.prism.hidden_posts = HiddenPosts::Off).await;
     let hidden = json!({
         "$type": crate::xrpc::direct_report::HIDDEN_POST_REF,

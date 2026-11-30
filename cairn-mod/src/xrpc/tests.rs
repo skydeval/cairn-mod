@@ -10,7 +10,7 @@ use crate::auth::service::tests::{Issuer, doc, verifier};
 use crate::clock::ManualClock;
 use crate::testing::{EventFixture, StubServer, TestSubject, config_with};
 
-/// The test private labeler's DID (as in the test config).
+/// The test kryphocron twin's DID (as in the test config).
 pub(crate) const PRIVATE_DID: &str = "did:web:labels-private.mod.example";
 
 /// A running router with a PLC stub for the issuers' DID documents.
@@ -323,7 +323,7 @@ async fn on_host(e: &Env, host: &str, path: &str) -> (u16, String) {
     (status, resp.text().await.unwrap())
 }
 
-/// The private host selects the private origin, which answers only
+/// The kryphocron host selects the kryphocron origin, which answers only
 /// its DID document and its two label routes; every other host is public.
 #[crate::testing::cairn_test]
 async fn the_private_origin_is_chosen_by_host_and_serves_only_its_routes(pool: PgPool) {
@@ -438,7 +438,7 @@ async fn did_json_is_served_only_for_the_origins_own_did_web(pool: PgPool) {
     }
 }
 
-/// The team roster refuses the private labeler's DID.
+/// The team roster refuses the kryphocron twin's DID.
 #[crate::testing::cairn_test]
 async fn the_private_labeler_cannot_be_a_member(pool: PgPool) {
     let e = env(&pool).await;

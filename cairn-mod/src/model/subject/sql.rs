@@ -77,7 +77,7 @@ pub fn account_status_events_sql(alias: &str) -> String {
 /// The status key an event row folds into, as two expressions of the row:
 /// a record event on a synthetic conversation URI pairs with the
 /// conversation's `('', c)`, every other row with `(path, convo id or '')`.
-/// A hidden post's old-form path is read in its new form
+/// An Umbrae post's old-form path is read in its new form
 /// (`cairn_umbrae_canonical`, migration 0035): an event keeps the text it
 /// was written with, a status was rewritten.
 fn event_status_parts(e: &str) -> (String, String) {
@@ -121,7 +121,7 @@ pub fn event_status_key_sql(e: &str) -> String {
 /// The status-to-event join, written from the status side (status `s`
 /// outer, event `r` inner): `r`'s subject key bound against the status
 /// row's own columns. Three arms: the event whose key is the status's, an
-/// event on a hidden post written with the old spelling of its URI
+/// event on an Umbrae post written with the old spelling of its URI
 /// (`cairn_umbrae_legacy`, migration 0035), and an imported record event on
 /// the conversation's synthetic URI.
 pub fn status_event_join(s: &str, r: &str) -> String {

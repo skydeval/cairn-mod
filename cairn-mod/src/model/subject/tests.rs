@@ -480,7 +480,7 @@ async fn the_status_key_tells_every_kind_apart(pool: PgPool) {
     assert_eq!(accounts, 1);
 }
 
-/// A hidden post's URI: a `tools.umbrae.post` by [`AUTHOR_H`] in a group
+/// An Umbrae post's URI: a `tools.umbrae.post` by [`AUTHOR_H`] in a group
 /// [`OWNER_H`] owns.
 const OWNER_H: &str = "did:plc:ownerzaaaaaaaaaaaaaaaaaa";
 const AUTHOR_H: &str = "did:plc:authorzaaaaaaaaaaaaaaaaa";
@@ -498,7 +498,7 @@ fn legacy() -> String {
     )
 }
 
-/// The old and new spellings of one hidden post are one subject: the same
+/// The old and new spellings of one Umbrae post are one subject: the same
 /// keys, the same stored columns, the same label URI and link, all in the
 /// new form, whether it came in, was stored, or is an event row's.
 #[test]
@@ -623,7 +623,7 @@ fn a_hidden_subject_is_keyed_by_its_author_and_full_uri_and_never_enforced() {
     assert!(s.enforceable().is_none());
     assert!(!s.is_private_post());
     assert_eq!(s.read_tier(), ReadTier::Hidden);
-    // The stored row reads back as the hidden post.
+    // The stored row reads back as the Umbrae post.
     let back = Subject::from_stored(SubjectType::Record, AUTHOR_H, &uri, Some(&uri), None, None);
     assert_eq!(back, s);
     // Open (labelled at its own URI) only in a build with Umbrae support;

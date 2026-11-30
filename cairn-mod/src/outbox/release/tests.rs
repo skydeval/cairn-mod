@@ -328,7 +328,7 @@ async fn every_entry_must_be_releasable(pool: PgPool) {
 /// account row, whatever its own row did; the hold stays while the account
 /// row is `dead` with desired `applied = true`, and ends when the account
 /// row is confirmed lifted. With the DID carrying an active `!takedown`
-/// nothing holds. A private record's hold reads the DID on the public
+/// nothing holds. A kryphocron record's hold reads the DID on the public
 /// labeler.
 #[crate::testing::cairn_test]
 async fn a_record_reversal_waits_for_the_authors_account_restriction(pool: PgPool) {

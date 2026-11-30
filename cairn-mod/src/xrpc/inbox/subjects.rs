@@ -28,7 +28,7 @@
 //! - **Enforcement:** `takendown` / `suspended` / `removed` / `labeled` /
 //!   `none` by precedence; active labels are the latest row per `(uri, cid,
 //!   val)` in the subject's labeler ([`crate::model::labels::active_rows`]),
-//!   not negated and unexpired, minus `!takedown`/`!suspend`. A private
+//!   not negated and unexpired, minus `!takedown`/`!suspend`. A kryphocron
 //!   post's values go to its author and a member's preview only, which is
 //!   who reads this endpoint. `scope` is `app` for `labeled`, else the
 //!   newest unreversed takedown's.
@@ -427,7 +427,7 @@ async fn enforcement(
         SubjectKind::Record(_) | SubjectKind::Message { .. } | SubjectKind::Hidden(_) => false,
     };
     let label_uri = subject.to_param();
-    // The labeler's own rows for the subject: a private
+    // The labeler's own rows for the subject: a kryphocron
     // post's labels are its twin's. Values only.
     let src = match kind_for_uri(&label_uri) {
         Ok(LabelerKind::Public) => Some(ctx.labeler.public.as_str()),

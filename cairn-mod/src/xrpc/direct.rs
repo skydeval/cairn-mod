@@ -48,7 +48,7 @@
 //! **Off.** Without Umbrae support in this build, or with `[umbrae] enabled
 //! = false`, every method answers as if no Umbrae labeler exists, whatever
 //! rows the database holds: no labelers, an empty pull, no image, no
-//! labeler for `getRevealHolders`, and no Umbrae role among the hidden-post
+//! labeler for `getRevealHolders`, and no Umbrae role among the Umbrae-post
 //! readers.
 //!
 //! Nothing here logs above `DEBUG`, and no line carries an Umbrae id or a

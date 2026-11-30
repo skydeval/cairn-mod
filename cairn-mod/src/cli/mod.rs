@@ -81,12 +81,12 @@ pub enum Command {
         /// The service account's app password, in a file with mode 0600.
         #[arg(long, default_value = publish_service_record::DEFAULT_PASSWORD_FILE)]
         password_file: std::path::PathBuf,
-        /// The private labeler account's app password, in a file with mode
+        /// The kryphocron twin account's app password, in a file with mode
         /// 0600.
         #[arg(long, default_value = publish_service_record::DEFAULT_PRIVATE_PASSWORD_FILE)]
         private_password_file: std::path::PathBuf,
         /// Which labelers' records to write: public, private or both (the
-        /// primary pair; with both, the private one first), or any
+        /// primary pair; with both, the kryphocron one first), or any
         /// identity's DID (signed in with --password-file).
         #[arg(long, default_value = "both", value_parser = publish_service_record::Which::parse)]
         labeler: publish_service_record::Which,

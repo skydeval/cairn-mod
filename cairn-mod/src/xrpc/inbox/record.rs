@@ -1,6 +1,6 @@
 //! The inbox's `record` field, shared by `getActionedSubject` and `getReport`.
 //!
-//! - **Private tier** (`Tier::from_nsid` says private; in 0.1
+//! - **Kryphocron tier** (`Tier::from_nsid` says private; in 0.1
 //!   `postPrivate`): never served, for any viewer, redacted or not.
 //! - **Public records**: the stored `subject_snapshot` value for the given
 //!   CID, only while that CID is the URI's current version

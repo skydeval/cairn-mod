@@ -25,7 +25,7 @@
 //! Every failure answers the caller the same `401 AuthenticationRequired`;
 //! the cause is only logged.
 //!
-//! **The private labeler.** The same checks guard its two label
+//! **The kryphocron twin.** The same checks guard its two label
 //! endpoints, with `aud` its DID and, after step 2's syntax check and before
 //! any resolution, `iss` required to be exactly the `[prism] did`
 //! ([`ServiceAuth::private_labels`]).
@@ -197,10 +197,10 @@ impl ReplayCache {
 /// Two kinds exist:
 ///
 /// - [`ServiceAuth::new`], for the service identity (the public labeler):
-///   `aud` must be the service DID, so a token addressed to the private
-///   labeler is refused on every `tools.ozone.*` call and `createReport`;
-/// - [`ServiceAuth::private_labels`], for the private labeler's two label
-///   endpoints: `aud` must be the private DID, and `iss` must be exactly the
+///   `aud` must be the service DID, so a token addressed to the kryphocron
+///   twin is refused on every `tools.ozone.*` call and `createReport`;
+/// - [`ServiceAuth::private_labels`], for the kryphocron twin's two label
+///   endpoints: `aud` must be the kryphocron DID, and `iss` must be exactly the
 ///   configured `[prism] did`. The team roster is never consulted. Every
 ///   refusal is logged as `event = "private_labels_auth_refused"` (with
 ///   `iss` when the token parsed) and answered with
@@ -208,7 +208,7 @@ impl ReplayCache {
 #[derive(Debug)]
 pub struct ServiceAuth {
     aud_did: String,
-    /// The only issuer accepted, when set (the private label endpoints).
+    /// The only issuer accepted, when set (the kryphocron label endpoints).
     required_iss: Option<String>,
     resolver: DidResolver,
     replay: ReplayCache,
@@ -227,7 +227,7 @@ impl ServiceAuth {
         }
     }
 
-    /// The private-label verifier: tokens addressed to
+    /// The kryphocron-label verifier: tokens addressed to
     /// `private_did` (bare or `#atproto_labeler`), issued by `prism_did`
     /// (bare) and nobody else.
     pub fn private_labels(
@@ -245,7 +245,7 @@ impl ServiceAuth {
         }
     }
 
-    /// Whether this is the private-label verifier.
+    /// Whether this is the kryphocron-label verifier.
     pub fn is_private_labels(&self) -> bool {
         self.required_iss.is_some()
     }
@@ -283,7 +283,7 @@ impl ServiceAuth {
     /// the verifier's own DID (bare or `#atproto_labeler`), every other
     /// check unchanged (the one issuer included). For prism's
     /// `tools.cairn.team.getRevealHolders` on a moderation labeler's public
-    /// origin: the private-label verifier (`iss` prism),
+    /// origin: the kryphocron-label verifier (`iss` prism),
     /// with `aud` that labeler's public DID.
     ///
     /// # Errors
@@ -364,7 +364,7 @@ impl ServiceAuth {
         if iss.contains('#') || proto_blue::syntax::Did::new(&iss).is_err() {
             return Err(AuthFailure::Iss);
         }
-        // The private label endpoints answer prism alone; checked before
+        // The kryphocron label endpoints answer prism alone; checked before
         // any resolution.
         if self.required_iss.as_ref().is_some_and(|want| *want != iss) {
             return Err(AuthFailure::Issuer);
@@ -759,7 +759,7 @@ pub(crate) mod tests {
     }
 
     // -----------------------------------------------------------------------
-    // The private label endpoints
+    // The kryphocron label endpoints
     // -----------------------------------------------------------------------
 
     pub(crate) const PRIVATE: &str = "did:web:labels-private.mod.example";
@@ -942,7 +942,7 @@ pub(crate) mod tests {
         ));
     }
 
-    /// The service verifier refuses a token addressed to the private labeler
+    /// The service verifier refuses a token addressed to the kryphocron twin
     /// (`tools.ozone.*`, `createReport`).
     #[tokio::test]
     async fn the_service_verifier_refuses_the_private_aud() {

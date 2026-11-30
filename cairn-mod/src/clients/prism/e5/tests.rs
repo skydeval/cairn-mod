@@ -17,7 +17,7 @@ fn answer(status: u16, body: &serde_json::Value) -> Answer {
     }
 }
 
-/// A private-post value with byte fields, and its CID.
+/// A kryphocron-post value with byte fields, and its CID.
 fn value_with_bytes() -> (serde_json::Value, String) {
     let value = json!({
         "$type": "tools.kryphocron.feed.postPrivate",
@@ -371,7 +371,7 @@ fn hidden_value() -> (serde_json::Value, String) {
     (value, cid)
 }
 
-/// A hidden post's answer parses (its URI is not an AT-URI, and its
+/// An Umbrae post's answer parses (its URI is not an AT-URI, and its
 /// versions are `tools.umbrae.post`); a version of another type is a
 /// failed read.
 #[test]
@@ -384,7 +384,7 @@ fn a_hidden_posts_answer_is_checked_against_tools_umbrae_post() {
         "degraded": false
     });
     let IndexAnswer::Versions { versions, .. } = parse_versions(HIDDEN, &answer(200, &body)) else {
-        panic!("a hidden post's answer parses");
+        panic!("an Umbrae post's answer parses");
     };
     assert_eq!(versions.len(), 1);
     let mut wrong = body.clone();
@@ -402,7 +402,7 @@ fn a_hidden_posts_answer_is_checked_against_tools_umbrae_post() {
 }
 
 /// While the old spelling is still in use, an answer that spells the
-/// post's URI the old way is about the same post, and a listed hidden post
+/// post's URI the old way is about the same post, and a listed Umbrae post
 /// is kept in its new form; the old spelling is still masked for the
 /// lexicon check.
 #[cfg(feature = "umbrae")]
@@ -433,8 +433,8 @@ fn an_old_spelling_in_an_answer_is_the_same_post() {
     assert_eq!(posts[0].uri, HIDDEN);
 }
 
-/// A hidden post's versions go by `POST`, the URI in the body and never in
-/// the query string, and only once hidden-post reads are on.
+/// An Umbrae post's versions go by `POST`, the URI in the body and never in
+/// the query string, and only once Umbrae-post reads are on.
 #[cfg(feature = "umbrae")]
 #[tokio::test]
 async fn a_hidden_posts_versions_go_by_post_only_while_reads_are_on() {
@@ -478,9 +478,9 @@ async fn a_hidden_posts_versions_go_by_post_only_while_reads_are_on() {
     assert_eq!(sent, json!({"uri": HIDDEN}));
 }
 
-/// A listing whose parameter is a hidden post's URI goes by `POST`, the URI
-/// in the body and never in the query string, and only once hidden-post
-/// reads are on; a malformed hidden URI is never sent at all.
+/// A listing whose parameter is an Umbrae post's URI goes by `POST`, the URI
+/// in the body and never in the query string, and only once Umbrae-post
+/// reads are on; a malformed Umbrae URI is never sent at all.
 #[cfg(feature = "umbrae")]
 #[tokio::test]
 async fn a_listing_by_a_hidden_post_goes_by_post_only_while_reads_are_on() {

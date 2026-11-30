@@ -1,4 +1,4 @@
-//! Identity and keys: the public identity's DID document, the private
+//! Identity and keys: the public identity's DID document, the kryphocron
 //! twin, and the owner.
 //!
 //! - **The document** ([`document`]). A `did:web` cairn will serve (the

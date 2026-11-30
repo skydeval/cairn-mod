@@ -553,7 +553,7 @@ Record in the restore log that step 6 was completed.
 ### Step 7: clean up
 
 The extracts, service exports, lists and the script's output hold rule
-URLs, which may come from private posts. Keep them with the same care as
+URLs, which may come from kryphocron posts. Keep them with the same care as
 the link service's database, never paste them into tickets or chat, and
 delete them once steps 5 and 6 are done, along with a retired instance's
 database.

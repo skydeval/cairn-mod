@@ -10,11 +10,11 @@ Its moderation API is compatible with Ozone, so existing tools keep working.
 - **Reports and actions.** Queues, claims, labels, takedowns, suspensions,
   strikes and policies, scheduled actions, appeals, and a reporter inbox.
 - **Roles.** Operator-defined roles with per-permission grants.
-- **Private posts.** Moderation labelers can have a kryphocron twin for
-  kryphocron private content; the team reads it decoded.
+- **Kryphocron posts.** Moderation labelers can have a kryphocron twin for
+  kryphocron content; the team reads it decoded.
 - **Umbrae labelers.** Optionally, labelers with no public presence at all,
   whose labels only Horizon's members (or a chosen audience of them) see,
-  and moderation of Umbrae hidden posts. Off by default; it needs a build
+  and moderation of Umbrae posts. Off by default; it needs a build
   with the `umbrae` feature.
 - **Evidence.** cairn follows relays for the subjects it tracks and keeps
   signature-checked versions of reported records, so the team sees what

@@ -217,7 +217,7 @@ async fn prism_may_hold_follows_what_prism_indexes() {
     let ko = scoped(Mode::KryphocronOnly);
     let co = scoped(Mode::Community);
     let full = scoped(Mode::Full);
-    // kryphocron_only holds no public record; accounts and private posts.
+    // kryphocron_only holds no public record; accounts and kryphocron posts.
     assert!(!prism_may_hold(&ko, &public(MEMBER), &*e1).await);
     assert!(prism_may_hold(&ko, &account(MEMBER), &*e1).await);
     assert!(prism_may_hold(&ko, &private(OUTSIDER), &*e1).await);
@@ -236,7 +236,7 @@ async fn prism_may_hold_follows_what_prism_indexes() {
     assert!(prism_may_hold(&co, &public(OUTSIDER), &*e1).await);
 }
 
-/// Rows 1 and 3, 4 and 5 (in scope), for a private post: membership.
+/// Rows 1 and 3, 4 and 5 (in scope), for a kryphocron post: membership.
 #[tokio::test]
 async fn in_scope_paths() {
     let e1 = FakeE1::new(Some(Mode::Community));
@@ -304,7 +304,7 @@ async fn tracked_appeals_and_restorative_events_need_no_membership() {
     assert_eq!(e1.calls.load(Ordering::SeqCst), 0);
 }
 
-/// Punitive on a tracked subject: a public one always; a private post needs
+/// Punitive on a tracked subject: a public one always; a kryphocron post needs
 /// membership.
 #[tokio::test]
 async fn punitive_on_a_tracked_subject() {
@@ -359,7 +359,7 @@ async fn a_slow_e1_is_membership_unavailable_after_5_s() {
     assert_eq!(start.elapsed(), MEMBERSHIP_BUDGET);
 }
 
-/// Unscoped admits no new private post (public subjects: above).
+/// Unscoped admits no new kryphocron post (public subjects: above).
 #[tokio::test]
 async fn unscoped_admits_no_new_private_post() {
     let e1 = FakeE1::new(Some(Mode::Full));

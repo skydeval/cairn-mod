@@ -218,7 +218,7 @@ fn ui_media(_: &Loaded, serve: Arc<dyn crate::media::Serve>) -> crate::media::Me
 
 /// The outbound service-JWT signer: always the public labeler, cairn's
 /// service identity, with `public_key`, the `[service]` key.
-/// The private labeler makes no outbound call, so its DID and key are never
+/// The kryphocron twin makes no outbound call, so its DID and key are never
 /// used here.
 pub fn outbound_signer(
     loaded: &Loaded,
@@ -254,7 +254,7 @@ pub fn prism_upstreams_with(
         loaded.config.prism.did.as_str(),
         loaded.config.prism.url.clone(),
     ));
-    // Hidden posts are read only under `[prism] hidden_posts = "read"`.
+    // Umbrae posts are read only under `[prism] hidden_posts = "read"`.
     let hidden = loaded.config.prism.hidden_posts == crate::config::HiddenPosts::Read;
     let e5 = |class| Arc::new(E5Client::new(prism.clone(), class).with_hidden_reads(hidden));
     Upstreams {
@@ -967,7 +967,7 @@ where
         tracing::error!(event = "database_unreachable", error = %crate::error::Error::from(e));
         return ExitCode::from(exit::DATABASE);
     }
-    // The Umbrae labels in force on the old spelling of a hidden URI, issued
+    // The Umbrae labels in force on the old spelling of an Umbrae URI, issued
     // again in the new form, once (a single read once done).
     #[cfg(feature = "umbrae")]
     match crate::private_labeler::store::reissue_legacy_labels(&pool).await {
@@ -1171,7 +1171,7 @@ where
             upstream_resolver(loaded, upstream_http(loaded)),
             Arc::new(SystemClock),
         )),
-        // The private label endpoints answer prism alone.
+        // The kryphocron label endpoints answer prism alone.
         private_auth: Arc::new(ServiceAuth::private_labels(
             loaded.config.private_labeler.did.as_str(),
             loaded.config.prism.did.as_str(),
@@ -1232,7 +1232,7 @@ where
     );
 
     // E6 for the re-index check: the public labeler shares the
-    // prism client (and bucket) with E1 and E5; the private labeler asks
+    // prism client (and bucket) with E1 and E5; the kryphocron twin asks
     // with its own identity, key and bucket, `getRestoreStates` only.
     let restore = upstreams.prism.clone().map(|public| {
         let http = upstream_http(loaded);
@@ -1442,8 +1442,8 @@ where
         }
         w
     };
-    // A hidden post's media: prism's `getHiddenBlob` alone, only while
-    // hidden-post reads are on.
+    // An Umbrae post's media: prism's `getHiddenBlob` alone, only while
+    // Umbrae-post reads are on.
     let hidden_blobs = Arc::new(crate::media::hidden::PrismHiddenBlobs::new(
         upstreams.prism.clone(),
         loaded.config.prism.hidden_posts == crate::config::HiddenPosts::Read,
@@ -2223,7 +2223,7 @@ mod tests {
 
     /// The outbound signer is the public labeler only: its `iss`
     /// is the public DID and its tokens verify with the public key, never
-    /// the private one.
+    /// the kryphocron one.
     #[test]
     fn the_outbound_signer_is_the_public_labeler() {
         use proto_blue::crypto::{K256Keypair, Verifier as _};

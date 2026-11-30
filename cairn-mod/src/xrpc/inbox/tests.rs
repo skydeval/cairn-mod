@@ -837,7 +837,7 @@ pub(crate) fn subject_q(uri: &str) -> String {
 
 /// `record` is the stored current version of a public
 /// record, omitted once it is edited or deleted, and never served for a
-/// private post (text or encoded), to the author or a member's preview.
+/// kryphocron post (text or encoded), to the author or a member's preview.
 #[crate::testing::cairn_test]
 async fn the_record_field(pool: PgPool) {
     use serde_json::json;
@@ -886,7 +886,7 @@ async fn the_record_field(pool: PgPool) {
         .get(GET_ACTIONED_SUBJECT, &subject_q(&public), Some(&author))
         .await;
     assert!(v.get("record").is_none());
-    // Private posts, text form and encoded: no record key for anyone.
+    // Kryphocron posts, text form and encoded: no record key for anyone.
     for (rkey, value) in [
         (
             "p1",
@@ -1158,7 +1158,7 @@ async fn reporter_outcomes(pool: PgPool) {
 }
 
 /// No note, no other reporter, no
-/// moderator comment and no label value of a private post reaches the
+/// moderator comment and no label value of a kryphocron post reaches the
 /// reporter; a legacy-token appeal is not listed; the closing race picks the
 /// highest-id close.
 #[crate::testing::cairn_test]
@@ -1218,7 +1218,7 @@ async fn reporter_privacy(pool: PgPool) {
     let (_, g) = e.get(GET_REPORT, &q, Some(&r)).await;
     assert!(
         g["report"].get("record").is_none(),
-        "no record of a private post"
+        "no record of a kryphocron post"
     );
     // Closing race: the highest-id close decides, whatever its time.
     activity(&pool, mine, ActivityType::Reopen, None).await;

@@ -122,11 +122,11 @@ async fn exec(pool: &PgPool, sql: &str) {
 }
 
 /// Edited before the takedown, with every source failing at the takedown, and
-/// own takedown not a deletion for a private post: a record row of cairn's at
+/// own takedown not a deletion for a kryphocron post: a record row of cairn's at
 /// the author's PDS, the takedown's own read failed. The URI is flagged, the
 /// could-not-re-read note names the time (and, with no relay, that the
 /// re-reads may never succeed: the PDS is the only source of a taken-down
-/// private post and holds cairn's takedown). Each re-read is due on the
+/// kryphocron post and holds cairn's takedown). Each re-read is due on the
 /// 1/5/15/... slots; the PDS's `RecordNotFound` is a failed read under
 /// cairn's own takedown: the mark keeps its first time, no `deleted_at`, no
 /// E5 re-read, and prism is never read.
@@ -180,7 +180,7 @@ async fn a_failed_capture_flags_the_uri_and_the_pds_under_cairns_takedown_never_
     ));
 }
 
-/// A label-only takedown (no outbox row) of a private post whose capture
+/// A label-only takedown (no outbox row) of a kryphocron post whose capture
 /// failed: the author's PDS still serves it, so the note does not say "may
 /// never succeed"; the re-read stores the version, clears the mark and
 /// makes the capture `captured_late`, with no E5 re-read. Once the label is

@@ -275,7 +275,7 @@ async fn release_pass(pool: &PgPool) -> Vec<(i64, Released)> {
 }
 
 /// The routing function per labeler, refused before any write: a
-/// private post needs the labeler's twin; the primary routes as before.
+/// kryphocron post needs the labeler's twin; the primary routes as before.
 #[crate::testing::cairn_test]
 async fn each_labeler_signs_with_its_own_identity(pool: PgPool) {
     setup(&pool).await;
@@ -331,7 +331,7 @@ async fn each_labeler_signs_with_its_own_identity(pool: PgPool) {
             .await
             .unwrap();
     assert_eq!(events, [L2, P, L2]);
-    // Labeler 3 has no twin: its label store refuses a private post.
+    // Labeler 3 has no twin: its label store refuses a kryphocron post.
     let mut tx = OrderedTx::begin(&pool).await.unwrap();
     tx.lock_uri(&private_post().uri().unwrap()).await.unwrap();
     let mut ev = Event::new(EventType::Label, private_post(), MOD);

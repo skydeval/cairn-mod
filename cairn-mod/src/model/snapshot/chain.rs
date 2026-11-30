@@ -130,25 +130,25 @@ impl IndexAnswer {
     }
 }
 
-/// The failure text of a hidden-post read that sent nothing: reads are off
+/// The failure text of an Umbrae-post read that sent nothing: reads are off
 /// (`[prism] hidden_posts = "off"`), `[snapshot] e5 = "absent"`, or the URI
 /// does not parse in this build.
-pub const HIDDEN_UNREAD: &str = "hidden-post reads are not available";
+pub const HIDDEN_UNREAD: &str = "Umbrae-post reads are not available";
 
 /// E5, `tools.cairn.appview.getRecordVersions`.
 pub trait IndexSource: Send + Sync {
     /// Read the version prism holds now for `uri`.
     fn get_record_versions(&self, uri: &str) -> impl Future<Output = IndexAnswer> + Send;
 
-    /// Whether this source reads hidden posts (`[prism] hidden_posts =
+    /// Whether this source reads Umbrae posts (`[prism] hidden_posts =
     /// "read"`). `false` unless a source says so: the chain then reads no
-    /// hidden post at all.
+    /// Umbrae post at all.
     fn hidden_reads(&self) -> bool {
         false
     }
 
-    /// Read the version prism holds now for the hidden post `uri`, with
-    /// the URI in a `POST` body. A source that does not read hidden posts
+    /// Read the version prism holds now for the Umbrae post `uri`, with
+    /// the URI in a `POST` body. A source that does not read Umbrae posts
     /// sends nothing.
     fn get_hidden_versions(&self, uri: &HiddenUri) -> impl Future<Output = IndexAnswer> + Send {
         let _ = uri;
@@ -156,8 +156,8 @@ pub trait IndexSource: Send + Sync {
     }
 }
 
-/// E5's answer for the hidden post `uri`: one `POST` when `index` reads
-/// hidden posts, E5 is present and the URI parses; otherwise
+/// E5's answer for the Umbrae post `uri`: one `POST` when `index` reads
+/// Umbrae posts, E5 is present and the URI parses; otherwise
 /// [`HIDDEN_UNREAD`], with nothing sent.
 pub async fn hidden_versions<I: IndexSource>(
     uri: &str,
@@ -177,7 +177,7 @@ pub async fn hidden_versions<I: IndexSource>(
     }
 }
 
-/// E5's answer for `uri` by its read tier: a hidden post's by
+/// E5's answer for `uri` by its read tier: an Umbrae post's by
 /// [`hidden_versions`], any other's by `getRecordVersions`.
 pub async fn e5_versions<I: IndexSource>(
     uri: &str,
@@ -194,13 +194,13 @@ pub async fn e5_versions<I: IndexSource>(
     .await
 }
 
-/// Whether `answer` is a hidden-post read that sent nothing.
+/// Whether `answer` is an Umbrae-post read that sent nothing.
 pub fn is_unread(answer: &IndexAnswer) -> bool {
     matches!(answer, IndexAnswer::Failed(m) if m == HIDDEN_UNREAD)
 }
 
-/// The read of a hidden post: E5 alone, by `POST`, and only when `index`
-/// reads hidden posts, E5 is present and the URI parses; otherwise an
+/// The read of an Umbrae post: E5 alone, by `POST`, and only when `index`
+/// reads Umbrae posts, E5 is present and the URI parses; otherwise an
 /// incomplete read that sends nothing. No DID resolution, no PDS, record
 /// cache or AppView read, and never a [`PdsReason`]. `NotFound` and
 /// `Versions` complete it; `Failed` leaves it for the site's own retry.
@@ -298,7 +298,7 @@ pub struct ChainInput<'a> {
     /// Its record key.
     pub rkey: &'a str,
     /// The read tier, from the URI ([`read_tier`]): a `postPrivate`, an
-    /// Umbrae hidden post, or a public record.
+    /// Umbrae post, or a public record.
     pub tier: ReadTier,
     /// `[snapshot] public_sources`.
     pub public_sources: &'a [PublicSource],
@@ -365,14 +365,14 @@ impl<'a> ChainInput<'a> {
         }
     }
 
-    /// Whether the tier is not public: a private post's or a hidden
-    /// post's, whose E5 answers keep the private tier's clocks and marks.
+    /// Whether the tier is not public: a kryphocron post's or an Umbrae
+    /// post's, whose E5 answers keep the kryphocron tier's clocks and marks.
     pub fn private(&self) -> bool {
         self.tier != ReadTier::Public
     }
 }
 
-/// Why the PDS was read for a private post.
+/// Why the PDS was read for a kryphocron post.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PdsReason {
     /// E5 has no record.
@@ -570,7 +570,7 @@ where
     A: AppviewSource,
     F: Future<Output = Option<Url>>,
 {
-    // A hidden post: E5 alone. `resolve` is dropped unpolled, so the
+    // An Umbrae post: E5 alone. `resolve` is dropped unpolled, so the
     // author's DID is not resolved either.
     if input.tier == ReadTier::Hidden {
         return read_hidden(
@@ -819,7 +819,7 @@ fn nv<'a>(
     value: &'a serde_json::Value,
     indexed_at: Option<DateTime<Utc>>,
 ) -> NewVersion<'a> {
-    // A reveal-time fetch reads the private-post sources only (E5, then the
+    // A reveal-time fetch reads the kryphocron-post sources only (E5, then the
     // author's PDS); what they serve is labelled as the fetch's.
     let source = match source {
         SourceKind::PrismIndex | SourceKind::Pds if input.reveal_fetch => SourceKind::RevealFetch,
@@ -964,7 +964,7 @@ async fn held_disagreement(
 
 /// Store a pass's answers under the URI's lock (in the caller's
 /// transaction): versions, live state, the URI's E5 failure clock (a
-/// private post's version query only), the flagged-fallback marks
+/// kryphocron post's version query only), the flagged-fallback marks
 /// (`e5_reread_due`), `e5_last_state`, and, for a completed read, the
 /// re-evaluation. `intake` marks intake's write (it relabels a
 /// `reveal_fetch` row).
@@ -980,7 +980,7 @@ async fn held_disagreement(
 /// under cairn's takedown at prism leaves `e5_last_state` unchanged; an E5
 /// answer with a version or a `live` field stamps `e5_served_at`.
 ///
-/// **Served since the deletion.** For a private post, an applied PDS
+/// **Served since the deletion.** For a kryphocron post, an applied PDS
 /// reading of a deletion sets `e5_served_since_deletion` to whether this
 /// pass's own E5 answer served the URI (a stored version or a `live` field);
 /// an E5 answer serving the URI otherwise sets it only when sent after the

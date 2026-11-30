@@ -621,7 +621,7 @@ async fn skewed_child() {
     skew::ok();
 }
 
-/// A report on a hidden post (its event stored as a record row whose path
+/// A report on an Umbrae post (its event stored as a record row whose path
 /// is the full URI) routes as a `tools.umbrae.post` record, keyed by the
 /// author's DID and the full URI. A build that cannot parse it skips it.
 #[test]
@@ -650,7 +650,7 @@ fn a_hidden_post_report_is_keyed_by_its_author_and_full_uri() {
     };
     let row = build_row(&ev, &[], &std::collections::HashMap::new());
     if cfg!(feature = "umbrae") {
-        let row = row.expect("a hidden post's report is routed");
+        let row = row.expect("an Umbrae post's report is routed");
         assert_eq!(row.did, PLAIN);
         assert_eq!(row.record_path, uri);
         assert_eq!(row.convo_id, None);

@@ -39,7 +39,7 @@
 //! - **Kept**: `moderation_event`, `private_view`, `label`, outbox,
 //!   report-layer, inbox and safelink rows. A capture of a purged DID's post
 //!   is refused with [`snapshot_purged`] and writes no row.
-//! - **Nothing decoded** is ever stored: private posts are decoded from the
+//! - **Nothing decoded** is ever stored: kryphocron posts are decoded from the
 //!   stored block as a screen renders them ([`crate::decode`]), so deleting
 //!   the `subject_snapshot` rows leaves nothing decoded behind.
 //!

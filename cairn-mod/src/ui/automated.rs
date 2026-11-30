@@ -138,7 +138,7 @@ pub fn subject_name(subject: &Subject) -> String {
         SubjectKind::Account => "account".to_owned(),
         SubjectKind::Message { .. } => "message".to_owned(),
         SubjectKind::Convo { .. } => "conversation".to_owned(),
-        SubjectKind::Hidden(_) => "hidden post".to_owned(),
+        SubjectKind::Hidden(_) => "Umbrae post".to_owned(),
         SubjectKind::Record(r) => match r.collection() {
             "app.bsky.feed.post" | "tools.kryphocron.feed.postPrivate" => "post",
             "app.bsky.graph.list" => "list",

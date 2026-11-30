@@ -358,7 +358,7 @@ async fn step_8_adds_the_twin_in_one_step_without_an_account(pool: PgPool) {
     let (code, page) = e.get(a, &step(8)).await;
     assert_eq!(code, 200, "{page}");
     assert!(
-        page.contains("Add a kryphocron twin (recommended for kryphocron private posts)")
+        page.contains("Add a kryphocron twin (recommended for kryphocron posts)")
             && page.contains("value=\"eu-private.example\""),
         "{page}"
     );

@@ -5,7 +5,7 @@
 //! **Privacy.** Every record, repo, status
 //! and event view embedded here comes from the compat builders (`getRecord`'s
 //! and `getRepo`'s detail builders in [`moderation`],
-//! [`compat::status_view`], [`moderation::event_view`]), so a private
+//! [`compat::status_view`], [`moderation::event_view`]), so a kryphocron
 //! record's gated fields are replaced by the redaction marker, its encoded
 //! bytes never appear and `blobs` is `[]`. Nothing here reads a snapshot any
 //! other way, and nothing calls an author PDS, E5, prism or an appview:
@@ -347,7 +347,7 @@ pub async fn subject_view_with(
 ) -> Result<Value, Error> {
     let did = subject.did();
     let kind = match subject.kind() {
-        // Never a hidden post's URI on this surface: its author's account.
+        // Never an Umbrae post's URI on this surface: its author's account.
         SubjectKind::Account | SubjectKind::Hidden(_) => SubjectType::Account,
         SubjectKind::Record(_) => SubjectType::Record,
         SubjectKind::Message { .. } => SubjectType::Message,

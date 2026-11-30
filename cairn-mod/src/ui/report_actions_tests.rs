@@ -557,7 +557,7 @@ async fn notices_and_a_failed_step(pool: PgPool) {
     );
 }
 
-/// On a private post's report, shown decoded, the
+/// On a kryphocron post's report, shown decoded, the
 /// note-to-the-reporter inputs carry the reporter warning; on a public
 /// post's they do not.
 #[crate::testing::cairn_test]

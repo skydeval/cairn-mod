@@ -317,7 +317,7 @@ fn e6_url(base: &str, subjects: &[&str]) -> String {
 }
 
 /// E6 for both labelers, the per-caller and per-role `none` rule,
-/// scripted times kept, on-demand failures, the private token refused
+/// scripted times kept, on-demand failures, the kryphocron token refused
 /// elsewhere, and a wrong `lxm` refused.
 #[tokio::test]
 async fn the_prism_stub_answers_e6_for_both_labelers() {
@@ -341,7 +341,7 @@ async fn the_prism_stub_answers_e6_for_both_labelers() {
     });
     let base = up(prism::router(ctl.clone())).await;
 
-    // The public labeler: its own public subjects; the private post, an
+    // The public labeler: its own public subjects; the kryphocron post, an
     // unscripted subject and a repeat read none / once.
     let (s, b) = get_as(
         &e6_url(
@@ -382,14 +382,14 @@ async fn the_prism_stub_answers_e6_for_both_labelers() {
         "unscripted"
     );
 
-    // The private labeler: only its own private records.
+    // The kryphocron twin: only its own kryphocron records.
     let (s, b) = get_as(&e6_url(&base, &[PRIV, POST]), E6, PRIVATE_LABELER).await;
     assert_eq!(s, 200, "{b}");
     assert_eq!(b["states"][0]["state"], "restored");
     assert_eq!(b["states"][0]["lastAnswer"], "found");
     assert_eq!(b["states"][1], json!({"subject": POST, "state": "none"}));
 
-    // Another caller is refused; the private token on every other method.
+    // Another caller is refused; the kryphocron token on every other method.
     assert_eq!(
         get_as(&e6_url(&base, &[POST]), E6, "did:web:other.example")
             .await
@@ -1455,8 +1455,8 @@ fn the_label_consumer_replays_from_zero_on_future_cursor() {
     )]))));
 }
 
-/// The private subscribe token is shaped as prism sends it, and cairn's
-/// private verifier accepts it.
+/// The kryphocron subscribe token is shaped as prism sends it, and cairn's
+/// kryphocron verifier accepts it.
 #[tokio::test]
 async fn the_stubs_private_token_passes_cairns_private_verifier() {
     let c = Ctl::new(labels::initial());
@@ -1475,11 +1475,11 @@ async fn the_stubs_private_token_passes_cairns_private_verifier() {
         parsed.claims.jti,
         "a fresh jti per token"
     );
-    // No private DID yet: no token, so no connect.
+    // No kryphocron DID yet: no token, so no connect.
     assert!(labels::prism_token(&labels::initial()).is_none());
 }
 
-/// Against cairn's two label endpoints (the private one behind prism's
+/// Against cairn's two label endpoints (the kryphocron one behind prism's
 /// service auth), the stub receives each labeler's labels on its own
 /// stream; a refused token is counted and retried with a fresh one.
 #[crate::testing::cairn_test]
@@ -1697,7 +1697,7 @@ async fn the_test_labeler_feeds_misrouted_labels_that_the_consumer_drops() {
     }
     assert_eq!(st["subjects"][post2]["hidden"], true);
     assert_eq!(st["subjects"][private2]["hidden"], true);
-    // The private stream was asked with prism's token.
+    // The kryphocron stream was asked with prism's token.
     let private_connect = lab
         .log()
         .into_iter()

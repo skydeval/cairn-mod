@@ -1,4 +1,4 @@
-//! Context and the Private posts listing: the context, bound and
+//! Context and the Kryphocron posts listing: the context, bound and
 //! refusal bullets, decoded on capture: the parent, root and quoted posts of
 //! an anchor shown decoded; Capture of an uncaptured one, its edge checked
 //! on stored or just-read values only (a quote from the clear `quote`, the
@@ -253,13 +253,13 @@ async fn listings_check_the_basis_first_and_write_nothing(pool: PgPool) {
         .await;
     assert_eq!(s, 403);
     assert!(body.contains("NotRevealable"));
-    let (s, body) = e.get(&t.0, "/ui/private-posts", &[("did", AUTHOR)]).await;
+    let (s, body) = e.get(&t.0, "/ui/kryphocron-posts", &[("did", AUTHOR)]).await;
     assert_eq!(s, 403);
     assert!(body.contains("NoAccountBasis"));
     // A record event is no account basis.
     event_on(&pool, AUTHOR, &format!("{PP}/3kl1")).await;
     assert_eq!(
-        e.get(&t.0, "/ui/private-posts", &[("did", AUTHOR)]).await.0,
+        e.get(&t.0, "/ui/kryphocron-posts", &[("did", AUTHOR)]).await.0,
         403
     );
     assert!(e.index.list_calls.lock().unwrap().is_empty());
@@ -291,7 +291,7 @@ async fn listings_check_the_basis_first_and_write_nothing(pool: PgPool) {
         ListBy::ReplyParent(p1.clone())
     );
 
-    // The account's Private posts: prism first, then the author's PDS. A
+    // The account's Kryphocron posts: prism first, then the author's PDS. A
     // listed post cairn holds shows decoded.
     event_on(&pool, AUTHOR, "").await;
     let p3 = uri("3kp3");
@@ -302,7 +302,7 @@ async fn listings_check_the_basis_first_and_write_nothing(pool: PgPool) {
         cursor: None,
         degraded: false,
     });
-    let (s, body) = e.get(&t.0, "/ui/private-posts", &[("did", AUTHOR)]).await;
+    let (s, body) = e.get(&t.0, "/ui/kryphocron-posts", &[("did", AUTHOR)]).await;
     assert_eq!(s, 200, "{body}");
     assert!(body.contains(&crate::ui::nav::subject_href(&p3)), "{body}");
     assert!(
@@ -329,7 +329,7 @@ async fn listings_check_the_basis_first_and_write_nothing(pool: PgPool) {
     let (s, body) = e
         .get(
             &t.0,
-            "/ui/private-posts",
+            "/ui/kryphocron-posts",
             &[("did", AUTHOR), ("source", "pds")],
         )
         .await;
@@ -343,7 +343,7 @@ async fn listings_check_the_basis_first_and_write_nothing(pool: PgPool) {
     assert!(body.contains("action=\"/ui/capture\""), "{body}");
     // E5 failing: the section says so and lists from the PDS at once.
     *e.index.list.lock().unwrap() = None;
-    let (_, body) = e.get(&t.0, "/ui/private-posts", &[("did", AUTHOR)]).await;
+    let (_, body) = e.get(&t.0, "/ui/kryphocron-posts", &[("did", AUTHOR)]).await;
     assert!(body.contains("The listing from prism failed"));
     assert!(body.contains(&p4));
     // An inactive account at its PDS: nothing listed from it.
@@ -352,7 +352,7 @@ async fn listings_check_the_basis_first_and_write_nothing(pool: PgPool) {
     let (_, body) = e
         .get(
             &t.0,
-            "/ui/private-posts",
+            "/ui/kryphocron-posts",
             &[("did", AUTHOR), ("source", "pds")],
         )
         .await;
@@ -362,8 +362,8 @@ async fn listings_check_the_basis_first_and_write_nothing(pool: PgPool) {
     // The account screen carries the section, its held post decoded; the
     // listing wrote nothing.
     let screen = e.screen(&t.0, AUTHOR).await;
-    assert!(screen.contains("Private posts"));
-    let section = &screen[screen.find("id=\"private-posts\"").unwrap()..];
+    assert!(screen.contains("Kryphocron posts"));
+    let section = &screen[screen.find("id=\"kryphocron-posts\"").unwrap()..];
     assert!(section.contains(MARK_TEXT), "{section}");
     assert_eq!(super::private_tests::all_rows(&pool).await, before);
 }

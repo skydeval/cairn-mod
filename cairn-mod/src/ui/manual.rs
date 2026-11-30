@@ -14,13 +14,13 @@
 //! - a DID;
 //! - a post link, from any host, of the shape `…/profile/<handle or
 //!   DID>/post/<rkey>` (a public post), `…/ppost/<rkey>` (a kryphocron
-//!   private post) or `…/hpost/<rkey>` (a hidden post), and a profile link
+//!   kryphocron post) or `…/hpost/<rkey>` (an Umbrae post), and a profile link
 //!   `…/profile/<handle or DID>`;
 //! - an `at://` URI, its authority a DID or a handle;
-//! - an `at:space/` address (a hidden post or repost).
+//! - an `at:space/` address (an Umbrae post or repost).
 //!
-//! A hidden post's link names its author and record key but not its Umbrae,
-//! so it is found among the hidden posts cairn already holds a version or a
+//! An Umbrae post's link names its author and record key but not its Umbrae,
+//! so it is found among the Umbrae posts cairn already holds a version or a
 //! report of; when cairn holds none, or more than one, the page asks for
 //! the `at:space/` address instead. Anything else is refused with what is
 //! wrong ([`Unreadable`]), and nothing is guessed.
@@ -78,7 +78,7 @@ pub enum Typed {
         /// The record key.
         rkey: String,
     },
-    /// A hidden post's link: its author and record key, without its Umbrae.
+    /// An Umbrae post's link: its author and record key, without its Umbrae.
     HiddenLink {
         /// The author: a handle or a DID.
         actor: String,
@@ -208,21 +208,21 @@ pub fn read(input: &str) -> Result<Typed, Unreadable> {
     actor_of(t)
 }
 
-/// What a hidden post's link is told when cairn holds no such post.
-pub const HIDDEN_NOT_HELD: &str = "cairn holds no hidden post of that account with that key yet \
+/// What an Umbrae post's link is told when cairn holds no such post.
+pub const HIDDEN_NOT_HELD: &str = "cairn holds no Umbrae post of that account with that key yet \
      (it holds one once the post is reported or read). Paste the post's at:space/ address \
      instead.";
 
-/// What a hidden post's link is told when cairn holds more than one such
+/// What an Umbrae post's link is told when cairn holds more than one such
 /// post.
-pub const HIDDEN_AMBIGUOUS: &str = "That account has more than one hidden post with that key \
+pub const HIDDEN_AMBIGUOUS: &str = "That account has more than one Umbrae post with that key \
      (one per Umbrae). Paste the post's at:space/ address instead.";
 
 /// What an address cairn cannot moderate is told.
 pub const NOT_MODERABLE: &str = "cairn can't moderate that address: it takes an account's DID, \
-     a record's at:// address, and a hidden post's or repost's at:space/ address.";
+     a record's at:// address, and an Umbrae post's or repost's at:space/ address.";
 
-/// The hidden posts and reposts of `did` with record key `rkey` that cairn
+/// The Umbrae posts and reposts of `did` with record key `rkey` that cairn
 /// holds a version or a report's evidence of, as subjects.
 async fn held_hidden(
     pool: &sqlx::PgPool,
@@ -435,7 +435,7 @@ mod tests {
             read("at://alice.example"),
             Ok(Typed::Handle("alice.example".into()))
         );
-        // Post links: a public post, a kryphocron private post, a hidden
+        // Post links: a public post, a kryphocron post, an Umbrae
         // post; a profile link; a DID percent-encoded in the path.
         assert_eq!(
             read("https://bsky.app/profile/alice.example/post/3kabcdefghij2"),

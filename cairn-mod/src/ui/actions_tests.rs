@@ -470,7 +470,7 @@ async fn store_doc(pool: &PgPool, pds: &str) {
         .unwrap();
 }
 
-/// A private
+/// A kryphocron
 /// post's takedown has no blob checkboxes, says every media file is taken
 /// down with it, lists only its clear-field CIDs (never a record-level
 /// `embed` CID) and the records whose clear fields, or public values, name
@@ -499,7 +499,7 @@ async fn a_private_takedown_panel_shows_clear_media_only(pool: PgPool) {
     )
     .await;
     // A public post sharing the clear blob, one sharing the gated blob, and
-    // a private post whose record-level embed names the clear blob.
+    // a kryphocron post whose record-level embed names the clear blob.
     let q = TestSubject::public_post(AUTHOR, "3kpanelq");
     version(
         &q,
@@ -548,7 +548,7 @@ async fn a_private_takedown_panel_shows_clear_media_only(pool: PgPool) {
     assert!(shared.contains(&t.uri().unwrap()), "{shared}");
     assert!(
         !shared.contains(&s.uri().unwrap()),
-        "a private embed match: {shared}"
+        "a kryphocron embed match: {shared}"
     );
     assert!(
         td.contains(GATED_CIDS_WARNING),
@@ -653,7 +653,7 @@ async fn the_own_takedown_line_lists_covering_records_and_the_window(pool: PgPoo
             media_facts(&mut c, AUTHOR, &bc, &row).await.unwrap()
         }
     };
-    // A public post naming it, and a private post naming it only in its
+    // A public post naming it, and a kryphocron post naming it only in its
     // gated `embed`: both took it down.
     let public = TestSubject::public_post(AUTHOR, "3kownpub");
     version(

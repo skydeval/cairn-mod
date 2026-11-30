@@ -23,7 +23,7 @@
 //!   `service_state`, each connection is recorded under
 //!   `subscribe_connections_since_restore` with its labeler, the cursor it
 //!   presented and whether it was answered `FutureCursor`, for the operator
-//!   (`cairn admin status`, the UI header). A private connection reaches
+//!   (`cairn admin status`, the UI header). A kryphocron connection reaches
 //!   [`stream`] only once its token passed, so a refused one is never
 //!   listed.
 

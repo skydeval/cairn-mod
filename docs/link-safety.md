@@ -12,8 +12,8 @@ link service is the intended consumer. It reads the rules through
 `tools.ozone.safelink.queryEvents`; there is no other endpoint and no
 configuration in cairn.
 
-Links in private posts are never checked: cairn reads no record content
-for this, and Horizon opens private-post links directly. A private post
+Links in kryphocron posts are never checked: cairn reads no record content
+for this, and Horizon opens kryphocron-post links directly. A kryphocron post
 with a bad link is handled the usual way: reported, read and taken down or
 labelled.
 
@@ -27,7 +27,7 @@ Every team member can read rules and events (the UI, `queryRules`,
 A rule's URL and comment are shown to every team member and sent to every
 link service that follows cairn, and a link service may tell anyone who
 asks whether a URL has a rule. Every rule form says so. A moderator may
-type a URL read in a private post into a rule; cairn doesn't stop that, so
+type a URL read in a kryphocron post into a rule; cairn doesn't stop that, so
 treat rule URLs as shared with every link service.
 
 ## Connecting a link service
@@ -42,7 +42,7 @@ treat rule URLs as shared with every link service.
    ```
 
    Know what else that role allows. With the main password, the account
-   can sign in to cairn's UI and read the private posts cairn captured.
+   can sign in to cairn's UI and read the kryphocron posts cairn captured.
    Over XRPC with the built-in `triage`, it can acknowledge, escalate,
    comment, tag and resolve appeals, each logged under its DID. A custom
    role with only `cases.view` narrows the XRPC side.
@@ -53,7 +53,7 @@ treat rule URLs as shared with every link service.
    ```
 
    on every `tools.ozone.*` call: the primary's **public** DID. cairn
-   refuses the private DID here. Horizon's link service needs this header
+   refuses the kryphocron DID here. Horizon's link service needs this header
    added. Making cairn a PDS's default moderation service would route the
    calls too, but would send that PDS's other moderation traffic to cairn.
 4. **Turn checking on** in the link service: for Horizon's,

@@ -129,7 +129,7 @@ fn subjects() -> Vec<(&'static str, Subject)> {
             Subject::record(&format!("at://{AUTHOR}/app.bsky.feed.post/3kpost")).unwrap(),
         ),
         (
-            "private post",
+            "kryphocron post",
             Subject::record(&format!(
                 "at://{AUTHOR}/tools.kryphocron.feed.postPrivate/3kpriv"
             ))
@@ -407,7 +407,7 @@ fn server_refusal(c: &Case<'_>, o: &Offer) -> Option<String> {
             return Some(format!("{} on a message", ev.kind.action()));
         }
         if c.facts.umbrae_id.is_none() && !c.facts.twin && ev.subject.is_private_post() {
-            return Some("a private post of a labeler with no twin".into());
+            return Some("a kryphocron post of a labeler with no twin".into());
         }
         if ev.subject == *c.subject {
             if ev.kind == EventType::Takedown && c.takendown {
@@ -841,7 +841,7 @@ fn the_registry_offers_nothing_classic_or_the_server_would_refuse() {
     ));
 }
 
-/// A hidden repost's case and subject screen offer Label on an Umbrae
+/// An Umbrae repost's case and subject screen offer Label on an Umbrae
 /// moderation labeler, each offer a form Classic renders and an event the
 /// server admits; a labels-only or public labeler offers no label on it.
 #[cfg(feature = "umbrae")]
@@ -858,7 +858,7 @@ fn a_hidden_repost_case_offers_label_on_an_umbrae_labeler() {
     for report in [None, Some(("open", false, None))] {
         for role in [Grants::owner(), Grants::built_in(Role::Moderator)] {
             let c = Case {
-                what: format!("hidden repost, report {report:?}"),
+                what: format!("Umbrae repost, report {report:?}"),
                 role,
                 facts: facts(&labelers, "Umbrae"),
                 subject: &repost,
@@ -880,7 +880,7 @@ fn a_hidden_repost_case_offers_label_on_an_umbrae_labeler() {
             );
             for other in ["Umbrae labels-only", "moderation"] {
                 let c = Case {
-                    what: format!("{other}, hidden repost, report {report:?}"),
+                    what: format!("{other}, Umbrae repost, report {report:?}"),
                     role,
                     facts: facts(&labelers, other),
                     subject: &repost,
@@ -1297,13 +1297,13 @@ async fn written_decisions_go_on_to_the_next_case(pool: PgPool) {
 /// and blobs (what `add_divert` fills for a member holding `divert` and the
 /// takedown's gate), in every work layout from the same offer: it posts to
 /// the subject's action form with the record's blobs, and its form says the
-/// service, the blob count and, on a private post, the disclosure, behind a
+/// service, the blob count and, on a kryphocron post, the disclosure, behind a
 /// required confirmation. Without the service nothing is offered.
 #[test]
 fn the_divert_is_offered_behind_its_confirmation() {
     use crate::ui::actions::{DIVERT_PRIVATE, divert_confirm};
     let facts = labelers().remove(0).1;
-    for (name, private) in [("post", false), ("private post", true)] {
+    for (name, private) in [("post", false), ("kryphocron post", true)] {
         let subject = subjects().into_iter().find(|(n, _)| *n == name).unwrap().1;
         let role = Grants::built_in(Role::Moderator);
         let mut panel = ActionPanel::flags(role, CSRF, &subject, &facts);

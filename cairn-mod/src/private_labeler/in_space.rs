@@ -3,7 +3,7 @@
 //! (`com.atproto.label.record`), in the labeler account's repo.
 //!
 //! - **Which labels.** Umbrae gives each label one home ([`home`]): an
-//!   unrestricted label on a hidden post or repost in a community Umbrae,
+//!   unrestricted label on an Umbrae post or repost in a community Umbrae,
 //!   written by the community's named labeler, may live in the post's own
 //!   Umbrae. A restricted label (with an audience), a label on an account or
 //!   a public record, and any label on a group, followers or other Umbrae
@@ -80,7 +80,7 @@ pub const NO_SESSION: &str = "nobody is signed in as the labeler account, so not
 
 /// The in-space home of a label on `uri` from the community labeler serving
 /// `community`: the post's own Umbrae, when Umbrae's rules put the label
-/// there (a hidden post or repost in a `tools.umbrae.space` Umbrae whose key
+/// there (an Umbrae post or repost in a `tools.umbrae.space` Umbrae whose key
 /// is the community's). `None` for anything else: an account, a public
 /// record, a group, followers or other Umbrae, another community's, or a
 /// subject kind a later Umbrae adds. Whether the label is restricted is the

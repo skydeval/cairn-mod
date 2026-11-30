@@ -451,10 +451,10 @@ async fn reassign_and_previous_next(pool: PgPool) {
     assert_eq!(r.status(), 303);
 }
 
-/// The report screen shows a private post decoded,
+/// The report screen shows a kryphocron post decoded,
 /// also for a report in a strict queue, with no reveal and no audit row;
 /// its note inputs carry the note warnings for every member; an account's
-/// report lists its held private posts decoded.
+/// report lists its held kryphocron posts decoded.
 #[crate::testing::cairn_test]
 async fn the_report_screen_shows_private_posts_decoded_with_the_note_warnings(pool: PgPool) {
     use super::private_tests::{MARK_TEXT, post, sign_in, stored, views};
@@ -504,7 +504,7 @@ async fn the_report_screen_shows_private_posts_decoded_with_the_note_warnings(po
     assert!(html.contains(NOTE_WARNING));
     assert!(views(&pool).await.is_empty());
 
-    // An account's report: its Private posts section shows the held post.
+    // An account's report: its Kryphocron posts section shows the held post.
     let (acct, _) = ReportFixture::new(&TestSubject::account(author))
         .insert(&pool)
         .await;
@@ -516,7 +516,7 @@ async fn the_report_screen_shows_private_posts_decoded_with_the_note_warnings(po
     let t = sign_in(&pool, TRIAGE, Role::Triage).await;
     let (s, html) = e.get(&t.0, &path(acct, ""), &[]).await;
     assert_eq!(s, 200);
-    let section = &html[html.find("id=\"private-posts\"").expect("the section")..];
+    let section = &html[html.find("id=\"kryphocron-posts\"").expect("the section")..];
     assert!(section.contains(MARK_TEXT), "{section}");
     assert!(views(&pool).await.is_empty());
 }

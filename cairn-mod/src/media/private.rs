@@ -1,9 +1,9 @@
-//! Private media.
+//! Kryphocron media.
 //!
-//! A decoded private post's images and video load from
+//! A decoded kryphocron post's images and video load from
 //! `/ui/media/private/<did>/<cid>`, as public media loads from its own path
 //! ([`super::gate`]): served to a member of the moderation team only for a
-//! CID that a stored private-tier version of that DID references, either
+//! CID that a stored kryphocron-tier version of that DID references, either
 //!
 //! - in its stored value, as published (`embedBlobs`, the record-level
 //!   `embed`, any non-lexicon field): a **held** ref, which may be recorded
@@ -23,15 +23,15 @@ use crate::model::cid::BlobCid;
 use crate::model::record::{Declared, blob_refs, decode_block};
 use crate::xrpc::compat::{is_private_collection, split_uri};
 
-/// The private route's prefix.
+/// The kryphocron route's prefix.
 pub const PRIVATE_PREFIX: &str = "/ui/media/private/";
 
-/// The private path of `(did, cid)`.
+/// The kryphocron path of `(did, cid)`.
 pub fn private_path(did: &str, cid: &BlobCid) -> String {
     format!("{PRIVATE_PREFIX}{did}/{}", cid.canonical())
 }
 
-/// One CID the private path serves for a DID.
+/// One CID the kryphocron path serves for a DID.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct PrivateRef {
     /// The declared facts of every ref to it (stored and decoded).
@@ -41,8 +41,8 @@ pub struct PrivateRef {
     pub stored_value: bool,
 }
 
-/// The refs the private path serves for `did`: every blob ref of its stored
-/// private-tier versions, held and decoded (module docs).
+/// The refs the kryphocron path serves for `did`: every blob ref of its stored
+/// kryphocron-tier versions, held and decoded (module docs).
 ///
 /// # Errors
 ///
@@ -85,7 +85,7 @@ pub async fn private_refs(
 /// How one blob of a stored version is listed.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct MediaItem {
-    /// The URL the page loads it from (a public or private path).
+    /// The URL the page loads it from (a public or kryphocron path).
     pub src: String,
     /// The canonical CID.
     pub cid: String,

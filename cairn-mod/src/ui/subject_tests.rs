@@ -1,4 +1,4 @@
-//! The subject screen: a private post's versions show clear fields
+//! The subject screen: a kryphocron post's versions show clear fields
 //! only in the history (the refresh's included) while its Post card shows it
 //! decoded,
 //! each report status in words, labels marked by labeler, prism's

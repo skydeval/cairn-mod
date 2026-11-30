@@ -1,9 +1,9 @@
 //! The decode boundary. The only module
-//! allowed to decode private content; clippy's `disallowed-methods` and
+//! allowed to decode kryphocron content; clippy's `disallowed-methods` and
 //! `disallowed-types` (`clippy.toml`) forbid the codec everywhere else, and
 //! the `#[expect]` for them appears only here.
 //!
-//! A private post is decoded wherever cairn shows a version it captured:
+//! A kryphocron post is decoded wherever cairn shows a version it captured:
 //! the screens call [`decode`] on the stored block as they render, so the
 //! decoded content is never stored, logged or traced, and a purge of
 //! the stored block leaves nothing decoded behind.

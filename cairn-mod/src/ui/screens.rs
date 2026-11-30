@@ -750,7 +750,7 @@ async fn events_screen(
             *v = did;
         }
     }
-    // A hidden post's history is on the labeler's Umbrae layer.
+    // An Umbrae post's history is on the labeler's Umbrae layer.
     let s = match super::subject::parse_shown(&f.subject, None) {
         Some(subject) => match super::layer::for_subject(&st.pool, &s, &subject).await {
             Ok(s) => s,

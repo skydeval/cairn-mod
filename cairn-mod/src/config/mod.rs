@@ -87,7 +87,7 @@ pub const DEFAULT_CONFIG_PATH: &str = "/etc/cairn/cairn.toml";
 /// A deployment mode, named after prism's indexing scopes. Ordered
 /// from narrowest to widest. It says only what prism
 /// indexes, so what prism can serve: it never refuses a public subject. It
-/// still decides whether a private post's author must be a member, and
+/// still decides whether a kryphocron post's author must be a member, and
 /// which prism-side steps (the E5 re-read, the re-index check's E1 step)
 /// are skipped for a subject prism does not hold.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -306,7 +306,7 @@ pub struct ServiceConfig {
     pub profile_link: String,
     /// `horizon_url`: Horizon's https origin, for the Post card's "Open in
     /// Horizon" (`<horizon_url>/profile/<did>/post/<rkey>`, `ppost` for a
-    /// private post). Optional: without it the card has no such link.
+    /// kryphocron post). Optional: without it the card has no such link.
     pub horizon_url: Option<String>,
     /// `horizon_origins`: more https origins (no path, query or fragment)
     /// allowed for CORS on Horizon's direct report methods only, each
@@ -355,7 +355,7 @@ pub struct PrismConfig {
     pub url: Option<NormalizedUrl>,
     /// Default 25.
     pub restore_grace_hours: u32,
-    /// `hidden_posts`: whether cairn reads Umbrae hidden posts from prism.
+    /// `hidden_posts`: whether cairn reads Umbrae posts from prism.
     /// Default [`HiddenPosts::Off`].
     pub hidden_posts: HiddenPosts,
 }
@@ -370,15 +370,15 @@ pub struct ChatConfig {
     pub did: Did,
 }
 
-/// `[prism] hidden_posts`: hidden-post reads from prism. Set to `"read"`
-/// once prism serves hidden posts to cairn; until then cairn makes no
-/// request about a hidden post.
+/// `[prism] hidden_posts`: Umbrae-post reads from prism. Set to `"read"`
+/// once prism serves Umbrae posts to cairn; until then cairn makes no
+/// request about an Umbrae post.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum HiddenPosts {
-    /// `"off"`, the default: no hidden-post reads.
+    /// `"off"`, the default: no Umbrae-post reads.
     #[default]
     Off,
-    /// `"read"`: hidden posts are read from prism.
+    /// `"read"`: Umbrae posts are read from prism.
     Read,
 }
 

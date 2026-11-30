@@ -5,7 +5,7 @@
 //! a minute per subject, never before the `nextAttemptAt` of their last
 //! answer, never after 7 days, never after `refused` or a conclusion that
 //! leaves only the PDS step. Each labeler asks about its own subjects
-//! (the private labeler for `tools.kryphocron.*` URIs, the public one for the
+//! (the kryphocron twin for `tools.kryphocron.*` URIs, the public one for the
 //! rest), in batches the client halves on a `414`. A failed read changes no
 //! row; a labeler's consecutive failed rounds back off 1, 2, 4 … 60 minutes
 //! (reset by a `200`, in memory), and the first failure after a success logs

@@ -743,7 +743,7 @@ fn pds_answer(answer: RecordAnswer, reason: PdsReason) -> Answer {
     )
 }
 
-/// Apply one read's `answers` for the private post, as any path does, with
+/// Apply one read's `answers` for the kryphocron post, as any path does, with
 /// the E5 send time `e5_sent_at`.
 async fn apply_answers(h: &FakeIntake, answers: Vec<Answer>, e5_sent_at: Option<DateTime<Utc>>) {
     let uri = priv_uri();

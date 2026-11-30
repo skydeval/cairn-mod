@@ -172,7 +172,7 @@ pub async fn create(
     create_draft(pool, actor, kind, slug, name, None).await
 }
 
-/// Wizard step 1 for a private (Umbrae) labeler on cairn host `host`: a
+/// Wizard step 1 for an Umbrae labeler on cairn host `host`: a
 /// draft as [`create`] makes, with a new random Umbrae id
 /// ([`super::umbrae_gate::new_umbrae_id`]) and its three singleton records
 /// (profile, policies, reasons) written in the same transaction. It has no
@@ -343,7 +343,7 @@ fn resolved_identity(input: &IdentityInput) -> Result<(String, String, String), 
                     "That is the did:web of the origin host; choose a did:web cairn hosts.",
                 ));
             }
-            // The shape of a private labeler's id is never a public one's.
+            // The shape of a kryphocron twin's id is never a public one's.
             if super::umbrae_gate::umbrae_shaped(&did) {
                 return Err(refused(
                     "A did:web with a :labeler: segment is reserved; choose another did:web.",

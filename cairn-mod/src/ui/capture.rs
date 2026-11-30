@@ -1,11 +1,11 @@
-//! Capturing a private post cairn does not hold yet.
+//! Capturing a kryphocron post cairn does not hold yet.
 //!
-//! cairn decodes every private post it captured where it shows it
+//! cairn decodes every kryphocron post it captured where it shows it
 //! ([`crate::decode`]); there is no per-view step. A post a listing names
 //! that cairn has not captured (a direct reply or quoting post from prism,
-//! one of an account's private posts, a parent or quote of a captured post)
+//! one of an account's kryphocron posts, a parent or quote of a captured post)
 //! is offered **Capture**: `POST /ui/capture` (CSRF; every value in the body)
-//! with `uri` (a private-tier post) and, for a context entry, `anchor` and
+//! with `uri` (a kryphocron-tier post) and, for a context entry, `anchor` and
 //! `relation`. The server, in order:
 //!
 //! 1. the session is a member of the moderation team, any role, else
@@ -60,8 +60,8 @@ pub enum Basis {
 }
 
 /// R's own basis, record before account: from the append-only event
-/// log only, any event type, any creator. R is a private post, or an open
-/// Umbrae hidden post or repost (its author's account is the account);
+/// log only, any event type, any creator. R is a kryphocron post, or an open
+/// Umbrae post or repost (its author's account is the account);
 /// any other subject has none.
 ///
 /// # Errors
@@ -166,7 +166,7 @@ impl CaptureRequest {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum FetchRefusal {
     /// The read failed (a failed read, an answer for another URI or not a
-    /// private-tier record).
+    /// kryphocron-tier record).
     ReadFailed,
     /// The author's PDS reported the post deleted.
     Deleted,

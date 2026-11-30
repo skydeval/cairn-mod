@@ -21,7 +21,7 @@ pub struct Reportable {
     pub why: String,
     /// Nothing is reportable.
     pub nothing: bool,
-    /// No post (public or private) is reportable.
+    /// No post (public or kryphocron) is reportable.
     pub no_posts: bool,
     /// The labeler is not published (its public identity has no account,
     /// or its service record is not in it): apps cannot show it, so nothing
@@ -46,7 +46,7 @@ fn collection_words(nsid: &str) -> &str {
         "app.bsky.feed.generator" => "feeds",
         "app.bsky.graph.list" => "lists",
         "app.bsky.graph.starterpack" => "starter packs",
-        "tools.kryphocron.feed.postPrivate" => "private posts",
+        "tools.kryphocron.feed.postPrivate" => "kryphocron posts",
         other => other,
     }
 }
@@ -62,14 +62,14 @@ fn strings<'a>(record: &'a Value, field: &str) -> Vec<&'a str> {
 /// Said for every public record when `subjectCollections` is left out.
 pub const PUBLIC_RECORDS: &str =
     "public posts and other public records (lists, feeds, starter packs and the rest)";
-/// Said for the private posts a twin takes.
-pub const PRIVATE_POSTS: &str = "private posts (through its kryphocron twin)";
+/// Said for the kryphocron posts a twin takes.
+pub const PRIVATE_POSTS: &str = "kryphocron posts (through its kryphocron twin)";
 
 /// The summary of `record` (a moderation labeler's public service record,
 /// `None` while it cannot be computed), for a labeler with or without a
 /// kryphocron twin. It describes what the labeler accepts, the same in every
 /// mode: a left-out `subjectCollections` is every record
-/// collection, so every public record, and the private posts with a twin.
+/// collection, so every public record, and the kryphocron posts with a twin.
 pub fn of_record(record: Option<&Value>, has_kryphocron_twin: bool) -> Reportable {
     let Some(record) = record else {
         return Reportable {
@@ -111,7 +111,7 @@ pub fn of_record(record: Option<&Value>, has_kryphocron_twin: bool) -> Reportabl
     if reasons.is_empty() {
         why.push("this labeler has no report reasons (add them on its Reasons tab)".to_owned());
     } else if !has_kryphocron_twin && types.contains(&"record") {
-        why.push("it takes no private posts: it has no kryphocron twin".to_owned());
+        why.push("it takes no kryphocron posts: it has no kryphocron twin".to_owned());
     }
     let why = if why.is_empty() {
         String::new()
@@ -201,7 +201,7 @@ mod tests {
         assert!(!r.no_posts && !r.nothing);
         assert_eq!(r.why, "");
         assert!(!r.what.contains("mode") && !r.why.contains("mode"));
-        // Without one: the public collections listed, and why no private
+        // Without one: the public collections listed, and why no kryphocron
         // posts.
         let no_twin = json!({"subjectTypes": ["account", "record"],
             "subjectCollections": ["app.bsky.feed.post", "app.bsky.graph.list"],

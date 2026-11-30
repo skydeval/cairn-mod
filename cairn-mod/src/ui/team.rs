@@ -57,7 +57,7 @@ pub struct LabelerOption {
     /// The selected one (on any of its layers).
     pub current: bool,
     /// Its Umbrae layer's row, while that layer is on: the switcher offers
-    /// its queue (the reports on hidden posts) under the labeler, never as
+    /// its queue (the reports on Umbrae posts) under the labeler, never as
     /// a labeler of its own.
     pub umbrae: Option<i64>,
     /// The session is on that layer's queue.

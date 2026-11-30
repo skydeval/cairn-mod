@@ -25,11 +25,11 @@
 //! may hand a token out ([`Role::covers`]).
 //!
 //! **No reveal permission in cairn**: reveal, the
-//! private-post listing and context reads are open to every member of the
+//! kryphocron-post listing and context reads are open to every member of the
 //! moderation team; `cases.view` is in every role. `horizon.reveal`
 //! governs Horizon's Reveal, through prism, only; nothing in
 //! cairn checks it. `horizon.hidden_posts` is the same for reading Umbrae
-//! hidden posts in Horizon: held by every built-in role but `verifier`.
+//! Umbrae posts in Horizon: held by every built-in role but `verifier`.
 //!
 //! **Feed generators.** A takedown or reverseTakedown of an
 //! `app.bsky.feed.generator` record needs `takedowns.feedgen` as well as
@@ -321,11 +321,11 @@ permissions! {
     /// Reveal in Horizon, through prism. No call site in
     /// cairn: prism reads its holders (`tools.cairn.team.getRevealHolders`).
     HorizonReveal = "horizon.reveal", Labeler,
-        "use Reveal in Horizon (via prism) on this labeler's private posts";
-    /// Read hidden posts in Horizon, through prism. No call site in cairn:
+        "use Reveal in Horizon (via prism) on this labeler's kryphocron posts";
+    /// Read Umbrae posts in Horizon, through prism. No call site in cairn:
     /// prism reads its holders.
     HorizonHiddenPosts = "horizon.hidden_posts", Labeler,
-        "read Umbrae hidden posts in Horizon (via prism)";
+        "read Umbrae posts in Horizon (via prism)";
     /// Grant and revoke verifications through the instance's verifier.
     VerificationManage = "verification.manage", Labeler,
         "grant and revoke verifications through the instance's verifier, acting on this labeler";

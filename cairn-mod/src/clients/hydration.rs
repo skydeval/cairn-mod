@@ -27,7 +27,7 @@
 //! cairn's public media path or shows "media not shown here". A raw
 //! record (steps 3 and 4) carries blob refs, not URLs.
 //!
-//! Private posts are never hydrated here (the snapshot's clear fields
+//! Kryphocron posts are never hydrated here (the snapshot's clear fields
 //! only).
 
 use serde_json::Value;

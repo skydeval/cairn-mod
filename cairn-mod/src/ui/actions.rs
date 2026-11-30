@@ -15,7 +15,7 @@
 //! What the panels show, from stored rows only:
 //!
 //! - **a record takedown** has no blob checkboxes: it says
-//!   [`COVERS_MEDIA`], lists the covered set's clear-field CIDs (a private
+//!   [`COVERS_MEDIA`], lists the covered set's clear-field CIDs (a kryphocron
 //!   post's gated fields are never walked here) and the other records whose
 //!   stored versions name a covered blob in a clear field or in a public
 //!   record (the shared-blob list). On a `postPrivate` whose takedown may
@@ -25,7 +25,7 @@
 //!   typed: [`crate::reindex::suspension_warns`] from stored check rows
 //!   (no E5 or prism call), advisory, writing nothing;
 //! - **label and mute** offer blob checkboxes limited to the covered set's
-//!   CIDs: the clear-field ones, and on a private post its gated-field ones,
+//!   CIDs: the clear-field ones, and on a kryphocron post its gated-field ones,
 //!   marked gated with [`GATED_CIDS_WARNING`].
 //!
 //! "May write outbox rows" is read from the DID document cairn stores with
@@ -197,7 +197,7 @@ pub async fn may_write_rows(
 }
 
 /// The blob CIDs a stored version names in its clear fields: every blob ref
-/// of a public record; for a private-tier value (or any value carrying
+/// of a public record; for a kryphocron-tier value (or any value carrying
 /// `encodedContent`), every blob ref outside the gated fields.
 fn clear_field_cids(collection: &str, block: &[u8]) -> BTreeSet<String> {
     let Ok(mut value) = decode_block(block) else {
@@ -314,8 +314,8 @@ pub struct BlobChoice {
     pub gated: bool,
 }
 
-/// What the panel says on a private post of a labeler with no twin.
-pub const NO_TWIN_PANEL: &str = "This labeler does not moderate private posts.";
+/// What the panel says on a kryphocron post of a labeler with no twin.
+pub const NO_TWIN_PANEL: &str = "This labeler does not moderate kryphocron posts.";
 
 /// The `!` system values the label panel offers a member whose role may
 /// apply them (`!takedown` and `!suspend` are the
@@ -345,7 +345,7 @@ pub struct ActionPanel {
     pub labeler_name: String,
     /// It is a moderation labeler (a labels-only one has no case space).
     pub moderation: bool,
-    /// [`NO_TWIN_PANEL`] on a private post of a labeler with no twin, else
+    /// [`NO_TWIN_PANEL`] on a kryphocron post of a labeler with no twin, else
     /// empty; then no label or takedown control is shown.
     pub no_twin: String,
     /// The labels the label panel offers: the labeler's active
@@ -460,7 +460,7 @@ pub struct ActionPanel {
     pub divert_cids: Vec<String>,
     /// The divert confirmation's line: the service and the blob count.
     pub divert_confirm: String,
-    /// The private-post line the confirmation adds ([`DIVERT_PRIVATE`]),
+    /// The kryphocron-post line the confirmation adds ([`DIVERT_PRIVATE`]),
     /// or empty.
     pub divert_private: String,
     /// The member may revoke the account's credentials at its PDS
@@ -486,10 +486,10 @@ pub fn cdn_note(n: usize) -> String {
 /// The credential revocation's confirmation line.
 pub const REVOKE_CONFIRM: &str = "This ends every session of the account at its PDS, and the account must sign in again. It cannot be undone.";
 
-/// The divert confirmation's line for a private post; `{origin}` is the
+/// The divert confirmation's line for a kryphocron post; `{origin}` is the
 /// service's.
 pub const DIVERT_PRIVATE: &str =
-    "This record is a private post; its media will be sent to {origin}.";
+    "This record is a kryphocron post; its media will be sent to {origin}.";
 
 /// The divert confirmation's line: the blobs sent, where, and the
 /// takedown that follows.
@@ -575,7 +575,7 @@ impl ActionPanel {
     /// fields, the role's flags (`labels.apply`, `mutes`, the takedown
     /// check) and the selected labeler's gates: an Umbrae labeler takes
     /// nothing down and, when this build cannot load it, offers nothing; a
-    /// labels-only labeler takes no moderation events; a private post of a
+    /// labels-only labeler takes no moderation events; a kryphocron post of a
     /// labeler with no twin gets [`NO_TWIN_PANEL`] and no control. Label
     /// choices are added by [`Self::add_label_choices`].
     pub fn flags(role: Grants, csrf: &str, subject: &Subject, l: &LabelerFacts) -> Self {
@@ -656,7 +656,7 @@ impl ActionPanel {
             p.can_mute = false;
             p.can_takedown = false;
         }
-        // A hidden post on a labeler that is not an Umbrae one: its Umbrae
+        // An Umbrae post on a labeler that is not an Umbrae one: its Umbrae
         // layer is off (with it on, the session is seated there first).
         if subject.hidden_uri().is_some() && l.umbrae_id.is_none() {
             crate::model::labeler::umbrae_gate::NO_UMBRAE_LAYER.clone_into(&mut p.no_twin);
@@ -668,7 +668,7 @@ impl ActionPanel {
     }
 
     /// Whether the labeler's gates in [`Self::flags`] left the panel open: a
-    /// loadable labeler, a moderation one, and not a private post of one
+    /// loadable labeler, a moderation one, and not a kryphocron post of one
     /// with no twin.
     pub fn open(&self) -> bool {
         !self.umbrae_unloadable && self.moderation && self.no_twin.is_empty()
@@ -852,7 +852,7 @@ impl ActionPanel {
                 p.suspension_url = format!("{SUSPENSION_PATH}?{}", q.finish());
             }
             // A chat subject has no record parts and no suspension; nor has
-            // a hidden post (no media rows, no PDS to re-read).
+            // an Umbrae post (no media rows, no PDS to re-read).
             SubjectKind::Message { .. } | SubjectKind::Convo { .. } | SubjectKind::Hidden(_) => {}
         }
         if s.role.has(Permission::ReindexResolve)
@@ -1050,7 +1050,7 @@ async fn record_media(
             gated: false,
         })
         .collect();
-    // A private post shows decoded on its screens, so its gated-field CIDs
+    // A kryphocron post shows decoded on its screens, so its gated-field CIDs
     // of the covered set are offered too, marked gated, with the warning.
     if is_private_collection(&collection) {
         let gated: BTreeSet<String> = blocks
@@ -1397,7 +1397,7 @@ pub(crate) async fn emit_panel(
     };
     // The event is the selected labeler's, signed and
     // recorded as it (the emit path routes it to that labeler's identity
-    // and refuses a private post of a labeler with no twin). A hidden post
+    // and refuses a kryphocron post of a labeler with no twin). An Umbrae post
     // or repost is its Umbrae layer's: the event is written on that row,
     // never on the labeler's own. With no layer on, the refusal says what
     // to do.

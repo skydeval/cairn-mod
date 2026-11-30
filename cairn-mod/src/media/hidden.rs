@@ -1,15 +1,15 @@
-//! Hidden-post media.
+//! Umbrae-post media.
 //!
-//! An Umbrae hidden post's images and video load from
+//! An Umbrae post's images and video load from
 //! `/ui/media/hidden/<did>/<cid>` ([`super::gate::hidden_route`]): served
 //! to a member of the moderation team only for a CID that a stored version
-//! of a hidden post by that DID references ([`hidden_refs`]), and fetched
+//! of an Umbrae post by that DID references ([`hidden_refs`]), and fetched
 //! only from prism, by one `tools.cairn.appview.getHiddenBlob` `POST`
 //! naming the post and the CID ([`HiddenBlobs`]). Never from the author's
 //! PDS or a `[media] sources` host, and nothing at all while `[prism]
 //! hidden_posts = "off"`. cairn checks the CID of the bytes itself.
 //!
-//! A hidden post's blobs are never recorded in `subject_blob`
+//! An Umbrae post's blobs are never recorded in `subject_blob`
 //! ([`super::facts::clear_refs`]), so the worker's blob check never reads
 //! one either.
 
@@ -26,25 +26,25 @@ use crate::model::cid::BlobCid;
 use crate::model::record::{blob_refs, decode_block};
 use crate::model::subject::{HIDDEN_URI_SQL, HiddenUri, hidden_author_segment};
 
-/// The hidden route's prefix.
+/// The Umbrae route's prefix.
 pub const HIDDEN_PREFIX: &str = "/ui/media/hidden/";
 
-/// prism's hidden-blob method, also its `lxm`.
+/// prism's Umbrae-blob method, also its `lxm`.
 pub const HIDDEN_BLOB_NSID: &str = "tools.cairn.appview.getHiddenBlob";
 
-/// A hidden-blob call's limits: 100 MiB, 60 s.
+/// An Umbrae-blob call's limits: 100 MiB, 60 s.
 pub const HIDDEN_BLOB_LIMITS: Limits = Limits {
     timeout: Duration::from_secs(60),
     max_bytes: 100 * 1024 * 1024,
 };
 
-/// The hidden path of `(did, cid)`.
+/// The Umbrae path of `(did, cid)`.
 pub fn hidden_path(did: &str, cid: &BlobCid) -> String {
     format!("{HIDDEN_PREFIX}{did}/{}", cid.canonical())
 }
 
-/// The blobs the hidden path serves for `did`: every blob ref of each
-/// stored version of a hidden post by `did` (its `<author>` segment), with
+/// The blobs the Umbrae path serves for `did`: every blob ref of each
+/// stored version of an Umbrae post by `did` (its `<author>` segment), with
 /// the post's URI text.
 ///
 /// # Errors
@@ -78,15 +78,15 @@ pub async fn hidden_refs(
 
 /// prism's `getHiddenBlob`, or nothing.
 pub trait HiddenBlobs: Send + Sync {
-    /// Whether hidden-post reads are on (`[prism] hidden_posts = "read"`).
+    /// Whether Umbrae-post reads are on (`[prism] hidden_posts = "read"`).
     fn reads(&self) -> bool;
 
-    /// The bytes prism serves for `cid` of the hidden post `uri`, or `None`
+    /// The bytes prism serves for `cid` of the Umbrae post `uri`, or `None`
     /// for any failure. Unchecked: the caller checks the CID.
     fn get(&self, uri: &HiddenUri, cid: &BlobCid) -> BoxFuture<'static, Option<Vec<u8>>>;
 }
 
-/// No hidden-post media: reads are off, and nothing is ever sent.
+/// No Umbrae-post media: reads are off, and nothing is ever sent.
 #[derive(Debug, Default)]
 pub struct NoHiddenBlobs;
 
@@ -101,7 +101,7 @@ impl HiddenBlobs for NoHiddenBlobs {
 }
 
 /// `getHiddenBlob` through the shared prism client, with the interactive
-/// call class, only while hidden-post reads are on.
+/// call class, only while Umbrae-post reads are on.
 #[derive(Debug, Clone)]
 pub struct PrismHiddenBlobs {
     prism: Option<Arc<PrismClient>>,
@@ -109,7 +109,7 @@ pub struct PrismHiddenBlobs {
 }
 
 impl PrismHiddenBlobs {
-    /// prism's hidden blobs, read when `on` and a prism client exists.
+    /// prism's Umbrae blobs, read when `on` and a prism client exists.
     pub fn new(prism: Option<Arc<PrismClient>>, on: bool) -> Self {
         Self { prism, on }
     }

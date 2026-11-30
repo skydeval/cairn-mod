@@ -268,8 +268,8 @@ async fn each_labeler_has_its_own_gap_free_seq(pool: PgPool) {
 }
 
 /// Routing: a `tools.kryphocron.*` record's labels are signed and
-/// sequenced by the private labeler; an `app.bsky.*` record's and every
-/// account's (even over private posts) by the public one. The same value on
+/// sequenced by the kryphocron twin; an `app.bsky.*` record's and every
+/// account's (even over kryphocron posts) by the public one. The same value on
 /// both kinds goes to each subject's labeler.
 #[crate::testing::cairn_test]
 async fn labels_route_to_the_subjects_labeler(pool: PgPool) {
@@ -293,7 +293,7 @@ async fn labels_route_to_the_subjects_labeler(pool: PgPool) {
         assert_eq!(l[0].label.src, want);
     }
 
-    // A reversal finds and negates the private rows on the private labeler.
+    // A reversal finds and negates the kryphocron rows on the kryphocron twin.
     let (_, l) = act(
         &pool,
         &on(EventType::ReverseTakedown, private_post(), Some("bafynew")),
@@ -501,7 +501,7 @@ async fn query_labels_never_crosses_labelers(pool: PgPool) {
     let private = q_on(&pool, PRIV, "uriPatterns=*").await.unwrap();
     assert_eq!(srcs(&private), [(PRIV.into(), 1), (PRIV.into(), 2)]);
 
-    // The public origin, asked for the private labeler's rows.
+    // The public origin, asked for the kryphocron twin's rows.
     for query in [
         format!("uriPatterns=*&sources={PRIV}"),
         format!("uriPatterns={}", urlenc(&p.uri().unwrap())),
@@ -513,7 +513,7 @@ async fn query_labels_never_crosses_labelers(pool: PgPool) {
         let page = q(&pool, &query).await.unwrap();
         assert!(page.labels.is_empty(), "{query}");
     }
-    // And the private origin, asked for public rows.
+    // And the kryphocron origin, asked for public rows.
     for query in [
         format!("uriPatterns=*&sources={SRC}"),
         format!("uriPatterns={DID}"),

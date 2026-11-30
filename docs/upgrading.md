@@ -55,7 +55,7 @@ them:
 ## Upgrading to Umbrae labelers
 
 The version with Umbrae labelers adds migration `0031_umbrae`: the tables
-for Umbrae records, profile images, flags and hidden-post evidence, a
+for Umbrae records, profile images, flags and Umbrae-post evidence, a
 first-granted time on each labeler role, and the `horizon.hidden_posts`
 permission. It applies in every build, with or without Umbrae support, and
 needs no `cairn migrate --contract`.
@@ -80,7 +80,7 @@ built-in `owner`, `admin`, `moderator` and `triage` roles, but only where
 the role still holds every permission it shipped with, so a built-in you
 narrowed keeps your choice. Roles you made, and built-ins you took a
 permission from, don't get it: add it where you want it. A new role has it ticked by default. See
-[Roles and permissions](roles-and-permissions.md#private-content).
+[Roles and permissions](roles-and-permissions.md#kryphocron-content).
 
 Turning Umbrae labelers on is a separate step, any time later: see
 [Labelers](labelers.md#turning-them-on).

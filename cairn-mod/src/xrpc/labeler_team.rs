@@ -5,13 +5,13 @@
 //! that origin's labeler, [`super::AppState::origin`].
 //!
 //! **`GET /xrpc/tools.cairn.team.getRevealHolders[?labeler=<public DID>]`**:
-//! who may use Reveal in Horizon on the labeler's private posts. prism
+//! who may use Reveal in Horizon on the labeler's kryphocron posts. prism
 //! reads it and keeps a copy, so Horizon's Reveal keeps working while cairn
 //! is down.
 //!
 //! - **Auth.** prism's service JWT: `iss` exactly `[prism] did`, `aud` the
 //!   labeler's public DID (bare or `#atproto_labeler`), `lxm` this method;
-//!   the private-label verifier's checks otherwise
+//!   the kryphocron-label verifier's checks otherwise
 //!   ([`crate::auth::service::ServiceAuth::verify_header_to`]). No team role
 //!   is asked of prism. Every refusal is `401 AuthenticationRequired`.
 //! - **`labeler`** is optional; given, it must be the origin's labeler's
@@ -39,7 +39,7 @@
 //! `member: false` and `permissions: []`.
 //!
 //! cairn's own reveal is unchanged: every member of the moderation team may
-//! reveal a private post in a cairn workflow. Nothing in cairn checks
+//! reveal a kryphocron post in a cairn workflow. Nothing in cairn checks
 //! `horizon.reveal`.
 
 use axum::extract::{RawQuery, State};

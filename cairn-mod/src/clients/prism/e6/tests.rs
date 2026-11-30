@@ -1,6 +1,6 @@
 //! E6 parsing against the committed lexicon, batching and the 414
 //! halving, the failed reads, both labelers' tokens and buckets, and the
-//! private client's one method.
+//! kryphocron client's one method.
 
 use reqwest::header::HeaderMap;
 use serde_json::json;
@@ -286,7 +286,7 @@ async fn a_body_over_one_mib_fails() {
     assert!(matches!(e, E6Failed::Read(PrismReadError::Fetch(_))), "{e}");
 }
 
-/// The private labeler's calls carry its own `iss` and key, `aud`
+/// The kryphocron twin's calls carry its own `iss` and key, `aud`
 /// prism's bare DID, and draw on their own bucket; its client calls no
 /// other method.
 #[tokio::test]
@@ -312,7 +312,7 @@ async fn the_private_labelers_client_signs_as_itself_with_its_own_bucket() {
         !Arc::ptr_eq(public.bucket(), private.bucket()),
         "two buckets"
     );
-    // A paused public bucket leaves the private one free.
+    // A paused public bucket leaves the kryphocron one free.
     public.bucket().pause(Duration::from_secs(30));
     assert!(
         tokio::time::timeout(
@@ -323,7 +323,7 @@ async fn the_private_labelers_client_signs_as_itself_with_its_own_bucket() {
         .is_ok()
     );
 
-    // E1 and E5 through the private client: refused before anything is sent.
+    // E1 and E5 through the kryphocron client: refused before anything is sent.
     let before = stub.requests().len();
     for nsid in [
         crate::clients::prism::e1::NSID,

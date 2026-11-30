@@ -21,7 +21,7 @@
 <div id="labeler-panel" hx-target="this">
 {% if !notice.is_empty() %}<p class="banner labeler-notice" data-notice>{{ notice }}</p>{% endif %}
 {% if tab.is_empty() || tab == "kryphocron" %}
-{% if tab == "kryphocron" %}{% if !has_kryphocron_twin %}<p class="muted no-twin">This labeler has no kryphocron twin: it does not moderate private posts.{% if draft && can_setup %} <a href="/ui/labelers/{{ id }}/setup/2?side=kryphocron">Add a twin</a>.{% else %} A twin is added during setup; adding one to an active labeler is not available yet.{% endif %}</p>{% endif %}{% endif %}
+{% if tab == "kryphocron" %}{% if !has_kryphocron_twin %}<p class="muted no-twin">This labeler has no kryphocron twin: it does not moderate kryphocron posts.{% if draft && can_setup %} <a href="/ui/labelers/{{ id }}/setup/2?side=kryphocron">Add a twin</a>.{% else %} A twin is added during setup; adding one to an active labeler is not available yet.{% endif %}</p>{% endif %}{% endif %}
 {% if tab.is_empty() && !community.is_empty() %}<p class="labeler-community">A community labeler, for {{ community }}. Its labels show only to the community's members, as the community's app says; cairn keeps no member list for it. The app's checks decide who reads it, and cairn checks its Umbrae policy before every write.</p>
 <section class="card label-writer" id="label-writer"><h2>Labels in community posts</h2>
 <p class="muted">Every label reaches the community's app directly. With the labeler account signed in, cairn also writes its open labels on the community's posts into each post's own Umbrae, where other apps that serve the community read them, and a takedown there counts as the community's. Removing a label deletes that record.</p>
@@ -50,7 +50,7 @@
 {% endif %}
 {% if tab == "umbrae" %}
 {% if let Some(u) = umbrae_layer %}<section class="card umbrae-layer" id="umbrae-layer"><h2>Umbrae layer</h2>
-<p class="muted">On the Umbrae layer this labeler labels hidden posts and reposts, and takes reports on them, under its own DID{% if !u.did.is_empty() %} (<code data-did-raw>{{ u.did }}</code>){% endif %}. Its labels reach prism directly and show only to people who may see the post. Public posts and accounts stay with its public identity, kryphocron private posts with its kryphocron twin. Moderators pick no layer: a hidden post opened with this labeler selected is handled here.</p>
+<p class="muted">On the Umbrae layer this labeler labels Umbrae posts and reposts, and takes reports on them, under its own DID{% if !u.did.is_empty() %} (<code data-did-raw>{{ u.did }}</code>){% endif %}. Its labels reach prism directly and show only to people who may see the post. Public posts and accounts stay with its public identity, kryphocron posts with its kryphocron twin. Moderators pick no layer: an Umbrae post opened with this labeler selected is handled here.</p>
 <dl class="facts"><dt>State</dt><dd>{% if u.on %}on{% else if u.twin != 0 %}off: it takes no new label or report; the labels it wrote stay{% else %}off{% endif %}</dd></dl>
 {% if can_setup %}<form method="post" action="/ui/labelers/{{ u.parent }}/umbrae-layer" class="stack">{% call csrf_input() %}
 <label>Serving apps (their OAuth client IDs, one per line; prism's first) <textarea name="apps" required>{{ u.apps }}</textarea></label>

@@ -89,7 +89,7 @@ async fn ensure_row(conn: &mut PgConnection, uri: &str, did: &str) -> Result<(),
 /// is set (kept when already set). A URI already flagged keeps its schedule
 /// (a second takedown over it does not restart the re-reads); a version
 /// answer clears its failing mark, as on any path. The takedown's own read
-/// clears the relay-clear marker. A hidden post is never flagged: no source
+/// clears the relay-clear marker. An Umbrae post is never flagged: no source
 /// a takedown re-read may use holds one.
 ///
 /// # Errors
@@ -699,7 +699,7 @@ pub async fn note(
     };
     let may_never_succeed = !relay_reachable && {
         let pds_can = !pushed(conn, uri, did).await?;
-        // A takedown re-read reads no E5; a hidden post has no other source.
+        // A takedown re-read reads no E5; an Umbrae post has no other source.
         let any = match crate::model::subject::read_tier(uri) {
             crate::model::subject::ReadTier::Hidden => false,
             crate::model::subject::ReadTier::Private => pds_can,

@@ -2,14 +2,14 @@
 //! labeler, each serving that labeler's rows only.
 //!
 //! - **Public labeler:** no authentication.
-//! - **Private labeler:** prism's service JWT on every request
+//! - **Kryphocron twin:** prism's service JWT on every request
 //!   (`Authorization: Bearer`; a token in the query string is never read),
 //!   checked by [`crate::auth::service::ServiceAuth::private_labels`]
 //!   **before** the websocket upgrade and before any read of label rows or
 //!   of the head. Every refusal, a missing header or a request that is not
 //!   an upgrade included, is the one `401` of
 //!   [`crate::error::XrpcError::service_auth_required`]; a refused caller
-//!   learns nothing about the private sequence and is never listed as a
+//!   learns nothing about the kryphocron sequence and is never listed as a
 //!   connection.
 
 use std::sync::Arc;
@@ -44,7 +44,7 @@ pub struct LabelStream {
     pub src: String,
     /// Which labeler.
     pub kind: LabelerKind,
-    /// The private labeler's verifier; `None` for the public labeler.
+    /// The kryphocron twin's verifier; `None` for the public labeler.
     pub auth: Option<Arc<ServiceAuth>>,
 }
 
@@ -56,11 +56,11 @@ pub struct LabelQuery {
     pub pool: PgPool,
     /// The labeler's DID: only its rows are served.
     pub src: String,
-    /// The private labeler's verifier; `None` for the public labeler.
+    /// The kryphocron twin's verifier; `None` for the public labeler.
     pub auth: Option<Arc<ServiceAuth>>,
 }
 
-/// Check the private labeler's token for `nsid`; `None` when it passed (or
+/// Check the kryphocron twin's token for `nsid`; `None` when it passed (or
 /// there is nothing to check), else the refusal to send.
 pub(crate) async fn refused(
     auth: Option<&ServiceAuth>,
@@ -106,7 +106,7 @@ impl Conn for Ws {
 /// `GET /xrpc/com.atproto.label.subscribeLabels` (WebSocket), for one
 /// labeler.
 ///
-/// On the private labeler the token is checked first, before the upgrade
+/// On the kryphocron twin the token is checked first, before the upgrade
 /// request is even judged. The live receiver is taken before the upgrade
 /// answer, so a label committed after the client sees the upgrade is never
 /// missed.

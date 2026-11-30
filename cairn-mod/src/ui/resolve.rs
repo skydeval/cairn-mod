@@ -245,7 +245,7 @@ pub struct ResolveCard {
     pub policies: Vec<String>,
     /// The instance severity levels.
     pub severities: Vec<String>,
-    /// The note-to-the-reporter warning on a private post, or empty.
+    /// The note-to-the-reporter warning on a kryphocron post, or empty.
     pub reporter_warning: String,
 }
 
@@ -335,7 +335,7 @@ pub(crate) async fn open_reports(
 }
 
 /// The section's parts that are the same on both screens, or `None` when
-/// it is not offered (a labels-only labeler, a private post of a labeler
+/// it is not offered (a labels-only labeler, a kryphocron post of a labeler
 /// with no twin).
 fn base_card(
     role: Grants,
@@ -382,7 +382,7 @@ pub fn report_card(
 }
 
 /// The section for `subject` from its gathered `panel`, or `None` when it
-/// is not offered (a labels-only labeler, a private post of a labeler with
+/// is not offered (a labels-only labeler, a kryphocron post of a labeler with
 /// no twin; on the Subject screen, no open report that is not an appeal).
 /// `report` is the report screen's `(id, back)`.
 ///

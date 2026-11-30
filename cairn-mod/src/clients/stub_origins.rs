@@ -589,7 +589,7 @@ did = "did:web:pds.example"
         })
         .unwrap_err();
         assert!(err.to_string().contains("service.public_url"), "{err}");
-        // Nor is the private labeler's.
+        // Nor is the kryphocron twin's.
         let text = format!(
             "[service]\ndid = \"did:web:mod.example\"\npublic_url = \"https://mod.example\"\n\
              signing_key_path = \"/k\"\n[private_labeler]\ndid = \"did:web:p.example\"\n\

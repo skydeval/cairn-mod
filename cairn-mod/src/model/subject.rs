@@ -8,25 +8,25 @@
 //! | Record | `com.atproto.repo.strongRef` | `(did, collection/rkey, '')` | `record` |
 //! | Message | `chat.bsky.convo.defs#messageRef` | `(did, chat.bsky.convo.message/<id>, convoId)` | `message` |
 //! | Conversation | `chat.bsky.convo.defs#convoRef` | `(did, '', convoId)` | `convo` |
-//! | Hidden | an Umbrae hidden post's URI | `(author, <the full URI>, '')` | `record` |
+//! | Hidden | an Umbrae post's URI | `(author, <the full URI>, '')` | `record` |
 //!
-//! These are Ozone's keys, and a hidden post's (below).
+//! These are Ozone's keys, and an Umbrae post's (below).
 //!
-//! **Hidden posts.** An Umbrae hidden post,
+//! **Umbrae posts.** An Umbrae post,
 //! `at:space/<owner>/tools.umbrae.space/<key>/<author>/tools.umbrae.post/<rkey>`,
-//! or a hidden repost (the same with `tools.umbrae.repost`), is
+//! or an Umbrae repost (the same with `tools.umbrae.repost`), is
 //! [`SubjectKind::Hidden`]. Every other Umbrae record (a like, a list, a
 //! profile, a follow, a gate, and any kind a later Umbrae adds) is no
-//! subject at all. A hidden post's status key is its author's DID with the
+//! subject at all. An Umbrae post's status key is its author's DID with the
 //! full URI as the path, so every account-scoped rule reads the author. It
 //! is read only from prism ([`read_tier`] answers [`ReadTier::Hidden`] for
 //! it, well formed or not), is never enforced at a PDS
 //! ([`Subject::enforceable`] is `None`), and its URI is held as a
 //! [`HiddenUri`], which no `%` or `?` formatting prints. Only a build with
-//! the `umbrae` feature acts on one; in any other build every hidden subject
+//! the `umbrae` feature acts on one; in any other build every Umbrae subject
 //! is closed ([`HiddenUri::is_open`]) and every action refuses it.
 //!
-//! **One identity per hidden post.** Its URIs are parsed and written by
+//! **One identity per Umbrae post.** Its URIs are parsed and written by
 //! [`umbrae_uri`] alone, and only in the `at:space/` form. The old
 //! spelling, `at://<owner>/space/…`, names the same post: one that comes in
 //! is taken in its new form ([`umbrae_uri::accept_legacy_input`]), and every
@@ -44,7 +44,7 @@
 //!   spellings, [`EventMatch`]; an event row's key is read in the new form,
 //!   [`EventKey`]; the fold's joins read either, [`sql::status_event_join`]),
 //!   `private_view`, `label_action` and `config_change` (chained), and `label`
-//!   (signed; it holds no hidden post, which no labeler identity signs for);
+//!   (signed; it holds no Umbrae post, which no labeler identity signs for);
 //! - **issued again:** an Umbrae label record (`umbrae_record`) on the old
 //!   spelling is kept but no longer read, and each one still in force was
 //!   issued again in the new form
@@ -71,7 +71,7 @@
 //! than `tools.kryphocron.feed.postPrivate`, `app.nearhorizon.*`, and
 //! Ozone's two synthetic chat collections `chat.bsky.convo` and
 //! `chat.bsky.convo.message`, compared exactly. `postPrivate` is the one
-//! private-tier collection; every other record is public.
+//! kryphocron-tier collection; every other record is public.
 
 #![deny(clippy::wildcard_enum_match_arm)]
 
@@ -138,7 +138,7 @@ pub enum ReadTier {
     Public,
     /// A `tools.kryphocron.feed.postPrivate`: E5, then the author's PDS.
     Private,
-    /// An Umbrae hidden post: E5 alone, by `POST`, only while `[prism]
+    /// An Umbrae post: E5 alone, by `POST`, only while `[prism]
     /// hidden_posts = "read"`. Never a PDS, record cache, AppView or media
     /// host.
     Hidden,
@@ -149,7 +149,7 @@ const HIDDEN_MARKER: &str = "space";
 
 /// Whether `uri` is in the Umbrae URI family: `at:space` in any case, or the
 /// old `at://<authority>/space` shape ([`umbrae_uri::is_umbrae_uri`]). Says
-/// nothing about validity, so a malformed hidden URI is still one (fail
+/// nothing about validity, so a malformed Umbrae URI is still one (fail
 /// closed). The same test as Umbrae's own (`umbrae_core::uri::is_space_uri`),
 /// and as [`HIDDEN_URI_SQL`].
 pub fn is_hidden_uri(uri: &str) -> bool {
@@ -189,17 +189,17 @@ pub fn hidden_uri_sql(column: &str) -> String {
     umbrae_uri::family_sql(column)
 }
 
-/// The Umbrae collection of a hidden post, and its group type.
+/// The Umbrae collection of an Umbrae post, and its group type.
 pub const HIDDEN_POST_COLLECTION: &str = "tools.umbrae.post";
 
-/// The Umbrae collection of a hidden repost (in the reposted post's own
+/// The Umbrae collection of an Umbrae repost (in the reposted post's own
 /// Umbrae, or in a community, in the reposter's own Umbrae for it).
 pub const HIDDEN_REPOST_COLLECTION: &str = "tools.umbrae.repost";
 
-/// The group type a moderable hidden post lives in.
+/// The group type a moderable Umbrae post lives in.
 pub const HIDDEN_GROUP_TYPE: &str = "tools.umbrae.space";
 
-/// What a moderable hidden record is: the two Umbrae collections cairn
+/// What a moderable Umbrae record is: the two Umbrae collections cairn
 /// takes as subjects.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum HiddenKind {
@@ -228,11 +228,11 @@ impl HiddenKind {
     }
 }
 
-/// The longest hidden-post URI cairn takes (what `hidden_evidence.uri`
+/// The longest Umbrae-post URI cairn takes (what `hidden_evidence.uri`
 /// holds).
 pub const HIDDEN_URI_MAX: usize = 2048;
 
-/// An Umbrae hidden post's or hidden repost's URI.
+/// An Umbrae post's or Umbrae repost's URI.
 ///
 /// An **open** one was parsed by [`umbrae_uri`] (and, in a build with the
 /// feature, by Umbrae's own parser too), is a `tools.umbrae.post` or a
@@ -266,7 +266,7 @@ impl serde::Serialize for HiddenUri {
 }
 
 impl HiddenUri {
-    /// Parse a moderable hidden record's URI as it arrives from outside
+    /// Parse a moderable Umbrae record's URI as it arrives from outside
     /// cairn (a report, a prism answer, a form): well formed by Umbrae's
     /// rules, a `tools.umbrae.post` or `tools.umbrae.repost` in a
     /// `tools.umbrae.space` group, at most [`HIDDEN_URI_MAX`] bytes. An
@@ -301,19 +301,19 @@ impl HiddenUri {
     }
 
     /// Always `None` in a build without the `umbrae` feature, which acts on
-    /// no hidden post.
+    /// no Umbrae post.
     #[cfg(not(feature = "umbrae"))]
     fn parse_canonical(_uri: &str) -> Option<Self> {
         None
     }
 
-    /// [`HiddenUri::parse`], for a hidden post only (a reply's parent, a
+    /// [`HiddenUri::parse`], for an Umbrae post only (a reply's parent, a
     /// quote, a listing's item: never a repost).
     pub fn parse_post(uri: &str) -> Option<Self> {
         Self::parse(uri).filter(Self::is_post)
     }
 
-    /// A stored hidden path, in its new form when it is a valid old-form
+    /// A stored Umbrae path, in its new form when it is a valid old-form
     /// one ([`umbrae_uri::normalize_stored`]): open when it parses and its
     /// author is `did`, else closed.
     fn from_stored(text: &str, did: &str) -> Self {
@@ -338,13 +338,13 @@ impl HiddenUri {
         self.kind
     }
 
-    /// Whether it is an open hidden post's URI (not a repost's).
+    /// Whether it is an open Umbrae post's URI (not a repost's).
     pub fn is_post(&self) -> bool {
         self.kind == Some(HiddenKind::Post)
     }
 
     /// Its Umbrae collection, for the queues' collection test: a closed one
-    /// counts as a post, as every hidden subject did before reposts.
+    /// counts as a post, as every Umbrae subject did before reposts.
     pub fn collection(&self) -> &'static str {
         self.kind.unwrap_or(HiddenKind::Post).collection()
     }
@@ -372,7 +372,7 @@ impl HiddenUri {
 }
 
 /// The six record segments `[owner, type, key, author, collection, rkey]`
-/// of a URI shaped as a hidden record's, in either form
+/// of a URI shaped as an Umbrae record's, in either form
 /// (`at:space/<owner>/<type>/<key>/<author>/<collection>/<rkey>`, or the
 /// old `at://<owner>/space/…`), with no other check.
 fn hidden_segments(uri: &str) -> Option<[&str; 6]> {
@@ -388,13 +388,13 @@ fn hidden_segments(uri: &str) -> Option<[&str; 6]> {
     }
 }
 
-/// The `<author>` segment of a URI shaped as a hidden post's, in either
+/// The `<author>` segment of a URI shaped as an Umbrae post's, in either
 /// form, with no other check: for reads only, never to act on.
 pub fn hidden_author_segment(uri: &str) -> Option<&str> {
     hidden_segments(uri).map(|s| s[3]).filter(|a| !a.is_empty())
 }
 
-/// The `<collection>` segment of a URI shaped as a hidden record's, in
+/// The `<collection>` segment of a URI shaped as an Umbrae record's, in
 /// either form, with no other check: for reads only, never to act on.
 pub fn hidden_collection_segment(uri: &str) -> Option<&str> {
     hidden_segments(uri).map(|s| s[4])
@@ -444,7 +444,7 @@ pub fn moderable_collection(nsid: &str) -> Result<CollectionTier, SubjectError> 
     let parsed = Nsid::new(nsid).map_err(|_| SubjectError::UnknownCollection)?;
     if nsid == POST_PRIVATE {
         // Guard: the substrate's registry must agree the collection is
-        // private-tier.
+        // kryphocron-tier.
         return match Tier::from_nsid(&parsed) {
             Ok(Tier::Private) => Ok(CollectionTier::Private),
             _ => Err(SubjectError::UnknownCollection),
@@ -595,7 +595,7 @@ pub enum SubjectKind {
         /// The conversation id.
         convo_id: String,
     },
-    /// An Umbrae hidden post (module docs). The subject's DID is its
+    /// An Umbrae post (module docs). The subject's DID is its
     /// author.
     Hidden(HiddenUri),
 }
@@ -647,7 +647,7 @@ impl Subject {
     /// Not a record AT-URI with a DID authority, an unsupported DID, or
     /// [`SubjectError::UnknownCollection`].
     pub fn record(uri: &str) -> Result<Self, SubjectError> {
-        // A hidden post is never a record: it fails atproto's AT-URI syntax,
+        // An Umbrae post is never a record: it fails atproto's AT-URI syntax,
         // and is refused here before any parse in case a parser takes it.
         if is_hidden_uri(uri) {
             return Err(SubjectError::UnknownCollection);
@@ -714,7 +714,7 @@ impl Subject {
         })
     }
 
-    /// A hidden-post subject from its URI, with the live bounds: a
+    /// An Umbrae-post subject from its URI, with the live bounds: a
     /// `tools.umbrae.post` or `tools.umbrae.repost` in a
     /// `tools.umbrae.space` group, parsed by Umbrae's rules
     /// ([`HiddenUri::parse`]), whose author is a DID within
@@ -740,10 +740,10 @@ impl Subject {
         })
     }
 
-    /// A hidden-post subject as cairn's own UI names it, with no live
+    /// An Umbrae-post subject as cairn's own UI names it, with no live
     /// bound: open when it parses, else closed (every action refuses it),
     /// with the `<author>` segment as its DID. `None` when `uri` is not
-    /// shaped as a hidden post's.
+    /// shaped as an Umbrae post's.
     pub fn hidden_screen(uri: &str) -> Option<Self> {
         let did = hidden_author_segment(uri)?.to_owned();
         Some(Self {
@@ -787,7 +787,7 @@ impl Subject {
     ///
     /// Not a DID or an AT-URI with a DID authority, collection and key.
     pub fn parse_stored(s: &str) -> Result<Self, SubjectError> {
-        // Not a hidden post: those fail the AT-URI syntax every read-side
+        // Not an Umbrae post: those fail the AT-URI syntax every read-side
         // parameter takes ([`Subject::hidden_screen`] reads cairn's own UI's).
         if is_hidden_uri(s) {
             return Err(SubjectError::InvalidUri("not an AT-URI"));
@@ -843,7 +843,7 @@ impl Subject {
     ) -> Self {
         let kind = match subject_type {
             SubjectType::Account => SubjectKind::Account,
-            // A path that is a whole URI is a hidden post's (its author is
+            // A path that is a whole URI is an Umbrae post's (its author is
             // `did`); one that does not parse here is closed.
             SubjectType::Record if record_path.starts_with("at:") => {
                 SubjectKind::Hidden(HiddenUri::from_stored(record_path, did))
@@ -1029,7 +1029,7 @@ impl Subject {
     }
 
     /// The enforcement subject: the account or the record; `None` for a
-    /// message, a conversation or a hidden post, which cairn never enforces
+    /// message, a conversation or an Umbrae post, which cairn never enforces
     /// at a PDS, AppView or CDN.
     pub fn enforceable(&self) -> Option<Enforceable> {
         match &self.kind {
@@ -1089,7 +1089,7 @@ impl Subject {
         }
     }
 
-    /// The hidden post's URI, for a hidden subject (open or closed).
+    /// The Umbrae post's URI, for an Umbrae subject (open or closed).
     pub fn hidden_uri(&self) -> Option<&HiddenUri> {
         match &self.kind {
             SubjectKind::Hidden(h) => Some(h),
@@ -1100,7 +1100,7 @@ impl Subject {
         }
     }
 
-    /// The tier a read of this subject takes: a record's or a hidden
+    /// The tier a read of this subject takes: a record's or an Umbrae
     /// post's by [`read_tier`]; an account (its profile) is public.
     pub fn read_tier(&self) -> ReadTier {
         match &self.kind {

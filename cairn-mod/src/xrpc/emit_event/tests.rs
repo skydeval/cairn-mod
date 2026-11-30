@@ -972,7 +972,7 @@ async fn holds_prechecks_and_external_ids(pool: PgPool) {
     ok(&r, &m, &with_id("did:plc:otherzaaaaaaaaaaaaaaaaaa")).await;
 }
 
-/// A moderator's report on an untracked non-member's private post in
+/// A moderator's report on an untracked non-member's kryphocron post in
 /// `community` is `400 SubjectOutOfScope` with no rows written.
 #[crate::testing::cairn_test]
 async fn a_moderator_report_on_a_non_member_is_out_of_scope(pool: PgPool) {

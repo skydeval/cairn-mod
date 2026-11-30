@@ -7,7 +7,7 @@
 //!   `getLatestCommit`, once per DID per pass (a gap's re-reads of one DID
 //!   share them, [`AccountChecks`]), then `getRecord` only for an active
 //!   repo. A version is stored `author_pds` and sets the live state (a
-//!   private post's with `live_from_fallback`, as every PDS write does); a
+//!   kryphocron post's with `live_from_fallback`, as every PDS write does); a
 //!   `RecordNotFound`, or a repo the host no longer has, marks the record
 //!   deleted; the URI's report rows are re-evaluated. A taken-down or
 //!   deactivated account is a failed read (logged `pds_account_inactive`
@@ -251,7 +251,7 @@ pub async fn followup_once<R: RecordSource, O: OwnTakedownCheck>(
     Ok(n)
 }
 
-/// The tracked record URIs of `did`. Never a hidden post's: no relay
+/// The tracked record URIs of `did`. Never an Umbrae post's: no relay
 /// carries one, and its follow-up would read the author's PDS.
 ///
 /// # Errors

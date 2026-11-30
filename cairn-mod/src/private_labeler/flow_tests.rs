@@ -741,7 +741,7 @@ async fn a_community_labeler_writes_only_under_its_policy(pool: PgPool) {
 }
 
 /// A public labeler's text that its moderators read through their PDS
-/// never names a hidden post: an event's comment and tags, and a report
+/// never names an Umbrae post: an event's comment and tags, and a report
 /// activity's note, are refused `400 HiddenPostUriInText`; an Umbrae
 /// labeler's are its own.
 #[crate::testing::cairn_test]
@@ -794,10 +794,10 @@ async fn a_public_labelers_text_names_no_hidden_post(pool: PgPool) {
     assert_eq!(err.body().error, "HiddenPostUriInText");
 }
 
-/// A moderation Umbrae labeler labels an open hidden post: its record's
-/// `uri` is the hidden post, and nothing reaches `label`. A public labeler
+/// A moderation Umbrae labeler labels an open Umbrae post: its record's
+/// `uri` is the Umbrae post, and nothing reaches `label`. A public labeler
 /// is refused the same event, and a labels-only labeler, Umbrae or not,
-/// never takes a hidden post as a subject.
+/// never takes an Umbrae post as a subject.
 #[crate::testing::cairn_test]
 async fn a_moderation_umbrae_labeler_labels_an_open_hidden_post(pool: PgPool) {
     let id = umbrae_labeler(&pool, "moderation").await;
@@ -837,7 +837,7 @@ async fn a_moderation_umbrae_labeler_labels_an_open_hidden_post(pool: PgPool) {
     assert!(HoldSubject::parse(&uri).is_err());
 }
 
-/// A hidden repost of [`AUTHOR`]'s with record key `rkey`.
+/// An Umbrae repost of [`AUTHOR`]'s with record key `rkey`.
 fn hidden_repost(rkey: &str) -> String {
     umbrae_core::uri::SpaceRef::new(AUTHOR, umbrae_lexicons::SPACE_TYPE, "3kgroupaaaaa2")
         .unwrap()
@@ -846,7 +846,7 @@ fn hidden_repost(rkey: &str) -> String {
         .to_string()
 }
 
-/// A moderation Umbrae labeler labels a hidden repost once cairn holds a
+/// A moderation Umbrae labeler labels an Umbrae repost once cairn holds a
 /// version of it naming the reposted post: the record's `uri` is the
 /// repost. While cairn holds none (E5 served nothing), the label is refused
 /// `400 SubjectOutOfScope` writing nothing, since nobody could be shown it;
@@ -929,7 +929,7 @@ async fn a_label_on_a_hidden_repost_needs_a_held_version(pool: PgPool) {
     assert_eq!(count(&pool, "SELECT count(*) FROM label").await, 0);
 }
 
-/// Labels cairn wrote on the old spelling of a hidden post's URI: the ones
+/// Labels cairn wrote on the old spelling of an Umbrae post's URI: the ones
 /// still in force are issued again, once, in the new form (same value,
 /// expiry and event), so the post keeps its labels; the old records are
 /// kept, never read, and none is negated. A negated or expired one is not

@@ -41,7 +41,7 @@ pub async fn stored(
     umbrae_id: &str,
     subject: Option<&str>,
 ) -> Result<Vec<Stored>, sqlx::Error> {
-    // A label record on the old spelling of a hidden URI is kept, never
+    // A label record on the old spelling of an Umbrae URI is kept, never
     // read: Umbrae's rules no longer take it, and the ones in force were
     // issued again in the new form ([`super::reissue`]).
     let rows: Vec<(String, serde_json::Value)> = sqlx::query_as(&format!(

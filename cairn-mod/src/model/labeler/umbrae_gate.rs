@@ -230,7 +230,7 @@ pub async fn seen_ids(
 /// The level of a log line about labeler work: `DEBUG` for an Umbrae
 /// labeler's, `normal` otherwise. An Umbrae line names the labeler by its
 /// numeric id only: never its Umbrae id, a record value, an audience's
-/// members or a hidden post's URI.
+/// members or an Umbrae post's URI.
 pub fn level(umbrae: bool, normal: tracing::Level) -> tracing::Level {
     if umbrae {
         tracing::Level::DEBUG
@@ -304,13 +304,13 @@ pub fn audience_not_umbrae() -> XrpcError {
 pub fn hidden_uri_in_text() -> XrpcError {
     XrpcError::bad_request(
         "HiddenPostUriInText",
-        "the text names a hidden post, which a public labeler's text must not",
+        "the text names an Umbrae post, which a public labeler's text must not",
     )
 }
 
-/// Whether `text` names an Umbrae hidden post anywhere in it (Umbrae's own
+/// Whether `text` names an Umbrae post anywhere in it (Umbrae's own
 /// test, which errs towards yes). A build without Umbrae support knows of no
-/// hidden post and finds none.
+/// Umbrae post and finds none.
 pub fn contains_hidden_uri(text: &str) -> bool {
     #[cfg(feature = "umbrae")]
     {
@@ -330,7 +330,7 @@ pub fn contains_hidden_uri(text: &str) -> bool {
 ///
 /// # Errors
 ///
-/// `400 HiddenPostUriInText` when any of `texts` names a hidden post.
+/// `400 HiddenPostUriInText` when any of `texts` names an Umbrae post.
 pub fn check_public_text<'a>(texts: impl IntoIterator<Item = &'a str>) -> Result<(), XrpcError> {
     if texts.into_iter().any(contains_hidden_uri) {
         Err(hidden_uri_in_text())
@@ -354,7 +354,7 @@ pub fn refuse_verification(acting: &Labeler) -> Result<(), XrpcError> {
 }
 
 /// Whether an Umbrae labeler may emit `ev` (`Intake::emit`'s first step):
-/// no takedown, email, chat, age assurance or private post.
+/// no takedown, email, chat, age assurance or kryphocron post.
 ///
 /// # Errors
 ///
@@ -379,7 +379,7 @@ pub fn admit_event(ev: &Event) -> Result<(), XrpcError> {
 /// twin).
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Layer {
-    /// An Umbrae twin: it acts on hidden posts and reposts only.
+    /// An Umbrae twin: it acts on Umbrae posts and reposts only.
     pub twin: bool,
     /// The communities whose app names it.
     pub communities: Vec<(String, String)>,
@@ -420,9 +420,9 @@ pub async fn layer_of(conn: &mut PgConnection, labeler_id: i64) -> Result<Layer,
     })
 }
 
-/// What a moderator is told when a hidden post or repost is opened on a
+/// What a moderator is told when an Umbrae post or repost is opened on a
 /// moderation labeler whose Umbrae layer is not on.
-pub const NO_UMBRAE_LAYER: &str = "Turn on this labeler's Umbrae layer to moderate hidden posts";
+pub const NO_UMBRAE_LAYER: &str = "Turn on this labeler's Umbrae layer to moderate Umbrae posts";
 
 /// `400 SubjectOutOfScope` with [`NO_UMBRAE_LAYER`].
 pub fn no_umbrae_layer() -> XrpcError {
@@ -435,10 +435,10 @@ pub fn no_umbrae_layer() -> XrpcError {
 pub enum Acting {
     /// The labeler itself.
     Same,
-    /// Its other layer: a moderation labeler's Umbrae layer for a hidden
+    /// Its other layer: a moderation labeler's Umbrae layer for an Umbrae
     /// subject, or an Umbrae layer's labeler for any other subject.
     Other(i64),
-    /// A hidden subject on a moderation labeler whose Umbrae layer is off or
+    /// An Umbrae subject on a moderation labeler whose Umbrae layer is off or
     /// was never turned on: nothing carries it out ([`NO_UMBRAE_LAYER`]).
     NoLayer,
 }
@@ -459,10 +459,10 @@ impl Acting {
 /// that is hidden (a record inside an Umbrae) or not. One labeler has three
 /// layers and its member never picks between them:
 ///
-/// - a moderation labeler hands a hidden subject to its Umbrae layer while
+/// - a moderation labeler hands an Umbrae subject to its Umbrae layer while
 ///   that is on, so the event, case and labels are stored on that row and
 ///   never on the labeler's own (whose public API and label stream never
-///   carry a hidden subject);
+///   carry an Umbrae subject);
 /// - an Umbrae layer hands every other subject back to its labeler, which
 ///   routes it to its public or Kryphocron identity;
 /// - every other labeler acts as itself.
@@ -521,7 +521,7 @@ pub async fn lists_of(conn: &mut PgConnection, labeler_id: i64) -> Result<i64, s
 
 /// [`admit_event`] for an Umbrae labeler with its [`Layer`]: a permanent
 /// takedown (and reversal) of a post in one of its communities' Umbrae is
-/// taken, and a twin acts on hidden posts and reposts only
+/// taken, and a twin acts on Umbrae posts and reposts only
 /// (`private_labeler::refuse::event_as`).
 ///
 /// # Errors

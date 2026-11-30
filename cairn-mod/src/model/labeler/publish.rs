@@ -8,7 +8,7 @@
 //!   accounts and records, `subjectCollections` left out with a twin
 //!   (every collection) and the public collections apps report without one,
 //!   and its `tools.cairn.report.reasonSet`; a twin gets
-//!   today's private record from its parent's definitions; a labels-only
+//!   today's kryphocron record from its parent's definitions; a labels-only
 //!   labeler gets `policies` with empty `reasonTypes`, `subjectTypes` and
 //!   `subjectCollections`. No record depends on the mode.
 //! - **Read-back** ([`read_back`]): an unauthenticated

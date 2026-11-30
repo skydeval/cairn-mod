@@ -4,12 +4,12 @@
 //! (`labeler.umbrae_twin_of`), but the screens never ask a member to pick
 //! it. A request about one subject, or one report, is carried out on the
 //! layer that subject belongs to
-//! ([`crate::model::labeler::umbrae_gate::acting_for`]): a hidden post or
+//! ([`crate::model::labeler::umbrae_gate::acting_for`]): an Umbrae post or
 //! repost on the Umbrae layer, everything else on the labeler itself. The
 //! session is seated there for that one request ([`for_subject`],
 //! [`for_report`]); `ui_session.labeler_id` does not change.
 //!
-//! The storage rule is unchanged: what is done to a hidden subject is stored
+//! The storage rule is unchanged: what is done to an Umbrae subject is stored
 //! on the Umbrae layer's row, never on the labeler's own, whose public API
 //! and label stream never carry it. The member's grants are the same on
 //! both, since an Umbrae layer's team is its labeler's.

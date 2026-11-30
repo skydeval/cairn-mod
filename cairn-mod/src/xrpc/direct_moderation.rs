@@ -40,7 +40,7 @@
 //! `subject` is a `com.atproto.admin.defs#repoRef`, a
 //! `com.atproto.repo.strongRef` or a
 //! `tools.cairn.moderation.defs#hiddenPostRef`; a `hiddenPostRef` while
-//! hidden-post reads are off is `400 HiddenPostsUnavailable`.
+//! Umbrae-post reads are off is `400 HiddenPostsUnavailable`.
 //!
 //! **Auth.** As [`super::direct_report`]: the member's own service JWT,
 //! `aud` exactly `[service] did` (bare), `lxm` the method; every refusal is

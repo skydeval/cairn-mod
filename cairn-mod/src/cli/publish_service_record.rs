@@ -37,7 +37,7 @@
 //! It never changes a DID document.
 //!
 //! **Which identities (`--labeler`).** `public`, `private` and `both`
-//! (default) still mean the primary pair; with both, the private record is
+//! (default) still mean the primary pair; with both, the kryphocron record is
 //! written first. `--labeler <did>` names any identity in the database;
 //! it signs in with `--password-file`.
 //!
@@ -53,7 +53,7 @@
 //! or, when unset, its DID document's `#atproto_pds`. A session for any
 //! other DID is refused.
 //!
-//! The private labeler's `app.bsky.labeler.service` (and a twin's, and a
+//! The kryphocron twin's `app.bsky.labeler.service` (and a twin's, and a
 //! labels-only labeler's) carries the one label value set, with empty
 //! `subjectTypes`, `reasonTypes` and `subjectCollections`, independent of
 //! the mode.
@@ -91,7 +91,7 @@ use crate::model::subject::PUBLIC_MODERABLE;
 
 /// The default `--password-file`.
 pub const DEFAULT_PASSWORD_FILE: &str = "/etc/cairn/service-account.password";
-/// The default `--private-password-file` (the private labeler's account).
+/// The default `--private-password-file` (the kryphocron twin's account).
 pub const DEFAULT_PRIVATE_PASSWORD_FILE: &str = "/etc/cairn/private-labeler-account.password";
 
 /// Which identities' records to write (`--labeler`).
@@ -101,7 +101,7 @@ pub enum Which {
     Public,
     /// The primary's twin.
     Private,
-    /// Both, the private record first.
+    /// Both, the kryphocron record first.
     Both,
     /// The identity with this DID.
     Did(String),
@@ -183,10 +183,10 @@ impl PublishError {
 /// `subjectCollections` of a moderation labeler's public record, the same
 /// in every mode. With a kryphocron twin it is `None`: the
 /// list is left out, which apps read as "every record collection", so
-/// every public record and the private posts (routed to the twin) are
+/// every public record and the kryphocron posts (routed to the twin) are
 /// reportable to the public DID. Without a twin it lists the public
 /// collections apps report ([`PUBLIC_MODERABLE`]), so no app offers a
-/// private post it would refuse.
+/// kryphocron post it would refuse.
 pub fn subject_collections_for(has_kryphocron_twin: bool) -> Option<Vec<&'static str>> {
     (!has_kryphocron_twin).then(|| PUBLIC_MODERABLE.to_vec())
 }
@@ -232,7 +232,7 @@ pub fn hide_report_lists(record: &mut Value) {
     }
 }
 
-/// The private labeler's `app.bsky.labeler.service` record: the one
+/// The kryphocron twin's `app.bsky.labeler.service` record: the one
 /// label value set, and empty subject and reason lists (present, so no
 /// client offers it as a report target). It does not depend on the mode.
 /// A twin's and a labels-only labeler's record have this shape.
@@ -919,7 +919,7 @@ async fn record(
 }
 
 /// The password files: the service account's (and any identity named by
-/// DID) and the private labeler account's.
+/// DID) and the kryphocron twin account's.
 #[derive(Debug, Clone, Copy)]
 pub struct PasswordFiles<'a> {
     /// `--password-file`.
@@ -930,7 +930,7 @@ pub struct PasswordFiles<'a> {
 
 /// The whole command against `pool`, `e1` and `http`, for `which`
 /// identities. Every local check (lists, password files, the mode) comes
-/// before any write; with both, the private record is written first, and a
+/// before any write; with both, the kryphocron record is written first, and a
 /// failure there stops before the public records.
 ///
 /// # Errors
