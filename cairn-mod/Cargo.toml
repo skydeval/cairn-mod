@@ -128,8 +128,34 @@ tokio = { version = "=1.53.1", features = ["test-util"] }
 
 # No process memory on disk: a panic aborts, raising SIGABRT, which the
 # crash handlers turn into `_exit(134)` with no core dump.
+#
+# Debug info is cut to what a backtrace needs (file and line), and left out
+# of the dependencies: full debug info for a crate this size is most of the
+# target directory and a good part of every build and link.
 [profile.dev]
 panic = "abort"
+debug = "line-tables-only"
+
+[profile.dev.package."*"]
+debug = false
+
+# The subject source test parses and pattern-matches the crate's own sources
+# with these. Unoptimised, that one test ran for two minutes and set the
+# length of the whole test run.
+[profile.dev.package.regex]
+opt-level = 3
+[profile.dev.package.regex-automata]
+opt-level = 3
+[profile.dev.package.regex-syntax]
+opt-level = 3
+[profile.dev.package.aho-corasick]
+opt-level = 3
+[profile.dev.package.memchr]
+opt-level = 3
+[profile.dev.package."syn@2.0.119"]
+opt-level = 3
+[profile.dev.package.proc-macro2]
+opt-level = 3
 
 [profile.release]
 panic = "abort"
