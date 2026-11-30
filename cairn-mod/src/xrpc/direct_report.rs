@@ -49,13 +49,13 @@
 //! once for each community labeler the caller has reported to, and leaves
 //! out the entries of each one whose answer is not yes.
 //!
-//! **CORS.** A browser call is allowed from `[service] horizon_url` and
-//! from each of `[service] horizon_origins` (Horizon's preview and test
-//! hosts): such an origin, matched exactly, is echoed in `Access-Control-Allow-Origin`, and a
-//! preflight (`OPTIONS`) from it is answered for `POST` with the
-//! `Authorization` and `Content-Type` headers. Any other origin gets no
-//! CORS header. Every answer is `Cache-Control: no-store` and `Vary:
-//! Origin`.
+//! **CORS.** A browser call is allowed from any origin (web clients such
+//! as Horizon, Zenith and their previews): every answer carries
+//! `Access-Control-Allow-Origin: *`, and a preflight (`OPTIONS`) is answered
+//! for `POST` with the `Authorization` and `Content-Type` headers. The calls
+//! carry a bearer service token and no cookie, so the origin grants nothing.
+//! `[service] horizon_origins` is still read but no longer limits these
+//! routes. Every answer is `Cache-Control: no-store`.
 //!
 //! Lines about these methods are at `DEBUG` with the numeric labeler id
 //! only.
@@ -158,32 +158,18 @@ where
 
 // --- CORS -------------------------------------------------------------------
 
-/// The request's `Origin` when it is exactly `[service] horizon_url` or one
-/// of `[service] horizon_origins`.
-fn horizon_origin(config: &Config, headers: &HeaderMap) -> Option<HeaderValue> {
-    let got = headers.get(header::ORIGIN)?;
-    let svc = &config.service;
-    svc.horizon_url
-        .iter()
-        .chain(svc.horizon_origins.iter())
-        .any(|want| got.as_bytes() == want.as_bytes())
-        .then(|| got.clone())
-}
-
-/// `r` with `no-store`, `Vary: Origin` and, for Horizon's origin, its CORS
-/// header.
-pub(crate) fn finish(config: &Config, headers: &HeaderMap, r: Response) -> Response {
+/// `r` with `no-store` and the CORS header for any origin. These calls carry
+/// a bearer service token and no cookie, so the origin grants nothing.
+pub(crate) fn finish(_config: &Config, _headers: &HeaderMap, r: Response) -> Response {
     let mut r = no_store(r);
-    let h = r.headers_mut();
-    h.append(header::VARY, HeaderValue::from_static("Origin"));
-    if let Some(o) = horizon_origin(config, headers) {
-        h.insert(header::ACCESS_CONTROL_ALLOW_ORIGIN, o);
-    }
+    r.headers_mut().insert(
+        header::ACCESS_CONTROL_ALLOW_ORIGIN,
+        HeaderValue::from_static("*"),
+    );
     r
 }
 
-/// `OPTIONS`: a CORS preflight, answered with the allowance for Horizon's
-/// origin only.
+/// `OPTIONS`: a CORS preflight.
 async fn preflight<M, I, R, A, D>(
     State(st): State<DirectReportRoute<M, I, R, A, D>>,
     headers: HeaderMap,
@@ -191,25 +177,23 @@ async fn preflight<M, I, R, A, D>(
     preflight_answer(&st.app.config, &headers)
 }
 
-/// A CORS preflight's answer: `POST` with the `Authorization` and
-/// `Content-Type` headers for Horizon's origin, nothing for any other.
+/// A CORS preflight's answer, for any origin: `POST` with the
+/// `Authorization` and `Content-Type` headers.
 pub(crate) fn preflight_answer(config: &Config, headers: &HeaderMap) -> Response {
     let mut r = StatusCode::NO_CONTENT.into_response();
-    if horizon_origin(config, headers).is_some() {
-        let h = r.headers_mut();
-        h.insert(
-            header::ACCESS_CONTROL_ALLOW_METHODS,
-            HeaderValue::from_static("POST"),
-        );
-        h.insert(
-            header::ACCESS_CONTROL_ALLOW_HEADERS,
-            HeaderValue::from_static("authorization, content-type"),
-        );
-        h.insert(
-            header::ACCESS_CONTROL_MAX_AGE,
-            HeaderValue::from_static("600"),
-        );
-    }
+    let h = r.headers_mut();
+    h.insert(
+        header::ACCESS_CONTROL_ALLOW_METHODS,
+        HeaderValue::from_static("POST, OPTIONS"),
+    );
+    h.insert(
+        header::ACCESS_CONTROL_ALLOW_HEADERS,
+        HeaderValue::from_static("authorization, content-type"),
+    );
+    h.insert(
+        header::ACCESS_CONTROL_MAX_AGE,
+        HeaderValue::from_static("600"),
+    );
     finish(config, headers, r)
 }
 

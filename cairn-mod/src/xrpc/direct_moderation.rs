@@ -58,7 +58,7 @@
 //! it is `503 MembershipUnavailable`, and `getDirectPermissions` answers
 //! `{labelers: []}`.
 //!
-//! **CORS** as [`super::direct_report`]: Horizon's origins only, `POST`,
+//! **CORS** as [`super::direct_report`]: any origin, `POST`,
 //! `Authorization` and `Content-Type`, no credentials, `Vary: Origin`, and
 //! `Cache-Control: no-store` on every answer.
 //!
