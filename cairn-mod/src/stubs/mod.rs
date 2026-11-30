@@ -1,5 +1,4 @@
-//! Integration stubs (as the design puts it: "stubs that behave as prism's
-//! spec says"), run beside `cairn serve` with `cairn stubs` (a build with
+//! Integration stubs (stubs that behave as prism's spec says), run beside `cairn serve` with `cairn stubs` (a build with
 //! the `stubs` feature; never a release build).
 //!
 //! Each stub is an HTTP server whose behaviour is a JSON state document,

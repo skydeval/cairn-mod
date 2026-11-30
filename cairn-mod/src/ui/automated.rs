@@ -1,5 +1,4 @@
-//! The automated strike email on the takedown form, as the stock UI's
-//! (`useTakedownEmail.tsx`, ).
+//! The automated strike email on the takedown form, as the stock UI's.
 //!
 //! **When.** `[ui] strike_email_template_id` names an existing template and
 //! the account (the subject's, or a record's author) passes the composer's

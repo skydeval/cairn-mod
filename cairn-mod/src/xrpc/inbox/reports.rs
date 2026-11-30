@@ -1,4 +1,4 @@
-//! The reporter inbox (`ozone/inbox/reports.ts`):
+//! The reporter inbox (Ozone's):
 //! `tools.ozone.inbox.listReports` and
 //! `getReport`.
 //!

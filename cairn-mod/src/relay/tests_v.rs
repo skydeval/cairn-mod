@@ -1116,7 +1116,7 @@ async fn the_failing_pool_is_enforced_when_a_bundle_parks(pool: PgPool) {
 /// main relay worker still expires a missing rev into a DID gap and makes a
 /// due follow-up read.
 #[crate::testing::cairn_test]
-async fn n1_a_slow_fetch_does_not_delay_the_missing_rev_deadline_or_the_followup(pool: PgPool) {
+async fn a_slow_fetch_does_not_delay_the_missing_rev_deadline_or_the_followup(pool: PgPool) {
     let env = Env::start().await;
     let web = "did:web:stall.example";
     track_did(&pool, web, &["a"]).await;
@@ -1205,10 +1205,10 @@ async fn n1_a_slow_fetch_does_not_delay_the_missing_rev_deadline_or_the_followup
     }
 }
 
-/// The bounds, the retry schedule and the deadline are the design's
+/// The bounds, the retry schedule and the deadline are the documented ones,
 /// and the `429` rule tells the directory from a `did:web` host.
 #[test]
-fn the_bound_constants_match_the_design() {
+fn the_bound_constants_are_the_documented_ones() {
     assert_eq!(RELAY_MAX_BUNDLES, 2_000);
     assert_eq!(RELAY_MAX_BYTES, 64 * 1024 * 1024);
     assert_eq!((DID_MAX_BUNDLES, DID_MAX_BYTES), (125, 4 * 1024 * 1024));

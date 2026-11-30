@@ -1,5 +1,5 @@
 //! Named value sets, ported from
-//! `ozone/set/service.ts`. CRUD only: no server path reads set values.
+//! Ozone's set service. CRUD only: no server path reads set values.
 //!
 //! Every lookup by name and its write run in one transaction that locks the
 //! set row `FOR UPDATE`, so a concurrent `deleteSet` cannot turn `addValues`
@@ -299,7 +299,7 @@ pub async fn upsert(
 }
 
 /// `addValues`: a missing set is `400 InvalidRequest` with no error name
-/// (Ozone's ); `ON CONFLICT DO NOTHING`; `updated_at`
+/// (as Ozone's); `ON CONFLICT DO NOTHING`; `updated_at`
 /// bumped even when every value was present.
 ///
 /// # Errors

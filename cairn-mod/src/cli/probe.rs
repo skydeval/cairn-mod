@@ -10,8 +10,8 @@
 //! - `serve`: serves that document, and answers every `/xrpc/<nsid>` call by
 //!   verifying its service JWT, printing the `aud` form it carried, and
 //!   answering `501`. No database: it writes nothing;
-//! - `pds-read`: what a PDS answers, right now, to every read of the
-//!   expected-answers table (`getRepoStatus`, `getLatestCommit`,
+//! - `pds-read`: what a PDS answers, right now, to every read cairn
+//!   makes of an author's PDS (`getRepoStatus`, `getLatestCommit`,
 //!   `getRecord`, `listRecords`, `sync.getRecord`, `getBlob`), each sent
 //!   regardless of the others so every answer is seen, plus cairn's account
 //!   check (steps 1–2 of "Reading the author's PDS"); printed as JSON and as
@@ -80,7 +80,7 @@ pub enum ProbeCommand {
     },
     /// Read a subject from a PDS: getRepoStatus, getLatestCommit, getRecord,
     /// listRecords, sync.getRecord and getBlob, plus cairn's account check,
-    /// printed as rows of the expected-answers table.
+    /// printed as table rows.
     PdsRead {
         /// The PDS.
         #[command(flatten)]
@@ -715,7 +715,7 @@ fn account_json(step: &AccountStep) -> serde_json::Value {
     }
 }
 
-/// Every read of the expected-answers table for `uri` (and `blob`), each
+/// Every PDS read for `uri` (and `blob`), each
 /// sent whatever the others answered, so the run sees every answer; then
 /// cairn's own account check (steps 1–2, which never sends getRecord).
 async fn pds_read_json(
@@ -866,7 +866,7 @@ fn answer_cell(a: &serde_json::Value) -> String {
     }
 }
 
-/// The run as `| Read | Under | Answer |` rows (the expected-answers table's form).
+/// The run as `| Read | Under | Answer |` rows.
 fn pds_read_table(v: &serde_json::Value) -> String {
     let mut out = String::from("| Read | Under | Answer |\n|---|---|---|\n");
     for r in v["rows"].as_array().into_iter().flatten() {

@@ -1,4 +1,4 @@
-//! The public action vocabulary ().
+//! The public action vocabulary (Ozone's).
 
 /// The public events (Ozone's `PUBLIC_EVENT_ACTIONS`), as stored short
 /// names. cairn writes the takedown, label and reversal; email and

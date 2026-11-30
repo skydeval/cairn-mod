@@ -1,4 +1,4 @@
-//! The inbox's takedown `policies` ().
+//! The inbox's takedown `policies` (Ozone's).
 //!
 //! Each element of the takedown's stored `J.split(',')` resolves, in order,
 //! to the instance `policyList` entry whose key is the element (Ozone's

@@ -15,7 +15,7 @@ use crate::xrpc::report::views::{ACTIVITY_COLUMNS, ActivityRow};
 /// The SQL test, on `report r`, for a report a bulk close may take
 /// (`closeReports`, and `reportAction`'s `all`/`types` on a closing event):
 /// not `closed`, `assigned` or `escalated`, and no permanent claim
-/// (Ozone's `protectActiveReview`, ).
+/// (Ozone's `protectActiveReview`).
 pub const BULK_ELIGIBLE: &str = "r.status NOT IN ('closed', 'assigned', 'escalated') \
      AND NOT EXISTS (SELECT 1 FROM moderator_assignment ma \
                      WHERE ma.report_id = r.id AND ma.end_at IS NULL)";

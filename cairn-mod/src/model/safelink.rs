@@ -2,9 +2,9 @@
 //! input checks and the views of `tools.ozone.safelink.*`.
 //!
 //! - [`Pattern`], [`Action`], [`Reason`], [`EventType`]: the lexicon's
-//!   spellings (`lex/safelink/defs.json`). A bad value is `400
+//!   spellings (Ozone's). A bad value is `400
 //!   InvalidRequest` with Ozone's message ("Invalid safelink pattern type",
-//!   "… action type", "… reason type", ). As a
+//!   "… action type", "… reason type"). As a
 //!   query filter an empty string is no filter ([`filter`]), as Ozone tests
 //!   filters by truthiness.
 //! - [`check_url`], [`check_source`], [`check_text`]: cairn's own bounds:
@@ -310,7 +310,7 @@ pub struct EventRow {
     pub comment: Option<String>,
 }
 
-/// `tools.ozone.safelink.defs#urlRule` (): no internal
+/// `tools.ozone.safelink.defs#urlRule`: no internal
 /// id; `comment` only when non-empty.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -352,7 +352,7 @@ impl From<&RuleRow> for RuleView {
     }
 }
 
-/// `tools.ozone.safelink.defs#event` (): `id` an
+/// `tools.ozone.safelink.defs#event`: `id` an
 /// integer; `comment` only when non-empty.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]

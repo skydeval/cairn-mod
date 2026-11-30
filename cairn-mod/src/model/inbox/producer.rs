@@ -1,5 +1,4 @@
-//! The notification producers (`ozone/inbox/producers.ts`,
-//! `ozone/report/notifications.ts`).
+//! The notification producers (Ozone's).
 //!
 //! **Moderation-event producer**, inside [`crate::model::events::write_event`]
 //! for every event written through the common event path, after the fold:

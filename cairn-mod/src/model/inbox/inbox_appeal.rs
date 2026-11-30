@@ -1,5 +1,4 @@
-//! Inbox appeals, `tools.ozone.inbox.appealActionedSubject`
-//! (`ozone/api/inbox/appealActionedSubject.ts`, `ozone/inbox/appeal.ts`):
+//! Inbox appeals, `tools.ozone.inbox.appealActionedSubject`:
 //! the checks, the queue and the rows. The
 //! handler is [`crate::xrpc::inbox::appeal`].
 //!
@@ -565,7 +564,7 @@ pub async fn eligible(
     Ok(())
 }
 
-/// Step 7 (module docs; ).
+/// Step 7 (module docs), as Ozone's.
 ///
 /// # Errors
 ///

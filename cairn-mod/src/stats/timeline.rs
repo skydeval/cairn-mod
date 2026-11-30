@@ -1,5 +1,4 @@
-//! The account timeline (`ozone/api/moderation/getAccountTimeline.ts`,
-//! ).
+//! The account timeline (Ozone's).
 //!
 //! Three sources, as Ozone's:
 //!

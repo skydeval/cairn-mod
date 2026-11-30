@@ -1,5 +1,5 @@
 //! Resolving a group and the stats views
-//! (, ).
+//! (Ozone's).
 //!
 //! **Rounding.** Rates and averages are computed as Ozone computes them
 //! in JavaScript: an `f64` division, then `× 100` for a rate, then

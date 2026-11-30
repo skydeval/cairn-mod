@@ -827,8 +827,7 @@ pub struct DocChange {
     /// `#atproto_labeler`: `(published, wanted)`, when they differ.
     pub labeler_endpoint: Option<(Option<String>, String)>,
     /// `#atproto_label`: `(published, wanted)` as `did:key`s, when they
-    /// differ. The wanted key is the identity's active key (a rotation's new
-    /// key, shown without its value, is ).
+    /// differ. The wanted key is the identity's active key.
     pub label_key: Option<(Option<String>, String)>,
 }
 

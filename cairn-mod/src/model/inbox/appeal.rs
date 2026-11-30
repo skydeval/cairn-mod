@@ -1,5 +1,4 @@
-//! Appeal state (, 330-506`,
-//! `ozone/inbox/appeal-outcome.ts`).
+//! Appeal state (Ozone's).
 //!
 //! - **The ticket** ([`ticket`]): the subject's newest non-closed appeal
 //!   report by id, else the closed one with the latest `closed_at` (null

@@ -1,5 +1,5 @@
 //! `tools.ozone.safelink.syncSource`, ported from
-//! .
+//! Ozone's link-safety service.
 //!
 //! Before any transaction, in Ozone's order: every rule's `pattern`,
 //! `action` and `reason` must be known (the handler maps them before the
@@ -44,7 +44,7 @@ use crate::auth::roles::Grants;
 use crate::db::SafelinkTx;
 use crate::error::{Error, XrpcError};
 
-/// One rule of a snapshot (`lex/safelink/syncSource.json#sourceRule`).
+/// One rule of a snapshot (Ozone's).
 #[derive(Debug, Clone, Default, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub struct SourceRule {

@@ -125,7 +125,7 @@ fn the_default_types_and_no_action_scope_follow_the_stock_ui() {
         ["a", APPEAL]
     );
     // No-action: "types" only when the queue lists types and the default
-    // types include the report's own ().
+    // types include the report's own (Ozone's).
     assert_eq!(no_action_scope(SPAM, &[]), "this");
     assert_eq!(no_action_scope(SPAM, &q(&[SPAM])), "types");
     assert_eq!(no_action_scope(SPAM, &q(&["other"])), "this");

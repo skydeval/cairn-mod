@@ -2,7 +2,7 @@
 //!
 //! One `cairn serve` is two labelers, each with its own DID and label key:
 //! the **public** labeler (`[service]`, also cairn's service identity) and
-//! the **private** labeler (`[private_labeler]`, the labels on
+//! the **kryphocron** labeler (`[private_labeler]`, the labels on
 //! `tools.kryphocron.*` records, served to prism only).
 //!
 //! **Fixed once used.** The first `cairn serve` records both DIDs in

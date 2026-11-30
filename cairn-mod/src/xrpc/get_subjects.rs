@@ -1,5 +1,4 @@
-//! `tools.ozone.moderation.getSubjects`
-//! (`ozone/api/moderation/getSubjects.ts`), triage and up.
+//! `tools.ozone.moderation.getSubjects`, triage and up.
 //!
 //! Up to 100 subjects, each a DID or an AT-URI that round-trips (anything
 //! else is `400 InvalidRequest`), each answered in request order with the

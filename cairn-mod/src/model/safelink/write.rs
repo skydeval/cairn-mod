@@ -1,4 +1,4 @@
-//! Link-safety rule writes, ported from .
+//! Link-safety rule writes, ported from Ozone's link-safety service.
 //!
 //! Every write runs in one [`SafelinkTx`]: the safelink lock first, then one
 //! clock read, then a read of the rule at `(url, pattern)`, then the
@@ -59,7 +59,7 @@ pub const EVENT_COLUMNS: &str =
 /// The comment of a replace's `removeRule` event.
 pub const REPLACE_COMMENT: &str = "Replaced via cairn";
 
-/// An `addRule` or `updateRule` body (`lex/safelink/addRule.json:12-46`).
+/// An `addRule` or `updateRule` body (Ozone's).
 #[derive(Debug, Clone, Default, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub struct RuleInput {
@@ -82,7 +82,7 @@ pub struct RuleInput {
     pub created_by: Option<String>,
 }
 
-/// A `removeRule` body (`lex/safelink/removeRule.json:12-37`).
+/// A `removeRule` body (Ozone's).
 #[derive(Debug, Clone, Default, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub struct RemoveInput {
@@ -157,7 +157,7 @@ impl RemoveInput {
 }
 
 /// The role check, with Ozone's message for `what` (`add`, `update`,
-/// `remove`, `sync`; `ozone/api/safelink/*.ts`).
+/// `remove`, `sync`).
 ///
 /// # Errors
 ///

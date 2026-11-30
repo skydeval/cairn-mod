@@ -1,5 +1,4 @@
-//! Navigation on every screen (s9 tweaks 1 and 2, first made on the labeler
-//! pages, now everywhere): where a screen sits, the way back, and where each
+//! Navigation on every screen: where a screen sits, the way back, and where each
 //! action lands.
 //!
 //! - **The trail:** a screen below a top-level section names its ancestors in

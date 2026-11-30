@@ -55,7 +55,7 @@
         { "name": "MembershipUnavailable", "description": "The caller's membership, or for a community labeler its community membership, could not be checked; try again." },
         { "name": "NotCommunityMember", "description": "A community labeler, and the caller is not a member of its community." },
         { "name": "InvalidReasonType", "description": "Not one of the labeler's reason types." },
-        { "name": "SubjectOutOfScope", "description": "A kryphocron private post, on an Umbrae labeler." },
+        { "name": "SubjectOutOfScope", "description": "A kryphocron post, on an Umbrae labeler." },
         { "name": "UnknownCollection", "description": "A hiddenPostRef that is not a hidden post in a group." },
         { "name": "HiddenPostUriInText", "description": "The reason names a hidden post, and the labeler is public." },
         { "name": "HiddenPostsUnavailable", "description": "Hidden posts are not available on this service." },

@@ -32,8 +32,8 @@
 //! - [`safelink`]: the Configure screen's Link safety tab;
 //! - [`service`]: the service-layer calls that need the source clients;
 //! - [`email`]: the email composer's markdown rendering and placeholders;
-//! - [`compose`]: the email composer and the Communication section (slice
-//!   6), every post under `/ui/email/`;
+//! - [`compose`]: the email composer and the Communication section,
+//!   every post under `/ui/email/`;
 //! - [`communication`]: the message templates screen;
 //! - [`assets`]: the stylesheet, the fonts and the security headers;
 //! - [`live`]: live editing, a saved change updating its section in place;

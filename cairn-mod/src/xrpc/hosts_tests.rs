@@ -157,7 +157,7 @@ async fn the_primary_pairs_documents_are_byte_identical_and_from_the_database(po
     config.private_labeler.pds_url =
         Some(NormalizedUrl::https("https://pds-private.mod.example").unwrap());
     config.private_labeler.repo_key = Some("zQ3shPrivateRepoKey".into());
-    // What the binary before this issue served, built from the TOML.
+    // What a binary before multiple labelers served, built from the TOML.
     let toml_doc = |did: &str,
                     origin: &NormalizedUrl,
                     key: &SigningKey,

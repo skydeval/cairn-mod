@@ -27,11 +27,10 @@ use crate::error::XrpcError;
 #[cfg(test)]
 mod tests;
 
-/// Ozone's server-wide JSON body limit (): 100 KiB.
+/// Ozone's server-wide JSON body limit: 100 KiB.
 pub const DEFAULT_JSON_LIMIT: usize = 100 * 1024;
 
-/// `tools.ozone.safelink.syncSource`'s body limit
-/// (): 5 MiB.
+/// `tools.ozone.safelink.syncSource`'s body limit: 5 MiB.
 pub const SYNC_SOURCE_JSON_LIMIT: usize = 5 * 1024 * 1024;
 
 /// The longest map key shown in a path; a longer one is shown as `?`.

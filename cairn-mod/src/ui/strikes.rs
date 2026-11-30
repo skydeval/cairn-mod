@@ -2,7 +2,6 @@
 //! thresholds, as the stock UI does; the server never acts on them.
 //!
 //! - [`recommend`]: a port of the stock UI's `getRecommendedAction`
-//!   ()
 //!   over the DID's strike events read live and the configured thresholds;
 //! - [`after_record_takedown`]: the crossed threshold's account takedown,
 //!   with the already-taken-down classification by stored columns and the

@@ -1,10 +1,9 @@
 //! The queue router's batch: one batch turns up to [`BATCH_SIZE`] new `modEventReport`
 //! events into `report` rows, each routed to a queue or to `-1`.
 //!
-//! Ported from  (`insertReportsFromEvents`)
-//! and `:96-144`, `:1003-1073` (`resolveAssignment`, `parseModTool`,
-//! `hasTagCriteria`, `getQueueRoutingNote`, `findMatchingQueue`), literally
-//! where the design says so. In one report-layer transaction
+//! Ported from Ozone's queue service (`insertReportsFromEvents`,
+//! `resolveAssignment`, `parseModTool`, `hasTagCriteria`,
+//! `getQueueRoutingNote`, `findMatchingQueue`). In one report-layer transaction
 //! ([`materialize_batch`]):
 //!
 //! 1. lock the `report_router_cursor` row;
@@ -29,8 +28,8 @@
 //!
 //! **Times**. `created_at` is the event's. `queued_at` and
 //! `updated_at` are the transaction's one database clock read
-//! ([`OrderedTx::report_now`]) after the cursor lock, which overrides the
-//! design's "the router's own clock".
+//! ([`OrderedTx::report_now`]) after the cursor lock, not the
+//! router process's own clock.
 //!
 //! **`isMuted`**: true when the latest `modEventMute` or
 //! `modEventUnmute` on the subject's account `(did, '')` below the report
@@ -44,7 +43,7 @@
 //! error fails the batch, which the caller rolls back.
 //!
 //! **Router notes**: the text is
-//! `getQueueRoutingNote`'s (); the note is a
+//! `getQueueRoutingNote`'s (Ozone's); the note is a
 //! `noteActivity` by the service DID, automated, with no previous status and
 //! null `meta`, stamped with the batch's report time.
 
@@ -66,7 +65,7 @@ use crate::model::subject::keys::event_key_columns;
 use crate::model::subject::{EventKey, SubjectKind, sql};
 use crate::xrpc::report::views::{QUEUE_COLUMNS, QueueRow};
 
-/// The most events one batch reads (`queue-router.ts`'s batch).
+/// The most events one batch reads (the batch of Ozone's queue router).
 pub const BATCH_SIZE: i64 = 100;
 /// The reason of a report event that stored none (Ozone's default).
 pub const REASON_OTHER: &str = "com.atproto.moderation.defs#reasonOther";

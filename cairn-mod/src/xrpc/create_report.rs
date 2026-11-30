@@ -22,7 +22,7 @@
 //!    list, not via an appview lookup: `400 InvalidReasonType`. An
 //!    appeal's pending check runs in the event transaction;
 //! 4. a reporter whose account status row is taken down may file only
-//!    appeals: `403 AccountTakedown` (Ozone `createReport.ts`);
+//!    appeals: `403 AccountTakedown` (as Ozone's `createReport`);
 //! 5. the intake ([`crate::intake::Intake::file_report`]): scope, the
 //!    capture read, the event transaction; within the request's 10 s
 //!    budget.

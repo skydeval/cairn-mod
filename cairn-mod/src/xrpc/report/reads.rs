@@ -1,8 +1,7 @@
 //! `tools.ozone.report.queryReports`, `getReport` and `getLatestReport`,
 //! each triage+.
 //!
-//! Ported from  and
-//! `ozone/api/report/{queryReports,getReport,getLatestReport}.ts`:
+//! Ported from Ozone's report service and its three endpoints:
 //!
 //! - `queryReports`: `status` is required; with a `queueId` other than `-1`,
 //!   a queue hidden from the caller by strict access answers `400

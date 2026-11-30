@@ -1,4 +1,4 @@
-//! `refreshStats` as a service function (),
+//! `refreshStats` as a service function (Ozone's),
 //! callable without an XRPC caller (the scripted restore replay calls it
 //! in-process).
 //!

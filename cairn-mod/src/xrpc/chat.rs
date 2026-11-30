@@ -1,5 +1,5 @@
 //! The `chat.bsky.moderation.*` reads a moderation service serves
-//! (`ozone/api/chat/*`), on every moderation labeler's public origin, for
+//! (Ozone's), on every moderation labeler's public origin, for
 //! members holding `cases.view`, each passed to the chat service
 //! ([`crate::clients::chat`]):
 //!

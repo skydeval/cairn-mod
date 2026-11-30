@@ -5,7 +5,7 @@
 //! A read endpoint's `did` parameter names whose inbox to read: the caller's
 //! own for anyone; another account's only for an active member (triage and
 //! up, Ozone's `isModerator || isTriage || isAdmin`), else `403 Forbidden`
-//! ("Unauthorized", ). A preview reads only:
+//! ("Unauthorized", as Ozone's). A preview reads only:
 //! nothing it serves moves a watermark or writes a row. `updateSeen` and
 //! `putNotificationPreferences` always act on the caller ([`own`]).
 

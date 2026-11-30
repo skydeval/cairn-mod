@@ -67,7 +67,7 @@ fn a_version_answer_keeps_bytes_so_the_value_rehashes_to_its_cid() {
 }
 
 #[test]
-fn every_answer_class_of_section_10() {
+fn every_answer_class() {
     let (value, cid) = value_with_bytes();
 
     // degraded is carried; versions: [] with live is parsed.

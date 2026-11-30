@@ -1,5 +1,4 @@
-//! The stats computer (`ozone/daemon/stats-computer.ts`,
-//! ).
+//! The stats computer (Ozone's).
 //!
 //! `cairn serve` runs it in every mode and while unscoped: a cycle at
 //! startup, then `[stats] computer_interval_minutes` after each cycle

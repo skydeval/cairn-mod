@@ -39,7 +39,7 @@ async fn moderator(st: &AppState, headers: &HeaderMap, nsid: &str) -> Result<Str
     Ok(c.did)
 }
 
-/// The lexicon's `name` bound (`lex/set/upsertSet.json`): 3–128
+/// The lexicon's `name` bound (Ozone's): 3–128
 /// characters.
 fn check_name(name: &str) -> Result<(), XrpcError> {
     let n = name.chars().count();

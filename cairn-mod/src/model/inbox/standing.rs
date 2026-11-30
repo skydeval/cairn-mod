@@ -1,4 +1,4 @@
-//! Account standing ().
+//! Account standing (Ozone's).
 //!
 //! From the account status row `(did, '')` of one labeler's case space
 //! (one standing per labeler) against a given "now" (the

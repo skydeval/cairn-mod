@@ -1,5 +1,4 @@
-//! Stats groups (, 354-400,
-//! 946-952`).
+//! Stats groups (Ozone's).
 //!
 //! A group is `(queueId, moderatorDid, reportTypes)`, each null when not
 //! that dimension. Its `group_key` is Ozone's `groupKey` string:
@@ -155,7 +154,7 @@ impl Group {
         format!("{queue}|{moderator}|{types}")
     }
 
-    /// The group a request selects (): `queueId ??
+    /// The group a request selects (Ozone's): `queueId ??
     /// null`, `moderatorDid ?? null`, `reportTypes` when non-empty. A
     /// combination that is not an enumerated group selects no row.
     pub fn of_request(

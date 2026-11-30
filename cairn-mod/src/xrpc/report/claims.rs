@@ -1,7 +1,6 @@
 //! Report claims: `tools.ozone.report.assignModerator`, `unassignModerator`
 //! and `getAssignments` (ported from
-//! , 394-666` and
-//! `ozone/api/report/{assignModerator,unassignModerator}.ts`), each triage+.
+//! Ozone's assignment service and its endpoints), each triage+.
 //!
 //! **`assignModerator`**: `did` defaults to the caller; another DID needs an
 //! admin (`403 Forbidden`). Then the member check (`400 InvalidAssignment`,

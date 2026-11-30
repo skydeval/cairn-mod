@@ -1,4 +1,4 @@
-//! Reporter stats ().
+//! Reporter stats (Ozone's).
 //!
 //! Over a reporter's reports with `created_at >= since`, where `since =
 //! clock_timestamp() − reporter_window_days × 86400` seconds (a fixed number

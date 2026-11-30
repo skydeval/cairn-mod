@@ -2,7 +2,7 @@
 //! `<microseconds>::<id>`, carrying the sort value at full stored precision
 //! so paging never skips or repeats a row, as every cairn keyset
 //! cursor does. A cursor that does not parse is `400 InvalidRequest`
-//! ("Invalid cursor", ).
+//! ("Invalid cursor", as Ozone's).
 
 use chrono::{DateTime, Utc};
 

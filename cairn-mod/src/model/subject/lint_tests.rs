@@ -971,25 +971,29 @@ fn the_rules_catch_their_shapes() {
         .is_empty()
     );
     assert!(!run(&unit(&[" AND r.record_path = "])).is_empty());
-    // The status key bare, and the v16 account constant without its digest.
+    // The status key bare, and the account constant without its digest.
     let bare = run(&unit(&[
         "SELECT 1 FROM moderation_subject_status WHERE did = $1 AND record_path = $2 AND convo_id = $3",
     ]));
     assert!(bare.iter().any(|f| f.starts_with("S8")), "{bare:?}");
-    let v16 = run(&unit(&[
+    let no_digest = run(&unit(&[
         "SELECT 1 FROM moderation_subject_status WHERE left(record_path, 64) = '' AND left(convo_id, 64) = ''",
     ]));
     assert!(
-        v16.iter()
+        no_digest
+            .iter()
             .any(|f| f.contains("convo_id stated without record_path")),
-        "{v16:?}"
+        "{no_digest:?}"
     );
-    let v17 = run(&unit(&[
+    let with_digest = run(&unit(&[
         "SELECT 1 FROM moderation_subject_status WHERE left(record_path, 64) = '' \
          AND cairn_key_digest(record_path) = cairn_key_digest('') AND left(convo_id, 64) = '' \
          AND cairn_key_digest(convo_id) = cairn_key_digest('')",
     ]));
-    assert!(v17.iter().all(|f| !f.starts_with("S8")), "{v17:?}");
+    assert!(
+        with_digest.iter().all(|f| !f.starts_with("S8")),
+        "{with_digest:?}"
+    );
     // An alias of another table does not stand for this one.
     let other = run(&unit(&[
         "SELECT 1 FROM report r JOIN moderation_event e ON e.id = r.event_id WHERE e.report_type = $1 \

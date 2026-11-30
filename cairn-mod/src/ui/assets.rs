@@ -260,7 +260,7 @@ mod tests {
             for (i, _) in rules.match_indices(bad) {
                 let line = rules[..i].rsplit('\n').next().unwrap_or("");
                 let next = rules[i..].split('\n').next().unwrap_or("");
-                // The sidebar's menu shadow is the one literal the design keeps.
+                // The sidebar's menu shadow is the one literal kept.
                 assert!(
                     next.contains("rgba(0, 0, 0, .35)") || line.contains("box-shadow: 0 8px 24px"),
                     "a colour outside the tokens: {line}{next}"

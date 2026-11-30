@@ -179,7 +179,7 @@ mod tests {
     }
 
     #[test]
-    fn every_class_row_reads_as_section_10_says() {
+    fn every_class_row_reads_as_documented() {
         let rev = "3l7uvhpx6ny22";
         let clock = author_clock(rev);
         assert!(clock.starts_with(" (author's clock: 20"), "{clock}");

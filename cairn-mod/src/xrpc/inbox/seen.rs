@@ -8,7 +8,7 @@ use sqlx::PgPool;
 
 use crate::error::XrpcError;
 
-/// An inbox section ().
+/// An inbox section (Ozone's).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub enum Section {
     /// `reports`: `reportResolved`, `reportReopened`.

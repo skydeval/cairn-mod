@@ -1,5 +1,4 @@
-//! Expiring tags (,
-//! `ozone/mod-service/expiring-tags.ts`, `ozone/daemon/event-reverser.ts`).
+//! Expiring tags (Ozone's).
 //!
 //! - [`apply`]: in every tag event's transaction, after the fold: the
 //!   subject's `expiring_tag` rows for tags in `add` or `remove` are deleted,

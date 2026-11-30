@@ -108,7 +108,7 @@ pub struct OptionRow {
 const COLUMNS: &str = "id, key, did, value, description, manager_role, scope, created_by, \
      last_updated_by, created_at, updated_at";
 
-/// `tools.ozone.setting.defs#option` ():
+/// `tools.ozone.setting.defs#option`:
 /// `managerRole` omitted when null, `description` when empty.
 pub fn option_view(r: &OptionRow) -> Value {
     let mut v = json!({
@@ -487,7 +487,7 @@ pub async fn remove(
 }
 
 // ---------------------------------------------------------------------------
-// The validators (`ozone/setting/validators.ts`)
+// The validators (Ozone's)
 // ---------------------------------------------------------------------------
 
 fn bad(msg: impl Into<String>) -> XrpcError {
@@ -924,7 +924,7 @@ pub async fn severity_levels(
     )
 }
 
-/// One priority level (`ozone/setting/types.ts`).
+/// One priority level (Ozone's).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PriorityLevel {
     /// The level id.
@@ -946,7 +946,7 @@ pub struct PriorityPair {
 }
 
 impl PriorityPair {
-    /// `resolveReportPriorities` (): the
+    /// `resolveReportPriorities` (Ozone's): the
     /// level of a report of `report_type`, when it is an own key of the
     /// mapping and its level exists.
     pub fn resolve(&self, report_type: &str) -> Option<&PriorityLevel> {

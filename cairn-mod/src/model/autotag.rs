@@ -1,8 +1,8 @@
-//! The auto-taggers (`ozone/tag-service/`).
+//! The auto-taggers (Ozone's).
 //!
 //! [`run`] is the tag-service step in the event transaction of
 //! `createReport` and of every `emitEvent` type, after the triggering fold
-//! and 2b's `reportAction` step: the initial `report:` tag of a report, then
+//! and the `reportAction` step: the initial `report:` tag of a report, then
 //! the language tagger (`lang:`) and the embed tagger (`embed:`), each only
 //! when the subject's status row exists and has no tag with its prefix;
 //! tags already present are dropped, and what remains is one `modEventTag`
@@ -38,8 +38,7 @@ pub const EMBED: &str = "embed:";
 /// The `report:` prefix.
 pub const REPORT: &str = "report:";
 
-/// The reason prefixes removed from a `report:` tag, in order: Ozone's two
-/// (`ozone/tag-service/util.ts`), then cairn's own lexicon's.
+/// The reason prefixes removed from a `report:` tag, in order: Ozone's two, then cairn's own lexicon's.
 const REASON_PREFIXES: [&str; 3] = [
     "com.atproto.moderation.defs#reason",
     "tools.ozone.report.defs#reason",
@@ -73,7 +72,7 @@ pub fn report_tag(reason: &str) -> String {
     format!("{REPORT}{}", out.to_lowercase())
 }
 
-/// Ozone's ISO 639-3 → 639-1 table (`ozone/tag-service/language-data.ts`),
+/// Ozone's ISO 639-3 → 639-1 table,
 /// copied verbatim and read as it is.
 const LANGUAGE_DATA: &str = include_str!("language-data.ts");
 
@@ -168,7 +167,7 @@ pub fn record_langs(v: &Value) -> Vec<String> {
         .collect()
 }
 
-/// The embed tag of an `app.bsky.feed.post` value (`embed-tagger.ts`): from
+/// The embed tag of an `app.bsky.feed.post` value (Ozone's): from
 /// `embed.$type` (a `recordWithMedia` read through its `media`); a value that
 /// is not a post gives nothing.
 pub fn embed_tags(v: &Value) -> Vec<String> {

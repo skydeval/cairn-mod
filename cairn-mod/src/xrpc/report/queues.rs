@@ -1,6 +1,5 @@
 //! `tools.ozone.queue.listQueues`, `createQueue` and `updateQueue`,
-//! ported from `ozone/api/queue/{listQueues,createQueue,updateQueue}.ts` and
-//! .
+//! ported from Ozone's queue service and its endpoints.
 //!
 //! - `listQueues` (triage+): live queues the caller can see,
 //!   filtered by `enabled`, `subjectType`, `collection` (an NSID, else `400
@@ -71,7 +70,7 @@ pub fn is_nsid(s: &str) -> bool {
     proto_blue::syntax::Nsid::new(s).is_ok()
 }
 
-/// `assertRecommendedPolicies` ():
+/// `assertRecommendedPolicies` (Ozone's):
 /// every key must be a key of the instance `policyList`; with no
 /// list every non-empty list is refused (until one is configured). The
 /// instance rows are the service DID's alone (its DID
@@ -133,7 +132,7 @@ pub struct Criteria<'a> {
 }
 
 /// `checkConflict` against `existing` (the live queues but the one being
-/// updated), ported verbatim ().
+/// updated), ported verbatim (Ozone's).
 ///
 /// # Errors
 ///

@@ -56,7 +56,7 @@
         { "name": "UmbraeLabelerUnsupported", "description": "A chat subject, or age assurance." },
         { "name": "UseTakedownEvent", "description": "A label naming !takedown or !suspend." },
         { "name": "UnknownAudience", "description": "The audience is not one of the labeler's audiences." },
-        { "name": "SubjectOutOfScope", "description": "A kryphocron private post; a label on a hidden repost cairn holds no version of; on a labels-only labeler, anything but an account or an app.bsky record." },
+        { "name": "SubjectOutOfScope", "description": "A kryphocron post; a label on a hidden repost cairn holds no version of; on a labels-only labeler, anything but an account or an app.bsky record." },
         { "name": "InvalidReasonType", "description": "A flag's reasonType is not one of the target's." },
         { "name": "HiddenPostUriInText", "description": "A flag's comment names a hidden post." },
         { "name": "HiddenPostsUnavailable", "description": "Hidden posts are not available on this service." },

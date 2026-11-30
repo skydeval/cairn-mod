@@ -4,7 +4,7 @@
 //!
 //! The default set mirrors the cairn reasons as lowercase-hyphenated
 //! identifiers (`antiblack-harassment`, `transphobia`, …) plus `parody`.
-//! The design does not give their severity, blurs or default setting; the
+//! Their severity, blurs and default setting are cairn's choice: the
 //! defaults here are `alert` / `content` / `warn` for the reason values and
 //! `inform` / `none` / `warn` for `parody` (an informational label), none
 //! adult-only, with an English locale.

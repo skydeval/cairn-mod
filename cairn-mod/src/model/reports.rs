@@ -1,8 +1,7 @@
 //! The report-ticket model:
 //! pure rules, no I/O.
 //!
-//! - [`ReportStatus`] and [`transition`]: Ozone's state machine
-//!   (`handle-report-update.ts`), ported unchanged.
+//! - [`ReportStatus`] and [`transition`]: Ozone's state machine, ported unchanged.
 //! - [`ActivityType`] and [`ActivityType::parse_caller`]: the activity
 //!   types, with the `tools.ozone.report.defs#` prefix handling of
 //!   `createActivity`.
@@ -144,7 +143,7 @@ impl ActivityType {
 
     /// The type of a `createActivity` `activity.$type`: the prefix is
     /// removed when present, and the rest must be one of the six caller
-    /// types ().
+    /// types (Ozone's).
     ///
     /// # Errors
     ///
@@ -334,7 +333,7 @@ pub enum ClosedAtChange {
 /// The `closed_at` rule: set on every move to `closed`; cleared on a
 /// move to `open`; cleared on any other move made by an event, since Ozone's
 /// bulk update writes `closedAt = null` for every non-closed target
-/// (); otherwise kept.
+/// (Ozone's); otherwise kept.
 pub fn closed_at_change(to: ReportStatus, by_event: bool) -> ClosedAtChange {
     match to {
         ReportStatus::Closed => ClosedAtChange::Set,
@@ -349,7 +348,7 @@ pub fn is_appeal(report_type: &str) -> bool {
     APPEAL_REASONS.contains(&report_type)
 }
 
-/// The keys the activity writer owns (); they
+/// The keys the activity writer owns (Ozone's); they
 /// are removed from any caller or tool `meta`.
 pub const LIFECYCLE_KEYS: [&str; 13] = [
     "resolution",

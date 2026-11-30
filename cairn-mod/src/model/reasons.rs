@@ -9,8 +9,7 @@
 //! store the token verbatim. A legacy `com.atproto.moderation.defs#reason*`
 //! token is accepted only if listed.
 //!
-//! **The reasons file** (`[reports] reasons_file`, TOML; the design names
-//! only "token, group, locales"):
+//! **The reasons file** (`[reports] reasons_file`, TOML):
 //!
 //! ```toml
 //! [[groups]]

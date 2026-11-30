@@ -1,5 +1,5 @@
 //! Test labelers: the primary imported from a test configuration,
-//! and further labelers written as registry rows, as the setup screens will
+//! and further labelers written as registry rows, as the setup screens
 //! write them.
 
 use sqlx::PgPool;

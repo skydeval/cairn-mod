@@ -1,7 +1,7 @@
 //! `tools.ozone.server.getConfig`, triage+. (The old empty
 //! `tools.ozone.setting.listOptions` is replaced by [`super::setting`].)
 //!
-//! **getConfig** mirrors Ozone's answer (`api/server/getConfig.ts`):
+//! **getConfig** mirrors Ozone's answer:
 //! `viewer.role` as Ozone's three-way `tools.ozone.team.defs#role…` token
 //! ([`role_token`]), `appview.url`
 //! (the stock UI builds an unauthenticated appview agent from it) and

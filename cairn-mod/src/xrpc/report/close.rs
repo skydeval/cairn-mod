@@ -1,5 +1,4 @@
-//! `tools.ozone.report.closeReports`
-//! (`ozone/api/report/closeReports.ts`, ),
+//! `tools.ozone.report.closeReports`,
 //! triage+.
 //!
 //! `subject` is a DID (that account's account-level reports) or an AT-URI

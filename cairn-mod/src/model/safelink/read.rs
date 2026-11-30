@@ -1,5 +1,5 @@
 //! `tools.ozone.safelink.queryRules` and `queryEvents`, ported from
-//! .
+//! Ozone's link-safety service.
 //!
 //! Rows are ordered by their internal id in the sort direction (default
 //! `desc`); with a cursor, only rows strictly after it in that direction. The
@@ -33,7 +33,7 @@ use super::{
 use crate::auth::roles::{Grants, Permission, require};
 use crate::error::{Error, XrpcError};
 
-/// A `queryRules` body (`lex/safelink/queryRules.json:12-62`).
+/// A `queryRules` body (Ozone's).
 #[derive(Debug, Clone, Default, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub struct RulesQuery {
@@ -66,7 +66,7 @@ pub struct RulesQuery {
     pub sort_direction: Option<String>,
 }
 
-/// A `queryEvents` body (`lex/safelink/queryEvents.json:12-41`).
+/// A `queryEvents` body (Ozone's).
 #[derive(Debug, Clone, Default, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub struct EventsQuery {

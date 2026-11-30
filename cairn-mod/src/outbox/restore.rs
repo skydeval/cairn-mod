@@ -19,7 +19,7 @@
 //! - [`labels_held`]: the check every label-writing path makes before any
 //!   source read or lock (`503 LabelsHeldAfterRestore`, [`held_error`]).
 //!
-//! Each is callable in process (the scripted replay, H-03/H-04), not only
+//! Each is callable in process (the scripted replay), not only
 //! from the CLI. `prism_reindex_check` rows are not touched.
 
 use std::hash::{BuildHasher, Hasher};

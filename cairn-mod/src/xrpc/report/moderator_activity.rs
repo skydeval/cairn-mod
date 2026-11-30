@@ -1,5 +1,5 @@
-//! `tools.ozone.report.queryModeratorActivity` (Ozone's
-//! `report/moderator-activity.ts`): one moderator's events and report
+//! `tools.ozone.report.queryModeratorActivity` (as
+//! Ozone's): one moderator's events and report
 //! activities in one newest-first history, on the origin's labeler.
 //!
 //! - **Who.** A team member holding `stats.moderators` (Ozone's admin):

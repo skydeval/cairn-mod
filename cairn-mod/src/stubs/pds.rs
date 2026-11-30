@@ -28,7 +28,7 @@
 //! `getRepoStatus` answers it (`{active: false, status}`, or `RepoNotFound`
 //! for gone); `getLatestCommit` answers `200 {cid, rev}` for an active repo
 //! and `RepoTakendown`, `RepoDeactivated` or `RepoNotFound` otherwise, as
-//! the design's expected-answers table says.
+//! cairn's PDS reads expect.
 //!
 //! **Record reads of an inactive account** (`getRecord`, `listRecords`) pass
 //! through to the PDS's appview by default, as the reference PDS does: the

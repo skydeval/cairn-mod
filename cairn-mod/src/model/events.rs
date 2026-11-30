@@ -445,7 +445,7 @@ pub const MAX_EMAIL_SUBJECT_BYTES: usize = 2000;
 /// An email's `content` bound in bytes (256 KiB).
 pub const MAX_EMAIL_CONTENT_BYTES: usize = 256 * 1024;
 /// The refusal of `content` on a subject that is not an account (Ozone's
-/// ).
+/// message).
 pub const EMAIL_REPO_ONLY: &str = "Email can only be sent to a repo subject";
 
 /// `target_services` of a label-only takedown: prism, an
@@ -705,7 +705,7 @@ impl Event {
     }
 }
 
-/// At most this many `policies` on an event (`lex/moderation/defs.json`).
+/// At most this many `policies` on an event (Ozone's).
 pub const MAX_POLICIES: usize = 5;
 /// A policy or severity string's bound in bytes.
 pub const MAX_POLICY_BYTES: usize = 2000;

@@ -2,7 +2,7 @@
 //!
 //! `cairn serve` runs it in every mode and while unscoped: one batch
 //! ([`crate::model::reports::router::run_batch`], up to 100 report events)
-//! every [`TICK`] (60 s, fixed, as Ozone's ), so a
+//! every [`TICK`] (60 s, fixed, as Ozone's queue router), so a
 //! backlog drains at 100 a minute. A failed batch is rolled back and retried
 //! on the next tick. Each successful batch sets [`LAST_SUCCESS_GAUGE`]
 //! (Ozone's `lastSuccess`), so a stall shows as a stale gauge.

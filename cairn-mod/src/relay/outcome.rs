@@ -1224,7 +1224,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn the_row_rules_of_section_6_3() {
+    fn the_row_rules() {
         use Class::*;
         // A new row takes any outcome.
         assert_eq!(decide(None, Pending), RowWrite::Insert);

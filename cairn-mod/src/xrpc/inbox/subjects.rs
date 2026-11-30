@@ -1,5 +1,4 @@
-//! The author inbox (`ozone/inbox/subjects.ts`,
-//! `views.ts`, `subject-batch.ts`, `history.ts`):
+//! The author inbox (Ozone's):
 //! `tools.ozone.inbox.listActionedSubjects` and `getActionedSubject`.
 //! It supersedes an earlier partial form.
 //!
@@ -71,7 +70,7 @@ pub const LIST_ACTIONED_SUBJECTS: &str = "tools.ozone.inbox.listActionedSubjects
 /// `tools.ozone.inbox.getActionedSubject`.
 pub const GET_ACTIONED_SUBJECT: &str = "tools.ozone.inbox.getActionedSubject";
 
-/// The public events a list item pairs within ().
+/// The public events a list item pairs within (Ozone's).
 pub const LIST_EVENTS: i64 = 50;
 
 /// Label values never shown as labels (they are the takedown itself).
@@ -805,7 +804,7 @@ pub async fn detail(
 }
 
 /// The `reportsSummary` of the subject's non-appeal reports in labeler
-/// `labeler_id` (): distinct reason types and the
+/// `labeler_id` (Ozone's): distinct reason types and the
 /// first and last report days, truncated to midnight UTC; `None` when never
 /// reported. No ids, counts or reporters.
 ///

@@ -4,7 +4,7 @@
 //! [`crate::model::team`]), on the
 //! labeler of the origin the request arrived on ([`AppState::origin`]).
 //!
-//! Mirrors Ozone (`api/team/*.ts`, `team/index.ts`), with roles mapped to
+//! Mirrors Ozone, with roles mapped to
 //! the four Ozone tokens:
 //!
 //! - a member view is `{did, role, disabled, createdAt, updatedAt,

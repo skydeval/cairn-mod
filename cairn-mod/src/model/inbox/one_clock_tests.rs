@@ -250,7 +250,7 @@ async fn ordering_on_a_skewed_host(pool: PgPool) {
         .execute(&pool)
         .await
         .unwrap();
-        skew::run_skewed("model::inbox::s13_tests::skewed_child", offset, &url);
+        skew::run_skewed("model::inbox::one_clock_tests::skewed_child", offset, &url);
     }
 }
 

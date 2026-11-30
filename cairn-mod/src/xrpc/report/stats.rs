@@ -43,7 +43,7 @@ pub const GET_REPORTER_STATS: &str = "tools.ozone.moderation.getReporterStats";
 /// `tools.ozone.moderation.getAccountTimeline`.
 pub const GET_ACCOUNT_TIMELINE: &str = "tools.ozone.moderation.getAccountTimeline";
 
-/// `403 Forbidden` "Unauthorized" ().
+/// `403 Forbidden` "Unauthorized" (Ozone's).
 pub fn forbidden() -> XrpcError {
     XrpcError::new(StatusCode::FORBIDDEN, "Forbidden", Some("Unauthorized"))
 }

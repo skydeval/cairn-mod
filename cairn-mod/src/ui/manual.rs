@@ -14,7 +14,7 @@
 //! - a DID;
 //! - a post link, from any host, of the shape `…/profile/<handle or
 //!   DID>/post/<rkey>` (a public post), `…/ppost/<rkey>` (a kryphocron
-//!   kryphocron post) or `…/hpost/<rkey>` (an Umbrae post), and a profile link
+//!   post) or `…/hpost/<rkey>` (an Umbrae post), and a profile link
 //!   `…/profile/<handle or DID>`;
 //! - an `at://` URI, its authority a DID or a handle;
 //! - an `at:space/` address (an Umbrae post or repost).

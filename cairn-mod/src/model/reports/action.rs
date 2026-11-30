@@ -1,6 +1,5 @@
-//! `reportAction` on `emitEvent` (ported from
-//!  and
-//! , 628-779`).
+//! `reportAction` on `emitEvent` (ported from Ozone's `emitEvent` and
+//! its report service).
 //!
 //! - [`ReportActionSpec::check`]: the shape check, with the other stateless
 //!   checks: at least one of a non-empty `ids`, a non-empty `types` or
@@ -165,7 +164,7 @@ fn check_ids(spec: &ReportActionSpec, matched: &[(i64, String, String)]) -> Resu
 }
 
 /// The email branch acts only on a non-empty `ids` with no
-/// `types` and no `all` (); the ids, deduplicated, in
+/// `types` and no `all` (Ozone's); the ids, deduplicated, in
 /// ascending order.
 fn email_ids(spec: &ReportActionSpec) -> Option<Vec<i64>> {
     if spec.ids.is_empty() || !spec.types.is_empty() || spec.all {
@@ -179,7 +178,7 @@ fn email_ids(spec: &ReportActionSpec) -> Option<Vec<i64>> {
 
 /// The listed reports on the email's subject DID in labeler `labeler_id`'s
 /// case space, whatever their `record_path` and status
-/// (), ascending.
+/// (Ozone's), ascending.
 async fn email_matching(
     conn: &mut PgConnection,
     labeler_id: i64,
@@ -196,7 +195,7 @@ async fn email_matching(
     .await
 }
 
-/// The email branch's id check ().
+/// The email branch's id check (Ozone's).
 fn check_email_ids(ids: &[i64], found: &[i64]) -> Result<(), XrpcError> {
     if found.is_empty() {
         return Err(XrpcError::invalid_request(

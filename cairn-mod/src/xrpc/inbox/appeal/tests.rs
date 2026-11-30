@@ -705,7 +705,7 @@ async fn ticket_queue(pool: &PgPool, n: u32) -> (i64, i32) {
 /// A takedown that closed reports in two queues falls to the
 /// matcher; a `labelRef` follows the one queue recommending its value, and
 /// with two such queues the matcher; an account-tag match by the author's
-/// tags (not the member's, on behalf) carries 2b's routing note.
+/// tags (not the member's, on behalf) carries the router's routing note.
 #[crate::testing::cairn_test]
 async fn the_appeal_queue_fallbacks(pool: PgPool) {
     let e = env(&pool).await;

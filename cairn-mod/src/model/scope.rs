@@ -488,7 +488,7 @@ pub fn checks_membership(mode: Mode) -> bool {
 
 /// Whether `subject` is a public subject: an account, or a
 /// record of a public collection. A kryphocron post is not, nor is an Umbrae
-/// Umbrae post (members only, as a kryphocron post is).
+/// post (members only, as a kryphocron post is).
 pub fn is_public(subject: &Subject) -> bool {
     // Chat subjects are admitted as an account is.
     match subject.kind() {

@@ -681,7 +681,7 @@ async fn the_pds_stub_ignores_pushes_lags_lifts_and_checks_aud() {
 }
 
 /// getLatestCommit and getRepoStatus answer each account state as
-/// the design's expected-answers table says.
+/// cairn's PDS reads expect.
 #[tokio::test]
 async fn the_pds_stub_answers_every_account_state_on_the_sync_reads() {
     let ctl = Ctl::new(pds::initial());

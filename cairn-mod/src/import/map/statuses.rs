@@ -177,7 +177,7 @@ pub struct Takedown {
 }
 
 impl Takedown {
-    /// The kind mapping gives the event.
+    /// The kind the subject mapping gives the event.
     pub fn mapped_kind(&self, did: &str) -> &'static str {
         super::map_subject(
             &self.subject_type,

@@ -1609,8 +1609,7 @@ pub async fn default_reasons(
     .await
 }
 
-/// An identity's document check in Ozone's terms
-/// (`ozone-ui/lib/client-config.ts`).
+/// An identity's document check in Ozone's terms.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct DocCheck {
     /// `needs.identity`: the DID resolves (for a cairn-hosted `did:web`,

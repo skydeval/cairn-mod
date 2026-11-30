@@ -416,7 +416,7 @@ async fn repo_view_of(st: &AppState, did: &str) -> Result<Option<Value>, Error> 
     ))
 }
 
-/// The `searchRepos` answer (Ozone's `searchRepos.ts`): `q`, else the
+/// The `searchRepos` answer (as Ozone's): `q`, else the
 /// deprecated `term`. A `did:` query is an exact lookup (a malformed DID,
 /// or one nothing knows, is no repo); any other query is
 /// `app.bsky.actor.searchActors` at the `[hydration]` AppView with the
@@ -1022,7 +1022,7 @@ fn event_object_whole(r: &EventRow) -> Value {
             }
         }
         "modEventReverseTakedown" => strike_fields(&mut ev, r),
-        // , 265-269`: `subjectLine`
+        // As Ozone's views: `subjectLine`
         // (`""` included), `content` when stored, `isDelivered`, the
         // policies from `J` and the strike fields.
         "modEventEmail" => {
@@ -1072,7 +1072,7 @@ fn event_object_whole(r: &EventRow) -> Value {
         "modEventMute" => {
             ev["durationInHours"] = r.duration_in_hours.unwrap_or(0).into();
         }
-        // `views.ts`: an attempt's fields from its detail row (Ozone's
+        // As Ozone's views: an attempt's fields from its detail row (Ozone's
         // `meta`), each when stored; a purged attempt has none, and is not
         // served on the wire at all. An override's `status` and `access`
         // from `meta`.
@@ -1092,7 +1092,7 @@ fn event_object_whole(r: &EventRow) -> Value {
                 }
             }
         }
-        // : the three times, each when
+        // As Ozone's views: the three times, each when
         // stored, at millisecond precision in UTC.
         "scheduleTakedownEvent" => {
             for (k, t) in [

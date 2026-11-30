@@ -1,5 +1,5 @@
 //! The strike-expiry worker (ported from
-//! ), in every mode.
+//! Ozone's strike-expiry processor), in every mode.
 //!
 //! Hourly, at the hour (a process timer; only `T` and `N` are database
 //! clock reads), unless the restore's timed hold is set

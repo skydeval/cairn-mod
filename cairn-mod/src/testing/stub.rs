@@ -1,6 +1,6 @@
 //! An in-process HTTP stub: axum on an ephemeral loopback port, answering
-//! from a script and logging every request. Later stub issues build their
-//! upstream fakes (PDS, prism, PLC, media sources) on it.
+//! from a script and logging every request. The upstream fakes (PDS, prism,
+//! PLC, media sources) are built on it.
 
 use std::collections::{HashMap, VecDeque};
 use std::net::SocketAddr;

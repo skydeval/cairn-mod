@@ -1,6 +1,6 @@
 [package]
 name = "cairn-mod"
-version = "0.1.0"
+version = "0.2.0"
 edition = "2024"
 rust-version = "1.90"
 license = "MIT OR Apache-2.0"
@@ -99,7 +99,7 @@ tokio-util = { version = "=0.7.20", default-features = false, features = ["rt"] 
 # The relay consumer's subscribeRepos client, over cairn's own socket.
 tokio-tungstenite = "=0.29.0"
 toml = "=0.8.23"
-# Dispatching a request to the public or the private labeler's router by
+# Dispatching a request to the public or the kryphocron labeler's router by
 # `Host`. Already built by axum.
 tower-service = "=0.3.3"
 tracing = "=0.1.44"

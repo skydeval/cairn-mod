@@ -1,6 +1,4 @@
-//! Protected tags, ported from
-//!  and
-//! .
+//! Protected tags, ported from Ozone's `emitEvent`.
 //!
 //! Both checks run in the request on caller-sent events only (the XRPC
 //! method and the UI's panels, [`crate::intake::emit::EmitOptions::caller`]),

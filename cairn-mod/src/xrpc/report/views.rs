@@ -1,6 +1,5 @@
-//! The report layer's views, built as ,
-//! ,  and
-//!  build them.
+//! The report layer's views, built as Ozone's report, activity, queue and
+//! assignment services build them.
 //!
 //! **Privacy.** Every record, repo, status
 //! and event view embedded here comes from the compat builders (`getRecord`'s
@@ -22,8 +21,7 @@
 //! is no URL for them.
 //!
 //! **Times.** `resolutionTimeSec` and `priorityTargetMet` come from the
-//! stored `created_at` and `closed_at` alone, as Ozone computes them
-//! ().
+//! stored `created_at` and `closed_at` alone, as Ozone computes them.
 
 #![deny(clippy::wildcard_enum_match_arm)]
 
@@ -200,7 +198,7 @@ pub const ASSIGNMENT_COLUMNS: &str = "id, did, report_id, queue_id, start_at, en
 /// Which `stats` a `queueView` carries.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum QueueStats<'a> {
-    /// Ozone's placeholder (): every view outside
+    /// Ozone's placeholder: every view outside
     /// `listQueues` (`reportView.queue`, `createQueue`, `updateQueue`,
     /// assignment views).
     Placeholder,
@@ -384,7 +382,7 @@ pub async fn subject_view_with(
     Ok(v)
 }
 
-/// `resolutionTimeSec` and `priorityTargetMet` (): from
+/// `resolutionTimeSec` and `priorityTargetMet` (Ozone's): from
 /// the stored creation and last close only.
 pub fn resolution(
     created_at: DateTime<Utc>,
@@ -479,7 +477,7 @@ pub async fn report_view(
 }
 
 /// The `activity` union member of a `reportActivityView`
-/// ().
+/// (Ozone's).
 pub fn activity_object(
     activity_type: &str,
     previous_status: Option<&str>,
@@ -550,8 +548,7 @@ fn assignment_base(a: &AssignmentRow) -> Map<String, Value> {
     m
 }
 
-/// `tools.ozone.report.defs#assignmentView` of a claim
-/// (): `moderator` when a member, `queue` when
+/// `tools.ozone.report.defs#assignmentView` of a claim: `moderator` when a member, `queue` when
 /// the claim names one that exists.
 ///
 /// # Errors
@@ -571,8 +568,7 @@ pub async fn report_assignment_view(pool: &PgPool, a: &AssignmentRow) -> Result<
     Ok(Value::Object(m))
 }
 
-/// `tools.ozone.queue.defs#assignmentView` of a queue membership
-/// (). `None` when its queue is gone (Ozone
+/// `tools.ozone.queue.defs#assignmentView` of a queue membership. `None` when its queue is gone (Ozone
 /// fails the request: "Failed to hydrate queue").
 ///
 /// # Errors

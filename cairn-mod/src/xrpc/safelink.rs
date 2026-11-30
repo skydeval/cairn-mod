@@ -17,7 +17,7 @@
 //! checked and ignored: the author is the caller.
 //!
 //! **Body limits:** 5 MiB for `syncSource` (Ozone's
-//! ; the route raises axum's buffer
+//! limit; the route raises axum's buffer
 //! limit with [`route_body_limit`]), 100 KiB for the other five.
 //!
 //! No error answer is logged with its message (`RuleSourceConflict`'s names

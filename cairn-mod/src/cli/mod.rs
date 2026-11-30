@@ -1,8 +1,7 @@
 //! The command line: `cairn serve`, `cairn migrate`, `cairn admin …`,
 //! `cairn import …` and `cairn publish-service-record`.
 //!
-//! `admin` holds the operator commands; each lands with the issue that
-//! builds what it drives. `import` reads another service's database into an
+//! `admin` holds the operator commands. `import` reads another service's database into an
 //! empty cairn.
 
 pub mod admin;

@@ -256,7 +256,7 @@ fn lifecycle_keys_are_removed_and_empty_stays_empty() {
 const SPAM: &str = "com.atproto.moderation.defs#reasonSpam";
 
 #[test]
-fn manual_meta_follows_step_six() {
+fn the_manual_meta_rules() {
     // No meta, not a close: null.
     for a in ActivityType::ALL
         .into_iter()

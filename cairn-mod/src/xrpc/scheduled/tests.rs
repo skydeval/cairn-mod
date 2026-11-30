@@ -284,7 +284,7 @@ async fn schedule_in_kryphocron_only(pool: PgPool) {
         1,
         "the non-member's status row"
     );
-    // The view of the logged event ().
+    // The view of the logged event (Ozone's).
     let rows = crate::xrpc::moderation::event_rows_by_ids(&pool, &[1, 2])
         .await
         .unwrap();

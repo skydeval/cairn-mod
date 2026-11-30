@@ -6,15 +6,15 @@
 //! database clock read; remove one, or clear the list. The batch id
 //! (`ui_workspace.batch_id`) is generated as the stock UI's, `<epoch
 //! ms>-<uuid v4>` with the epoch from a database clock read; it is editable,
-//! and regenerated on Clear and on demand. No cap on the list's size (the
-//! design sets none); the screen pages it at [`PAGE`].
+//! and regenerated on Clear and on demand. No cap on the list's size;
+//! the screen pages it at [`PAGE`].
 //!
 //! **The action form** offers the stock UI's event types. A submit posts
 //! the selected subjects one chunk at a time ([`chunk_size`]: 25 for a
 //! takedown or reversal, 50 otherwise): each chunk is its
 //! own request, sized so its worst-case server time ([`chunk_bound_secs`]) stays
-//! under the 200 s proxy timeout with [`BUDGET_MARGIN_SECS`] to spare,
-//! under [`SUBMIT_PATH`], one of [`super::LONG_READ_ROUTES`]), and the
+//! under the 200 s proxy timeout with [`BUDGET_MARGIN_SECS`] to spare
+//! (it posts to [`SUBMIT_PATH`], one of [`super::LONG_READ_ROUTES`]), and the
 //! answer carries the next chunk as an htmx form that posts itself on load,
 //! or, without htmx, a Continue button. Within a chunk the server runs at
 //! most [`AT_ONCE`] calls at a time. Each event is its own service-layer

@@ -579,7 +579,7 @@ async fn a_report_on_the_version_e5_holds_is_matched_and_writes_its_rows(pool: P
 }
 
 #[crate::testing::cairn_test]
-async fn a_version_e5_has_not_indexed_is_captured_from_the_pds_l57(pool: PgPool) {
+async fn a_version_e5_has_not_indexed_is_captured_from_the_pds(pool: PgPool) {
     let h = intake(&pool, scoped(Mode::Community));
     let uri = priv_uri();
     let v1 = value(crate::model::subject::POST_PRIVATE, 1);
@@ -673,7 +673,7 @@ async fn e5_not_found_with_the_pds_failing_is_unavailable_never_gone(pool: PgPoo
 }
 
 #[crate::testing::cairn_test]
-async fn intake_reads_the_pds_at_once_when_e5_fails_l58(pool: PgPool) {
+async fn intake_reads_the_pds_at_once_when_e5_fails(pool: PgPool) {
     let h = intake(&pool, scoped(Mode::Community));
     let uri = priv_uri();
     let v1 = value(crate::model::subject::POST_PRIVATE, 1);

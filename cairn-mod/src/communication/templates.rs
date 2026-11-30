@@ -1,6 +1,5 @@
-//! Message templates, ported from
-//! `ozone/communication-service/template.ts` and
-//! `ozone/api/communication/*.ts`. The XRPC handlers
+//! Message templates, ported from Ozone's communication service and its
+//! endpoints. The XRPC handlers
 //! ([`crate::xrpc::communication`]) and the templates screen call the same
 //! functions here.
 //!
@@ -65,7 +64,7 @@ pub struct Template {
 const COLUMNS: &str = "id, name, content_markdown, subject, lang, disabled, created_at, \
      updated_at, last_updated_by";
 
-/// `tools.ozone.communication.defs#templateView` ():
+/// `tools.ozone.communication.defs#templateView`:
 /// `id` as a decimal string, `lang` and `subject` only when non-empty,
 /// millisecond UTC times.
 pub fn template_view(t: &Template) -> Value {
@@ -101,7 +100,7 @@ pub enum Verb {
 }
 
 /// Moderator+ (`email`), else `401 AuthenticationRequired`
-/// with Ozone's message ( and its siblings).
+/// with Ozone's message.
 ///
 /// # Errors
 ///

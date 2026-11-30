@@ -221,7 +221,7 @@ mod tests {
     }
 
     #[test]
-    fn every_answer_class_parses_as_section_10_says() {
+    fn every_answer_class_parses() {
         let m = parse_answer(&answer(
             200,
             &json!({"publicScope": "community", "memberships": [

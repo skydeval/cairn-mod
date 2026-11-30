@@ -112,7 +112,7 @@ async fn insert_l2(pool: &PgPool, key: Option<&SigningKey>) -> IdentityRow {
     identity(pool, L2).await
 }
 
-/// The issue's own requirement: the primary pair signs labels and outbound
+/// The primary pair signs labels and outbound
 /// service JWTs byte-for-byte as before multiple labelers, with its TOML keys.
 #[crate::testing::cairn_test]
 async fn the_primary_pair_signs_byte_for_byte_as_before(pool: PgPool) {

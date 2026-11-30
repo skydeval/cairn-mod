@@ -1,5 +1,4 @@
-//! The replay end to end against a restored scratch database (H-04
-//! acceptance): cairn's real XRPC routes over a real database, the
+//! The replay end to end against a restored scratch database: cairn's real XRPC routes over a real database, the
 //! moderator's PDS a stub that mints service tokens. The database holds the
 //! "backup" (events written before `cairn admin restored`); what came after
 //! it lives only in the team's records and the link service's copy. Then
@@ -439,7 +438,7 @@ async fn the_parity_steps_replay_a_restored_database(pool: PgPool) {
 
     // C's re-issue went through the common event path: target_services from
     // the current target match (null: its PDS is a target and the row to
-    // push was written; S11), and the author's notification.
+    // push was written), and the author's notification.
     let services: Option<String> = sqlx::query_scalar(
         "SELECT target_services FROM moderation_event
          WHERE subject_did = $1 AND action = 'modEventTakedown'",

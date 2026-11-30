@@ -1,5 +1,5 @@
 //! Notifications, unread counts, seen markers and preferences
-//! (`ozone/inbox/notifications.ts`, `seen.ts`, `preferences.ts`).
+//! (Ozone's).
 //!
 //! - `listNotifications`: newest first by `(created_at, id)`; `section`,
 //!   `reasons`, `unreadOnly` (newer than the notification's own section

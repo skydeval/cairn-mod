@@ -1,8 +1,7 @@
 //! `tools.ozone.report.createActivity`, `listActivities` and
 //! `queryActivities`, each triage+.
 //!
-//! Ported from  and
-//! `ozone/api/report/{createActivity,listActivities,queryActivities}.ts`.
+//! Ported from Ozone's report activity service and its three endpoints.
 //!
 //! **`createActivity`**, in order, every refusal writing nothing:
 //!

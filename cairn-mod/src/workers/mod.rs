@@ -21,7 +21,7 @@ use std::future::Future;
 use std::pin::Pin;
 use std::time::Duration;
 
-/// How often the worker runs its passes (the design leaves it open; 15 s
+/// How often the worker runs its passes (15 s
 /// keeps the 1-minute first retry within a quarter of its slot).
 pub const POLL_INTERVAL: Duration = Duration::from_secs(15);
 

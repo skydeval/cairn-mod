@@ -1,6 +1,6 @@
 //! Report queues.
 //!
-//! [`QueueAccess`] is strict access, ported from `ozone/queue/access.ts`: a
+//! [`QueueAccess`] is strict access, ported from Ozone: a
 //! queue with `strictAccess` is **hidden** from a caller who is not an admin
 //! and holds no active membership of it (a `moderator_assignment` with only
 //! its `queue_id`, started, and permanent or ending later). "Now" is one

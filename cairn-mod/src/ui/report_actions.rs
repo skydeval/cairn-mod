@@ -1,6 +1,4 @@
-//! The report detail's action form and No-action, following the stock UI's report page
-//! (`ui/app/reports/[id], 594-767`,
-//! ).
+//! The report detail's action form and No-action, following the stock UI's report page.
 //!
 //! **The action form** is the subject screen's action panel
 //! ([`super::actions::ActionPanelTemplate`]) posting to `POST
@@ -48,7 +46,7 @@
 //! on the subject (with the types for "types"), reporting "no reports were
 //! closed" when none was, and saying so when this report was skipped
 //! because it is assigned, escalated or claimed. Its default scope is the
-//! stock expression (): "types" when the
+//! stock expression: "types" when the
 //! report's queue lists report types and [`default_report_types`] includes
 //! the report's own type, else "this report". Its resolveAppeal is the
 //! moderator's event: cairn's `createdBy` is always the caller, where the
@@ -79,7 +77,7 @@ use crate::xrpc::report::activities::{ActivityRequest, create_activity_as};
 use crate::xrpc::report::close::{CloseRequest, close_reports_as};
 use crate::xrpc::report::views::ReportRow;
 
-/// The report-status event types (): the events
+/// The report-status event types (Ozone's): the events
 /// the form sends with `reportAction`.
 pub const STATUS_EVENTS: [EventType; 7] = [
     EventType::Acknowledge,
@@ -92,11 +90,11 @@ pub const STATUS_EVENTS: [EventType; 7] = [
 ];
 
 /// The follow-up resolveAppeal's comment when the action has none
-/// ().
+/// (Ozone's).
 pub const RESOLVING_APPEAL: &str = "[RESOLVING_APPEAL]";
 
 /// The automated note after an account-level action from a record report
-/// (), before the event's id.
+/// (Ozone's), before the event's id.
 pub const ACCOUNT_LEVEL_NOTE: &str =
     "Account-level actions were taken as a result of actioning this report.";
 
@@ -117,7 +115,7 @@ pub struct ReportForm {
     pub reporter_warning: String,
 }
 
-/// `getDefaultReportTypes` (): for an
+/// `getDefaultReportTypes` (Ozone's): for an
 /// appeal report, the queue's non-appeal types plus its own; else the
 /// queue's types, or its own when the queue lists none.
 pub fn default_report_types(report_type: &str, queue_types: &[String]) -> Vec<String> {
@@ -139,8 +137,7 @@ pub fn default_report_types(report_type: &str, queue_types: &[String]) -> Vec<St
     vec![report_type.to_owned()]
 }
 
-/// No-action's default scope, the stock expression
-/// (): `types` when the queue lists report types
+/// No-action's default scope, the stock expression: `types` when the queue lists report types
 /// and the default types include the report's own, else `this`.
 pub fn no_action_scope(report_type: &str, queue_types: &[String]) -> &'static str {
     if !queue_types.is_empty()
@@ -172,7 +169,7 @@ pub async fn queue_types(pool: &sqlx::PgPool, r: &ReportRow) -> Result<Vec<Strin
     )
 }
 
-/// The action form is offered ().
+/// The action form is offered (Ozone's).
 pub fn actionable(status: &str) -> bool {
     matches!(
         ReportStatus::parse(status),

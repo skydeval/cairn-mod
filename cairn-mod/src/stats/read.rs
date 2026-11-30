@@ -1,4 +1,4 @@
-//! Reading `report_stat` ():
+//! Reading `report_stat` (Ozone's):
 //! a group's row for today, a group's rows by `(computed_at, id)` keyset,
 //! and today's queue rows. "Today" is the UTC date of `clock_timestamp()`
 //! read in the query. `finalized` is never read.

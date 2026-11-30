@@ -3,7 +3,7 @@
 //! **One clock.** Every time cairn stores and compares
 //! in SQL comes from the database: one read of `clock_timestamp()` after the
 //! transaction's locks (the transaction pipeline's `db_now()`). This clock is
-//! for the few times the locked design keeps on the process clock, compared
+//! for the few times cairn keeps on the process clock, compared
 //! only with each other: `pushed_confirmed_at` and each
 //! PDS read's send time, and in-memory timers. Nothing else
 //! reads it.

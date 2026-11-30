@@ -26,7 +26,7 @@ fn form<'a>(page: &'a str, class: &str) -> &'a str {
 /// admitted in every mode; only a collection cairn does not moderate is
 /// marked.
 #[test]
-fn the_d2_marks_follow_the_moderable_collections() {
+fn the_marks_follow_the_moderable_collections() {
     for nsid in [
         "tools.kryphocron.feed.postPrivate",
         "app.bsky.feed.post",

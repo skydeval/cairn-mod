@@ -29,7 +29,7 @@
 //! moderation team; `cases.view` is in every role. `horizon.reveal`
 //! governs Horizon's Reveal, through prism, only; nothing in
 //! cairn checks it. `horizon.hidden_posts` is the same for reading Umbrae
-//! Umbrae posts in Horizon: held by every built-in role but `verifier`.
+//! posts in Horizon: held by every built-in role but `verifier`.
 //!
 //! **Feed generators.** A takedown or reverseTakedown of an
 //! `app.bsky.feed.generator` record needs `takedowns.feedgen` as well as
@@ -421,7 +421,7 @@ impl Perms {
     }
 
     /// The set of stored ids; an id this binary does not know (a later
-    /// slice's) is left out.
+    /// version's) is left out.
     pub fn from_ids<'a>(ids: impl IntoIterator<Item = &'a str>) -> Self {
         Self(
             ids.into_iter()

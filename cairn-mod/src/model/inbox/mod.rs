@@ -18,4 +18,4 @@ pub mod start;
 pub mod store;
 
 #[cfg(test)]
-mod s13_tests;
+mod one_clock_tests;

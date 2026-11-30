@@ -13,8 +13,7 @@ pub enum Hours {
     Infinite,
 }
 
-/// Ozone's `NEXT_PUBLIC_STRIKE_SUSPENSION_CONFIG`
-/// (`ozone/config/strike-suspension.ts`): `count:hours` pairs separated by
+/// Ozone's `NEXT_PUBLIC_STRIKE_SUSPENSION_CONFIG`: `count:hours` pairs separated by
 /// commas, a map keyed by count (a repeated count keeps its last hours).
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Thresholds {
@@ -77,7 +76,7 @@ impl Thresholds {
     }
 
     /// The warning threshold: the second distinct count (`None` is
-    /// infinite; ).
+    /// infinite, as Ozone's).
     pub fn warning(&self) -> Option<u64> {
         self.nth(1)
     }
@@ -170,7 +169,7 @@ pub async fn account_strike(
     .await
 }
 
-/// The recompute () in labeler
+/// The recompute (Ozone's) in labeler
 /// `labeler_id`'s case space: over every event of that labeler on `did`
 /// (record and account subjects pooled) with a non-zero `strike_count`, the
 /// total, the active sum (no expiry, or one later than `now`, the caller's

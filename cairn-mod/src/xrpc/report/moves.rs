@@ -1,7 +1,5 @@
 //! `tools.ozone.queue.deleteQueue`, `tools.ozone.report.reassignQueue` and
-//! `tools.ozone.queue.routeReports`
-//! (`ozone/api/queue/{deleteQueue,routeReports}.ts`,
-//! `ozone/report/reassign.ts`, , 620-850`).
+//! `tools.ozone.queue.routeReports`.
 //!
 //! - `deleteQueue` (moderator+, `401`): `migrateToQueueId` equal to
 //!   `queueId` is `400 InvalidRequest` (a stated divergence); both queues

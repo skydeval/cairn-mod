@@ -60,7 +60,7 @@ pub const RULES_PATH: &str = "/ui/configure/safelink/rules";
 pub const EVENTS_PATH: &str = "/ui/configure/safelink/events";
 /// The add form's target.
 pub const ADD_PATH: &str = "/ui/configure/safelink/add";
-/// Rows per page, as the stock UI ().
+/// Rows per page, as the stock UI.
 pub const PAGE: i64 = 25;
 
 /// The copy script's path.
@@ -77,7 +77,7 @@ pub const SHARING_NOTE: &str = "A rule's URL and comment are shown to every team
      asks whether a URL has a rule.";
 /// The edit form's note for an `ozone/default` rule.
 pub const CLEARS_NOTE: &str = "Saving without a comment clears the rule's comment.";
-/// The replace notice (the stock UI's, ).
+/// The replace notice (the stock UI's).
 pub const REPLACE_NOTE: &str = "Submitting removes this rule and adds a new ozone/default rule. \
      Rules from other sources will not override this after replacing the rule.";
 /// The remove form's note for a rule of another source.
@@ -713,7 +713,7 @@ async fn landing(
     }
 }
 
-/// The stock form's check (): not empty; a `url`
+/// The stock form's check: not empty; a `url`
 /// pattern starts with `http://` or `https://` (any case); a `domain`
 /// pattern does not.
 ///

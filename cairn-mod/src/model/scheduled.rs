@@ -1,5 +1,5 @@
 //! Scheduled actions, ported
-//! from Ozone's `scheduled-action/service.ts` and its three endpoints.
+//! from Ozone's scheduled-action service and its three endpoints.
 //!
 //! - [`TakedownAction`] and [`Scheduling`]: `scheduleAction`'s `action` and
 //!   `scheduling`, validated as an `emitEvent` takedown's fields would be
@@ -38,11 +38,11 @@ use crate::model::events::{
 use crate::model::reports::check_no_nul;
 use crate::model::subject::Subject;
 
-/// The one scheduled action type's `$type` (`lex/moderation/scheduleAction.json`).
+/// The one scheduled action type's `$type` (Ozone's).
 pub const TAKEDOWN_TYPE: &str = "tools.ozone.moderation.scheduleAction#takedown";
 /// The stored `action` of a scheduled takedown.
 pub const ACTION_TAKEDOWN: &str = "takedown";
-/// The tag a scheduled takedown adds ().
+/// The tag a scheduled takedown adds (Ozone's).
 pub const SCHEDULED_TAG: &str = "scheduled-takedown";
 /// At most this many subjects per call (the lexicons).
 pub const MAX_SUBJECTS: usize = 100;
@@ -51,14 +51,14 @@ pub const MAX_EVENT_DATA_BYTES: usize = 64 * 1024;
 /// The four statuses.
 pub const STATUSES: [&str; 4] = ["pending", "executed", "cancelled", "failed"];
 
-/// The comment prefix of a fired takedown ().
+/// The comment prefix of a fired takedown (Ozone's).
 pub const FIRED_PREFIX: &str = "[SCHEDULED_ACTION] ";
 /// A fired takedown's comment when the schedule has none (Ozone's `||`).
 pub const FIRED_DEFAULT: &str = "Scheduled takedown executed";
 
-/// The duplicate refusal ().
+/// The duplicate refusal (Ozone's).
 pub const ALREADY_PENDING: &str = "A pending scheduled action already exists for this subject";
-/// The window refusal ().
+/// The window refusal (Ozone's).
 pub const BAD_WINDOW: &str = "executeAfter must be before executeUntil";
 /// The cancel refusal when nothing is pending.
 pub const NOTHING_PENDING: &str = "No pending scheduled actions found for subject";
@@ -700,7 +700,7 @@ impl Row {
     }
 }
 
-/// `scheduledActionView` () for a reader of `privacy`:
+/// `scheduledActionView` (Ozone's) for a reader of `privacy`:
 /// optional fields only when set; datetimes at millisecond precision in
 /// UTC; `eventData.emailContent` only with `privacy.view`.
 pub fn view(r: &Row, privacy: crate::auth::privacy::Privacy) -> Value {

@@ -1,7 +1,6 @@
 //! Queue membership: `tools.ozone.queue.assignModerator`,
 //! `unassignModerator` and `getAssignments`
-//! (`ozone/api/queue/{assignModerator,unassignModerator}.ts`,
-//! , 262-392`).
+//! (Ozone's).
 //!
 //! - `assignModerator`: `did` must be a DID (`400 InvalidRequest`, before
 //!   the role check); moderator+ (`403 Forbidden`); another DID needs an

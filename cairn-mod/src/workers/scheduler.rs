@@ -26,7 +26,7 @@
 //! takedown with every E5 call on the background class and an `emitEvent`
 //! account takedown's budget, started when the capture starts, and the event
 //! transaction, which takes the row `FOR UPDATE` after the chain-tip lock,
-//! re-checks it under the lock and marks it `executed` with the takedown
+//! re-checks it under the lock and marks it `executed` with the takedown.
 //! The scheduler acts as the service: `created_by` is the row's, no
 //! role is checked.
 //!
@@ -89,10 +89,10 @@ pub const REVERSER_WAIT: Duration = Duration::from_secs(30);
 /// A deferred row is logged at most this often.
 pub const DEFERRAL_LOG_EVERY: Duration = Duration::from_secs(3600);
 /// A window row with no `executeUntil` closes this long after
-/// `executeAfter` ().
+/// `executeAfter` (Ozone's).
 pub const DEFAULT_WINDOW: chrono::TimeDelta = chrono::TimeDelta::seconds(30);
 
-/// The fail message for a taken-down account ().
+/// The fail message for a taken-down account (Ozone's).
 pub const ALREADY_TAKEN_DOWN: &str = "Account is already taken down";
 /// The labeler-key refusals the retry list gains: a
 /// fire refused with one of these leaves the row `pending`.
@@ -227,8 +227,7 @@ fn clear_deferral(pool: &PgPool, id: i64) {
         .remove(&key(pool, id));
 }
 
-/// The scheduler's email comment when delivered (Ozone's `join('.')`,
-/// ).
+/// The scheduler's email comment when delivered (Ozone's `join('.')`).
 pub const EMAIL_DELIVERED: &str = "Communication attached to scheduled action.";
 /// The same when not delivered.
 pub const EMAIL_FAILED: &str = "Communication attached to scheduled action.Email delivery failed";

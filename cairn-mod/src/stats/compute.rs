@@ -1,5 +1,5 @@
 //! One stats computation and its guarded write
-//! (, 412-577, 670-768`).
+//! (Ozone's).
 //!
 //! **Snapshot.** A computation opens a `READ ONLY` transaction at
 //! `REPEATABLE READ` whose first statement is `SELECT
