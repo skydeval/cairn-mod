@@ -21,9 +21,9 @@
 {% if !contract_needed.is_empty() %}<p class="muted contract-needed">{{ contract_needed }}</p>{% endif %}
 <label><input type="radio" name="kind" value="labels_only"> Labels-only labeler: publishes labels only, no reports</label></fieldset>
 {% if umbrae_offered %}<fieldset><legend>Visibility (fixed once created)</legend>
-<label><input type="checkbox" name="umbrae" value="1"> Umbrae: no account, DID document or host; its labels and its existence reach Horizon members only, and inside cairn only members with a role on it see it</label>
+<label><input type="checkbox" name="umbrae" value="1"> Umbrae: no account, DID document or host; its labels and its existence reach prism's members only, and inside cairn only members with a role on it see it</label>
 <fieldset class="umbrae-for"><legend>Whose labeler (Umbrae only)</legend>
-<label><input type="radio" name="umbrae_for" value="horizon" checked> Horizon's: its labels show to every Horizon member</label>
+<label><input type="radio" name="umbrae_for" value="horizon" checked> Every member's: its labels show to every member prism serves</label>
 <label><input type="radio" name="umbrae_for" value="community"> A community's: its labels show only to one Umbrae community's members, as the community's app says. cairn keeps no member list for it.</label>
 <label>Managing app (its service ref, <code>did#serviceId</code>) <input name="community_app" placeholder="did:web:prism.example#umbrae_app"></label>
 <label>Community key (lowercase letters, digits and dashes) <input name="community_key"></label></fieldset></fieldset>{% endif %}

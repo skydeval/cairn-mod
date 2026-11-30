@@ -1,11 +1,11 @@
 # Restoring the database
 
-This page is for the operator who has to restore cairn's database from a
-backup. It is a runbook: read it once now, so you know what to keep (see
+This page is for the operator who has to restore cairn-mod's database
+(cairn for short, as its command is named) from a backup. It is a runbook: read it once now, so you know what to keep (see
 [Backups](running.md#backups)), and follow it step by step on the day.
 
 You don't need it for anything else. Upgrades, restarts and moving hosts
-with the current database are covered in [Running cairn](running.md).
+with the current database are covered in [Running cairn-mod](running.md).
 
 The commands it uses, in order:
 
@@ -21,7 +21,7 @@ The commands it uses, in order:
 | link services | `cairn admin safelink-extract --out <file>` | Writes the link-safety history as JSON (mode `0600`). |
 
 Some words used below: the **outbox** is cairn's list of takedowns and
-reversals to push to community PDSes, one **row** per push; the **timed
+reversals to push to PDS targets, one **row** per push; the **timed
 reverser** is the worker that ends suspensions and timed labels; a
 **label head** is the highest sequence number in one labeler identity's
 label stream.
@@ -32,7 +32,7 @@ prism has already applied every label cairn issued after the backup. When
 cairn comes back with an older label history, prism replays cairn's labels
 from the start: takedowns made after the backup are lifted at prism,
 reversals made after it are undone, and other labels are dropped or come
-back, until you replay them. Community PDSes, scheduled takedowns, strikes
+back, until you replay them. PDS targets, scheduled takedowns, strikes
 and link services all need the same care. The steps below handle each.
 
 Two steps can only be done at one moment: step 2 while `cairn serve` is

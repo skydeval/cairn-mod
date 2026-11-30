@@ -31,8 +31,10 @@ use crate::db::audit::{NewConfigChange, append_config_change};
 use crate::error::XrpcError;
 
 /// The accepted community clients when a labeler names none: the OAuth
-/// `client_id`s of the Horizon client (web, then native).
-pub const DEFAULT_CLIENTS: [&str; 2] = [
+/// `client_id`s of the Zenith client, then of the Horizon client (web, then
+/// native).
+pub const DEFAULT_CLIENTS: [&str; 3] = [
+    "https://atzenith.social/client-metadata.json",
     "https://nearhorizon.app/oauth-client-metadata.json",
     "https://nearhorizon.app/oauth-client-metadata-native.json",
 ];
@@ -48,7 +50,7 @@ pub const REFUSAL: &str = "CommunityOnly";
 
 /// The refusal's message.
 pub const REFUSAL_MESSAGE: &str =
-    "This labeler accepts reports only from community members signed in through Horizon";
+    "This labeler accepts reports only from community members signed in through an accepted app";
 
 /// A labeler's reporting setting.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -245,6 +247,22 @@ mod tests {
             !not_only.hides_from_other_apps(),
             "hiding needs community only"
         );
+    }
+
+    #[test]
+    fn the_default_clients_are_zenith_and_horizon() {
+        let only = Reporting {
+            community_only: true,
+            ..Reporting::default()
+        };
+        for c in [
+            "https://atzenith.social/client-metadata.json",
+            "https://nearhorizon.app/oauth-client-metadata.json",
+            "https://nearhorizon.app/oauth-client-metadata-native.json",
+        ] {
+            assert!(only.admits(Some(c)), "{c}");
+        }
+        assert_eq!(only.accepted_clients().len(), 3);
     }
 
     #[test]

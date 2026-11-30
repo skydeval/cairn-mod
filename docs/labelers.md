@@ -1,9 +1,11 @@
 # Labelers
 
-This page is for whoever sets up and looks after cairn's labelers: usually
-the operator and the team's owner or admins. It explains what a labeler
-is, the three layers one labeler can work on (public, kryphocron and
-Umbrae), and how to add, publish and retire one.
+This page is for whoever sets up and looks after cairn-mod's labelers:
+usually the operator and the team's owner or admins. One instance runs as
+many labelers as you need, for a small community or a large network. This
+page explains what a labeler is, the three layers one labeler can work on
+(public, kryphocron and Umbrae), and how to add, publish and retire one.
+It calls cairn-mod cairn for short, as its command is named.
 
 Moderators don't need most of it. The short version for them is in
 [Moderating](moderating.md#labelers-and-layers).
@@ -33,10 +35,10 @@ Apps and appviews that follow a labeler act on its labels: they show a
 warning, blur an image, or hide the content.
 
 One `cairn serve` runs one or more labelers. Each is its own labeler on
-the network, with its own DID, signing key, label stream and hostname.
-Running several lets one community keep separate services, such as a
-regional moderation team or an opt-in labeling service, on one install
-with one team.
+the network, with its own DID, signing key, label definitions, label
+stream, hostname and team. Run as many as you need side by side: a
+primary labeler for the whole network, a regional one, a community's own,
+a topical tagger. You create, publish and retire them from the UI.
 
 - **The primary labeler** comes from the configuration file: its public
   identity is `[service]` and its kryphocron twin is `[private_labeler]`.
@@ -64,8 +66,9 @@ screen. Each moderation labeler's cases stay its own.
 
 ## One labeler, three layers
 
-A community's content sits on up to three layers, and a moderation labeler
-can work on all of them.
+Content sits on up to three layers, and a moderation labeler can work on
+all of them. The kryphocron and Umbrae layers need
+[prism](integrations.md#prism); the public layer doesn't.
 
 | Layer | What is on it | How the labeler is present there |
 |---|---|---|
@@ -103,7 +106,8 @@ public identity at all. Those are [Umbrae labelers](#umbrae-labelers).
 cairn's screens and these docs say **kryphocron** and **Umbrae**. Some
 stored and wire names were chosen earlier and can't change without
 breaking the services that use them. They say "private" where the docs say
-kryphocron, and "hidden" where the docs say Umbrae:
+kryphocron, "hidden" where the docs say Umbrae, and "horizon" for things
+that work in any client:
 
 | Name | Where | Means |
 |---|---|---|
@@ -116,7 +120,10 @@ kryphocron, and "hidden" where the docs say Umbrae:
 | `tools.cairn.appview.listPrivatePosts` | a method cairn calls on prism | lists kryphocron posts (and Umbrae posts) |
 | `/ui/media/private/` | UI media path | kryphocron media |
 | `[prism] hidden_posts` | configuration file | whether cairn reads Umbrae posts from prism |
-| `horizon.hidden_posts` | permission | reading Umbrae posts in Horizon |
+| `horizon.hidden_posts` | permission | reading Umbrae posts in the client |
+| `horizon.reveal` | permission | using Reveal on kryphocron posts, in a client that supports Reveal |
+| `[service] horizon_url` | configuration file | a fallback for the client "Open in" links lead to |
+| `horizon` | the `umbrae_for` value of a new Umbrae labeler | a labeler for every member prism serves, not one community's |
 | `tools.cairn.moderation.defs#hiddenPostRef` | report and event subjects | a reference to an Umbrae post |
 | `tools.cairn.team.getHiddenPostReaders`, `tools.cairn.appview.getHiddenBlob` | methods between cairn and prism | Umbrae-post readers; an Umbrae post's media |
 | `/ui/media/hidden/` | UI media path | Umbrae media |
@@ -203,8 +210,8 @@ setup resumes at the first step not done.
 10. **Activate.** Activation checks every identity's DID document again.
     From then on the DIDs and hosts are fixed.
 
-Then grant roles on the labeler's Team tab, and ask prism's operator to
-add the new DIDs. Until prism confirms an identity, cairn doesn't rely on
+Then grant roles on the labeler's Team tab and, if you use prism, ask
+prism's operator to add the new DIDs. Until prism confirms an identity, cairn doesn't rely on
 prism for that labeler's takedowns. `cairn admin labeler probe <did>`
 checks now, and `cairn serve` asks hourly.
 
@@ -343,8 +350,10 @@ Its **Who can report** tab can restrict that.
   which app it came from, and that app is on the accepted list. Everything
   else is refused with `403 CommunityOnly` and nothing is stored. Accounts
   on other PDSes, and app-password sessions, can't report.
-- **Accepted apps** default to Horizon's. List others one per line, by
-  OAuth client id.
+- **Accepted apps** default to Zenith's
+  (`https://zenith.example.com/client-metadata.json`) and Horizon's (its web
+  and native client ids). List others one per line, by OAuth client id;
+  a list replaces the default.
 - **Also hide reporting from other apps** (only with community only). The
   service record is published so that other apps don't offer the labeler
   for reports. Labels and subscriptions still work everywhere. It takes
@@ -379,7 +388,7 @@ is `cairn admin labeler delete`.
 ## The kryphocron layer
 
 Kryphocron posts are posts only their audience can read. prism serves
-them to the community's members, and an ordinary public label on one
+them to that audience, and an ordinary public label on one
 would say something, to everyone, about a post most people can't see.
 
 So a moderation labeler that moderates kryphocron posts has a
@@ -399,7 +408,7 @@ consumer.
   twin pass five paths: the DID document, the two label routes and the two
   profile routes (see [Running cairn](running.md#the-reverse-proxy)).
 - **Without a twin**, a labeler doesn't moderate kryphocron posts.
-- **The author must be a community member**, as prism reports it. While
+- **The author must be one of prism's members**, as prism reports it. While
   prism's membership answer can't be had, a new kryphocron post can't be
   admitted (`503 MembershipUnavailable`); the status header says only new
   kryphocron posts are waiting.
@@ -473,7 +482,7 @@ and nobody outside the membership can tell it exists. It is a set of
 Umbrae records that prism pulls from cairn and shows to members.
 
 Use one when the labeling itself should stay inside the membership: for
-example, labels only Horizon's members see, or labels only a chosen list
+example, labels only prism's members see, or labels only a chosen list
 of them sees.
 
 ### Creating one
@@ -483,8 +492,8 @@ step. It is offered only while Umbrae is on, and needs
 `instance.labelers`.
 
 - **Type**: moderation or labels-only.
-- **Whose labeler**: Horizon's (its labels can reach every Horizon
-  member), or one community's (see
+- **Whose labeler**: every member's (its labels can reach every member
+  prism serves), or one community's (see
   [Community labelers](#community-labelers)). Fixed once created.
 - The setup has three steps: type and name, definitions (and reasons, for
   a moderation labeler), and activate. There is no identity, account, key,
@@ -566,8 +575,9 @@ notification and appeal, and none of it names the Umbrae labeler.
 ## Community labelers
 
 A community labeler is an Umbrae labeler for one community: its labels
-show only to that community's members. Run one cairn instance per
-community.
+show only to that community's members. Each is for one community; an
+instance can run community labelers for several communities beside its
+other labelers.
 
 A community is named by its managing app and its key in that app. To set
 one up, create an Umbrae labeler, choose **A community's** under **Whose
@@ -722,8 +732,8 @@ appview, as for any labeler. Those services see that a read happened, with
 no labeler named. An Umbrae post is never read that way.
 
 **Inside cairn, the whole moderation team can read an Umbrae post** when a
-case involves it, as with kryphocron posts. Reading Umbrae posts in
-Horizon is a separate permission, `horizon.hidden_posts` (see
+case involves it, as with kryphocron posts. Reading Umbrae posts in a
+client is a separate permission, `horizon.hidden_posts` (see
 [Moderating](moderating.md#kryphocron-and-umbrae-posts)).
 
 A disabled Umbrae labeler stays listed to prism: its labels still show to

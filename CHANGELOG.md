@@ -9,25 +9,33 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [0.2.0] - 2026-11-30
 
-Umbrae support. One moderation labeler now covers three layers of content
-(public posts, kryphocron posts and Umbrae posts) and the team works all
-three from one set of lists. Umbrae is a way to keep posts inside a
-membership; it is optional, off by default, and needs a build with the
-`umbrae` feature.
+Setup in the browser, and Umbrae support. A new install is a domain in the
+compose file, `docker compose up -d` and a setup wizard. One moderation
+labeler now covers three layers of content (public posts, kryphocron
+posts and Umbrae posts) and the team works all three from one set of
+lists. Umbrae is a way to keep posts inside a membership; it is optional,
+off by default, and needs a build with the `umbrae` feature.
 
 ### Added
 
+- **First-run setup in the browser.** A new Compose install prints a
+  one-time setup key in its log, and a wizard at `/setup` names the owner
+  and the service, generates the keys and writes the configuration.
+  Configuring by file remains for those who prefer it.
+- **A Cloudflare switch** in the wizard and under Configure → Proxy, for a
+  domain behind Cloudflare's proxy.
 - **Umbrae labelers**, behind the optional `umbrae` cargo feature and
   `[umbrae] enabled`: labelers with no DID document, host, key or account
-  of their own, whose labels and existence reach only Horizon's members,
+  of their own, whose labels and existence reach only prism's members,
   or a chosen audience of them, through prism. Moderation and
   labels-only kinds; flags to a public labeler in place of takedowns; and
   visibility inside cairn limited to members with a role on the labeler.
-- **Reports from the client.** Horizon sends reports about Umbrae posts
-  to cairn directly (`tools.cairn.report.createDirectReport`,
+- **Reports from the client.** A client such as Zenith sends reports about
+  Umbrae posts to cairn directly (`tools.cairn.report.createDirectReport`,
   `getMyDirectReports`).
 - **Umbrae posts read from prism** under `[prism] hidden_posts = "read"`,
-  and the `horizon.hidden_posts` permission for reading them in Horizon.
+  and the `horizon.hidden_posts` permission for reading them in the
+  client.
 - **Three layers for one labeler.** A moderation labeler's page has a
   Kryphocron tab and an Umbrae tab beside its Overview. Moderators pick a
   labeler, never a layer: whatever they do to a subject is carried out on
@@ -58,7 +66,7 @@ membership; it is optional, off by default, and needs a build with the
   role and the `verification.manage` permission.
 - **Verification badges.** Besides the standard verification, the verifier
   can award the badges prism defines. cairn names its verifier to prism,
-  so Horizon shows them.
+  so clients that read badges through prism, such as Zenith, show them.
 - **Verifier setup in the UI.** Configure → Verification sets the verifier
   up, with a kept sign-in as the verifier account, and no configuration
   file change or restart.
@@ -112,12 +120,16 @@ membership; it is optional, off by default, and needs a build with the
 - A public labeler's `/.well-known/did.json` can be read from a browser on
   any origin. A kryphocron twin's cannot.
 - `[service] horizon_url` is now only a fallback for the client setting.
+- Community-only reporting accepts Zenith's OAuth client id
+  (`https://zenith.example.com/client-metadata.json`) by default, beside
+  Horizon's.
 - Appearance moved into Preferences.
 - **The compose layout.** The compose file, its Caddyfile and an example
   configuration are in `cairn-mod/deploy/`. `cairn.toml` and the key
   files it names sit in one `config/` folder, mounted read-only; the key
-  directory is the `cairn-keys` volume; and `CAIRN_OWNER` in `.env` names
-  the owner on the first start.
+  directory is the `cairn-keys` volume; the setup wizard writes its
+  configuration to the `cairn-config` volume; and, when configuring by
+  file, `CAIRN_OWNER` in `.env` names the owner on the first start.
 - The image runs `cairn migrate` before every `cairn serve`.
 - Accounts are shown by their handle throughout the UI.
 - The documentation is reorganised into six guides.
@@ -137,7 +149,7 @@ membership; it is optional, off by default, and needs a build with the
   reports, queues, settings, sets, team, communication templates and
   scheduled actions.
 - cairn's own API (`tools.cairn.*`): roles and permissions, labeler
-  discovery, report reason sets, and the endpoints Horizon and prism use.
+  discovery, report reason sets, and the endpoints clients and prism use.
 - Several labelers per instance, each moderation or labels-only, with
   its own DID, signing key, label definitions and published service record.
   Publishing signs in as the labeler, writes the records, and keeps no
@@ -157,9 +169,9 @@ membership; it is optional, off by default, and needs a build with the
   statistics.
 - A web UI with live editing, per-member card layouts, and an appearance
   picker.
-- Integrations: Horizon (Reveal in Horizon, profile links), Aurora Locus
-  community PDSes (community-only reporting, the trust link for labeler
-  accounts), and prism.
+- Integrations: clients (Reveal, profile links), Aurora Locus PDSes
+  (community-only reporting, the trust link for labeler accounts), and
+  prism.
 - Deployment templates for Docker Compose, Caddy and nginx; backup and
   restore with replay.
 

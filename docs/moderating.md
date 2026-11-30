@@ -1,11 +1,14 @@
-# Moderating with cairn
+# Moderating with cairn-mod
 
-This page is for the moderation team: the people who sign in to cairn's
-web UI to handle reports. It walks through the screens and the daily work
-first, then the things you set up once (roles, verification, link-safety
-rules) and the figures cairn keeps.
+This page is for the moderation team: the people who sign in to
+cairn-mod's web UI to handle reports, whether that is two moderators for a
+small community or a full trust and safety team for a large network. It
+walks through the screens and the daily work first, then the things you
+set up once (roles, verification, link-safety rules) and the figures
+cairn-mod keeps. The page calls it cairn for short, as its command is
+named.
 
-If you run the server, start with [Running cairn](running.md). If you are
+If you run the server, start with [Running cairn-mod](running.md). If you are
 setting up a labeler, see [Labelers](labelers.md).
 
 Contents:
@@ -32,8 +35,9 @@ Contents:
 
 ## The basics
 
-cairn follows the model of Ozone, Bluesky's moderation tool, so anyone who
-has used Ozone will recognise it.
+cairn uses the standard ATProto moderation terms, the same ones Ozone,
+Bluesky's moderation tool, uses, so anyone who has moderated on ATProto
+will recognise them.
 
 - A **subject** is what gets moderated: an account, a record (a post, a
   profile, a list), or a chat message or conversation.
@@ -44,8 +48,8 @@ has used Ozone will recognise it.
 - A **label** is a signed statement about a subject, such as `spam`. Apps
   that follow your labeler act on it.
 - A **takedown** is the strongest action: the subject is hidden by every
-  app that follows the labeler and, on your community's own PDS, no longer
-  served at all.
+  app that follows the labeler and, on a PDS your operator has connected
+  to cairn, no longer served at all.
 
 You sign in at `/ui` with your own ATProto account. cairn uses the
 sign-in only to learn who you are, then checks that you have a role. With
@@ -194,8 +198,8 @@ Whichever layout you use, a subject has a full screen with everything
 known about it:
 
 - **Post**: the post as a client would show it, with up to two posts above
-  it in the thread. An "Open in" link opens it in your community's client,
-  if one is set.
+  it in the thread. An "Open in" link opens it in the client your team
+  has chosen, if one is set.
 - **Current labels**, by labeler.
 - **What cairn captured**: the versions of the record cairn holds. cairn
   keeps its own copies as evidence, so you see what was actually posted
@@ -263,8 +267,8 @@ who can label, mute or take down.
 Type any of these and press **Pull it up**:
 
 - a handle or a DID (the account);
-- a post link from bsky.app or your community's client, or a profile
-  link;
+- a post link from bsky.app or from a client that uses the same address
+  form, or a profile link;
 - an `at://` address, by DID or by handle;
 - an `at:space/` address (an Umbrae post or repost).
 
@@ -305,12 +309,15 @@ the author's PDS when prism can't serve it). An uncaptured kryphocron post
 in a listing has a **Capture** button. If cairn holds no copy of an Umbrae
 post yet, its card says so.
 
-**Two permissions cover reading in Horizon**, which is a different thing
-from reading in cairn:
+**Two permissions cover reading in a client**, which is a different thing
+from reading in cairn. prism reads who holds them and enforces them. Their
+stored names say "horizon" (see
+[Names you will see](labelers.md#names-you-will-see)), but they apply in
+any client that supports them:
 
-- `horizon.reveal`: use Reveal in Horizon on this labeler's kryphocron
-  posts. Only `owner` holds it by default.
-- `horizon.hidden_posts`: read Umbrae posts in Horizon. Every built-in
+- `horizon.reveal`: use Reveal on this labeler's kryphocron posts, in a
+  client that supports Reveal. Only `owner` holds it by default.
+- `horizon.hidden_posts`: read Umbrae posts in the client. Every built-in
   role except `verifier` holds it by default.
 
 **"Open in" links.** A kryphocron post gets an "Open in" link only when
@@ -379,7 +386,7 @@ A moderator's email to an account goes through that account's own PDS.
 cairn has no mail server.
 
 - **It is delivered only where the PDS trusts cairn** to send email. Your
-  operator sets that up for your community's PDS. Elsewhere the PDS
+  operator sets that up for each PDS connected to cairn. Elsewhere the PDS
   refuses, and the email is recorded as not delivered; the account's inbox
   still says a message was sent, not what it said.
 - The composer marks accounts whose PDS is known to accept email. Any
@@ -456,7 +463,7 @@ The Queue and Events screens can filter by age-assurance state.
 ## The inbox and appeals
 
 People outside the team see the results of moderation through an
-**inbox** in their app (Horizon has one):
+**inbox**, in a client that shows one (Horizon's app has one):
 
 - A **reporter** sees the outcome of their reports.
 - An **author** sees what was done to their posts and account, the labels
@@ -498,9 +505,9 @@ and instance-wide.
 | Role | Rank | Holds |
 |---|---|---|
 | `owner` | 0 | everything, always; can't be edited or deleted |
-| `admin` | 1 | everything except creating labelers, editing roles, and Reveal in Horizon |
-| `moderator` | 2 | view and triage cases, manage queues, labels and system labels, takedowns, re-index notes, mutes, divert, scheduled actions, email, sets, link-safety rules, statistics, age-assurance override and purge, chat context, sensitive details, Umbrae posts in Horizon |
-| `triage` | 3 | view and triage cases, send email through the API, statistics, Umbrae posts in Horizon |
+| `admin` | 1 | everything except creating labelers, editing roles, and Reveal in a client |
+| `moderator` | 2 | view and triage cases, manage queues, labels and system labels, takedowns, re-index notes, mutes, divert, scheduled actions, email, sets, link-safety rules, statistics, age-assurance override and purge, chat context, sensitive details, Umbrae posts in the client |
+| `triage` | 3 | view and triage cases, send email through the API, statistics, Umbrae posts in the client |
 | `verifier` | 4 | view cases, and grant and revoke verifications |
 
 All but `owner` can be edited like any role you create.
@@ -548,8 +555,8 @@ Per labeler:
 | `labeler.definitions` | edit the labeler's label definitions and reasons |
 | `labeler.setup` | the labeler's identity, layers, reporting settings and accounts |
 | `labeler.publish` | publish the labeler's records |
-| `horizon.reveal` | use Reveal in Horizon on this labeler's kryphocron posts |
-| `horizon.hidden_posts` | read Umbrae posts in Horizon |
+| `horizon.reveal` | use Reveal on this labeler's kryphocron posts, in a client that supports Reveal |
+| `horizon.hidden_posts` | read Umbrae posts in the client |
 
 Two choices differ from Ozone on purpose. Muting needs `mutes` (Ozone lets
 triage mute, and a mute hides a subject from the queue). And a takedown or
@@ -615,7 +622,8 @@ This needs `labeler.setup` on the primary labeler (owners and admins).
    - **Jetstream**: a `wss` URL the index follows live. Empty, the index
      is brought up to date once a day.
    - **Name the verifier to prism** (on by default): tells prism to trust
-     this verifier, so Horizon shows its badges.
+     this verifier, so clients that read badges through prism, such as
+     Zenith, show them.
 4. Give cairn a way to write to the verifier's repo: press **Sign in as
    the verifier** and sign in as that account. cairn asks only for the
    verification records, keeps the session, and refreshes it as it goes.
@@ -691,8 +699,9 @@ standard verification.
 ### Who trusts your verifier
 
 Each app decides. Bluesky's app counts verifications only from issuers on
-its own list. prism trusts the verifier cairn names to it, so Horizon
-shows your badges with no further step. Configure → Verification shows
+its own list. prism trusts the verifier cairn names to it, so clients
+that read badges through prism, such as Zenith, show your badges with no
+further step. Configure → Verification shows
 whether prism has read the current verifier: **confirmed** once it has,
 **pending** before then. Pending is not an error. The screen also has a
 note the team keeps on which apps trust the verifier.
@@ -727,7 +736,8 @@ safety**. Reading rules is open to the whole team; changing them needs the
 
 **cairn itself enforces nothing.** A rule takes effect only in a **link
 service** that follows cairn's rules and checks the links a client sends
-it (Horizon has one). Connecting one is the operator's job: see
+it (Zenith checks profile links against one). Connecting one is the
+operator's job: see
 [Integrations](integrations.md#link-services).
 
 Things to know when writing rules:

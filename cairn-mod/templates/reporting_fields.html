@@ -2,13 +2,13 @@
 <legend>Who can report</legend>
 <p class="muted">By default anyone can report to this labeler, from any app and any PDS.</p>
 <label><input type="checkbox" name="community_only" value="on"{% if reporting.community_only %} checked{% endif %}> Restrict reporting access to community only (<a href="#locus-requirement">requires an Aurora Locus PDS</a>)</label>
-<p class="muted">Only members signed in to Horizon through an Aurora Locus PDS can report. Reports from anywhere else are refused.</p>
+<p class="muted">Only members signed in to an accepted app through an Aurora Locus PDS can report. Reports from anywhere else are refused.</p>
 <label class="sub-option"><input type="checkbox" name="hide_other_apps" value="on"{% if reporting.hide_other_apps %} checked{% endif %}> Also hide reporting from other apps</label>
 <p class="muted sub-option">Other apps then don't offer this labeler for reports. People can still subscribe to its labels everywhere. This only applies with community only ticked, and takes effect when you publish.</p>
 <details id="locus-requirement" class="locus-requirement"><summary>What community only needs</summary>
 <p>A report reaches this labeler through the reporter's PDS, which signs it. An Aurora Locus PDS adds the app the member signed in with (its OAuth <code>client_id</code>) to that signature, and cairn checks it. Members on other PDSes, bsky.social included, and app-password sign-ins carry no such mark, so their reports are refused.</p>
-<label>Accepted apps, one OAuth <code>client_id</code> per line (leave empty for Horizon)
+<label>Accepted apps, one OAuth <code>client_id</code> per line (leave empty for Zenith and Horizon)
 <textarea name="clients" rows="3" placeholder="{% for d in reporting.defaults %}{{ d }}&#10;{% endfor %}">{{ reporting.clients }}</textarea></label>
-<p class="muted">Empty means Horizon: {% for d in reporting.defaults %}<code>{{ d }}</code>{% if !loop.last %}, {% endif %}{% endfor %}.</p>
+<p class="muted">Empty means Zenith and Horizon: {% for d in reporting.defaults %}<code>{{ d }}</code>{% if !loop.last %}, {% endif %}{% endfor %}.</p>
 </details>
 </fieldset>

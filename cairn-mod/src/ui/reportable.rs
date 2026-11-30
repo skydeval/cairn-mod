@@ -180,8 +180,8 @@ pub fn of_labeler(entry: &Entry) -> Option<Reportable> {
 const HIDDEN: &str = "Its Who can report tab hides reporting from other apps.";
 
 /// Said when a labeler is community only.
-const COMMUNITY_ONLY: &str = "Only community members signed in to Horizon through an Aurora \
-     Locus PDS can send reports; cairn refuses the rest (its Who can report tab).";
+const COMMUNITY_ONLY: &str = "Only community members signed in to an accepted app through an \
+     Aurora Locus PDS can send reports; cairn refuses the rest (its Who can report tab).";
 
 #[cfg(test)]
 mod tests {

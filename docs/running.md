@@ -1,10 +1,12 @@
-# Running cairn
+# Running cairn-mod
 
-This page is for the operator: the person who installs cairn, keeps it
-running, upgrades it and backs it up. It starts with an install you can
-follow top to bottom, then covers the proxy, the configuration file,
-upgrades, backups, monitoring, relays, CDN invalidation and the command
-line.
+This page is for the operator: the person who installs cairn-mod, keeps
+it running, upgrades it and backs it up, for a small community or a large
+network. It starts with an install you can follow top to bottom (the
+setup wizard), then covers configuring by file, the proxy, the
+configuration file, upgrades, backups, monitoring, relays, CDN
+invalidation and the command line. The page calls it cairn for short, as
+its command is named.
 
 If you moderate but don't run the server, read
 [Moderating](moderating.md) instead.
@@ -44,12 +46,11 @@ Contents:
   generates the keys.
 - **An OAuth client key**, which the web UI uses for sign-in. The wizard
   generates it too.
-- **A prism.** prism is the appview that indexes kryphocron posts. It
-  tells cairn who the community's members are, serves cairn the records it
-  captures, and enforces cairn's labels. cairn starts without one, but
-  everything that depends on prism waits until `[prism]` is configured.
-  See [Integrations](integrations.md#prism) for what to ask prism's
-  operator.
+- **A prism, for the kryphocron and Umbrae layers only.** prism is the
+  appview that serves kryphocron and Umbrae content and enforces cairn's
+  labels on it. Public moderation works without one; what depends on
+  prism waits until `[prism]` is configured. See
+  [Integrations](integrations.md#prism) for what to ask prism's operator.
 
 Three words come up everywhere below:
 
@@ -112,7 +113,8 @@ refuses to start setup with the placeholder domain.
 - **Cloudflare:** tick the box if the domain is behind Cloudflare's proxy
   (the orange cloud). See [Behind Cloudflare's proxy](#behind-cloudflares-proxy).
 - **The kryphocron twin's host**, **prism**, **the client** and **the
-  relays**: each on its own step, each with a Skip button. Skipping the
+  relays**: each on its own step, each with a Skip button. Skip prism if
+  you moderate public content only. Skipping the
   twin's host keeps the default, `kryphocron.` before your domain; the
   host can't change afterwards. Everything else can be set later.
 
@@ -121,7 +123,7 @@ Finishing writes cairn's configuration and three generated keys into the
 cairn then starts as a normal instance by itself, and the wizard and the
 key are gone for good.
 
-**5. Sign in** at `https://cairn.example.com/ui` as the owner.
+**5. Sign in** at `https://cairn.example.com/ui/login` as the owner.
 
 ### What setup mode is
 
@@ -298,13 +300,14 @@ refused.
 Without `CAIRN_OWNER`, name the owner yourself before the first start:
 `docker compose run --rm cairn migrate --owner you.example.com`.
 
-**5. Sign in** at `https://cairn.example.com/ui` with that account.
+**5. Sign in** at `https://cairn.example.com/ui/login` with that account.
 
 ### After the install
 
 From here:
 
-- Publish the labeler's records and ask prism's operator to follow it:
+- Add and publish your labelers, and, for the kryphocron and Umbrae
+  layers, ask prism's operator to follow them:
   [Labelers](labelers.md#publishing).
 - Add your team: [Moderating](moderating.md#roles-and-permissions).
 - Connect your PDS and your client: [Integrations](integrations.md).
@@ -494,9 +497,9 @@ never reach disk.
 
 Two numbers for planning: the largest images need about 87 KB/s from cairn
 to the moderator to arrive within cairn's time limit, and cairn opens at
-most 8 streams to any one source host, images and video together. Most
-media comes from the community's main PDS, so those 8 are shared by every
-moderator viewing media at once.
+most 8 streams to any one source host, images and video together. Where
+most media comes from one PDS, those 8 are shared by every moderator
+viewing media at once.
 
 ## Configuration
 
@@ -564,9 +567,9 @@ also a startup error, because keys must be files.
 | | `max_concurrent_streams` | 32 | Media streams at once, in all. |
 | | `max_concurrent_image_checks` | min(8, streams) | Images held for checking at once. Memory use is about this times `max_image_bytes`. |
 | | `sources` | none | Extra blob sources: `https://…/{did}/{cid}` templates that serve original bytes. |
-| `[enforcement]` | `reversal_settle_secs` | 120 | 30 to 3600. See [Integrations](integrations.md#community-pdses). |
+| `[enforcement]` | `reversal_settle_secs` | 120 | 30 to 3600. See [Integrations](integrations.md#pds-targets). |
 | | `admin_pds` | the first PDS target | The DID of the PDS target that account-search and hosting-history reads are passed to. Strict. |
-| `[[enforcement.pds]]` | `url`, `did` | none | A community PDS that carries out cairn's takedowns. Optional `previous` (earlier `{url, did}` pairs after a rename) and `headers_file` (extra headers sent on every call to it). Strict. |
+| `[[enforcement.pds]]` | `url`, `did` | none | A PDS target that carries out cairn's takedowns. Optional `previous` (earlier `{url, did}` pairs after a rename) and `headers_file` (extra headers sent on every call to it). Strict. |
 | `[[enforcement.appview]]` | `url`, `did` | none | An appview that takes cairn's account and blob takedowns the same way. Optional `previous`. Strict. |
 | `[blob_divert]` | `url` | none | A blob divert service (https). Without the section there is no divert. Strict. |
 | | `password_file` | none | Its admin password, in a `0600` file. Required with `url`. |
@@ -647,8 +650,8 @@ oauth_key_path = "/etc/cairn/oauth.key"
 
 ## Umbrae support in the build
 
-Umbrae is an optional layer: labelers and posts that only a community's
-members can see ([Labelers](labelers.md#the-umbrae-layer) explains it). It
+Umbrae is an optional layer: labelers and posts that only a group's or
+community's members can see ([Labelers](labelers.md#the-umbrae-layer) explains it). It
 is a cargo feature, `umbrae`, off by default. The default build, and the
 image the shipped `Dockerfile` builds, have no Umbrae support:
 
@@ -793,9 +796,9 @@ verify_fetches_per_minute = 60
 hosting_events = true
 ```
 
-- **Your community's PDSes must federate to the configured relays** and
-  have asked them to crawl. Otherwise cairn never sees their members'
-  changes.
+- **The PDSes of the accounts you moderate must federate to the
+  configured relays** and have asked them to crawl. Otherwise cairn never
+  sees their accounts' changes.
 - **Two relays are better than one.** Each covers the other's dropped
   events, and cairn writes each change once.
 - **`urls = []` turns the log off.** cairn then warns at startup, exports
@@ -1042,7 +1045,9 @@ its files only once its host is gone from DNS and the proxy.
 
 ### `cairn import ozone`
 
-Moves an existing Ozone instance to cairn: it reads a stopped Ozone's
+Part of the Ozone compatibility (see
+[Integrations](integrations.md#the-ozone-compatible-api)). It moves an
+existing Ozone instance to cairn: it reads a stopped Ozone's
 database and environment file and writes them into an empty cairn
 database, keeping the labeler's DID and key.
 

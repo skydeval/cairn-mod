@@ -1,16 +1,21 @@
 # Integrations
 
-This page is for the operator connecting cairn to the services around it,
-and for developers of those services. cairn has four kinds of neighbour:
+This page is for the operator connecting cairn-mod to the services around
+it, and for developers of those services, whether the instance serves a
+small community or a large network. It calls cairn-mod cairn for short, as
+its command is named. cairn has four kinds of neighbour:
 
 - **Clients**, the apps people use, which send reports and show labels:
-  Horizon, Zenith, and any Bluesky-compatible client.
-- **prism**, the appview that indexes kryphocron and Umbrae content and
-  enforces cairn's labels.
-- **Community PDSes**, such as Aurora Locus, which host the community's
-  accounts and carry out cairn's takedowns.
+  Zenith, the recommended client; Horizon; and any Bluesky-compatible
+  client.
+- **prism**, the appview that serves kryphocron and Umbrae content and
+  enforces cairn's labels on them. Only those two layers need it: public
+  moderation works without one.
+- **PDSes**, any of which can carry out cairn's takedowns once connected,
+  and Aurora Locus, which can also host and manage cairn's labeler
+  accounts.
 - **Tools that speak Ozone's API**: the stock Ozone UI, link services,
-  scripts.
+  scripts. This is a compatibility feature.
 
 Each has its own operator, so much of this page is what to ask them for.
 The last two sections list every API cairn serves.
@@ -20,13 +25,39 @@ Contents:
 - [Clients](#clients)
 - [prism](#prism)
 - [Umbrae](#umbrae)
-- [Community PDSes](#community-pdses)
+- [PDS targets](#pds-targets)
 - [Aurora Locus](#aurora-locus)
 - [Link services](#link-services)
 - [The Ozone-compatible API](#the-ozone-compatible-api)
 - [cairn's own methods](#cairns-own-methods)
 
 ## Clients
+
+### Zenith
+
+[Zenith](https://zenith.example.com) is the recommended client for
+cairn-mod. With a cairn-mod instance it:
+
+- shows labels on all three layers: public labels through the appview,
+  kryphocron labels, and Umbrae labels through prism, including the
+  primary labeler's Umbrae twin;
+- reports to cairn's [direct route](#for-the-client-reports-and-moderation),
+  Umbrae posts included;
+- reads Umbrae posts;
+- shows verification badges (see
+  [Moderating](moderating.md#verification-and-badges));
+- checks profile links against a [link service](#link-services).
+
+Zenith is configured at build time with plain environment variables.
+The one that names cairn is `CAIRN_URL`: cairn's base URL, the primary
+labeler's public host (`[service] public_url`).
+
+Its OAuth client id is `https://zenith.example.com/client-metadata.json`.
+[Community-only reporting](labelers.md#who-can-report) accepts it by
+default.
+
+To make Zenith the client "Open in" links lead to, set it as cairn's
+client ([below](#choosing-the-client)).
 
 ### Any Bluesky-compatible client
 
@@ -39,8 +70,8 @@ any client that supports labelers can:
   user's PDS.
 
 Such a client knows nothing of kryphocron or Umbrae content, and never
-sees those layers' labels. Labelers can also restrict reports to your
-community's own app (see [Labelers](labelers.md#who-can-report)).
+sees those layers' labels. A labeler can also restrict reports to chosen
+apps (see [Labelers](labelers.md#who-can-report)).
 
 ### Choosing the client
 
@@ -48,13 +79,14 @@ The "Open in" link on a post in cairn's UI opens that post or account in a
 client. An owner or an admin (anyone with `labeler.setup` on the primary
 labeler) chooses which under **Configure → Client**:
 
-- **Address**: the client's site, such as `https://bsky.app` or
-  `zenith.example.com`. https only, with no path.
+- **Address**: the client's site, such as `https://zenith.example.com` or
+  `https://bsky.app`. https only, with no path.
 - **Name**: what the link calls it ("Open in Zenith"). Left empty, it is
   the address's host.
 - **This client shows kryphocron and Umbrae posts**: leave it off for a
-  client that shows only public posts, such as Bluesky's. Tick it for
-  Horizon.
+  client that shows only public posts, such as Bluesky's. Tick it for a
+  client that opens kryphocron posts at the `/ppost/` address in the table
+  below.
 
 A save takes effect at once, with no restart, and is recorded in the audit
 log. The links use the address form the common clients share:
@@ -67,22 +99,21 @@ log. The links use the address form the common clients share:
 | an Umbrae post | no link |
 
 `[service] horizon_url` in the configuration file is an optional fallback:
-it applies only while nothing is saved on that screen, and is treated as
-Horizon. **Clear** returns to the file's value, or to no client and no
-links.
+it applies only while nothing is saved on that screen, and is treated as a
+client that shows kryphocron and Umbrae posts (see
+[Names you will see](labelers.md#names-you-will-see)). **Clear** returns
+to the file's value, or to no client and no links.
 
 ### Horizon
 
-Horizon is the client built for communities with kryphocron and Umbrae
-content. It sends reports to cairn, shows its labels, and has an inbox for
-reporters and authors.
+Horizon (nearhorizon.app) is another client that reports to cairn and
+shows its labels. Its app has an inbox for reporters and authors.
 
 - Set `EXPO_PUBLIC_CAIRN_LABELER_DID` to cairn's **public** labeler DID
   (`[service] did`). Never a kryphocron twin's: every call Horizon makes
   to cairn, about any layer, goes to the public labeler.
 - `EXPO_PUBLIC_*` values are fixed at build time, so rebuild Horizon after
   changing it. Then check that the report dialog lists cairn's reasons.
-- Set Horizon as cairn's client (above), with the box ticked.
 - Community-only reporting accepts Horizon's OAuth client ids by default.
 
 **Horizon's inbox.** Some inbox calls already go to the labeler named in
@@ -105,20 +136,16 @@ Horizon also reports to Umbrae labelers and about Umbrae posts, and can
 moderate on an Umbrae labeler; those calls are under
 [Umbrae](#for-the-client-reports-and-moderation) below.
 
-### Zenith
-
-Nothing in cairn is specific to Zenith. It follows cairn's public
-labelers and reports to them like any Bluesky-compatible client, and it
-can be the client "Open in" links lead to. Tick "This client shows
-kryphocron and Umbrae posts" only if your Zenith opens kryphocron posts at
-the `/ppost/` address in the table above.
-
 ## prism
 
-prism tells cairn who the community's members are and how much public
-content it indexes, serves the records cairn captures, and enforces
-cairn's labels: it hides what cairn takes down and restores it when the
-takedown ends. cairn doesn't run without one.
+prism is the appview for the kryphocron and Umbrae layers. It tells cairn
+who its members are and how much public content it indexes, serves the
+records cairn captures, and enforces cairn's labels: it hides what cairn
+takes down and restores it when the takedown ends.
+
+Only the kryphocron and Umbrae layers need prism. Without `[prism]`,
+public moderation works as normal, and what depends on prism waits until
+it is configured.
 
 ```toml
 [prism]
@@ -127,7 +154,7 @@ did = "did:web:prism.example.com"
 restore_grace_hours = 25
 ```
 
-- `did` is required.
+- `did` names prism. Leave the section out for no prism.
 - `url` is optional. If set, it must equal the `#bsky_appview` endpoint in
   prism's DID document, or every read from prism fails.
 - `restore_grace_hours` must stay one hour above prism's
@@ -219,9 +246,9 @@ configure beyond `[prism] did`.
 
 | prism reads | From | It decides |
 |---|---|---|
-| `tools.cairn.team.getRevealHolders` | each moderation labeler | who may use Reveal in Horizon on kryphocron posts (the `horizon.reveal` permission) |
-| `tools.cairn.team.getHiddenPostReaders` | the primary, under `/direct/` | who may read Umbrae posts in Horizon (the `horizon.hidden_posts` permission) |
-| `tools.cairn.verification.getTrustedVerifier` | each moderation labeler | which verifier prism trusts, so Horizon shows its badges |
+| `tools.cairn.team.getRevealHolders` | each moderation labeler | who may use Reveal on kryphocron posts, in a client that supports it (the `horizon.reveal` permission) |
+| `tools.cairn.team.getHiddenPostReaders` | the primary, under `/direct/` | who may read Umbrae posts in the client (the `horizon.hidden_posts` permission) |
+| `tools.cairn.verification.getTrustedVerifier` | each moderation labeler | which verifier prism trusts, so clients such as Zenith show its badges |
 
 prism trusts the verifier named by the cairn that is its own label
 service, and no other. See
@@ -346,11 +373,11 @@ Rules shared by all six methods:
 An Umbrae labeler sends no notifications, so a reporter follows their
 report through `getMyDirectReports`.
 
-## Community PDSes
+## PDS targets
 
-A community PDS hosts your community's accounts. List each one as a
-target, and cairn pushes its takedowns there: the PDS stops serving the
-account or record, as well as prism hiding it.
+Any PDS whose operator trusts cairn can be a target. List each one, and
+cairn pushes its takedowns there: the PDS stops serving the account or
+record, as well as the label hiding it in apps.
 
 ```toml
 [[enforcement.pds]]
@@ -422,8 +449,8 @@ takedown being refused.
 
 ## Aurora Locus
 
-Aurora Locus is a PDS for communities. It works as a PDS target like any
-other, and adds two things: it tells cairn which app a report came from
+Aurora Locus is a PDS. It works as a PDS target like any other, and adds
+two things: it tells cairn which app a report came from
 (for [community-only reporting](labelers.md#who-can-report)), and it can
 let cairn manage its labelers' accounts.
 
@@ -478,7 +505,7 @@ labels into community posts.
 cairn keeps link-safety rules (see
 [Moderating](moderating.md#link-safety)) but enforces none of them. A
 **link service** follows the rules and checks the links a client sends
-it. Horizon has one. It reads the rules by polling
+it; Zenith checks profile links against one, and Horizon runs its own. It reads the rules by polling
 `tools.ozone.safelink.queryEvents`, in order, from its stored position.
 cairn numbers events in the order they are committed and never changes
 one, so a link service receives every change exactly once.
@@ -538,8 +565,10 @@ history. See [Restoring the database](restoring.md#link-services).
 
 ## The Ozone-compatible API
 
-Each moderation labeler serves Ozone's moderation API on its own public
-host, so the stock Ozone UI and Ozone-aware tools work against it. A
+For compatibility, each moderation labeler also serves Ozone's moderation
+API on its own public host, so the stock Ozone UI and tools written for
+Ozone work against it, and an existing Ozone database can be imported
+(see [Running cairn-mod](running.md#cairn-import-ozone)). A
 request is authenticated the way Ozone's is: a service token from the
 caller's PDS, addressed to the labeler's public DID.
 

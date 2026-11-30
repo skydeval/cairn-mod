@@ -1,30 +1,36 @@
 # Architecture
 
-This page is for contributors, and for anyone who wants to know how cairn
-works before trusting it. It covers the shape of the program, how a
-report and an action flow through it, the background workers, who trusts
-whom, and where things are in the source.
+This page is for contributors, and for anyone who wants to know how
+cairn-mod works before trusting it. It covers the shape of the program,
+how a report and an action flow through it, the background workers, who
+trusts whom, and where things are in the source. It calls cairn-mod cairn
+for short, as its command and crate are named.
 
-To run cairn, read [Running cairn](running.md). To use it, read
+To run cairn, read [Running cairn-mod](running.md). To use it, read
 [Moderating](moderating.md).
 
 ## What cairn is
 
-cairn is a moderation service for ATProto communities. It takes reports,
-keeps a case history, signs and serves labels, pushes takedowns to the
-community's PDSes, and has its own web UI. It reproduces the moderation
-model of Ozone, Bluesky's moderation tool, and serves Ozone's API, so the
-stock Ozone UI and Ozone-aware clients work against it. It is not a fork
-of Ozone and does not depend on it.
+cairn-mod is a moderation platform for the AT Protocol, written in Rust,
+for operators at any scale: a small community or a large network. One
+instance runs as many labelers as you need, moderation labelers and
+labels-only ones, each with its own DID, key, definitions and team. It
+takes reports, keeps a case history, signs and serves labels, pushes
+takedowns to the PDSes connected to it, and has its own web UI.
 
-What it adds is moderation of content that isn't public: kryphocron posts,
-which only their audience can read, and Umbrae posts, which only a group's
-members can read.
+One moderation labeler works on three layers: public records, kryphocron
+posts (which only their audience can read) and Umbrae posts (which only a
+group's or community's members can read).
 
-cairn always runs beside **prism**, the appview that indexes that content.
-prism tells cairn who the community's members are and how much it indexes,
-serves the records cairn captures, and enforces cairn's labels. There is
-no mode without prism.
+The kryphocron and Umbrae layers need **prism**, the appview that serves
+that content. prism tells cairn who its members are and how much it
+indexes, serves the records cairn captures, and enforces cairn's labels.
+Public moderation works without prism.
+
+For compatibility, each moderation labeler also serves Ozone's moderation
+API, so the stock Ozone UI and tools written for Ozone work against it,
+and an Ozone database can be imported. cairn is not a fork of Ozone and
+does not depend on it.
 
 ## One process, one database
 
@@ -45,7 +51,7 @@ no mode without prism.
   outbound: prism (membership, scope, records, restore checks, profiles)
             author PDSes and record caches (capture fallbacks)
             public relays (subscribeRepos)
-            community PDSes (updateSubjectStatus, sendEmail)
+            PDS targets (updateSubjectStatus, sendEmail)
             DID resolution, a fallback appview
   inbound label consumers: prism, other appviews, any client (public
             labelers); prism only, authenticated (kryphocron twins)
@@ -95,7 +101,7 @@ only describes what prism can serve. It does not change moderation policy:
 
 - The public labeler takes reports, labels and takedowns on any account
   and any public record, member or not, in every mode.
-- A kryphocron post's author must be a community member (checked with
+- A kryphocron post's author must be one of prism's members (checked with
   prism), in every mode.
 - cairn skips prism-side steps (such as asking prism to re-read a record)
   for public records prism doesn't index.
@@ -121,13 +127,13 @@ transaction:
 
 - writes the label rows (signed, with the labeler's next sequence number)
   that its `subscribeLabels` stream then serves;
-- for a takedown on a configured community PDS, writes **outbox** rows
+- for a takedown on a configured PDS target, writes **outbox** rows
   that a worker pushes to that PDS with
   `com.atproto.admin.updateSubjectStatus` (the account, the record, and
   each blob the record names);
 - queues the author's notification and any strike.
 
-A takedown on any other PDS is label-only, as with Ozone: apps and
+A takedown on any other PDS is label-only: apps and
 appviews that follow the labeler hide the subject, and the PDS still
 serves it.
 
@@ -138,7 +144,7 @@ cairn asks prism how the re-index went, and flags subjects prism gave up
 on.
 
 **Edits under a takedown.** While cairn's takedown stands, neither prism
-nor the community PDS serves the record. cairn keeps its own log of
+nor a PDS target serves the record. cairn keeps its own log of
 tracked subjects from public relays, checks each change against the
 author's signed repo, and stores it. See
 [Running cairn](running.md#relays).
@@ -208,7 +214,7 @@ on a case, and pick an appearance; those are stored per member.
   members without a role on them. They are not kept from the operator or
   the infrastructure. See
   [Labelers](labelers.md#what-umbrae-does-and-doesnt-keep-from-whom).
-- **Community PDSes** trust cairn's public labeler DID for takedowns and
+- **PDS targets** trust cairn's public labeler DID for takedowns and
   email. cairn trusts them to report the account status they hold.
 - **Relays** are not trusted: every change is checked against the
   author's signature before it is stored.
