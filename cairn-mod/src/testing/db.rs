@@ -148,9 +148,24 @@ async fn admin() -> PgConnection {
 }
 
 /// The test's database name: a hash of its path, under Postgres's 63 bytes.
+///
+/// Two runs of the suite on one server at the same time would drop each
+/// other's databases, since both name them after the same paths. A run that
+/// sets `CAIRN_TEST_DB_NAMESPACE` hashes that in first, so runs with
+/// different namespaces (two feature sets tested side by side) keep apart.
 fn db_name(test_path: &str) -> String {
-    let hash = Sha256::digest(test_path.as_bytes());
-    format!("_cairn_test_{}", hex::encode(&hash[..20]))
+    let namespace = std::env::var("CAIRN_TEST_DB_NAMESPACE").ok();
+    namespaced_db_name(namespace.as_deref(), test_path)
+}
+
+fn namespaced_db_name(namespace: Option<&str>, test_path: &str) -> String {
+    let mut h = Sha256::new();
+    if let Some(ns) = namespace.filter(|ns| !ns.is_empty()) {
+        h.update(ns.as_bytes());
+        h.update([0]);
+    }
+    h.update(test_path.as_bytes());
+    format!("_cairn_test_{}", hex::encode(&h.finalize()[..20]))
 }
 
 /// The template's name: a hash of every migration's version, description
@@ -282,4 +297,19 @@ async fn unmark_and_drop(conn: &mut PgConnection, name: &str) -> Result<(), sqlx
         )
         .await?;
     drop_db(conn, name).await
+}
+
+#[cfg(test)]
+mod tests {
+    use super::namespaced_db_name;
+
+    #[test]
+    fn a_namespace_gives_the_same_test_another_database() {
+        let plain = namespaced_db_name(None, "a::b");
+        assert_eq!(plain, namespaced_db_name(Some(""), "a::b"));
+        let one = namespaced_db_name(Some("one"), "a::b");
+        assert_ne!(plain, one);
+        assert_ne!(one, namespaced_db_name(Some("two"), "a::b"));
+        assert!(one.len() <= 63);
+    }
 }
