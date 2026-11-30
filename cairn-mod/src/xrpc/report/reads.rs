@@ -82,18 +82,19 @@ pub fn push_reason_class(qb: &mut QueryBuilder<'_, Postgres>, alias: &str, appea
         .push(")");
 }
 
-/// The report rows `queryReports` answers for `p` in labeler `labeler_id`'s
-/// case space, and the next page's cursor when more rows
-/// follow. The strict-access check on `queueId` is the caller's.
+/// The report rows `queryReports` answers for `p` in `rows` (one labeler's
+/// case space, or the layers a list reads), and the next page's cursor when
+/// more rows follow. The strict-access check on `queueId` is the caller's.
 ///
 /// # Errors
 ///
 /// A bad parameter (`400`) or a database error.
 pub async fn query_report_rows(
     pool: &sqlx::PgPool,
-    labeler_id: i64,
+    rows: impl Into<sql::Rows>,
     p: &Params,
 ) -> Result<(Vec<ReportRow>, Option<String>), Error> {
+    let scope: sql::Rows = rows.into();
     let limit = p.limit(50, 100)?;
     let status = p
         .one("status")
@@ -114,10 +115,10 @@ pub async fn query_report_rows(
             return Err(XrpcError::invalid_request("sortDirection must be asc or desc").into());
         }
     };
-    let mut qb: QueryBuilder<Postgres> = QueryBuilder::new(format!(
-        "SELECT {REPORT_COLUMNS} FROM {REPORT_FROM} WHERE r.labeler_id = "
-    ));
-    qb.push_bind(labeler_id).push(" AND r.status = ");
+    let mut qb: QueryBuilder<Postgres> =
+        QueryBuilder::new(format!("SELECT {REPORT_COLUMNS} FROM {REPORT_FROM} WHERE "));
+    scope.push_where(&mut qb, "r");
+    qb.push(" AND r.status = ");
     qb.push_bind(status.to_owned());
     if let Some(q) = p.int("queueId")? {
         let q = i32::try_from(q).unwrap_or(i32::MIN);

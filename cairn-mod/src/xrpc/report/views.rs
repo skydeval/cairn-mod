@@ -48,6 +48,8 @@ pub const PROFILE_PATH: &str = "app.bsky.actor.profile/self";
 /// One `report` row with its report event's comment.
 #[derive(Debug, Clone, sqlx::FromRow)]
 pub struct ReportRow {
+    /// The labeler row it is stored on.
+    pub labeler_id: i64,
     /// The report id.
     pub id: i64,
     /// The report event.
@@ -94,7 +96,8 @@ pub struct ReportRow {
 }
 
 /// The [`ReportRow`] columns, over [`REPORT_FROM`].
-pub const REPORT_COLUMNS: &str = "r.id, r.event_id, r.queue_id, r.queued_at, r.action_event_ids, \
+pub const REPORT_COLUMNS: &str = "r.labeler_id, r.id, r.event_id, r.queue_id, r.queued_at, \
+     r.action_event_ids, \
      r.action_note, r.is_muted, r.is_automated, r.status, r.report_type, r.priority_level, \
      r.priority_score, r.priority_target_minutes, r.did, r.record_path, r.reporter_did, \
      r.created_at, r.updated_at, r.closed_at, r.assigned_to, r.assigned_at, e.comment, \

@@ -36,7 +36,7 @@ use sqlx::PgPool;
 
 use super::screens::{ReasonOption, failed, href, is_swap, reason_options};
 use super::status::StatusView;
-use super::{UiState, no_store, render, signed_in};
+use super::{UiState, no_store, render};
 use crate::error::Error;
 use crate::model::queues::QueueAccess;
 use crate::model::reports::ReportStatus;
@@ -197,6 +197,9 @@ pub struct ReportLine {
     pub subject: String,
     /// A kryphocron post.
     pub private: bool,
+    /// Its layer's name, where the labeler has more than one
+    /// ([`super::layer::mark`]); else empty.
+    pub layer: &'static str,
     /// The current version's clear fields, summarized, or empty.
     pub fields: String,
     /// The reason token.
@@ -326,7 +329,8 @@ pub fn queue_label(names: &HashMap<i32, String>, id: i32) -> String {
 }
 
 /// Which of `dids` are active members of labeler `labeler_id`: an
-/// effective assignment there.
+/// effective assignment there (on its labeler, for an Umbrae layer's row,
+/// whose team is its labeler's).
 ///
 /// # Errors
 ///
@@ -337,7 +341,9 @@ pub async fn active_members(
     dids: &[String],
 ) -> Result<HashSet<String>, sqlx::Error> {
     let rows: Vec<String> = sqlx::query_scalar(
-        "SELECT did FROM member_effective WHERE did = ANY($1) AND labeler_id = $2",
+        "SELECT did FROM member_effective WHERE did = ANY($1)
+           AND labeler_id = coalesce(
+               (SELECT t.umbrae_twin_of FROM labeler t WHERE t.id = $2), $2)",
     )
     .bind(dids)
     .bind(labeler_id)
@@ -432,6 +438,7 @@ pub async fn lines(
                 id: r.id,
                 href: filter.link(&format!("{REPORTS_PATH}/{}", r.id)),
                 private: record_of(r).is_some_and(|c| is_private_collection(&c)),
+                layer: super::layer::mark(&r.key.to_subject()),
                 fields: fields.get(&subject).cloned().unwrap_or_default(),
                 subject,
                 reason: r.report_type.clone(),
@@ -452,7 +459,8 @@ pub async fn reports(
     headers: HeaderMap,
     Query(f): Query<ReportsForm>,
 ) -> Response {
-    let s = match signed_in(&st.pool, &headers).await {
+    // On the layer the member chose for the lists.
+    let s = match super::layer::signed_in(&st.pool, &headers).await {
         Ok(s) => s,
         Err(r) => return r,
     };
@@ -476,8 +484,7 @@ pub async fn reports(
         if !f.cursor.is_empty() {
             p.push(("cursor".to_owned(), f.cursor.clone()));
         }
-        let (rows, next) =
-            query_report_rows(&st.pool, s.labeler_id, &Params::from_pairs(p)).await?;
+        let (rows, next) = query_report_rows(&st.pool, s.rows(), &Params::from_pairs(p)).await?;
         let now = compat::db_now(&st.pool).await?;
         let lines = lines(&st.pool, s.labeler_id, &rows, now, &f).await?;
         Ok::<_, Error>((access, lines, next))

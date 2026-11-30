@@ -29,6 +29,8 @@ fn viewer(did: &str, role: Role) -> Viewer<'_> {
         did,
         role: role.into(),
         labeler_id: 1,
+        umbrae: None,
+        kryphocron: None,
     }
 }
 
@@ -370,6 +372,107 @@ async fn a_strict_queue_report_is_never_in_a_members_case(pool: PgPool) {
     assert_eq!(all.len(), 3);
 }
 
+/// The case lists by layer. A viewer whose labeler has an Umbrae layer (a
+/// labeler row of its own) lists that row's cases beside its own, each case
+/// keyed on the row it is stored on; narrowed to the labeler's own rows it
+/// lists the kryphocron posts' cases only, or everything but them, and
+/// never the Umbrae layer's; on the layer's row, that row's alone. A case
+/// from a link (keyed on the labeler) is found among them whichever row
+/// holds it.
+#[crate::testing::cairn_test]
+async fn the_case_lists_read_each_layer(pool: PgPool) {
+    use crate::model::labeler::registry::Kind;
+    use crate::testing::labelers::{assign, umbrae_labeler};
+    let u = umbrae_labeler(
+        &pool,
+        Kind::Moderation,
+        "layer",
+        "did:web:mod.example:labeler:abcdefghijklmnopqrstuvwxyz",
+    )
+    .await;
+    add_member(&pool, MODERATOR, Role::Moderator).await.unwrap();
+    assign(&pool, MODERATOR, u, "moderator").await;
+    let public = TestSubject::account(A);
+    let kryphocron = TestSubject::private_post(B, "3klayer");
+    let umbrae = TestSubject::account(OTHER);
+    report(&pool, &public, SPAM, R1).await;
+    report(&pool, &kryphocron, SPAM, R1).await;
+    let on_layer = report(&pool, &umbrae, SPAM, R1).await;
+    sqlx::query("UPDATE report SET labeler_id = $2 WHERE id = $1")
+        .bind(on_layer)
+        .bind(u)
+        .execute(&pool)
+        .await
+        .unwrap();
+    let base = viewer(MODERATOR, Role::Moderator);
+    let subjects = |c: &[CaseSummary]| {
+        let mut s: Vec<String> = c.iter().map(|c| c.key.subject.clone()).collect();
+        s.sort();
+        s
+    };
+    let sorted = |mut v: Vec<String>| {
+        v.sort();
+        v
+    };
+    let (p, k, um) = (
+        public.uri_or_did(),
+        kryphocron.uri_or_did(),
+        umbrae.uri_or_did(),
+    );
+
+    // Every layer.
+    let all = Viewer {
+        umbrae: Some(u),
+        ..base
+    };
+    let listed = cases(&pool, all, CaseFilter::default()).await;
+    assert_eq!(
+        subjects(&listed),
+        sorted(vec![p.clone(), k.clone(), um.clone()])
+    );
+    for c in &listed {
+        let row = if c.key.subject == um { u } else { 1 };
+        assert_eq!(c.key.labeler_id, row, "{}", c.key.subject);
+    }
+    // A key as a link names it (the labeler's) still finds the layer's case.
+    let after = CaseKey::parse(1, &format!("r:{um}")).unwrap();
+    assert!(listed.iter().any(|c| after.same(&c.key)));
+
+    // The labeler's own rows alone, then each of their two layers.
+    let own = cases(&pool, base, CaseFilter::default()).await;
+    assert_eq!(subjects(&own), sorted(vec![p.clone(), k.clone()]));
+    let only_public = Viewer {
+        kryphocron: Some(false),
+        ..base
+    };
+    assert_eq!(
+        subjects(&cases(&pool, only_public, CaseFilter::default()).await),
+        [p]
+    );
+    let only_kryphocron = Viewer {
+        kryphocron: Some(true),
+        ..base
+    };
+    assert_eq!(
+        subjects(&cases(&pool, only_kryphocron, CaseFilter::default()).await),
+        [k]
+    );
+    // The Umbrae layer's row alone.
+    let only_umbrae = Viewer {
+        labeler_id: u,
+        ..base
+    };
+    let listed = cases(&pool, only_umbrae, CaseFilter::default()).await;
+    assert_eq!(
+        subjects(&listed),
+        if crate::model::labeler::umbrae_gate::SUPPORTED {
+            vec![um]
+        } else {
+            Vec::new()
+        }
+    );
+}
+
 /// A labeler the member does not see has no cases for them: an Umbrae
 /// labeler without their role (and, without Umbrae support, for anyone).
 #[crate::testing::cairn_test]
@@ -398,6 +501,8 @@ async fn a_labeler_the_member_does_not_see_has_no_cases(pool: PgPool) {
         did,
         role: Role::Moderator.into(),
         labeler_id: u,
+        umbrae: None,
+        kryphocron: None,
     };
     assert!(
         cases(&pool, on_u(OTHER), CaseFilter::default())

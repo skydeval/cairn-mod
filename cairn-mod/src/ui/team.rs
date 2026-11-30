@@ -56,12 +56,10 @@ pub struct LabelerOption {
     pub kind: String,
     /// The selected one (on any of its layers).
     pub current: bool,
-    /// Its Umbrae layer's row, while that layer is on: the switcher offers
-    /// its queue (the reports on Umbrae posts) under the labeler, never as
-    /// a labeler of its own.
+    /// Its Umbrae layer's row, while that layer is on. It is never offered
+    /// as a labeler of its own: choosing it chooses its labeler, whose
+    /// lists show the layer ([`super::layer`]).
     pub umbrae: Option<i64>,
-    /// The session is on that layer's queue.
-    pub on_umbrae: bool,
 }
 
 /// Every labeler member `did` sees, by id (not a deleted one, and not a
@@ -89,7 +87,6 @@ async fn labelers(
             name,
             kind,
             umbrae: None,
-            on_umbrae: false,
         })
         .collect())
 }
@@ -119,7 +116,6 @@ async fn my_labelers(
         .into_iter()
         .map(|(id, name, kind, umbrae)| LabelerOption {
             current: id == current || umbrae == Some(current),
-            on_umbrae: umbrae == Some(current),
             id,
             name,
             kind,
@@ -248,14 +244,19 @@ pub async fn switch(State(st): State<UiState>, headers: HeaderMap, body: Bytes) 
         Ok(l) => l,
         Err(e) => return Error::from(e).into_response(),
     };
-    // A labeler, or the Umbrae queue of one.
-    if !mine.iter().any(|l| l.id == id || l.umbrae == Some(id)) {
+    // A labeler; its Umbrae layer's row (an older link) selects the labeler
+    // itself, since a session never sits on a layer.
+    let Some(id) = mine
+        .iter()
+        .find(|l| l.id == id || l.umbrae == Some(id))
+        .map(|l| l.id)
+    else {
         return no_store(page(
             StatusCode::FORBIDDEN,
             "refused",
             "You hold no role on that labeler.",
         ));
-    }
+    };
     if let Err(e) = sqlx::query("UPDATE ui_session SET labeler_id = $2 WHERE token_hash = $1")
         .bind(&s.3)
         .bind(id)

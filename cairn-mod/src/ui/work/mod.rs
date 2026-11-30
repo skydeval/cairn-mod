@@ -608,6 +608,9 @@ pub fn chips_at(s: &CaseSummary, labels: &[String], now: DateTime<Utc>) -> Vec<C
     if s.overdue {
         out.push(chip("overdue", "Overdue".to_owned()));
     }
+    if !s.layer.is_empty() {
+        out.push(chip("layer", s.layer.to_owned()));
+    }
     let mut reports = plural(s.report_count, "report", "reports");
     if s.reporter_count > 1 && s.reporter_count != s.report_count {
         reports.push_str(&format!(

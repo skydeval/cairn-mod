@@ -253,13 +253,17 @@ async fn listings_check_the_basis_first_and_write_nothing(pool: PgPool) {
         .await;
     assert_eq!(s, 403);
     assert!(body.contains("NotRevealable"));
-    let (s, body) = e.get(&t.0, "/ui/kryphocron-posts", &[("did", AUTHOR)]).await;
+    let (s, body) = e
+        .get(&t.0, "/ui/kryphocron-posts", &[("did", AUTHOR)])
+        .await;
     assert_eq!(s, 403);
     assert!(body.contains("NoAccountBasis"));
     // A record event is no account basis.
     event_on(&pool, AUTHOR, &format!("{PP}/3kl1")).await;
     assert_eq!(
-        e.get(&t.0, "/ui/kryphocron-posts", &[("did", AUTHOR)]).await.0,
+        e.get(&t.0, "/ui/kryphocron-posts", &[("did", AUTHOR)])
+            .await
+            .0,
         403
     );
     assert!(e.index.list_calls.lock().unwrap().is_empty());
@@ -302,7 +306,9 @@ async fn listings_check_the_basis_first_and_write_nothing(pool: PgPool) {
         cursor: None,
         degraded: false,
     });
-    let (s, body) = e.get(&t.0, "/ui/kryphocron-posts", &[("did", AUTHOR)]).await;
+    let (s, body) = e
+        .get(&t.0, "/ui/kryphocron-posts", &[("did", AUTHOR)])
+        .await;
     assert_eq!(s, 200, "{body}");
     assert!(body.contains(&crate::ui::nav::subject_href(&p3)), "{body}");
     assert!(
@@ -343,7 +349,9 @@ async fn listings_check_the_basis_first_and_write_nothing(pool: PgPool) {
     assert!(body.contains("action=\"/ui/capture\""), "{body}");
     // E5 failing: the section says so and lists from the PDS at once.
     *e.index.list.lock().unwrap() = None;
-    let (_, body) = e.get(&t.0, "/ui/kryphocron-posts", &[("did", AUTHOR)]).await;
+    let (_, body) = e
+        .get(&t.0, "/ui/kryphocron-posts", &[("did", AUTHOR)])
+        .await;
     assert!(body.contains("The listing from prism failed"));
     assert!(body.contains(&p4));
     // An inactive account at its PDS: nothing listed from it.

@@ -185,20 +185,24 @@ pub struct QueueLine {
     pub strikes: String,
     /// A message or a conversation (the chat badge).
     pub chat: bool,
+    /// Its layer's name, where the labeler has more than one
+    /// ([`super::layer::mark`]); else empty.
+    pub layer: &'static str,
 }
 
 /// The permanent assignees of the non-closed report tickets (`open`,
 /// `queued`, `assigned`, `escalated`) of each status in `subjects`, paired
 /// with its reports by the report key of the status's kind, in one read:
-/// each assignee with whether it is still an active member, by DID;
-/// labeler `labeler_id`'s tickets only.
+/// each assignee with whether it is still an active member, by DID; the
+/// tickets on labeler rows `labelers` only (a labeler's own and its Umbrae
+/// layer's, whose team is the labeler's).
 ///
 /// # Errors
 ///
 /// A database error.
 pub async fn claims_by_subject(
     pool: &sqlx::PgPool,
-    labeler_id: i64,
+    labelers: &[i64],
     subjects: &[StatusKey],
 ) -> Result<HashMap<StatusKey, Vec<(String, bool)>>, sqlx::Error> {
     let mut dids = Vec::with_capacity(subjects.len());
@@ -214,8 +218,11 @@ pub async fn claims_by_subject(
     let rows: Vec<(i64, String, bool)> = sqlx::query_as(&format!(
         "SELECT DISTINCT k.n, r.assigned_to, m.did IS NOT NULL
          FROM unnest($1::text[], $2::text[], $3::text[]) WITH ORDINALITY AS k({}, n)
-         JOIN report r ON {} AND r.labeler_id = $4
-         LEFT JOIN member_effective m ON m.did = r.assigned_to AND m.labeler_id = $4
+         JOIN report r ON {} AND r.labeler_id = ANY($4)
+         LEFT JOIN member_effective m ON m.did = r.assigned_to
+              AND m.labeler_id = coalesce(
+                  (SELECT t.umbrae_twin_of FROM labeler t WHERE t.id = r.labeler_id),
+                  r.labeler_id)
          WHERE r.status <> 'closed' AND r.assigned_to IS NOT NULL
          ORDER BY k.n, r.assigned_to",
         keys::STATUS_KEY_COLUMNS,
@@ -224,7 +231,7 @@ pub async fn claims_by_subject(
     .bind(dids)
     .bind(paths)
     .bind(convos)
-    .bind(labeler_id)
+    .bind(labelers)
     .fetch_all(pool)
     .await?;
     let mut out: HashMap<StatusKey, Vec<(String, bool)>> = HashMap::new();
@@ -302,7 +309,8 @@ pub async fn queue(
     headers: HeaderMap,
     Query(f): Query<QueueForm>,
 ) -> Response {
-    let s = match signed_in(&st.pool, &headers).await {
+    // On the layer the member chose for the lists.
+    let s = match super::layer::signed_in(&st.pool, &headers).await {
         Ok(s) => s,
         Err(r) => return r,
     };
@@ -350,7 +358,7 @@ pub async fn queue(
     };
     let (rows, next) = match moderation::query_status_rows(
         &st.pool,
-        s.labeler_id,
+        s.rows(),
         &Params::from_pairs(p),
         now,
         &extra,
@@ -361,7 +369,7 @@ pub async fn queue(
         Err(e) => return failed(e),
     };
     let keys: Vec<StatusKey> = rows.iter().map(|r| r.key.clone()).collect();
-    let claims = match claims_by_subject(&st.pool, s.labeler_id, &keys).await {
+    let claims = match claims_by_subject(&st.pool, &s.row_ids(), &keys).await {
         Ok(c) => c,
         Err(e) => return Error::from(e).into_response(),
     };
@@ -382,6 +390,7 @@ pub async fn queue(
                 .map(|n| n.to_string())
                 .unwrap_or_default(),
             chat: r.key.is_chat(),
+            layer: super::layer::mark(&r.key.to_subject()),
         })
         .collect();
     let page_of = |cursor: &str| {

@@ -92,6 +92,14 @@ pub struct Session {
     /// The selected labeler (`ui_session.labeler_id`): the
     /// moderation screens read and write its case space.
     pub labeler_id: i64,
+    /// The selected labeler's Umbrae layer (a labeler row of its own),
+    /// while that layer is on and the member sees it: the lists read its
+    /// rows beside the labeler's own ([`super::layer`]). `None` once the
+    /// session is seated on one row.
+    pub umbrae: Option<i64>,
+    /// A list narrowed to one layer of the labeler's own rows:
+    /// `Some(true)` kryphocron posts only, `Some(false)` everything else.
+    pub kryphocron: Option<bool>,
     token: String,
 }
 
@@ -112,8 +120,39 @@ impl Session {
     pub fn seated_on(&self, labeler_id: i64) -> Self {
         Self {
             labeler_id,
+            umbrae: None,
+            kryphocron: None,
             ..self.clone()
         }
+    }
+
+    /// This session's lists narrowed to one layer of the labeler's own
+    /// rows: kryphocron posts only (`true`), or everything else.
+    #[must_use]
+    pub fn narrowed(&self, kryphocron: bool) -> Self {
+        Self {
+            umbrae: None,
+            kryphocron: Some(kryphocron),
+            ..self.clone()
+        }
+    }
+
+    /// The rows this session's lists read: the labeler's own and its Umbrae
+    /// layer's, or the one layer it is narrowed to.
+    #[must_use]
+    pub fn rows(&self) -> crate::model::subject::sql::Rows {
+        crate::model::subject::sql::Rows {
+            labelers: self.row_ids(),
+            kryphocron: self.kryphocron,
+        }
+    }
+
+    /// The labeler rows this session's lists read.
+    #[must_use]
+    pub fn row_ids(&self) -> Vec<i64> {
+        std::iter::once(self.labeler_id)
+            .chain(self.umbrae)
+            .collect()
     }
 
     /// The session token's hash (the row key).
@@ -169,17 +208,26 @@ pub async fn standing(pool: &PgPool, headers: &HeaderMap) -> Result<Standing, sq
         return Ok(Standing::None);
     };
     // A session on a disabled or deleted labeler falls back to the primary:
-    // nobody acts as such a labeler.
-    let row: Option<(String, i64)> = sqlx::query_as(
+    // nobody acts as such a labeler. A session never sits on a labeler's
+    // Umbrae layer: one stored there reads as its labeler, whose lists take
+    // the layer's rows in.
+    let row: Option<(String, i64, Option<i64>)> = sqlx::query_as(&format!(
         "SELECT s.did,
-                CASE WHEN l.state IN ('retired', 'deleted') THEN 1 ELSE s.labeler_id END
-         FROM ui_session s LEFT JOIN labeler l ON l.id = s.labeler_id
+                CASE WHEN p.state IN ('retired', 'deleted') THEN 1
+                     ELSE coalesce(p.id, s.labeler_id) END,
+                (SELECT t.id FROM labeler t
+                 WHERE t.umbrae_twin_of = p.id AND t.state = 'active'
+                   AND p.state NOT IN ('retired', 'deleted') AND {})
+         FROM ui_session s
+         LEFT JOIN labeler l ON l.id = s.labeler_id
+         LEFT JOIN labeler p ON p.id = coalesce(l.umbrae_twin_of, l.id)
          WHERE s.token_hash = $1 AND s.expires_at > clock_timestamp()",
-    )
+        crate::model::labeler::umbrae_gate::sees_sql("t", "s.did")
+    ))
     .bind(hash(&token))
     .fetch_optional(pool)
     .await?;
-    let Some((did, labeler)) = row else {
+    let Some((did, labeler, umbrae)) = row else {
         return Ok(Standing::None);
     };
     if !roles::can_sign_in(pool, &did).await? {
@@ -196,6 +244,8 @@ pub async fn standing(pool: &PgPool, headers: &HeaderMap) -> Result<Standing, sq
             did,
             role,
             labeler_id: labeler,
+            umbrae,
+            kryphocron: None,
             csrf: csrf_of(&token),
             token,
         }),

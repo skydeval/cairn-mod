@@ -201,6 +201,43 @@ pub fn account_report_sql(alias: &str) -> String {
     )
 }
 
+/// The rows a list reads: one labeler's, or a moderation labeler's with its
+/// Umbrae layer's (a labeler row of its own), all of them or one layer's.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Rows {
+    /// The labeler rows read.
+    pub labelers: Vec<i64>,
+    /// `Some(true)`: kryphocron records only; `Some(false)`: everything
+    /// but them; `None`: both.
+    pub kryphocron: Option<bool>,
+}
+
+impl From<i64> for Rows {
+    fn from(labeler_id: i64) -> Self {
+        Self {
+            labelers: vec![labeler_id],
+            kryphocron: None,
+        }
+    }
+}
+
+impl Rows {
+    /// Push `<alias>.labeler_id = ANY(…)` and the layer test on
+    /// `<alias>.record_path` (a column the report and status tables share).
+    pub fn push_where(&self, qb: &mut QueryBuilder<'_, Postgres>, alias: &str) {
+        let a = dot(alias);
+        qb.push(format!("{a}labeler_id = ANY("))
+            .push_bind(self.labelers.clone())
+            .push(")");
+        if let Some(only) = self.kryphocron {
+            let not = if only { "" } else { "NOT " };
+            qb.push(format!(" AND {not}starts_with({a}record_path, "))
+                .push_bind(crate::model::labels::identity::PRIVATE_COLLECTION_PREFIX)
+                .push(")");
+        }
+    }
+}
+
 /// `queryReports`' `record` filter: a non-empty path, which the storage
 /// rule keeps to records.
 pub fn record_report_sql(alias: &str) -> String {

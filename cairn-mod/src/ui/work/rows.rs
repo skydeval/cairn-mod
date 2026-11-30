@@ -42,6 +42,7 @@ use crate::error::Error;
 use crate::model::subject::Subject;
 use crate::ui::actions::ActionPanel;
 use crate::ui::case::{Case, CaseFilter, CaseKind, CaseQueue, CaseSummary, CaseTab, Viewer};
+use crate::ui::layer::signed_in;
 use crate::ui::registry::{self, ActionId, CaseCtx, Offer, ReportCase};
 use crate::ui::report::Offers;
 use crate::ui::reports::{queue_label, queue_names};
@@ -49,7 +50,7 @@ use crate::ui::screens::failed;
 use crate::ui::session::Session;
 use crate::ui::status::StatusView;
 use crate::ui::subject::parse_shown;
-use crate::ui::{UiState, no_store, render, signed_in};
+use crate::ui::{UiState, no_store, render};
 
 #[cfg(test)]
 mod tests;

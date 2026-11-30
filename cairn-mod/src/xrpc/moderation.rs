@@ -575,25 +575,25 @@ pub async fn query_statuses_page(
     Ok(body)
 }
 
-/// The status rows `queryStatuses` answers for `p` (plus `extra`) in labeler
-/// `labeler_id`'s case space, judged at `now`, and the
-/// next page's cursor when the page is full.
+/// The status rows `queryStatuses` answers for `p` (plus `extra`) in `rows`
+/// (one labeler's case space, or the layers a list reads), judged at `now`,
+/// and the next page's cursor when the page is full.
 ///
 /// # Errors
 ///
 /// A bad parameter (`400`) or a database error.
 pub async fn query_status_rows(
     pool: &sqlx::PgPool,
-    labeler_id: i64,
+    rows: impl Into<sql::Rows>,
     p: &Params,
     now: DateTime<Utc>,
     extra: &QueueFilter,
 ) -> Result<(Vec<StatusRow>, Option<String>), Error> {
+    let scope: sql::Rows = rows.into();
     let limit = p.limit(50, 100)?;
-    let mut qb: QueryBuilder<Postgres> = QueryBuilder::new(format!(
-        "SELECT {STATUS_COLUMNS} FROM {STATUS_FROM} WHERE s.labeler_id = "
-    ));
-    qb.push_bind(labeler_id);
+    let mut qb: QueryBuilder<Postgres> =
+        QueryBuilder::new(format!("SELECT {STATUS_COLUMNS} FROM {STATUS_FROM} WHERE "));
+    scope.push_where(&mut qb, "s");
     if !extra.review_states.is_empty() {
         qb.push(" AND s.review_state = ANY(")
             .push_bind(extra.review_states.clone())

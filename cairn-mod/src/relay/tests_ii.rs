@@ -532,7 +532,10 @@ async fn a_forged_update_is_never_current_and_the_followup_sets_the_real_version
     let (current, deleted, marker) = live(&pool, &priv_uri("p")).await;
     assert_eq!(current.as_deref(), Some(cid_of(&real).as_str()));
     assert!(deleted.is_none());
-    assert!(marker, "a kryphocron post's PDS live state carries the marker");
+    assert!(
+        marker,
+        "a kryphocron post's PDS live state carries the marker"
+    );
     let (src, prov): (String, String) =
         sqlx::query_as("SELECT source, provenance FROM subject_snapshot WHERE cid = $1")
             .bind(cid_of(&real))

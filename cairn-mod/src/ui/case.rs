@@ -151,18 +151,18 @@ impl CaseKey {
         })
     }
 
-    /// Whether `other` names the same case (an appeal by its report id).
+    /// Whether `other` names the same case (an appeal by its report id)
+    /// among those one viewer lists. The labeler row is not compared: a
+    /// key from a link carries the session's labeler, while the case may
+    /// be on its Umbrae layer's row, and a subject is on one of the two.
     fn same(&self, other: &Self) -> bool {
-        self.labeler_id == other.labeler_id
-            && match (self.kind, other.kind) {
-                (CaseKind::Appeal, CaseKind::Appeal) => self.appeal_report == other.appeal_report,
-                (CaseKind::Reports, CaseKind::Reports) => {
-                    self.subject == other.subject && self.convo == other.convo
-                }
-                (CaseKind::Appeal, CaseKind::Reports) | (CaseKind::Reports, CaseKind::Appeal) => {
-                    false
-                }
+        match (self.kind, other.kind) {
+            (CaseKind::Appeal, CaseKind::Appeal) => self.appeal_report == other.appeal_report,
+            (CaseKind::Reports, CaseKind::Reports) => {
+                self.subject == other.subject && self.convo == other.convo
             }
+            (CaseKind::Appeal, CaseKind::Reports) | (CaseKind::Reports, CaseKind::Appeal) => false,
+        }
     }
 }
 
@@ -237,6 +237,9 @@ pub struct MediaRef {
 pub struct CaseSummary {
     /// Its key.
     pub key: CaseKey,
+    /// Its layer's name, where the labeler has more than one
+    /// ([`super::layer::mark`]); else empty.
+    pub layer: &'static str,
     /// The report actions post to: the highest priority, then the oldest.
     pub anchor_report: i64,
     /// The account's DID.
@@ -354,6 +357,10 @@ pub struct Viewer<'a> {
     pub role: Grants,
     /// The selected labeler.
     pub labeler_id: i64,
+    /// Its Umbrae layer's row, read beside it ([`Session::umbrae`]).
+    pub umbrae: Option<i64>,
+    /// One layer of the labeler's own rows ([`Session::kryphocron`]).
+    pub kryphocron: Option<bool>,
 }
 
 impl<'a> From<&'a Session> for Viewer<'a> {
@@ -362,6 +369,25 @@ impl<'a> From<&'a Session> for Viewer<'a> {
             did: &s.did,
             role: s.role,
             labeler_id: s.labeler_id,
+            umbrae: s.umbrae,
+            kryphocron: s.kryphocron,
+        }
+    }
+}
+
+impl Viewer<'_> {
+    /// The labeler rows the viewer's lists read.
+    fn row_ids(&self) -> Vec<i64> {
+        std::iter::once(self.labeler_id)
+            .chain(self.umbrae)
+            .collect()
+    }
+
+    /// The rows the viewer's lists read.
+    fn rows(&self) -> crate::model::subject::sql::Rows {
+        crate::model::subject::sql::Rows {
+            labelers: self.row_ids(),
+            kryphocron: self.kryphocron,
         }
     }
 }
@@ -465,10 +491,9 @@ async fn visible_reports(
     {
         return Err(queue_not_found().into());
     }
-    let mut qb: QueryBuilder<Postgres> = QueryBuilder::new(format!(
-        "SELECT {REPORT_COLUMNS} FROM {REPORT_FROM} WHERE r.labeler_id = "
-    ));
-    qb.push_bind(v.labeler_id);
+    let mut qb: QueryBuilder<Postgres> =
+        QueryBuilder::new(format!("SELECT {REPORT_COLUMNS} FROM {REPORT_FROM} WHERE "));
+    v.rows().push_where(&mut qb, "r");
     if closed_today {
         qb.push(" AND r.status = 'closed' AND r.closed_at >= date_trunc('day', clock_timestamp())");
     } else {
@@ -503,16 +528,17 @@ async fn visible_reports(
         .collect())
 }
 
-/// `rows` as cases of labeler `labeler_id`, in the order they first appear:
-/// a subject's non-appeal reports together, each appeal on its own.
-fn group(labeler_id: i64, rows: Vec<ReportRow>) -> Vec<Group> {
+/// `rows` as cases, each on its report's labeler row, in the order they
+/// first appear: a subject's non-appeal reports together, each appeal on
+/// its own.
+fn group(rows: Vec<ReportRow>) -> Vec<Group> {
     let mut out: Vec<Group> = Vec::new();
     let mut at: HashMap<CaseKey, usize> = HashMap::new();
     for r in rows {
         let subject = r.key.to_subject();
         let appeal = is_appeal(&r.report_type);
         let key = CaseKey {
-            labeler_id,
+            labeler_id: r.labeler_id,
             kind: if appeal {
                 CaseKind::Appeal
             } else {
@@ -637,11 +663,12 @@ async fn content(
     }
 }
 
-/// The status rows of `subjects` in labeler `labeler_id`'s case space, by
-/// subject param, in one read.
+/// The status rows of `subjects` on labeler rows `labelers` (a labeler's
+/// and its Umbrae layer's: a subject is on one of the two), by subject
+/// param, in one read.
 async fn statuses(
     pool: &PgPool,
-    labeler_id: i64,
+    labelers: &[i64],
     subjects: &[&Subject],
 ) -> Result<HashMap<String, StatusRow>, sqlx::Error> {
     let mut dids = Vec::with_capacity(subjects.len());
@@ -660,9 +687,9 @@ async fn statuses(
         "SELECT {STATUS_COLUMNS} FROM {STATUS_FROM}
          JOIN unnest($2::text[], $3::text[], $4::text[]) AS k(did, record_path, convo_id)
            ON s.did = k.did AND s.record_path = k.record_path AND s.convo_id = k.convo_id
-         WHERE s.labeler_id = $1"
+         WHERE s.labeler_id = ANY($1)"
     ))
-    .bind(labeler_id)
+    .bind(labelers)
     .bind(dids)
     .bind(paths)
     .bind(convos)
@@ -678,19 +705,19 @@ async fn statuses(
 /// clock), by report id.
 async fn viewers_of(
     pool: &PgPool,
-    labeler_id: i64,
+    labelers: &[i64],
     ids: &[i64],
     me: &str,
 ) -> Result<HashMap<i64, Vec<String>>, sqlx::Error> {
     let rows: Vec<(i64, String)> = sqlx::query_as(
         "SELECT DISTINCT report_id, did FROM moderator_assignment
-         WHERE report_id = ANY($1) AND did <> $2 AND labeler_id = $3
+         WHERE report_id = ANY($1) AND did <> $2 AND labeler_id = ANY($3)
            AND end_at IS NOT NULL AND end_at > clock_timestamp()
          ORDER BY report_id, did",
     )
     .bind(ids)
     .bind(me)
-    .bind(labeler_id)
+    .bind(labelers)
     .fetch_all(pool)
     .await?;
     let mut out: HashMap<i64, Vec<String>> = HashMap::new();
@@ -725,12 +752,13 @@ async fn summarize(
     now: DateTime<Utc>,
 ) -> Result<Vec<CaseSummary>, Error> {
     let subjects: Vec<&Subject> = groups.iter().map(|g| &g.subject).collect();
-    let status = statuses(pool, v.labeler_id, &subjects).await?;
+    let rows = v.row_ids();
+    let status = statuses(pool, &rows, &subjects).await?;
     let ids: Vec<i64> = groups
         .iter()
         .flat_map(|g| g.reports.iter().map(|r| r.id))
         .collect();
-    let viewing_of = viewers_of(pool, v.labeler_id, &ids, v.did).await?;
+    let viewing_of = viewers_of(pool, &rows, &ids, v.did).await?;
     let mut conn = pool.acquire().await?;
     let viewing = Viewing::of(&mut conn, v.did).await?;
     let mut out = Vec::with_capacity(groups.len());
@@ -752,6 +780,7 @@ async fn summarize(
         let rank = g.rank(now);
         out.push(CaseSummary {
             key: g.key.clone(),
+            layer: super::layer::mark(&g.subject),
             anchor_report: anchor.id,
             account_did: g.subject.did().to_owned(),
             author,
@@ -791,10 +820,10 @@ async fn done_today(pool: &PgPool, v: Viewer<'_>, queue: Option<i32>) -> Result<
          JOIN report r ON r.id = a.report_id
          WHERE a.activity_type = 'closeActivity'
            AND a.created_at >= date_trunc('day', clock_timestamp())
-           AND r.labeler_id = ",
+           AND ",
     );
-    qb.push_bind(v.labeler_id)
-        .push(" AND a.created_by = ")
+    v.rows().push_where(&mut qb, "r");
+    qb.push(" AND a.created_by = ")
         .push_bind(v.did.to_owned())
         .push(" AND r.queue_id <> ALL(")
         .push_bind(access.hidden().to_vec())
@@ -817,7 +846,7 @@ async fn ordered(
     now: DateTime<Utc>,
 ) -> Result<Vec<Group>, Error> {
     let rows = visible_reports(pool, v, queue, tab, did, false).await?;
-    let mut groups = group(v.labeler_id, rows);
+    let mut groups = group(rows);
     groups.sort_by_cached_key(|g| g.rank(now));
     Ok(groups)
 }
@@ -839,7 +868,7 @@ pub async fn closed_today(
 ) -> Result<(Vec<CaseSummary>, u32), Error> {
     let now = compat::db_now(pool).await?;
     let rows = visible_reports(pool, v, queue, CaseTab::All, None, true).await?;
-    let mut groups = group(v.labeler_id, rows);
+    let mut groups = group(rows);
     let closed = |g: &Group| g.reports.iter().filter_map(|r| r.closed_at).max();
     groups.sort_by(|a, b| {
         closed(b)
@@ -1002,8 +1031,12 @@ impl Case {
         s: &Session,
         key: &CaseKey,
     ) -> Result<Option<Self>, Error> {
-        let v = Viewer::from(s);
-        if key.labeler_id != v.labeler_id {
+        // A case is opened whatever layer the list is narrowed to.
+        let v = Viewer {
+            kryphocron: None,
+            ..Viewer::from(s)
+        };
+        if !v.row_ids().contains(&key.labeler_id) {
             return Ok(None);
         }
         let now = compat::db_now(pool).await?;
@@ -1013,12 +1046,13 @@ impl Case {
                 let Some(id) = key.appeal_report else {
                     return Ok(None);
                 };
-                let d: Option<String> =
-                    sqlx::query_scalar("SELECT did FROM report WHERE id = $1 AND labeler_id = $2")
-                        .bind(id)
-                        .bind(v.labeler_id)
-                        .fetch_optional(pool)
-                        .await?;
+                let d: Option<String> = sqlx::query_scalar(
+                    "SELECT did FROM report WHERE id = $1 AND labeler_id = ANY($2)",
+                )
+                .bind(id)
+                .bind(v.row_ids())
+                .fetch_optional(pool)
+                .await?;
                 match d {
                     Some(d) => d,
                     None => return Ok(None),
@@ -1060,7 +1094,9 @@ impl Case {
                 claimed_by: r.assigned_to.clone(),
             })
             .collect();
-        let panel = ActionPanel::gather(pool, cfg, s, &g.subject).await?;
+        // The panel is the one of the layer that carries the subject's work.
+        let seated = super::layer::for_subject(pool, s, &g.subject).await?;
+        let panel = ActionPanel::gather(pool, cfg, &seated, &g.subject).await?;
         let mut conn = pool.acquire().await?;
         let viewing = Viewing::of(&mut conn, v.did).await?;
         let post = if matches!(
@@ -1097,7 +1133,7 @@ impl Case {
                 ancestors: p.ancestors.iter().map(|a| a.uri.clone()).collect(),
             })
         });
-        let story = story_of(pool, v.labeler_id, &g, &summary, now).await?;
+        let story = story_of(pool, g.key.labeler_id, &g, &summary, now).await?;
         Ok(Some(Self {
             labels_in_force: panel.negations.clone(),
             summary,

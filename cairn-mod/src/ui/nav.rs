@@ -142,6 +142,8 @@ struct Here {
     referer: Option<String>,
     /// The query's `outcome` sentence, or empty.
     outcome: &'static str,
+    /// The query's `outcome` word, when it is a known one; else empty.
+    outcome_word: &'static str,
     /// The request's own path and query, checked.
     path: Option<String>,
 }
@@ -162,10 +164,9 @@ impl Here {
                 if k == RETURN_TO {
                     here.return_to = return_to(&v).map(str::to_owned);
                 } else if k == OUTCOME {
-                    here.outcome = OUTCOMES
-                        .iter()
-                        .find(|(w, _)| *w == v)
-                        .map_or("", |(_, s)| s);
+                    let known = OUTCOMES.iter().find(|(w, _)| *w == v);
+                    here.outcome = known.map_or("", |(_, s)| s);
+                    here.outcome_word = known.map_or("", |(w, _)| w);
                 }
             }
         }
@@ -201,7 +202,7 @@ tokio::task_local! {
 /// facts, read once, for the templates and the message pages.
 pub async fn scope(req: Request, next: Next) -> Response {
     let here = Here::of(&req);
-    HERE.scope(here, next.run(req)).await
+    HERE.scope(here, super::layer::scope(next.run(req))).await
 }
 
 /// The notice for the request's `?outcome=` word, or empty (an unknown word,
@@ -209,6 +210,22 @@ pub async fn scope(req: Request, next: Next) -> Response {
 #[must_use]
 pub fn outcome() -> &'static str {
     HERE.try_with(|h| h.outcome).unwrap_or_default()
+}
+
+/// The request's `?outcome=` word when it is a known one, or empty: what a
+/// redirect passes on so the notice is shown where it lands.
+#[must_use]
+pub fn outcome_word() -> &'static str {
+    HERE.try_with(|h| h.outcome_word).unwrap_or_default()
+}
+
+/// `to`, with the request's own outcome word passed on ([`outcome_word`]).
+#[must_use]
+pub fn keeping_outcome(to: &str) -> String {
+    match outcome_word() {
+        "" => to.to_owned(),
+        word => with_outcome(to, word),
+    }
 }
 
 /// The page this request came from (its `Referer`), when it is a screen of

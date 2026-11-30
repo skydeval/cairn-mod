@@ -36,11 +36,12 @@ use super::focus::{self, FocusQuery, ReportLine, next_line};
 use super::{ActionView, Actions, ActionsTemplate, CaseView, Frame};
 use crate::ui::actions::Fields;
 use crate::ui::case::CaseSummary;
+use crate::ui::layer::signed_in;
 use crate::ui::layout::{self, Card};
 use crate::ui::registry;
 use crate::ui::screens::failed;
 use crate::ui::status::StatusView;
-use crate::ui::{UiState, no_store, render, see_other, signed_in};
+use crate::ui::{UiState, no_store, render, see_other};
 
 #[cfg(test)]
 mod tests;

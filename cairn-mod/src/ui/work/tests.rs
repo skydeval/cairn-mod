@@ -257,6 +257,7 @@ fn summary() -> CaseSummary {
             convo: None,
             appeal_report: None,
         },
+        layer: "",
         anchor_report: 7,
         account_did: "did:plc:scaffoldauthorzaaaaaaaa".into(),
         author: Author {

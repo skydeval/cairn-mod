@@ -153,11 +153,16 @@ on it; cairn carries the work out on the right layer.
   "Turn on this labeler's Umbrae layer to moderate Umbrae posts"; an action
   posted anyway is refused the same way and writes nothing.
 
-The lists (Reports, Queue, Work) show one layer's cases at a time, since an
-Umbrae post's reports are kept on the twin's row. **Switch labeler** offers
-"Show its Umbrae layer's lists" under a labeler whose Umbrae layer is on,
-and the way back beside it. Opening a report from either list works
-whichever is shown.
+The lists (Reports, Queue, Work) have a tab per layer above them: **All**
+(the default, every layer together), **Public**, **Kryphocron** and
+**Umbrae**. A layer the labeler doesn't have isn't offered, and a labeler
+with only its public layer shows no tabs. Each row is marked with its
+layer. The choice holds across the three lists, their filters and their
+pages until another tab is picked, and the Home and menu counts always
+count every layer. A session never sits on the Umbrae twin's row:
+Configure, Queues and Templates always belong to the labeler, and an
+Umbrae post's reports, kept on the twin's row, are read into the lists
+from there.
 
 ### Manual labeling
 

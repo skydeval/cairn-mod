@@ -1098,9 +1098,12 @@ async fn labeler_page_with(
         return not_found();
     };
     let l = entry.labeler.get();
-    // An Umbrae layer's row is its labeler's Umbrae tab.
+    // An Umbrae layer's row is its labeler's Umbrae tab; a notice the
+    // request carried (the label writer's sign-in) goes with it.
     if let Some(parent) = l.umbrae_twin_of {
-        return no_store(see_other(&umbrae_tab_path(parent)));
+        return no_store(see_other(&super::nav::keeping_outcome(&umbrae_tab_path(
+            parent,
+        ))));
     }
     let r = async {
         let status = StatusView::gather(&st.pool, &st.status).await?;

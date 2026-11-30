@@ -8,7 +8,7 @@
 {% block eyebrow %}cairn · Work{% endblock %}
 {% block content %}<div class="work work-{{ frame.layout }}" data-layout="{{ frame.layout }}">
 {% let switch_from = frame.layout %}{% if crate::ui::prefs::switcher(switch_from).is_some() %}<div class="work-head">{% include "layout_switch.html" %}</div>
-{% endif %}{% include "work/progress.html" %}
+{% endif %}{% include "layer_tabs.html" %}{% include "work/progress.html" %}
 {% block work %}{% endblock %}
 {% include "work/keys_help.html" %}
 {% if frame.narrow %}<p class="work-foot"><a href="/ui/work?force=wide">Use the desktop layout</a></p>{% endif %}

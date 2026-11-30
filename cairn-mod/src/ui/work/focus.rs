@@ -49,6 +49,7 @@ use crate::ui::case::story::short_reason;
 use crate::ui::case::{
     Case, CaseFilter, CaseKey, CaseKind, CaseQueue, CaseSummary, CaseTab, Viewer,
 };
+use crate::ui::layer::signed_in;
 use crate::ui::layout::{self, Card};
 use crate::ui::registry::{self, ActionId, CaseCtx, ReportCase};
 use crate::ui::report::{self, Offers};
@@ -56,7 +57,7 @@ use crate::ui::screens::failed;
 use crate::ui::session::Session;
 use crate::ui::status::StatusView;
 use crate::ui::subject::parse_shown;
-use crate::ui::{UiState, no_store, render, see_other, signed_in};
+use crate::ui::{UiState, no_store, render, see_other};
 
 /// Whether its screens exist. Only a built layout is offered, and one
 /// chosen before it is built opens Classic.
@@ -414,10 +415,11 @@ pub(super) async fn suggested_labels(
     labeler_id: i64,
     id: i64,
 ) -> Result<Vec<String>, sqlx::Error> {
-    Ok(sqlx::query_scalar::<_, Vec<String>>(
+    Ok(sqlx::query_scalar::<_, Vec<String>>(&format!(
         "SELECT q.recommended_labels FROM report r JOIN report_queue q ON q.id = r.queue_id
-         WHERE r.id = $1 AND r.labeler_id = $2",
-    )
+         WHERE r.id = $1 AND {}",
+        crate::ui::layer::own_rows_sql("r.labeler_id", "$2")
+    ))
     .bind(id)
     .bind(labeler_id)
     .fetch_optional(pool)
@@ -683,13 +685,15 @@ pub async fn focus(
 /// may see, or a subject that does not parse.
 async fn case_key(st: &UiState, s: &Session, q: &CaseQuery) -> Result<Option<CaseKey>, Error> {
     if let Ok(id) = q.report.trim().parse::<i64>() {
-        let Some((r, _)) = report::visible_report(&st.pool, s, id).await? else {
+        // The report may be on the labeler's Umbrae layer's row.
+        let seated = crate::ui::layer::for_report(&st.pool, s, id).await?;
+        let Some((r, _)) = report::visible_report(&st.pool, &seated, id).await? else {
             return Ok(None);
         };
         let subject = r.key.to_subject();
         let appeal = is_appeal(&r.report_type);
         return Ok(Some(CaseKey {
-            labeler_id: s.labeler_id,
+            labeler_id: r.labeler_id,
             kind: if appeal {
                 CaseKind::Appeal
             } else {

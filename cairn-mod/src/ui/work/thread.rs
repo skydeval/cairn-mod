@@ -68,6 +68,7 @@ use crate::ui::actions::ActionPanel;
 use crate::ui::capture::{account_basis, not_revealable, own_basis};
 use crate::ui::case::{Case, CaseFilter, CaseKey, CaseTab, Viewer};
 use crate::ui::context::{anchor_refs, no_account_basis};
+use crate::ui::layer::signed_in;
 use crate::ui::preview::{self, Viewing};
 use crate::ui::registry::{self, ActionId, CaseCtx, Offer, ReportCase};
 use crate::ui::report::Offers;
@@ -76,7 +77,7 @@ use crate::ui::service::UiService;
 use crate::ui::session::Session;
 use crate::ui::status::StatusView;
 use crate::ui::subject::parse_shown;
-use crate::ui::{UiState, nav, no_store, render, signed_in};
+use crate::ui::{UiState, nav, no_store, render};
 
 #[cfg(test)]
 mod tests;
@@ -557,7 +558,8 @@ pub async fn read_author(
                     cursor,
                 },
                 ListAnswer::Failed(_) => Fetched {
-                    note: "The author's kryphocron replies could not be listed from prism.".to_owned(),
+                    note: "The author's kryphocron replies could not be listed from prism."
+                        .to_owned(),
                     stored: true,
                     ..Fetched::default()
                 },
@@ -712,9 +714,10 @@ async fn open_report(
     let p = key.pred("");
     let sql = format!(
         "SELECT id, status, assigned_to, report_type FROM report
-         WHERE labeler_id = $1 AND {}
+         WHERE {} AND {}
            AND status <> 'closed' AND NOT is_muted AND queue_id <> ALL(${})
          ORDER BY priority_score DESC NULLS LAST, created_at, id LIMIT 20",
+        crate::ui::layer::own_rows_sql("labeler_id", "$1"),
         p.render(2),
         p.params() + 2
     );

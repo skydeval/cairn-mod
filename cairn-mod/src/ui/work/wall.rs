@@ -50,6 +50,7 @@ use crate::ui::actions::{ActionPanel, Fields};
 use crate::ui::case::{
     Case, CaseFilter, CaseKey, CaseKind, CaseQueue, CaseSummary, CaseTab, MediaRef, Viewer,
 };
+use crate::ui::layer::signed_in;
 use crate::ui::registry::{self, ActionId, CaseCtx, Form, Method, Offer, ReportCase};
 use crate::ui::report::{self, Offers};
 use crate::ui::reports::{queue_label, queue_names};
@@ -57,7 +58,7 @@ use crate::ui::screens::failed;
 use crate::ui::session::Session;
 use crate::ui::status::StatusView;
 use crate::ui::subject::parse_shown;
-use crate::ui::{UiState, live, no_store, page, render, resolve, see_other, signed_in, workspace};
+use crate::ui::{UiState, live, no_store, page, render, resolve, see_other, workspace};
 
 #[cfg(test)]
 mod tests;
@@ -339,17 +340,21 @@ fn extra_keys() -> [KeyHelp; 1] {
     }]
 }
 
-/// The statuses of reports `ids` on labeler `labeler_id`.
+/// The statuses of reports `ids` on labeler `labeler_id` (its own row or
+/// its Umbrae layer's).
 async fn statuses(
     pool: &PgPool,
     labeler_id: i64,
     ids: &[i64],
 ) -> Result<Vec<(i64, String)>, sqlx::Error> {
-    sqlx::query_as("SELECT id, status FROM report WHERE id = ANY($1) AND labeler_id = $2")
-        .bind(ids)
-        .bind(labeler_id)
-        .fetch_all(pool)
-        .await
+    sqlx::query_as(&format!(
+        "SELECT id, status FROM report WHERE id = ANY($1) AND {}",
+        crate::ui::layer::own_rows_sql("labeler_id", "$2")
+    ))
+    .bind(ids)
+    .bind(labeler_id)
+    .fetch_all(pool)
+    .await
 }
 
 /// The words of what Select similar ticked.

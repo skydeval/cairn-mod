@@ -43,6 +43,7 @@ use super::focus::CaseQuery;
 use super::{Frame, KeyHelp, age};
 use crate::auth::roles::{Grants, Permission};
 use crate::ui::case::{Case, CaseIndex, CaseKey, CaseKind, CaseSummary, Viewer, closed_today};
+use crate::ui::layer::signed_in;
 use crate::ui::registry::{self, ActionId, CaseCtx, Offer, ReportCase};
 use crate::ui::report::{self, Offers};
 use crate::ui::reports::{REPORTS_PATH, queue_label, queue_names};
@@ -50,7 +51,7 @@ use crate::ui::screens::failed;
 use crate::ui::session::Session;
 use crate::ui::status::StatusView;
 use crate::ui::subject::parse_shown;
-use crate::ui::{UiState, no_store, page, render, signed_in};
+use crate::ui::{UiState, no_store, page, render};
 
 #[cfg(test)]
 mod tests;

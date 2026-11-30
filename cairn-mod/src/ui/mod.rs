@@ -666,6 +666,7 @@ fn routes(state: UiState) -> Router {
         .route("/ui/team/roster", axum::routing::post(team::set_roster))
         .route("/ui/team/remove", axum::routing::post(team::remove))
         .route(team::SWITCH_PATH, get(team::switcher).post(team::switch))
+        .route(layer::LAYER_PATH, get(layer::choose))
         .route(verification::CONFIGURE_PATH, get(verification::configure))
         .route(
             verification::NOTE_PATH,

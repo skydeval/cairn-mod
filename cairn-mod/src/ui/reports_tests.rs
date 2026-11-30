@@ -581,8 +581,229 @@ async fn no_gated_field_reaches_the_list(pool: PgPool) {
                 assert!(!html.contains(secret), "{path} leaks {secret}");
             }
             assert!(html.contains("2026-01-02T00:00:00Z"), "the clear createdAt");
-            assert_eq!(html.matches("class=\"private\">kryphocron<").count(), 1);
+            // Its mark: the layer's, where the labeler has more than one.
+            assert_eq!(
+                html.matches("class=\"private\">kryphocron<").count()
+                    + html.matches("layer\">Kryphocron<").count(),
+                1
+            );
             assert!(html.contains("text: public words"), "a public post's text");
+        }
+    }
+}
+
+/// The lists' layer tabs. Labeler 2 has a kryphocron twin and an Umbrae
+/// layer (a labeler row of its own). With it selected, All lists every
+/// layer's reports; Public, Kryphocron and Umbrae each list their own and
+/// nothing of another layer's (an Umbrae report never shows under Public),
+/// filters and the htmx swap included; the session stays on labeler 2. A
+/// layer cookie the labeler has no layer for falls back to All, and a
+/// labeler with one layer shows no tabs.
+#[cfg(feature = "umbrae")]
+#[crate::testing::cairn_test]
+async fn each_layer_tab_lists_its_own_reports(pool: PgPool) {
+    use crate::model::labeler::registry::Kind;
+    let e = env(&pool, false).await;
+    let l2 = crate::testing::labelers::second_moderation_labeler(&pool).await;
+    let twin = crate::testing::labelers::umbrae_labeler(
+        &pool,
+        Kind::Moderation,
+        "eu-umbrae",
+        "did:web:eu.mod.example:labeler:abcdefghijklmnopqrstuvwxyz",
+    )
+    .await;
+    sqlx::query(
+        "UPDATE labeler SET umbrae_twin_of = $2, umbrae_twin_policy = '{}'::jsonb WHERE id = $1",
+    )
+    .bind(twin)
+    .bind(l2)
+    .execute(&pool)
+    .await
+    .unwrap();
+    let t = signed_in_as(&pool, TRIAGE, Role::Triage).await;
+    // No tabs on the primary, which has its public layer only here.
+    let (_, html) = e.get("/ui/reports", &t).await;
+    let primary_layers: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM labeler_identity WHERE labeler_id = 1 AND side = 'private'",
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(
+        html.contains("aria-label=\"Layer\""),
+        primary_layers > 0,
+        "{html}"
+    );
+    crate::testing::labelers::assign(&pool, TRIAGE, l2, "triage").await;
+    sqlx::query("UPDATE ui_session SET labeler_id = $1 WHERE did = $2")
+        .bind(l2)
+        .bind(TRIAGE)
+        .execute(&pool)
+        .await
+        .unwrap();
+    let author = "did:plc:layerauthorzaaaaaaaaaaaa";
+    let mut made = Vec::new();
+    for (subject, on) in [
+        (TestSubject::account(author), l2),
+        (TestSubject::private_post(author, "3klayer"), l2),
+        (
+            TestSubject::account("did:plc:layerumbraezaaaaaaaaaaaa"),
+            twin,
+        ),
+    ] {
+        let (r, ev) = ReportFixture::new(&subject).insert(&pool).await;
+        for (table, id) in [("report", r), ("moderation_event", ev)] {
+            sqlx::query(&format!("UPDATE {table} SET labeler_id = $2 WHERE id = $1"))
+                .bind(id)
+                .bind(on)
+                .execute(&pool)
+                .await
+                .unwrap();
+        }
+        made.push(r);
+    }
+    let (public, kryphocron, umbrae) = (made[0], made[1], made[2]);
+    let on = |layer: &str| Who {
+        cookie: format!("{}; {}={layer}", t.cookie, layer::COOKIE),
+        csrf: t.csrf.clone(),
+    };
+
+    // All, the default: every layer, each tab offered, rows marked.
+    let (status, html) = e.get("/ui/reports", &t).await;
+    assert_eq!(status, 200, "{html}");
+    assert_eq!(ids(&html), made, "{html}");
+    for tab in ["All", "Public", "Kryphocron", "Umbrae"] {
+        assert!(html.contains(&format!(">{tab}</a>")), "{tab}: {html}");
+    }
+    assert!(html.contains("layer\">Kryphocron<"), "{html}");
+    assert!(html.contains("layer\">Public<"), "{html}");
+
+    for (layer, want) in [
+        ("public", public),
+        ("kryphocron", kryphocron),
+        ("umbrae", umbrae),
+    ] {
+        let who = on(layer);
+        for path in ["/ui/reports", "/ui/reports?sort=updatedAt"] {
+            let (status, html) = e.get(path, &who).await;
+            assert_eq!(status, 200, "{layer}: {html}");
+            assert_eq!(ids(&html), [want], "{layer} {path}: {html}");
+            let (_, swapped) = e.swap(path, &who).await;
+            assert_eq!(ids(&swapped), [want], "{layer} {path} swapped");
+        }
+        // A report opens whichever layer the lists show.
+        for r in &made {
+            let (status, page) = e.get(&format!("/ui/reports/{r}"), &who).await;
+            assert_eq!(status, 200, "{layer} report {r}: {page}");
+        }
+    }
+    // The stored selection never moved to the layer's row.
+    let stored: i64 = sqlx::query_scalar("SELECT labeler_id FROM ui_session WHERE did = $1")
+        .bind(TRIAGE)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert_eq!(stored, l2);
+
+    // A session stored on the layer's row (an earlier version put it there)
+    // reads as the labeler's: every layer, not the Umbrae one alone.
+    sqlx::query("UPDATE ui_session SET labeler_id = $1 WHERE did = $2")
+        .bind(twin)
+        .bind(TRIAGE)
+        .execute(&pool)
+        .await
+        .unwrap();
+    let (_, html) = e.get("/ui/reports", &t).await;
+    assert_eq!(ids(&html), made, "{html}");
+
+    // The layer off: its tab goes, and its cookie shows every layer left.
+    sqlx::query(
+        "UPDATE labeler SET state = 'retired', retired_at = clock_timestamp() WHERE id = $1",
+    )
+    .bind(twin)
+    .execute(&pool)
+    .await
+    .unwrap();
+    let (_, html) = e.get("/ui/reports", &on("umbrae")).await;
+    assert_eq!(ids(&html), [public, kryphocron], "{html}");
+    assert!(!html.contains(">Umbrae</a>"), "{html}");
+}
+
+/// `GET /ui/layer` notes the layer in its cookie and goes back to the list;
+/// a `to` outside cairn's UI goes to Reports.
+#[crate::testing::cairn_test]
+async fn choosing_a_layer_sets_its_cookie_and_returns(pool: PgPool) {
+    let e = env(&pool, false).await;
+    let t = signed_in_as(&pool, TRIAGE, Role::Triage).await;
+    let client = reqwest::Client::builder()
+        .redirect(reqwest::redirect::Policy::none())
+        .build()
+        .unwrap();
+    for (query, to) in [
+        (
+            "layer=umbrae&to=%2Fui%2Fqueue%3Fsort%3Dpriority",
+            "/ui/queue?sort=priority",
+        ),
+        (
+            "layer=umbrae&to=https%3A%2F%2Fevil.example%2F",
+            "/ui/reports",
+        ),
+    ] {
+        let r = client
+            .get(e.url(&format!("{}?{query}", layer::LAYER_PATH)))
+            .header("cookie", &t.cookie)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(r.status(), 303);
+        assert_eq!(r.headers()["location"], to);
+        let cookie = r.headers()["set-cookie"].to_str().unwrap();
+        assert!(cookie.starts_with("cairn_layer=umbrae; "), "{cookie}");
+    }
+    assert_eq!(layer::Layer::parse("nonsense"), layer::Layer::All);
+}
+
+/// No template says "private post" or "hidden post" (or the like) for the
+/// kryphocron and Umbrae layers.
+#[test]
+fn no_template_uses_the_old_layer_words() {
+    fn walk(dir: &std::path::Path, out: &mut Vec<std::path::PathBuf>) {
+        for entry in std::fs::read_dir(dir).unwrap() {
+            let path = entry.unwrap().path();
+            if path.is_dir() {
+                walk(&path, out);
+            } else if path.extension().is_some_and(|x| x == "html") {
+                out.push(path);
+            }
+        }
+    }
+    let mut files = Vec::new();
+    walk(
+        &std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("templates"),
+        &mut files,
+    );
+    assert!(files.len() > 50, "the templates were found");
+    const OLD: [&str; 12] = [
+        "private post",
+        "private-post",
+        "private repost",
+        "private labeler",
+        "private twin",
+        "private layer",
+        "private content",
+        "hidden post",
+        "hidden-post",
+        "hidden repost",
+        "hidden layer",
+        "hidden content",
+    ];
+    for f in files {
+        let text = std::fs::read_to_string(&f).unwrap().to_lowercase();
+        for word in OLD {
+            assert!(!text.contains(word), "{}: {word:?}", f.display());
+        }
+        for badge in [">private</span>", ">hidden</span>"] {
+            assert!(!text.contains(badge), "{}: {badge:?}", f.display());
         }
     }
 }

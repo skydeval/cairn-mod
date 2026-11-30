@@ -397,6 +397,8 @@ async fn pinned_labelers(
                 did: &s.did,
                 role,
                 labeler_id: p.labeler_id,
+                umbrae: None,
+                kryphocron: None,
             };
             count(CaseIndex::gather(pool, v).await?.facts().len())
         };

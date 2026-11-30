@@ -42,13 +42,14 @@ use crate::model::events::EventType;
 use crate::model::subject::Subject;
 use crate::ui::actions::{ACTION_PATH, ActionPanel};
 use crate::ui::case::{Case, CaseKey, CaseKind, CaseSummary, Viewer};
+use crate::ui::layer::signed_in;
 use crate::ui::registry::{self, ActionId, CaseCtx, Method, Offer, ReportCase, Tier, Undo};
 use crate::ui::report::Offers;
 use crate::ui::screens::failed;
 use crate::ui::session::Session;
 use crate::ui::status::StatusView;
 use crate::ui::subject::parse_shown;
-use crate::ui::{UiState, no_store, render, signed_in};
+use crate::ui::{UiState, no_store, render};
 
 #[cfg(test)]
 mod tests;
