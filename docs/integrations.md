@@ -1,25 +1,124 @@
 # Integrations
 
-cairn works with three neighbours: **prism**, the appview that indexes
-kryphocron posts and enforces cairn's labels; **community PDSes** such as
-Aurora Locus, which host the community's accounts and carry out its
-takedowns; and **Horizon**, the client that sends reports and shows labels.
+This page is for the operator connecting cairn to the services around it,
+and for developers of those services. cairn has four kinds of neighbour:
+
+- **Clients**, the apps people use, which send reports and show labels:
+  Horizon, Zenith, and any Bluesky-compatible client.
+- **prism**, the appview that indexes kryphocron and Umbrae content and
+  enforces cairn's labels.
+- **Community PDSes**, such as Aurora Locus, which host the community's
+  accounts and carry out cairn's takedowns.
+- **Tools that speak Ozone's API**: the stock Ozone UI, link services,
+  scripts.
+
 Each has its own operator, so much of this page is what to ask them for.
+The last two sections list every API cairn serves.
 
-**Umbrae** labelers and Umbrae posts (see
-[Labelers](labelers.md#umbrae-labelers)) use a fourth surface,
-`/direct/xrpc/` on the primary's public host, which only prism and
-Horizon call. Nothing under it is reachable through a PDS proxy.
+Contents:
 
-An image CDN (Bunny or CloudFront) and a video invalidation service can be
-told to drop a taken-down record's media; see
-[CDN invalidation](cdn-invalidation.md).
+- [Clients](#clients)
+- [prism](#prism)
+- [Umbrae](#umbrae)
+- [Community PDSes](#community-pdses)
+- [Aurora Locus](#aurora-locus)
+- [Link services](#link-services)
+- [The Ozone-compatible API](#the-ozone-compatible-api)
+- [cairn's own methods](#cairns-own-methods)
+
+## Clients
+
+### Any Bluesky-compatible client
+
+A moderation labeler's public identity is an ordinary ATProto labeler.
+Once its records are published (see [Labelers](labelers.md#publishing)),
+any client that supports labelers can:
+
+- let a user subscribe to it and see its labels on public content;
+- send it reports with `com.atproto.moderation.createReport`, through the
+  user's PDS.
+
+Such a client knows nothing of kryphocron or Umbrae content, and never
+sees those layers' labels. Labelers can also restrict reports to your
+community's own app (see [Labelers](labelers.md#who-can-report)).
+
+### Choosing the client
+
+The "Open in" link on a post in cairn's UI opens that post or account in a
+client. An owner or an admin (anyone with `labeler.setup` on the primary
+labeler) chooses which under **Configure → Client**:
+
+- **Address**: the client's site, such as `https://bsky.app` or
+  `zenith.example.com`. https only, with no path.
+- **Name**: what the link calls it ("Open in Zenith"). Left empty, it is
+  the address's host.
+- **This client shows kryphocron and Umbrae posts**: leave it off for a
+  client that shows only public posts, such as Bluesky's. Tick it for
+  Horizon.
+
+A save takes effect at once, with no restart, and is recorded in the audit
+log. The links use the address form the common clients share:
+
+| Subject | Link |
+|---|---|
+| an account | `<address>/profile/<did>` |
+| a public post | `<address>/profile/<did>/post/<key>` |
+| a kryphocron post | `<address>/profile/<did>/ppost/<key>`, only when the box is ticked |
+| an Umbrae post | no link |
+
+`[service] horizon_url` in the configuration file is an optional fallback:
+it applies only while nothing is saved on that screen, and is treated as
+Horizon. **Clear** returns to the file's value, or to no client and no
+links.
+
+### Horizon
+
+Horizon is the client built for communities with kryphocron and Umbrae
+content. It sends reports to cairn, shows its labels, and has an inbox for
+reporters and authors.
+
+- Set `EXPO_PUBLIC_CAIRN_LABELER_DID` to cairn's **public** labeler DID
+  (`[service] did`). Never a kryphocron twin's: every call Horizon makes
+  to cairn, about any layer, goes to the public labeler.
+- `EXPO_PUBLIC_*` values are fixed at build time, so rebuild Horizon after
+  changing it. Then check that the report dialog lists cairn's reasons.
+- Set Horizon as cairn's client (above), with the box ticked.
+- Community-only reporting accepts Horizon's OAuth client ids by default.
+
+**Horizon's inbox.** Some inbox calls already go to the labeler named in
+each item and reach cairn. The rest go to Horizon's moderation proxy
+service (`MOD_PROXY_SERVICE`, `MOD_PROXY_DID`). When you route those:
+
+- **Route to cairn:** `listReports`, `listActionedSubjects`,
+  `getAccountStatus`, `getUnreadCount`, `getNotificationPreferences`,
+  `putNotificationPreferences` and `updateSeen`.
+- **Keep the age-assurance, chat-disabled and go-live dialogs on Bluesky's
+  moderation service.** They send account "appeals" about Bluesky's own
+  features. On an account cairn has never actioned, cairn refuses them
+  (`403 NotAppealable`); on one it has, cairn would file a real appeal and
+  block the author's next one.
+- **Send the taken-down screen's appeal to cairn only where cairn made the
+  takedown**, that is, where the account's PDS is one of cairn's PDS
+  targets. Otherwise send it to the PDS operator's service.
+
+Horizon also reports to Umbrae labelers and about Umbrae posts, and can
+moderate on an Umbrae labeler; those calls are under
+[Umbrae](#for-the-client-reports-and-moderation) below.
+
+### Zenith
+
+Nothing in cairn is specific to Zenith. It follows cairn's public
+labelers and reports to them like any Bluesky-compatible client, and it
+can be the client "Open in" links lead to. Tick "This client shows
+kryphocron and Umbrae posts" only if your Zenith opens kryphocron posts at
+the `/ppost/` address in the table above.
 
 ## prism
 
-prism tells cairn who the community's members are and which scope applies,
-serves the records cairn snapshots, and enforces cairn's labels: it hides
-what cairn takes down and restores it when the takedown ends.
+prism tells cairn who the community's members are and how much public
+content it indexes, serves the records cairn captures, and enforces
+cairn's labels: it hides what cairn takes down and restores it when the
+takedown ends. cairn doesn't run without one.
 
 ```toml
 [prism]
@@ -32,10 +131,9 @@ restore_grace_hours = 25
 - `url` is optional. If set, it must equal the `#bsky_appview` endpoint in
   prism's DID document, or every read from prism fails.
 - `restore_grace_hours` must stay one hour above prism's
-  `restore_wait_hours` (24 h by default), and cover the lag of prism's
-  slowest label subscription. **Whenever prism's operator raises
+  `restore_wait_hours` (24 by default). **Whenever prism's operator raises
   `restore_wait_hours`, raise this to match, plus one.** Don't set it far
-  above that: it's also how long cairn waits before checking a restore
+  above that: it is also how long cairn waits before checking a restore
   itself.
 
 ### What prism's operator configures
@@ -43,116 +141,134 @@ restore_grace_hours = 25
 | prism setting | Holds |
 |---|---|
 | `moderation.services` | each moderation labeler's **public** DID |
-| `moderation.kryphocron_services` | each **twin's** DID |
+| `moderation.kryphocron_services` | each **kryphocron twin's** DID |
 
-Never the other way round. Labels-only labelers go in neither. A twin's
-place in `moderation.kryphocron_services` is also what lets it ask prism
-how a restore went (`getRestoreStates`). Until prism accepts a new
-identity, cairn doesn't rely on prism for that labeler's takedowns; check
-with `cairn admin labeler probe <did>`.
+Never the other way round. Labels-only labelers go in neither. Until prism
+accepts a new identity, cairn doesn't rely on prism for that labeler's
+takedowns; check with `cairn admin labeler probe <did>`.
 
 **Check prism's Labels card.** It should show every subscription,
 connected, with no dropped labels. A subscription fails there if a twin's
-host isn't reachable, or if the proxy rewrites `Host`.
+host isn't reachable, or if your proxy rewrites `Host`.
 
-### What to watch at prism
+### What to watch
 
-- **The kryphocron label subscriptions' "behind since".** See
-  [Kryphocron posts](kryphocron-posts.md#enforcement).
+- **The kryphocron label subscriptions' "behind since".** While one is
+  behind, prism applies no new label on kryphocron posts. It also opens a
+  short window in which reversing an account's takedown can show that
+  account's taken-down kryphocron posts to their audience again, until
+  prism reads each post's own takedown. Keep it short, and treat a
+  kryphocron stream that stays behind as an incident.
 - **`restore_states_unavailable`** in cairn's log: a call to prism's
   `getRestoreStates` failed after one succeeded. For a twin, the usual
   cause is that its DID is missing from `moderation.kryphocron_services`.
-  cairn keeps retrying, backing off up to an hour.
+  cairn keeps retrying.
 - **Rate limits.** prism allows each labeler DID 20 requests a second.
-  cairn keeps its calls as the public labeler under 15 a second, with
-  bursts of 60; twins have a bucket of their own.
+  cairn keeps its own calls under 15 a second, with bursts of 60.
+- **Clocks.** Keep cairn's and prism's clocks in sync: an answer about a
+  restore counts only if prism dates it at most 30 seconds before cairn's
+  reversal.
 
-### Snapshot sources
+### Where captures come from
 
-- **Keep `prism` in `[snapshot] public_sources`.** Consider a record cache
-  (`record_cache:<https URL>`) or an appview (`appview:<https URL>`) too.
-  While cairn's takedown stands prism holds nothing of the record, so an
-  edit made under a takedown can only come from another source or the
-  relay log.
-- **`[snapshot] e5 = "absent"`** tells cairn that prism's record endpoint
-  isn't deployed. Remove it as soon as prism ships it.
+When a subject is reported, and before every takedown, cairn captures the
+record: it fetches it, recomputes its content hash, and stores the version
+with where it came from.
+
+- **Kryphocron posts** come from prism's record endpoint, then from the
+  author's PDS when prism has no record or lacks the reported version.
+- **Public records** come from the sources in
+  `[snapshot] public_sources`, in order. Keep `prism` in the list, and
+  consider adding a record cache (`record_cache:<https URL>`) or another
+  appview (`appview:<https URL>`). While cairn's takedown stands, prism
+  holds nothing of the record, so an edit made under a takedown can only
+  come from another source or from the [relay log](running.md#relays).
+- **Umbrae posts** come from prism only.
+
+**`[snapshot] e5 = "absent"`** tells cairn that prism's record endpoint
+isn't deployed yet. Kryphocron posts are then read from their authors'
+PDSes straight away. Remove it as soon as prism has the endpoint.
 
 ### Re-index checks
 
-Reversing a `!takedown` makes prism fetch the subject again from its PDS,
-and that fetch can give up (for example, if the PDS still refuses it).
-After every such reversal cairn asks prism how it went. If prism gave up,
-or finished without the subject while its PDS serves it, cairn shows a
-**re-index note** on the subject and Outbox screens. The fix it suggests:
-once no takedown of cairn's stands at the PDS, take the subject down
-**without a duration** (`!takedown`; a `!suspend` doesn't make prism fetch
-again) and reverse it again.
+Reversing a permanent takedown makes prism fetch the subject again from
+its PDS, and that fetch can give up (for example, if the PDS still refuses
+it). After every such reversal cairn asks prism how it went. If prism gave
+up, or finished without the subject while its PDS serves it, cairn shows a
+**re-index note** on the subject and Outbox screens.
+
+The fix the note suggests: once no takedown of cairn's stands at the PDS,
+take the subject down **without a length** and reverse it again. (A
+suspension doesn't make prism fetch again.)
+
+A note clears itself once prism serves the subject again. Otherwise a
+member with `reindex.resolve` resolves it on the subject or Outbox screen,
+or the operator does with `cairn admin reindex-note resolve`.
 
 Where prism gives no answer, cairn checks kryphocron posts and accounts
-itself, through prism's record endpoint and the author's PDS:
+itself, through prism's record endpoint and the author's PDS. It gives up
+after 7 days of failed reads and marks the note **unverified**. Public
+records have no such fallback: if prism can't be asked at all, a public
+record whose restore prism abandoned isn't flagged.
 
-- it gives up after 7 days of failed reads and writes the note
-  **unverified**;
-- it waits, with no deadline, while `e5 = "absent"`;
-- it waits while a takedown of cairn's may still apply at the PDS, and for
-  `restore_grace_hours` after that;
-- public records have no fallback: if prism can't be asked at all, a public
-  record whose restore prism abandoned isn't flagged.
+### Reveal, Umbrae readers and the verifier
 
-When prism answers: `found` for an account means its re-index is queued,
-not done. If prism keeps the subject down for another moderation service,
-cairn's check ends without a note. An answer counts only if prism dates it
-at most 30 s before cairn's reversal, so keep both clocks in sync. prism
-keeps a finished restore's state for 7 days. A note clears itself once
-prism serves the subject again; otherwise resolve it on the subject or
-Outbox screen, or with `cairn admin reindex-note resolve`.
+prism reads three lists from cairn, with its own token, and keeps a copy
+of each so they keep working while cairn is down. There is nothing to
+configure beyond `[prism] did`.
 
-### Reveal in Horizon
+| prism reads | From | It decides |
+|---|---|---|
+| `tools.cairn.team.getRevealHolders` | each moderation labeler | who may use Reveal in Horizon on kryphocron posts (the `horizon.reveal` permission) |
+| `tools.cairn.team.getHiddenPostReaders` | the primary, under `/direct/` | who may read Umbrae posts in Horizon (the `horizon.hidden_posts` permission) |
+| `tools.cairn.verification.getTrustedVerifier` | each moderation labeler | which verifier prism trusts, so Horizon shows its badges |
 
-prism's Reveal, which shows a moderator a kryphocron post's placeholder in
-Horizon, is granted per labeler by the `horizon.reveal` permission. prism
-reads the holders from each moderation labeler
-(`tools.cairn.team.getRevealHolders`, prism's token only) and keeps a copy.
-Nothing to configure in cairn beyond `[prism] did`. See
-[Roles and permissions](roles-and-permissions.md#kryphocron-content).
+prism trusts the verifier named by the cairn that is its own label
+service, and no other. See
+[Moderating](moderating.md#verification-and-badges).
 
-### The trusted verifier
+## Umbrae
 
-prism reads the verifier it should trust from its label service cairn
-(`tools.cairn.verification.getTrustedVerifier`, prism's token only, on each
-moderation labeler's public host, with an `ETag`), when it starts and with
-its Reveal polling. The answer names `[verification] did` unless
-`publish_to_prism = false`. Configure → Verification shows whether prism has
-read the current value. See [Verification](verification.md#prism-and-horizon).
+Umbrae content never travels on public routes. Its labelers have no DID
+for a PDS to address, so everything about it goes over a separate set of
+methods under `/direct/xrpc/` on the **primary labeler's public host**
+(`[service] public_url`), and on no other host. Nothing under `/direct/`
+can be reached through a PDS proxy. Your reverse proxy must pass
+`/direct/` through; the shipped templates do.
 
-### Umbrae labelers and Umbrae posts
+[Labelers](labelers.md#the-umbrae-layer) explains the layer itself. Some
+names here say "hidden" for historical reasons; see
+[Names you will see](labelers.md#names-you-will-see).
 
-prism pulls Umbrae labelers from cairn, and serves them to Horizon's
-members only. There is no prism setting listing them: prism learns them
-from `listLabelers`. The methods are on the primary's public host
-(`[service] public_url`) under `/direct/xrpc/`, and on no other host.
+Without Umbrae support in the build, or with `[umbrae] enabled = false`,
+every method below answers as if no Umbrae labeler exists.
+
+### For prism: pulling labelers and records
+
+prism learns of Umbrae labelers and Umbrae twins from cairn itself; there
+is no prism setting that lists them.
 
 | Method | Answers |
 |---|---|
-| `GET tools.cairn.umbrae.listLabelers` | `{labelers: [{id, kind, state}]}`: every active Umbrae labeler, and every disabled one that was once active. Drafts and deleted labelers are left out. A [community labeler](labelers.md#community-labelers) also carries `community` (`{app, key}`) and `policy`, its labeler Umbrae's managedspace policy. |
-| `POST tools.cairn.umbrae.pullRecords` `{cursor?, limit?}` | The listed labelers' records changed after `cursor`, in order, deletions as `deleted: true`, and the next `cursor`. `limit` is 1 to 1000 (default 500). No cursor is a full pull. A cursor ahead of cairn's own is `400 CursorAhead`: the database was restored, and prism starts a full pull. |
+| `GET tools.cairn.umbrae.listLabelers` | Every active Umbrae labeler, and every disabled one that was once active, each with `id`, `kind` and `state`. Drafts and deleted labelers are left out. A moderation labeler's Umbrae twin is listed with `id` the labeler's public DID and `public: true`. A community labeler also carries `community` (`{app, key}`), its `policy` and, once signed in, its `writer` account. |
+| `POST tools.cairn.umbrae.pullRecords` `{cursor?, limit?}` | The listed labelers' records changed after `cursor`, in order, deletions as `deleted: true`, and the next `cursor`. `limit` is 1 to 1000 (default 500). No cursor is a full pull. A cursor ahead of cairn's own is `400 CursorAhead`: cairn's database was restored, and prism starts a full pull. |
 | `POST tools.cairn.umbrae.getImage` `{labeler, cid}` | A profile image's bytes and type, or `400 ImageNotFound`. |
-| `POST tools.cairn.umbrae.getRevealHolders` `{labeler}` | `{labeler, holders, updatedAt}`: the members holding `horizon.reveal` on an Umbrae moderation labeler. Anything else is `400 InvalidRequest` "labeler not available". |
-| `GET tools.cairn.team.getHiddenPostReaders` | `{holders, updatedAt}`: every member holding `horizon.hidden_posts` on any moderation labeler, public or Umbrae, through a labeler role or an instance role. |
+| `POST tools.cairn.umbrae.getRevealHolders` `{labeler}` | The members holding `horizon.reveal` on an Umbrae moderation labeler. |
+| `GET tools.cairn.team.getHiddenPostReaders` | Every member holding `horizon.hidden_posts` on any moderation labeler. |
 
-- **Auth.** prism's service JWT: `iss` exactly `[prism] did`, `aud`
-  exactly `[service] did` (the bare DID, no `#fragment`), `lxm` the method.
-  Anything else is `401 AuthenticationRequired`. Every answer is
-  `Cache-Control: no-store`; the two holder lists carry an `ETag`.
-- **Off.** Without Umbrae support in the build, or with `[umbrae] enabled =
-  false`, the methods answer as if no Umbrae labeler exists: no labelers,
-  an empty pull, no images, and no Umbrae roles among the Umbrae-post
-  readers.
-- **The proxy** must pass `/direct/` on the primary's host through to
-  cairn. The shipped templates do.
+**Auth.** prism's service token: `iss` exactly `[prism] did`, `aud`
+exactly `[service] did` (the bare DID, no `#fragment`), `lxm` the method.
+Anything else is `401 AuthenticationRequired`. Every answer is
+`Cache-Control: no-store`.
 
-**Umbrae posts.** cairn reads Umbrae posts from prism alone, over cairn's
-usual service-auth calls to prism, and only with:
+**What prism does with them:** pull on its own schedule, and show Umbrae
+labels and profiles to members only. A community labeler's labels go to
+that community's members only. A label with an audience goes to that
+audience only. A label on a repost is shown only to people who may see
+both the repost and the post it reposts.
+
+**Reading Umbrae posts.** cairn reads Umbrae posts from prism alone, over
+its usual signed calls to prism, and only with:
 
 ```toml
 [prism]
@@ -160,300 +276,345 @@ hidden_posts = "read"
 ```
 
 Set it once prism serves Umbrae posts to cairn. Until then leave it at
-`"off"` (the default): cairn makes no request about an Umbrae post, and
-refuses every report, flag or event that names one
-(`400 HiddenPostsUnavailable`). With `"read"`, cairn sends an Umbrae post's
-URI to prism only in `POST` bodies (`getRecordVersions`,
-`listPrivatePosts`) and fetches its media only with
-`tools.cairn.appview.getHiddenBlob`.
+`"off"`: cairn makes no request about an Umbrae post, and refuses every
+report, flag or event that names one (`400 HiddenPostsUnavailable`).
 
-**What prism's operator does:** pull on prism's own schedule, take
-`getRevealHolders` from each Umbrae moderation labeler as well as from the
-public labelers, take Umbrae-post readers from `getHiddenPostReaders`, and
-show Umbrae labels and profiles to member viewers only, on calls Horizon
-makes to prism directly. A label on an Umbrae repost is shown only through
-Umbrae's `can_view_repost_label`, with the repost's Umbrae and the
-reposted post's (in a community, two members' Umbrae of it); without
-either, to nobody.
+**Community membership.** For a community labeler, cairn asks prism
+`tools.cairn.appview.checkCommunityMembership` `{labeler, did}` before it
+stores a report.
 
-**Community labelers.** A labeler listed with `community` is for that
-community's members only, never every Horizon member. prism, as the
-community's app, checks that `policy` is a published managedspace policy
-naming its own app (`check_labeler_policy`, then `managingApp`), maps the
-labeler to the communities that name it, and shows its labels only to
-their members, through `can_view_label` and `can_view_repost_label`,
-label audiences included. The labeler's records reach prism only through
-the direct methods above. See
-[Labelers](labelers.md#community-labelers).
+### For the client: reports and moderation
+
+A client sends two kinds of report to cairn **directly**, never through
+the member's PDS: every report to an Umbrae labeler, and every report
+about an Umbrae post, to any labeler.
+
+| Method (all `POST`) | Does |
+|---|---|
+| `tools.cairn.report.createDirectReport` `{labeler, subject, reasonType, reason?}` | Files a report. `labeler` is an Umbrae labeler's id or a public labeler's DID. `subject` is an account reference, a record reference, or a `tools.cairn.moderation.defs#hiddenPostRef` (`{uri, cid?}`) for an Umbrae post. |
+| `tools.cairn.report.getMyDirectReports` `{cursor?, limit?}` | The caller's own reports filed this way, newest first, each with `labeler`, `subject`, `state` (`open` or `closed`) and `updatedAt`. `limit` is 1 to 100 (default 50). |
+| `tools.cairn.moderation.getDirectPermissions` `{}` | Every active Umbrae labeler the caller has a role on, with their permissions there. |
+| `tools.cairn.moderation.getDirectLabeler` `{labeler}` | The labeler's label values, audiences, reasons, and the public labelers a flag can go to. |
+| `tools.cairn.moderation.getDirectSubject` `{labeler, subject}` | The labeler's labels in force on the subject and, on a moderation labeler, its status and open reports. |
+| `tools.cairn.moderation.emitDirectEvent` `{labeler, subject, event, audience?}` | One moderation event on an Umbrae labeler: a label, a comment, an escalation, an acknowledgement, or a flag to a public labeler. |
+
+Where a report goes:
+
+- **To an Umbrae moderation labeler**: any of the three subject kinds.
+- **To a moderation labeler with an Umbrae twin**: an Umbrae post goes to
+  the twin.
+- **To a public moderation labeler without one**: an Umbrae post only. It
+  is filed on its author's account, with the post attached. Any other
+  subject goes through the PDS as usual.
+- **Through the PDS**, a report naming an Umbrae post is refused
+  (`400 HiddenPostReportDirect`).
+
+Rules shared by all six methods:
+
+- **Auth.** The member's own service token, from their PDS's
+  `com.atproto.server.getServiceAuth`, with `aud` exactly `[service] did`
+  and `lxm` the method. The caller is the token's `iss`.
+- **Membership first.** cairn checks the caller's community membership
+  with prism before it reads the request. A non-member gets the same
+  answer as for a labeler that doesn't exist. When membership can't be
+  checked, the answer is `503 MembershipUnavailable` (the two listing
+  methods answer with an empty list instead).
+- **One answer for an unavailable labeler.** An unknown id, a draft or
+  disabled labeler, a labeler the caller can't see, and every Umbrae id
+  while Umbrae is off, all get `400 InvalidRequest` "labeler not
+  available", and nothing is written.
+- **A community labeler** takes reports from its community's members only:
+  a non-member gets `403 NotCommunityMember`.
+- **Permissions** on the moderation methods are the same as in cairn's own
+  action panel: `cases.triage` for a comment, escalation, acknowledgement
+  or flag; `labels.apply` for a label. A missing one is
+  `401 AuthenticationRequired`, naming it.
+- **What an Umbrae labeler refuses stays refused**: takedowns
+  (`400 UmbraeLabelerCannotTakeDown`), email (`400 UmbraeLabelerNoEmail`),
+  kryphocron posts (`400 SubjectOutOfScope`). A report's or flag's text
+  that contains an Umbrae post's address, sent to a public labeler, is
+  `400 HiddenPostUriInText`.
+- **Browsers.** These six methods allow calls from any origin
+  (`Access-Control-Allow-Origin: *`) and answer preflight requests. They
+  take a bearer token and no cookie.
+- **Nothing is cached** (`Cache-Control: no-store`).
+- **What the member's PDS learns.** The PDS signs the method name into the
+  token. The names are the same for Umbrae and public work, so it isn't
+  told which this is.
+
+An Umbrae labeler sends no notifications, so a reporter follows their
+report through `getMyDirectReports`.
 
 ## Community PDSes
 
-A community PDS hosts the community's accounts. List each one as a target,
-and cairn pushes its takedowns there: the PDS stops serving the account or
-record, as well as prism hiding it.
+A community PDS hosts your community's accounts. List each one as a
+target, and cairn pushes its takedowns there: the PDS stops serving the
+account or record, as well as prism hiding it.
 
 ```toml
 [[enforcement.pds]]
-url = "https://locus.example.com"
-did = "did:web:locus.example.com"
-# previous = [{ url = "https://old.example.com", did = "did:web:old.example.com" }]
+url = "https://pds.example.com"
+did = "did:web:pds.example.com"
 ```
 
-- **The same in every mode.** cairn pushes takedowns and reversals of a
-  target's accounts and records whatever prism indexes.
-- **Any other PDS gets the label only.** A subject on a PDS that isn't a
-  target, `bsky.social` included, is banned or suspended by its
-  `!takedown` / `!suspend` label alone, as Ozone does. The subject screen
-  says so.
-- **Adding a target later doesn't reach back.** A takedown made before its
-  PDS became a target stays label-only until it is reversed and made again.
 - **The PDS must trust cairn.** Each target must accept cairn's **public**
   labeler DID as a moderation service for
   `com.atproto.admin.updateSubjectStatus` and `getSubjectStatus` (and
   `sendEmail`, for email). Before relying on one, take down a test record
   and a test account and check that the Outbox screen shows each push
   confirmed and the PDS refusing the subject.
+- **Any other PDS gets the label only.** A subject on a PDS that isn't a
+  target, Bluesky's included, is taken down by its label alone, as with
+  Ozone. The subject screen says so.
+- **Adding a target later doesn't reach back.** A takedown made before its
+  PDS became a target stays label-only until it is reversed and made
+  again.
 - **Sessions aren't restored.** An account takedown at the PDS ends the
   author's sessions there; after a reversal they sign in again.
-- **Pushes are retried** with backoff, a `401` included. A row that keeps
-  failing goes `dead`; retry it with `cairn admin retry`.
-- **`[enforcement] reversal_settle_secs`** (default 120, 30 to 3600) is how
-  long after a PDS confirms a reversal its refusals are still read as
-  cairn's own takedown. Raise it only if your PDS takes longer to serve a
-  subject again.
+- **Pushes are retried** with backoff. One that keeps failing goes `dead`;
+  retry it with `cairn admin retry`.
+- **`[enforcement] reversal_settle_secs`** (default 120) is how long after
+  a PDS confirms a reversal its refusals are still read as cairn's own
+  takedown. Raise it only if your PDS takes longer to serve a subject
+  again.
+- **Email** to an account goes through its PDS's
+  `com.atproto.admin.sendEmail`. The PDS must identify itself as
+  `did:web:<its hostname>` in `describeServer`.
 
 cairn tells its own takedown apart from an author deleting their post: a
 refusal from a target while cairn's takedown stands isn't recorded as a
 deletion.
 
-### Setting up Locus
+`[[enforcement.appview]]` lists appviews that take cairn's account and
+blob takedowns the same way, with the same keys.
+
+### Renaming a PDS
+
+When a target changes hostname (and, for a `did:web`, its DID):
+
+1. Set the new `url` and `did`, and list the old pair under `previous`:
+
+   ```toml
+   [[enforcement.pds]]
+   url = "https://pds.example.com"
+   did = "did:web:pds.example.com"
+   previous = [{ url = "https://old.example.com", did = "did:web:old.example.com" }]
+   ```
+
+2. Make the change as close to the rename as you can.
+3. Keep `previous` while any author still uses the old URL.
+   `cairn admin status` counts the ones cairn knows of. Remove it only
+   once the PDS's operator confirms none does, and never while a backup
+   taken before the rename may still be restored.
+4. Check that startup logs no `outbox_target_unconfigured`.
+5. Check the Outbox screen, and run `cairn admin retry --target <did>` for
+   pushes that failed during the change.
+
+Without `previous`, cairn reads the renamed host's refusals of its own
+takedowns as authors' deletions.
+
+In the gap between the rename and the configuration change: a reversal
+pushed then goes `dead` (retry it); a takedown made then, of an author
+already at the new URL, is label-only (reverse it and take it down
+again); and a "deleted" post from that time may really be cairn's own
+takedown being refused.
+
+## Aurora Locus
+
+Aurora Locus is a PDS for communities. It works as a PDS target like any
+other, and adds two things: it tells cairn which app a report came from
+(for [community-only reporting](labelers.md#who-can-report)), and it can
+let cairn manage its labelers' accounts.
+
+### Setting it up as a target
 
 Locus's operator sets, in its environment:
 
 - `PDS_MOD_SERVICE_DID`: cairn's public labeler DID (`[service] did`);
 - `PDS_MOD_SERVICE_URL`: its origin (`[service] public_url`).
 
-Locus's log confirms each at boot ("applied env value").
+Locus's log confirms each at boot.
 
-**If cairn's host is served by Locus's own proxy** (cairn on a subdomain of
-the PDS's domain, under a wildcard), add a site block for cairn's exact
-hostname **ahead of** the wildcard, or Locus can't resolve cairn's DID.
+- **If cairn's host is served by Locus's own proxy** (cairn on a
+  subdomain of the PDS's domain, under a wildcard), add a site block for
+  cairn's exact hostname ahead of the wildcard, or Locus can't resolve
+  cairn's DID.
+- **The first push after setup can be refused** with `401`, if cairn's DID
+  document wasn't reachable yet. cairn retries it. A `401` that persists
+  means Locus can't resolve cairn's DID or isn't configured with it.
 
-**The first push after setup can be refused** with
-`401 AuthenticationRequired`, if cairn's DID document wasn't reachable yet:
-Locus doesn't cache a failed resolution. cairn retries it. A `401` that
-persists means Locus can't resolve cairn's DID or isn't configured with it.
-
-Locus serves a subject again as soon as a reversal is confirmed, so
-`reversal_settle_secs` can stay at 120.
-
-### The Locus trust link
+### The trust link
 
 A Locus can register a cairn so that cairn creates and manages its
-labelers' accounts there without passwords:
+labelers' accounts there, with no passwords:
 
-- **Register:** on Locus, `aurora-locus cairn add <cairn's public labeler
-  DID> [--max-accounts N]` (default cap 5). `cairn list`, `set-cap` and
-  `remove` manage it; the console's Moderation page has the same list.
-- **Pin cairn's key:** run `cairn admin locus-key`. It prints the key's
-  `did:key` and the line for the Locus admin to run,
-  `aurora-locus cairn set-key <cairn DID> <did:key>`. The key lives in
-  `key_dir` as `locus.key`. Configure → Labelers shows the same.
-- **Link it:** set the Locus URL as the **Linked Locus** on Configure →
-  Labelers.
+1. **Register:** on Locus, `aurora-locus cairn add <cairn's public labeler
+   DID> [--max-accounts N]` (the default cap is 5). `cairn list`,
+   `set-cap` and `remove` manage it.
+2. **Pin cairn's key:** on cairn's host, run `cairn admin locus-key`. It
+   prints the key and the line for the Locus admin to run,
+   `aurora-locus cairn set-key <cairn DID> <did:key>`. Configure →
+   Labelers shows the same.
+3. **Link it:** set the Locus's URL as the **Linked Locus** on Configure →
+   Labelers.
 
-Then the setup wizard and **Add account** create accounts on that Locus
-directly. Nobody can sign in to them; cairn publishes their records through
-Locus. Deleting a labeler deletes its trust-link accounts there. Every
-account counts against the cap, deleted ones too.
+After that, the labeler setup and **Add account** create accounts on that
+Locus directly. Nobody can sign in to them; cairn publishes their records
+through Locus. Deleting a labeler deletes its accounts there. Every
+account counts against the cap, deleted ones too. A Locus that manages the
+verifier's account lets cairn write verifications the same way.
 
 Locus tells cairn about every account it creates and every record it
-writes for this cairn. One cairn didn't ask for raises a red status-header
-banner and an audit row: treat that as a sign the trust link is being
-misused.
+writes for this cairn. One cairn didn't ask for raises a red banner in the
+status header and an audit entry: treat that as a sign the trust link is
+being misused.
 
-### Renaming a target
+Aurora Locus has no Umbrae support, so an account there can't be used to
+write labels into community posts.
 
-When a target changes hostname (and, for a `did:web`, its DID):
+## Link services
 
-1. Set the new `url` and `did`, and list the old pair under `previous`.
-2. Make the change as close to the rename as possible. For a URL-only
-   rename, once the host answers at the new URL and before the PDS's
-   operator moves any DID document.
-3. Keep `previous` while any author not yet moved still uses the old URL.
-   `cairn admin status` counts tracked authors only, so its count is a
-   floor. Remove it only once the PDS's operator confirms none does, and
-   never while a backup taken before the rename may still be restored.
-4. Check that startup logs no `outbox_target_unconfigured`.
-5. Check the Outbox screen, and run `cairn admin retry --target <did>` for
-   rows that failed during the change.
+cairn keeps link-safety rules (see
+[Moderating](moderating.md#link-safety)) but enforces none of them. A
+**link service** follows the rules and checks the links a client sends
+it. Horizon has one. It reads the rules by polling
+`tools.ozone.safelink.queryEvents`, in order, from its stored position.
+cairn numbers events in the order they are committed and never changes
+one, so a link service receives every change exactly once.
 
-Without `previous`, cairn reads the renamed host's refusals of its own
-takedowns as authors' deletions and, when both URL and DID changed, pushes
-reversals to the old host.
+To connect one:
 
-**Repairs after the gap** between the rename and the config change:
+1. **Create a dedicated account** for the link service, on any PDS. Give
+   the service an **app password**, and keep the main password offline.
+2. **Add it to the team with the least role that reads rules**, for
+   example:
 
-- **A reversal pushed in the gap** goes `dead` and its label is released
-  unconfirmed. Once revived, cairn checks prism's restore; if prism gave up,
-  a re-index note appears.
-- **A takedown made in the gap**, of an author whose DID document already
-  names the new URL, is label-only (`pds_target_unmatched`). Reverse each
-  and take it down again at once.
-- **A refusal from the new host** under cairn's takedown may have been
-  recorded as a deletion. Read a "deleted" post from the gap with care.
+   ```sh
+   cairn admin member add linkservice.example.com triage
+   ```
 
-## Horizon
+   Know what that role allows. With the account's main password, someone
+   could sign in to cairn's UI and read what the team reads. Over the API
+   with the built-in `triage`, it can acknowledge, escalate, comment and
+   tag, each logged under its DID. A custom role holding only `cases.view`
+   narrows that.
+3. **Route its calls to cairn** with the header
 
-Horizon sends reports to cairn and shows its labels. Point it at the
-**public** labeler only:
+   ```
+   atproto-proxy: <[service] did>#atproto_labeler
+   ```
 
-- Set `EXPO_PUBLIC_CAIRN_LABELER_DID` to cairn's public labeler DID
-  (`[service] did`). Never a twin's: Horizon can't read kryphocron labels, and
-  every call it makes to cairn, kryphocron posts included, goes to the public
-  labeler.
-- `EXPO_PUBLIC_*` values are fixed at build time, so rebuild Horizon after
-  changing it. Then check that the report dialog lists cairn's reasons.
-- Set Horizon as cairn's client to get Open in Horizon links on the Post
-  card (see [The client](#the-client)).
-- Community-only reporting accepts Horizon's OAuth `client_id`s by default
-  (see [Labelers](labelers.md#who-can-report)).
+   on every `tools.ozone.*` call: the primary's **public** DID.
+4. **Turn checking on** in the link service (for Horizon's,
+   `LINK_SAFELINK_ENABLED=true`).
+5. **Start with empty rule tables** in the link service (for Horizon's,
+   `safelink_rule` and `safelink_cursor`). A position left over from
+   following another service would skip cairn's events up to that point.
 
-### The client
+**Rule feeds.** An outside feed keeps its own set of rules in step by
+sending its whole list to `tools.ozone.safelink.syncSource` (up to 5 MiB).
+cairn adds, updates and removes that feed's rules to match, and leaves
+every other source's alone. Give each feed its own account with the
+`safelink` permission, never a person's, and use it only for syncing:
+after a database restore, cairn tells a feed's changes from people's by
+the account that made them. An empty list removes every rule of that
+feed, and a sync that names the source `ozone/default` would remove every
+hand-made rule.
 
-The Post card's "Open in" link opens a post or an account in a client app.
-An owner or an admin sets which one in the UI, under **Configure → Client**:
+**Logs.** cairn writes no rule URL or comment to its logs. Each change
+logs one `safelink_rule_changed` line and each sync one
+`safelink_source_synced` line. Keep the `safelink_rule_changed` lines as
+long as your database backups: the restore runbook reads them. Horizon's
+link service does log rule URLs, so treat its logs and database as
+holding them.
 
-- **Address**: the client's site, such as `zenith.example.com` or
-  `https://bsky.app`. https only, with no path.
-- **Name**: what the link calls it ("Open in Zenith"). Left empty, the
-  address's host.
-- **This client shows kryphocron and Umbrae posts**: leave it off for a
-  client that only shows public posts. Kryphocron and Umbrae posts then get
-  no link.
+**The stock Ozone UI** keeps link-safety filter values and the rule being
+edited in its page URLs, which reach whatever serves that UI. cairn's own
+UI never puts a rule URL in a request line.
 
-A save takes effect at once, with no restart, and is recorded in the audit
-log. Public posts and accounts use the addresses the common clients share
-(`/profile/<did>` and `/profile/<did>/post/<key>`).
+**After a database restore**, link services are ahead of cairn's rule
+history. See [Restoring the database](restoring.md#link-services).
 
-`[service] horizon_url` in the configuration file is an optional default: it
-applies only while nothing is saved on that screen, and the screen says
-which of the two is in use. Clearing the saved client returns to the file's
-value, or to no client and no links.
+## The Ozone-compatible API
 
-### Direct reports
+Each moderation labeler serves Ozone's moderation API on its own public
+host, so the stock Ozone UI and Ozone-aware tools work against it. A
+request is authenticated the way Ozone's is: a service token from the
+caller's PDS, addressed to the labeler's public DID.
 
-Horizon sends two kinds of report to cairn **directly**, never through the
-member's PDS: every report to an Umbrae labeler, and every report about an
-Umbrae post, to any labeler. Both methods are `POST` on the primary's
-public host under `/direct/xrpc/`.
+What is served:
 
-| Method | Does |
+| Namespace | Methods |
 |---|---|
-| `tools.cairn.report.createDirectReport` `{labeler, subject, reasonType, reason?}` | `labeler` is an Umbrae id or a public labeler's DID. `subject` is a `com.atproto.admin.defs#repoRef`, a `com.atproto.repo.strongRef` or a `tools.cairn.moderation.defs#hiddenPostRef` (`{uri, cid?}`); an Umbrae post goes only as the last. To an active Umbrae moderation labeler, any of the three. To an active public moderation labeler, an Umbrae post only, filed on its author's account with the post attached; anything else goes through the PDS as usual (`400 InvalidRequest`). |
-| `tools.cairn.report.getMyDirectReports` `{cursor?, limit?}` | The caller's own reports filed this way (a flagging moderator's Umbrae-post reports included), newest first, each with `labeler`, `subject`, `state` (`open` or `closed`) and `updatedAt`. An Umbrae-post entry's `subject` is the `hiddenPostRef` that was sent, never the author's account. `limit` is 1 to 100 (default 50). |
+| `com.atproto.moderation` | `createReport` |
+| `com.atproto.label` | `queryLabels`, `subscribeLabels` (on every labeler host) |
+| `tools.ozone.moderation` | `emitEvent`, `queryEvents`, `getEvent`, `queryStatuses`, `getRecord(s)`, `getRepo(s)`, `searchRepos`, `getSubjects`, `scheduleAction`, `listScheduledActions`, `cancelScheduledActions`, `getAccountPreferences`, `getReporterStats`, `getAccountTimeline` |
+| `tools.ozone.report` | `queryReports`, `getReport`, `getLatestReport`, `createActivity`, `listActivities`, `queryActivities`, `closeReports`, `queryModeratorActivity`, `assignModerator`, `unassignModerator`, `getAssignments`, `reassignQueue`, `getLiveStats`, `getHistoricalStats`, `refreshStats` |
+| `tools.ozone.queue` | `listQueues`, `createQueue`, `updateQueue`, `deleteQueue`, `routeReports`, `assignModerator`, `unassignModerator`, `getAssignments` |
+| `tools.ozone.inbox` | the reporter's and author's inbox, with `appealActionedSubject` |
+| `tools.ozone.setting`, `tools.ozone.set` | instance settings and sets |
+| `tools.ozone.team` | `listMembers`, `listOnlineMembers`, `addMember`, `updateMember`, `deleteMember` |
+| `tools.ozone.communication` | the email templates |
+| `tools.ozone.safelink` | the link-safety rules |
+| `tools.ozone.verification` | `grantVerifications`, `revokeVerifications`, `listVerifications` |
+| `tools.ozone.server` | `getConfig`, `getCapabilities` |
+| `chat.bsky.moderation` | the five chat context methods, when `[chat]` is set |
+| `tools.ozone.hosting`, `tools.ozone.signature`, `com.atproto.admin.searchAccounts` | passed through to the PDS named by `[enforcement] admin_pds` |
 
-- **Auth.** The member's own service JWT, from their PDS's
-  `com.atproto.server.getServiceAuth`, with `aud` exactly `[service] did`
-  (bare) and `lxm` the method. The reporter is the token's `iss`. Anything
-  else is `401 AuthenticationRequired`. Both methods are under
-  `tools.cairn.report.*`, so the member's PDS sees the same `lxm` for a
-  report to an Umbrae labeler as for an Umbrae-post report to a public one.
-- **Membership first.** cairn checks the caller's community membership with
-  prism before it reads the body. A non-member gets `400 InvalidRequest`
-  "labeler not available" from `createDirectReport`, whatever it names, and
-  `{reports: []}` from `getMyDirectReports`. When membership can't be
-  checked, `createDirectReport` is `503 MembershipUnavailable` and
-  `getMyDirectReports` answers `{reports: []}`.
-- **A community labeler's members.** A report to a community labeler is
-  checked against prism's `tools.cairn.appview.checkCommunityMembership`
-  `{labeler, did}` answer: a non-member of its community gets `403
-  NotCommunityMember`, and when prism gives no answer the report is `503
-  MembershipUnavailable`. Nothing is stored either way. `getMyDirectReports`
-  leaves out a community labeler's entries unless prism answers that the
-  caller is a member.
-- **One answer for an unavailable labeler.** An unknown id, a labels-only,
-  draft or disabled labeler, and every Umbrae id while Umbrae labelers are
-  off, all get `400 InvalidRequest` "labeler not available".
-- **Other refusals:** a `tools.kryphocron.*` subject to an Umbrae labeler,
-  `400 SubjectOutOfScope`; a `hiddenPostRef` while `[prism] hidden_posts =
-  "off"`, `400 HiddenPostsUnavailable`; a `reason` naming an Umbrae post on a
-  public labeler, `400 HiddenPostUriInText` (Horizon should check before
-  sending).
-- **The PDS route refuses Umbrae posts.** A PDS-proxied
-  `com.atproto.moderation.createReport` naming an Umbrae post is refused
-  `400 HiddenPostReportDirect`. It can't reach an Umbrae labeler at all:
-  that has no DID for the proxy to address.
-- **No notifications on an Umbrae labeler.** The reporter follows the
-  report through `getMyDirectReports`. An Umbrae-post report to a public
-  labeler is an ordinary account report there and notifies its reporter on
-  close as usual.
-- **CORS.** A browser call is allowed from any origin: the direct methods
-  take a bearer service token and no cookie, so every answer carries
-  `Access-Control-Allow-Origin: *`.
+Any other method answers `501 MethodNotImplemented`. A labels-only labeler
+serves only its DID document and the two label methods. A disabled labeler
+refuses every write with `400 LabelerRetired`.
 
-### Moderating Umbrae labelers
+Where cairn differs from Ozone:
 
-Horizon's Moderate dialog acts on an Umbrae labeler through four methods,
-also `POST` on the primary's public host under `/direct/xrpc/`. An Umbrae
-labeler has no host or DID, so its id goes only in these request bodies,
-never in a URL or an `atproto-proxy` header. Each method grants a team
-member exactly what cairn's own action panel grants them on that labeler.
+- **Roles.** Ozone's API sees one of Ozone's role names for each member;
+  cairn's permissions decide what is allowed. When the stock UI offers
+  something a member's permissions don't allow, cairn answers
+  `401 AuthenticationRequired` naming the missing permission.
+  `addMember` and `updateMember` assign the cairn role set as that Ozone
+  role's default on the Roles screen.
+- **Label-only takedowns.** A takedown of a subject whose PDS isn't one of
+  cairn's targets is a label and nothing more, as with Ozone.
+- **A new report shows in `queryReports` within about a minute**, once it
+  has become a ticket.
+- **Sensitive details.** Age-assurance IPs and user agents are served only
+  to members holding `privacy.view`. Ozone shows them to every role.
+- **Kryphocron posts.** The inbox serves a kryphocron post's address,
+  never its record.
+- **Umbrae never appears here.** Nothing about an Umbrae labeler, an
+  Umbrae twin or an Umbrae post is served on these routes.
+- **Verification.** The verification methods handle the standard
+  verification only; badges are given in cairn's UI.
+- Ozone's quirks in instance settings are kept: a setting with no manager
+  role can be overwritten by any member, and an update that leaves out a
+  field clears it.
 
-| Method | Does |
-|---|---|
-| `tools.cairn.moderation.getDirectPermissions` `{}` | `{labelers: [{labeler, name, kind, did, member, permissions}]}`: every active Umbrae labeler the caller sees (a role on it, or an instance role), with the caller's effective permissions there, as `tools.cairn.team.getMyPermissions` gives them. `kind` is `moderation` or `labels_only`. |
-| `tools.cairn.moderation.emitDirectEvent` `{labeler, subject, event, audience?}` | One event. On a moderation labeler: `modEventLabel` (`createLabelVals`, `negateLabelVals`, `durationInHours`; `audience` an audience's id restricts the labels created), `modEventComment`, `modEventEscalate`, `modEventAcknowledge`, or `tools.cairn.moderation.defs#flagEvent` (`{target, reasonType, comment?, escalateTarget?}`, `target` an active public moderation labeler's DID). On a labels-only labeler: `modEventLabel` with one value. Answers `{eventId, createdAt}`, a flag `{eventId, flagId}`, a labels-only label `{}`. |
-| `tools.cairn.moderation.getDirectSubject` `{labeler, subject}` | The labeler's labels in force on the subject (`{val, cts, exp?, audience?}`), and on a moderation labeler the subject's `status` there and its `reports` not yet closed, with `openReportCount`. |
-| `tools.cairn.moderation.getDirectLabeler` `{labeler}` | Its `labelValues` (each with `severity`, `blurs`, `defaultSetting`, `adultOnly`, `locales`), its `audiences` (`{id, name}`, and `members` for a caller holding `labeler.setup`), its `reasons` (its reasons record: groups and reasons, with tokens and display names), the `policies` and `severityLevels` cairn's policy and severity pickers offer, and, for a caller holding `cases.triage` on a moderation labeler, `flagTargets` (`{did, name, reasonTypes, canEscalate}`). |
+## cairn's own methods
 
-- **Auth and membership** as for direct reports: the member's own service
-  JWT (`aud` exactly `[service] did`, `lxm` the method), then the caller's
-  community membership, before the body is read.
-  When membership can't be checked, the answer is `503
-  MembershipUnavailable` (`getDirectPermissions`: `{labelers: []}`).
-- **One answer for an unavailable labeler.** A non-member, a member who
-  doesn't see the labeler, an unknown id, a public labeler's DID, a draft
-  or disabled labeler, and every id while Umbrae labelers are off all get
-  `400 InvalidRequest` "labeler not available", byte for byte, and nothing
-  is written. `getDirectPermissions` then answers `{labelers: []}`.
-- **Permissions** are the action panel's: `cases.triage` for a comment,
-  escalation, acknowledgement or flag; `labels.apply` for a label
-  (`labels.system` as well for a `!` value). A missing one is `401
-  AuthenticationRequired` naming it. A flag escalates the target's case
-  only where the caller also holds `cases.triage` there.
-- **What an Umbrae labeler refuses** stays refused: a takedown, its reversal
-  or a `!takedown` / `!suspend` value (`400 UmbraeLabelerCannotTakeDown`),
-  an email (`400 UmbraeLabelerNoEmail`), a chat subject (`400
-  UmbraeLabelerUnsupported`), a kryphocron post (`400 SubjectOutOfScope`). Any
-  other event type, or anything but a label on a labels-only labeler, is
-  `400 UnsupportedEvent`. An event's `policies` and `severityLevel` go only
-  with a takedown or its reversal, so on any event taken here they are
-  `400 InvalidRequest`. An audience that isn't one of the labeler's is
-  `400 UnknownAudience`; a `hiddenPostRef` while `[prism] hidden_posts =
-  "off"` is `400 HiddenPostsUnavailable`; a flag's comment naming an Umbrae
-  post is `400 HiddenPostUriInText`.
-- **CORS** and `no-store` as for direct reports.
-- The NSIDs are under `tools.cairn.moderation.*`, so the member's PDS, which
-  signs the `lxm`, isn't told the work is on an Umbrae labeler.
+cairn's own methods are under `tools.cairn.*`. Their lexicons are in
+[`cairn-mod/lexicons/`](../cairn-mod/lexicons).
 
-### Routing Horizon's inbox calls
+| Method | Served on | For |
+|---|---|---|
+| `tools.cairn.team.listPermissions`, `listRoles`, `createRole`, `updateRole`, `reorderRoles`, `deleteRole`, `listAssignments`, `setAssignment`, `setWireDefault`, `getViewer` | each moderation labeler's public host | cairn's roles and permissions |
+| `tools.cairn.team.getMyPermissions` | each moderation labeler's public host | the caller's permissions on that labeler |
+| `tools.cairn.team.getRevealHolders` | each moderation labeler's public host | prism |
+| `tools.cairn.verification.getTrustedVerifier` | each moderation labeler's public host | prism |
+| `tools.cairn.instance.getPrimaryLabeler` | every host | finding the primary labeler's public DID from any of cairn's hosts |
+| `tools.cairn.labeler.notifyAccountCreated`, `notifyRecordWritten`, `notifyAccountReleased` | the primary's public host | Aurora Locus, for the trust link |
+| `tools.cairn.labeler.getPrivateProfile`, `getPrivateProfileBlob` | a kryphocron twin's host | prism, for the twin's profile |
+| `/direct/xrpc/tools.cairn.umbrae.*`, `tools.cairn.team.getHiddenPostReaders` | the primary's public host | prism (see [Umbrae](#for-prism-pulling-labelers-and-records)) |
+| `/direct/xrpc/tools.cairn.report.*`, `tools.cairn.moderation.*` | the primary's public host | the client (see [Umbrae](#for-the-client-reports-and-moderation)) |
 
-Some inbox calls already go to the labeler named in each item, and reach
-cairn: opening a report or an actioned subject, and the label appeal dialog.
-The rest go to Horizon's mod proxy service (`MOD_PROXY_SERVICE`,
-`MOD_PROXY_DID`). When you route those:
+`tools.cairn.report.reasonSet` is not a method but a record: each
+moderation labeler publishes its report reasons, with groups and
+translations, in its own repo.
 
-- **Route to cairn:** `listReports`, `listActionedSubjects`,
-  `getAccountStatus`, `getUnreadCount`, `getNotificationPreferences`,
-  `putNotificationPreferences` and `updateSeen`.
-- **Keep the age-assurance, chat-disabled and go-live dialogs on Bluesky's
-  moderation service.** They send account "appeals" about Bluesky's own
-  features. On an account cairn has never actioned, cairn refuses them
-  (`403 NotAppealable`); on one it has, cairn would file a real appeal and
-  block the author's next one.
-- **Send the taken-down screen's appeal to cairn only where cairn made the
-  takedown**, that is, where the account's PDS is a configured target.
-  Otherwise send it to the PDS operator's service. If it reaches cairn
-  anyway, cairn files it only while a cairn takedown of the account is in
-  force, and answers `403 NotAppealable` otherwise.
+cairn also calls methods that prism implements, under
+`tools.cairn.appview.*`: `getMemberships`, `getRecordVersions`,
+`listPrivatePosts`, `getRestoreStates`, `getHiddenBlob` and
+`checkCommunityMembership`. Their lexicons are in the same folder.
+
+Four methods have no lexicon file yet: `getPrivateProfile`,
+`getPrivateProfileBlob`, `notifyRecordWritten` and
+`notifyAccountReleased`.

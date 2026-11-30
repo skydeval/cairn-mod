@@ -1,0 +1,890 @@
+# Running cairn
+
+This page is for the operator: the person who installs cairn, keeps it
+running, upgrades it and backs it up. It starts with an install you can
+follow top to bottom, then covers the proxy, the configuration file,
+upgrades, backups, monitoring, relays, CDN invalidation and the command
+line.
+
+If you moderate but don't run the server, read
+[Moderating](moderating.md) instead.
+
+Contents:
+
+- [What you need](#what-you-need)
+- [Install with Docker Compose](#install-with-docker-compose)
+- [Running it without Compose](#running-it-without-compose)
+- [The reverse proxy](#the-reverse-proxy)
+- [Keeping content off disk](#keeping-content-off-disk)
+- [Configuration](#configuration)
+- [Umbrae support in the build](#umbrae-support-in-the-build)
+- [Upgrading](#upgrading)
+- [Backups](#backups)
+- [Monitoring](#monitoring)
+- [Relays](#relays)
+- [CDN invalidation](#cdn-invalidation)
+- [Commands](#commands)
+
+## What you need
+
+- **Postgres 14 or later**, reached directly. Don't put a transaction
+  pooler in between: cairn holds a session-level lock for as long as it
+  runs, and a pooler doesn't keep it.
+- **One host for `cairn serve`**, with swap off or encrypted (see
+  [Keeping content off disk](#keeping-content-off-disk)).
+- **A reverse proxy** that terminates TLS, with one hostname per labeler
+  identity. A new install has two: the primary labeler's public host and
+  its kryphocron twin's host. Each labeler you add later brings one or two
+  more. The repository ships a Caddyfile and an nginx configuration in
+  `cairn-mod/deploy/`.
+- **Two DIDs and two signing keys**, one pair for the primary labeler and
+  one for its kryphocron twin, and an account (a repo at a PDS) for the
+  public one. [Labelers](labelers.md) explains what these are.
+- **An OAuth client key**, which the web UI uses for sign-in.
+- **A prism.** prism is the appview that indexes kryphocron posts. It
+  tells cairn who the community's members are, serves cairn the records it
+  captures, and enforces cairn's labels. cairn doesn't run without one.
+  See [Integrations](integrations.md#prism) for what to ask prism's
+  operator.
+
+Three words come up everywhere below:
+
+- A **labeler** is an ATProto service that publishes labels. One cairn
+  runs one or more of them.
+- The **primary labeler** is the one named in the configuration file. Its
+  public DID is also cairn's own service identity.
+- A **kryphocron twin** is a labeler's second identity, which labels
+  kryphocron posts and serves those labels to prism alone.
+
+## Install with Docker Compose
+
+`cairn-mod/deploy/docker-compose.yml` runs cairn, Postgres 16 and Caddy.
+Run every command below from `cairn-mod/deploy/`.
+
+**1. Make the three key files.** Each key is 32 random bytes written as 64
+hex characters. The two label keys are secp256k1 keys and the OAuth key is
+a P-256 key; random bytes are a valid key for both.
+
+```sh
+openssl rand -hex 32 > label.key
+openssl rand -hex 32 > private-label.key
+openssl rand -hex 32 > oauth.key
+chmod 600 label.key private-label.key oauth.key
+sudo chown 1000:1000 label.key private-label.key oauth.key
+```
+
+The container runs as user 1000, and cairn refuses a key file that isn't
+mode `0600` and owned by its own user. `private-label.key` is the
+kryphocron twin's key; the file name is historical (see
+[Names you will see](labelers.md#names-you-will-see)).
+
+**2. Write `cairn.toml`** next to the compose file. This is the smallest
+one that starts:
+
+```toml
+[service]
+did = "did:web:cairn.example.com"
+public_url = "https://cairn.example.com"
+signing_key_path = "/etc/cairn/label.key"
+
+[private_labeler]
+did = "did:web:cairn-kry.example.com"
+public_url = "https://cairn-kry.example.com"
+signing_key_path = "/etc/cairn/private-label.key"
+
+[prism]
+did = "did:web:prism.example.com"
+
+[ui]
+oauth_key_path = "/etc/cairn/oauth.key"
+```
+
+`[service]` is the primary labeler's public identity and
+`[private_labeler]` is its kryphocron twin. The two must have different
+DIDs, hosts and keys. Every other key is described under
+[Configuration](#configuration).
+
+**3. Write `.env`:**
+
+```sh
+CAIRN_DOMAIN=cairn.example.com
+CAIRN_PRIVATE_DOMAIN=cairn-kry.example.com
+POSTGRES_PASSWORD=<a long random password>
+```
+
+`CAIRN_DOMAIN` is the public labeler's host and `CAIRN_PRIVATE_DOMAIN` is
+the twin's. Point both names at this machine in DNS; Caddy gets their
+certificates.
+
+**4. Create the database and name yourself the owner, then start:**
+
+```sh
+docker compose run --rm cairn migrate --owner you.example.com
+docker compose up -d
+```
+
+`--owner` takes your handle or DID. It is required the first time, on an
+empty database, because nothing in the UI or the API can create the first
+owner. A handle is resolved and checked in both directions, and the DID is
+what gets stored.
+
+**5. Sign in** at `https://cairn.example.com/ui/` with that account.
+
+From here:
+
+- Publish the labeler's records and ask prism's operator to follow it:
+  [Labelers](labelers.md#publishing).
+- Add your team: [Moderating](moderating.md#roles-and-permissions).
+- Connect your PDS and your client: [Integrations](integrations.md).
+
+What the compose file already does for you: one replica, the old container
+stopped before the new one starts, no swap for the cairn container, a
+90-second stop, and `cairn migrate` before every `cairn serve`.
+
+What it doesn't do: it mounts no writable key directory. Before you add a
+second labeler, sign in a verifier or turn on Umbrae, add a volume for it
+and set `[labelers] key_dir` to its path inside the container (see
+[The key directory](labelers.md#the-key-directory)).
+
+## Running it without Compose
+
+The same rules apply however you start it.
+
+- **One `cairn serve` per database.** A second process against the same
+  database waits for the first to exit. Never run replicas.
+- **Update stop-first.** Stop the old process, run `cairn migrate`, start
+  the new one. An orchestrator that waits for the new process to be
+  healthy before stopping the old one waits for ever.
+- `cairn serve --listen <addr>` sets the listen address (default
+  `0.0.0.0:8080`). Bind it to localhost or a private network: the proxy is
+  the only way in.
+- The database URL comes from the environment variable named by
+  `[database] url_env` (default `CAIRN_DATABASE_URL`). It is the only
+  environment variable cairn reads.
+- Every command reads the file given with `--config` (default
+  `/etc/cairn/cairn.toml`).
+- A database that can't be reached at startup is retried every 5 seconds.
+  If the lock connection fails while serving, the process exits 70 so its
+  supervisor restarts it.
+- **Give a stop 90 seconds.** On `SIGTERM` cairn stops taking new emails
+  and blob diverts, gives open connections up to 20 seconds, then gives
+  the emails and diverts already under way up to 60 seconds more to finish
+  and be recorded.
+
+An email or divert still running when the time runs out is cut off. Its
+row in the `outside_call_intent` table stays open, and the next start
+marks it `unknown` and logs `outside_call_unsettled`: the call may or may
+not have been made, and no event records it.
+
+### Under systemd
+
+The repository ships no unit file. A unit for `cairn serve` should have:
+
+```ini
+[Service]
+ExecStartPre=/usr/local/bin/cairn migrate --config /etc/cairn/cairn.toml
+ExecStart=/usr/local/bin/cairn serve --config /etc/cairn/cairn.toml
+KillSignal=SIGTERM
+KillMode=control-group
+TimeoutStopSec=90
+Restart=on-failure
+```
+
+- `ExecStartPre` runs `cairn migrate` before every start, so an older
+  binary never serves a database a newer one has migrated: its migrate
+  exits 70 and the unit doesn't start.
+- `TimeoutStartSec` (90 seconds by default) bounds that migrate. Raise it
+  for a large database, whose first migrate after an upgrade can take
+  longer.
+- Check an existing unit with
+  `systemctl show cairn -p TimeoutStopUSec -p KillMode -p KillSignal`.
+
+## The reverse proxy
+
+Use the shipped templates (`cairn-mod/deploy/Caddyfile`,
+`cairn-mod/deploy/nginx/cairn.conf`), or carry the same rules into your
+own proxy, load balancer or CDN.
+
+- **Every labeler hostname goes to the one `cairn serve`, with `Host`
+  passed through unchanged.** cairn tells its labelers apart by `Host`; a
+  host it doesn't know is served as the primary's. Caddy passes it by
+  default. In nginx, set `proxy_set_header Host $host`. The templates
+  carry commented example blocks for added labelers, and each labeler's
+  setup screen shows the exact blocks for its hosts.
+- **A kryphocron twin's host proxies only three paths:**
+  `/.well-known/did.json`, `/xrpc/com.atproto.label.queryLabels` and
+  `/xrpc/com.atproto.label.subscribeLabels` (a WebSocket). It answers 404
+  to everything else. Don't log its requests: prism's `Authorization`
+  header goes to it. If prism should show a twin's profile, also pass
+  `/xrpc/tools.cairn.labeler.getPrivateProfile` and
+  `/xrpc/tools.cairn.labeler.getPrivateProfileBlob`.
+- **Nothing under `/ui/` is written to disk.** In nginx that's
+  `proxy_max_temp_file_size 0`. Caddy streams and has no disk buffer.
+  Never enable a proxy cache.
+- **`/ui/media/` is unbuffered.** Allow up to 180 seconds between bytes
+  from cairn (a status line can take 120 seconds, and a slow video source
+  can leave long pauses) and 60 seconds for the client. In nginx:
+  `proxy_buffering off`, `proxy_read_timeout 180s`, `send_timeout 60s`. In
+  Caddy: `flush_interval -1`, with no response-header timeout.
+- **Proxy over HTTP/1.1** (`proxy_http_version 1.1` in nginx). When cairn
+  aborts a media response because the bytes don't match their content
+  hash, the browser must see a broken response, not a complete one.
+  nginx's default HTTP/1.0 hides the abort.
+- **Keep `/ui/media/private/` and `/ui/media/hidden/` out of access
+  logs.** These paths serve kryphocron and Umbrae media: the path names
+  the blob, and the response size is the blob's size. The shipped
+  templates exclude both.
+- **Pass `/direct/` on the primary's host through to cairn** if you use
+  Umbrae. prism and the client call it there. The shipped templates pass
+  every path on that host.
+- **Long requests get a 200-second read timeout:**
+  `/xrpc/tools.ozone.moderation.emitEvent`,
+  `/xrpc/tools.ozone.report.refreshStats`, and the UI's `/ui/email/`,
+  `/ui/analytics/refresh` and `/ui/workspace/run/` posts. Other routes
+  keep the proxy's defaults.
+- **WebSockets:** `subscribeLabels` is a WebSocket on every labeler host.
+  Pass the upgrade through, with a long read timeout (the nginx template
+  uses one hour).
+- **`/metrics`** is on the primary's host and the templates pass it
+  through. Restrict it at the proxy if it shouldn't be public.
+
+**Minimum releases.** Caddy 2.8.4 or later (the compose file pins 2.8.4;
+`log_skip` needs 2.8), or nginx 1.28.0 or later, with the shipped
+template. On these, a media response cairn aborts reaches the client as a
+broken transfer over HTTP/1.1 and HTTP/2, with or without a
+`Content-Length`. On an older release or a changed template, check your
+proxy's abort behaviour before relying on it.
+
+## Keeping content off disk
+
+Every member of the moderation team can read kryphocron and Umbrae posts
+in cairn (see [Moderating](moderating.md#kryphocron-and-umbrae-posts)).
+cairn stores those records encoded, as it captured them, and decodes them
+in memory each time it shows one. Decoded content and media bytes must
+never reach disk.
+
+- **Swap must be off, or encrypted.** The compose file gives the container
+  no swap. Elsewhere, configure the host.
+- **Core dumps.** cairn disables its own core dumps at startup and exits
+  without a dump on every catchable crash signal. On a host whose kernel
+  pipes core dumps to a helper (`kernel.core_pattern` starting with `|`,
+  as systemd-coredump and apport do) and has `fs.suid_dumpable = 2`, the
+  kernel can still dump cairn. cairn logs
+  `core_pattern_dumps_non_dumpable` at startup on such a host. If you see
+  it, set `fs.suid_dumpable` to 0 or stop piping core dumps.
+- **The proxy must not buffer to disk** (above).
+- **Moderators' browsers.** Ask the team to use a browser profile with the
+  disk cache off. cairn sends `no-store` on everything it shows, but the
+  browser is the last place media could be written down.
+
+Two numbers for planning: the largest images need about 87 KB/s from cairn
+to the moderator to arrive within cairn's time limit, and cairn opens at
+most 8 streams to any one source host, images and video together. Most
+media comes from the community's main PDS, so those 8 are shared by every
+moderator viewing media at once.
+
+## Configuration
+
+One TOML file, plus one environment variable for the database URL. Secrets
+are always files, never values in the configuration or the environment.
+
+How cairn treats a bad value depends on the key:
+
+- **Set aside.** For most optional keys, a bad value is logged
+  (`config_set_aside`) and the default applies. An unknown key or section
+  is set aside the same way.
+- **Stops the start (exit 78).** For keys where ignoring a bad value would
+  be unsafe. The tables below mark these "strict".
+
+### `[service]` and `[private_labeler]`: the primary labeler
+
+`[service]` is the primary labeler's public identity. Every key is strict.
+
+| Key | Default | Meaning |
+|---|---|---|
+| `did` | required | The public labeler's DID, and cairn's own service identity. |
+| `public_url` | required | Its https origin, with no path. |
+| `signing_key_path` | required | Its label signing key: a secp256k1 key as 64 hex characters, mode `0600`, owned by cairn's user. |
+| `pds_url` | none | The PDS that holds its account's repo, where its records are published. |
+| `repo_key` | none | The repo's `#atproto` key, for a `did:web` document cairn serves. |
+| `mode` | follow prism | A ceiling on what cairn treats prism as indexing: `kryphocron_only`, `community` or `full`. See [Architecture](architecture.md#modes). |
+| `profile_link` | `https://bsky.app/profile/{actor}` | Where `/` on every public labeler host redirects. An https template with `{actor}` exactly once, filled with the labeler's handle or DID. |
+| `horizon_url` | none | A fallback for the client that "Open in" links lead to: an https origin with no path. The client is normally set in the UI, and the value saved there wins. See [Integrations](integrations.md#choosing-the-client). |
+| `horizon_origins` | `[]` | No longer used. Still accepted so older files load. |
+
+`[private_labeler]` is the primary's kryphocron twin. It is required and
+takes `did`, `public_url`, `signing_key_path`, and optionally `pds_url`
+and `repo_key`, with the same meanings. Its DID, host and key must all
+differ from the public identity's.
+
+Once cairn has started, these DIDs and hosts are fixed: a later start with
+different ones exits 78. Setting `CAIRN_SIGNING_KEY` in the environment is
+also a startup error, because keys must be files.
+
+### Everything else
+
+| Section | Key | Default | Meaning |
+|---|---|---|---|
+| `[database]` | `url_env` | `CAIRN_DATABASE_URL` | The environment variable that holds the database URL. Strict. |
+| `[prism]` | `did` | required | prism's DID. Strict. |
+| | `url` | from prism's DID document | If set, it must equal the `#bsky_appview` endpoint in that document, or every read from prism fails. Strict. |
+| | `restore_grace_hours` | 25 | Keep it one hour above prism's `restore_wait_hours`. See [Integrations](integrations.md#prism). |
+| | `hidden_posts` | `"off"` | `"read"` lets cairn read Umbrae posts from prism. Set it once prism serves them. See [Integrations](integrations.md#umbrae). |
+| `[umbrae]` | `enabled` | `false` | Turns Umbrae on. Needs a build with [Umbrae support](#umbrae-support-in-the-build); `true` on a build without it exits 78. |
+| `[labelers]` | `key_dir` | none | The key directory. Without it, no labeler can be added. See [Labelers](labelers.md#the-key-directory). |
+| `[relays]` | `urls` | `wss://bsky.network`, `wss://relay.fire.hose.cam` | The relays cairn follows; `[]` turns the relay log off. See [Relays](#relays). |
+| | `verify_fetches_per_minute` | 60 | DID-document fetches each relay can cause. |
+| | `hosting_events` | `true` | Whether relay changes become hosting events. Strict. |
+| `[retention]` | `deleted_account_days` | 90 | How long a deleted account's data is kept before it is purged. Cases being worked hold the purge. |
+| `[hydration]` | `appview_url` | none | The appview cairn reads profiles and context from (usually prism's). |
+| | `fallback_appview_url` | `https://api.bsky.app` | Used when the first doesn't answer. |
+| `[snapshot]` | `public_sources` | `["prism", "pds", "appview:https://api.bsky.app"]` | Where cairn reads public records from, in order: `prism`, `pds`, `record_cache:<https URL>`, `appview:<https URL>`. |
+| | `e5` | unset | Set to `"absent"` while prism's record endpoint isn't deployed. See [Integrations](integrations.md#where-captures-come-from). |
+| `[media]` | `max_image_bytes` | 10485760 | The largest image cairn shows. |
+| | `max_video_bytes` | 300000000 | The largest video it streams. |
+| | `max_concurrent_streams` | 32 | Media streams at once, in all. |
+| | `max_concurrent_image_checks` | min(8, streams) | Images held for checking at once. Memory use is about this times `max_image_bytes`. |
+| | `sources` | none | Extra blob sources: `https://…/{did}/{cid}` templates that serve original bytes. |
+| `[enforcement]` | `reversal_settle_secs` | 120 | 30 to 3600. See [Integrations](integrations.md#community-pdses). |
+| | `admin_pds` | the first PDS target | The DID of the PDS target that account-search and hosting-history reads are passed to. Strict. |
+| `[[enforcement.pds]]` | `url`, `did` | none | A community PDS that carries out cairn's takedowns. Optional `previous` (earlier `{url, did}` pairs after a rename) and `headers_file` (extra headers sent on every call to it). Strict. |
+| `[[enforcement.appview]]` | `url`, `did` | none | An appview that takes cairn's account and blob takedowns the same way. Optional `previous`. Strict. |
+| `[blob_divert]` | `url` | none | A blob divert service (https). Without the section there is no divert. Strict. |
+| | `password_file` | none | Its admin password, in a `0600` file. Required with `url`. |
+| | `max_bytes` | 314572800 | The largest blob a divert sends. |
+| `[cdn]` and its tables | | none | See [CDN invalidation](#cdn-invalidation). Strict. |
+| `[reports]` | `reasons_file` | built-in list | Read once, on the first start, as the primary's starting report reasons. |
+| `[labels]` | `definitions_file` | built-in list | Read once, on the first start, as the primary's starting label values. |
+| `[assignments]` | `report_claim_minutes` | 5 | 1 to 1440. How long a temporary report claim lasts. |
+| `[inbox]` | `appeal_window_months` | 6 | 1 to 120. How long after an action its author may appeal. Strict. |
+| | `policy_default_url` | Bluesky's community guidelines | The https link an author sees for a takedown whose policy has no link of its own. Set it to your own guidelines. Strict. |
+| | `start_at` | none | A time (RFC 3339). The inbox shows nothing from before it. Strict. |
+| `[team]` | `online_window_secs` | 300 | A member counts as online with activity this recent. Strict. |
+| | `online_excluded_dids` | `[]` | Accounts never listed as online. Strict. |
+| `[strikes]` | `suspension` | none | Strike thresholds, `"count:hours,…"`. See [Moderating](moderating.md#strikes-and-standing). Strict. |
+| `[tags]` | `report_tags_disabled` | `false` | Turns off the `report:*` auto-tags. Strict. |
+| `[stats]` | `computer_interval_minutes` | 15 | How often report statistics are computed; 0 or less turns the computer off. Strict. |
+| | `reporter_window_days` | 180 | The window for a reporter's statistics; at least 1. Strict. |
+| | `finalize_after_minutes` | 5 | Yesterday's figures become final no earlier than this long after midnight UTC; 0 to 1439. Strict. |
+| `[ui]` | `oauth_key_path` | required | The OAuth client key: a P-256 key as 64 hex characters, with the signing keys' file rules. Strict. |
+| | `oauth_client_name` | `cairn` | The name the sign-in screen shows. |
+| | `email_pds_domains` | `[]` | PDS host suffixes the email composer treats as able to receive email. |
+| | `strike_email_template_id` | none | The template (its decimal id, as a string) that turns on the automated strike email. |
+| `[chat]` | `url`, `did` | none | A chat service to read reported chat context from. Both or neither. Strict. See [Moderating](moderating.md#chat). |
+| `[verification]` | `did`, `login_url` | none | Pins the instance's verifier in the file instead of the UI. Both or neither. Strict. See [Moderating](moderating.md#verification-and-badges). |
+| | `password_file` | none | The verifier's app password, in a `0600` file. |
+| | `issuers_to_index` | every issuer | DIDs whose verifications cairn indexes, besides the verifier's. |
+| | `jetstream_url` | none | A jetstream (`wss`) the index follows. Without it only the daily reconcile runs. |
+| | `publish_to_prism` | `true` | Whether cairn names the verifier to prism. |
+
+### A fuller example
+
+```toml
+[service]
+did = "did:web:cairn.example.com"
+public_url = "https://cairn.example.com"
+signing_key_path = "/etc/cairn/label.key"
+
+[private_labeler]
+did = "did:web:cairn-kry.example.com"
+public_url = "https://cairn-kry.example.com"
+signing_key_path = "/etc/cairn/private-label.key"
+
+[labelers]
+key_dir = "/var/lib/cairn/labeler-keys"
+
+[prism]
+did = "did:web:prism.example.com"
+restore_grace_hours = 25
+# hidden_posts = "read"
+
+# Needs a build with Umbrae support.
+# [umbrae]
+# enabled = true
+
+[relays]
+urls = ["wss://bsky.network", "wss://relay.fire.hose.cam"]
+
+[hydration]
+appview_url = "https://prism.example.com"
+
+[snapshot]
+public_sources = ["prism", "pds", "appview:https://api.bsky.app"]
+
+[[enforcement.pds]]
+url = "https://pds.example.com"
+did = "did:web:pds.example.com"
+
+[inbox]
+policy_default_url = "https://example.com/guidelines"
+
+[strikes]
+suspension = "3:24,6:72,9:Infinity"
+
+[ui]
+oauth_key_path = "/etc/cairn/oauth.key"
+# email_pds_domains = ["pds.example.com"]
+```
+
+## Umbrae support in the build
+
+Umbrae is an optional layer: labelers and posts that only a community's
+members can see ([Labelers](labelers.md#the-umbrae-layer) explains it). It
+is a cargo feature, `umbrae`, off by default. The default build, and the
+image the shipped `Dockerfile` builds, have no Umbrae support:
+
+- `[umbrae] enabled = true` stops the start (exit 78), naming the key;
+- an Umbrae labeler in the database is treated as absent: never shown,
+  served or routed to;
+- the methods prism and the client call answer as if no Umbrae labeler
+  exists, and an Umbrae post's address can't be parsed, so nothing can
+  name one.
+
+The feature needs the Umbrae crates (`umbrae`, `umbrae_core` and
+`umbrae_lexicons`, version 0.10.6), which this repository doesn't list in
+its manifest. To build with it, add them to `cairn-mod/Cargo.toml`, list
+them in the `umbrae` feature as `dep:` entries, and build with
+`--features umbrae`. Without the crates, the build stops with a message
+that says so.
+
+The database schema is the same in both builds, so either can run against
+a database the other has used.
+
+## Upgrading
+
+Every upgrade is the same four steps:
+
+1. **Stop `cairn serve`.**
+2. **Back up the database.** Once a new version has started, the only way
+   back to the old one is restoring this backup. An older `cairn migrate`
+   refuses a database a newer one has migrated (exit 70).
+3. **Run `cairn migrate`.** It applies the new migrations, builds any new
+   indexes, and does any one-time data work the version needs. All of it
+   resumes where it stopped: if it fails, it names what failed (exit 70),
+   and you run it again.
+4. **Start the new `cairn serve`.**
+
+With the compose file that is `docker compose stop cairn`, back up, then
+`docker compose up -d --build` from the new release's files; the image
+runs the migrate itself.
+
+**Never run an older `cairn serve` against a database a newer version has
+migrated.** It doesn't know what the newer version added, and could, for
+example, show Umbrae labelers to the whole team.
+
+`cairn serve` exits 78, starting nothing, when:
+
+- an index is missing or unfinished: run `cairn migrate` again;
+- `[service]` or `[private_labeler]` names a DID or host other than the
+  one the database recorded;
+- the primary's signing key can't be loaded and no newer key for it is in
+  the key directory (with one there, it starts unable to sign instead; see
+  [Labeler keys](#labeler-keys)).
+
+### Before adding a second moderation labeler
+
+Run this once, while `cairn serve` is running:
+
+```sh
+cairn migrate --contract
+```
+
+It removes the database rules that assume a single moderation labeler and
+validates the ones that replace them. Each change takes a short lock (at
+most 5 seconds, retried a few times), so it is safe on a live instance.
+Until it has run, creating a second moderation labeler is refused.
+Labels-only labelers don't need it.
+
+| Exit | Meaning |
+|---|---|
+| 0 | Done, or already done. Running it again is safe. |
+| 65 | Refused, nothing changed. `cairn serve` hasn't finished its first start, or an index isn't ready. The message says which. |
+| 70 | A database error, naming the step. What ran before stays; run it again to resume. |
+
+### After an upgrade that adds a permission
+
+When a version adds a permission, `cairn migrate` gives it to a built-in
+role only where that role still holds everything it shipped with. A
+built-in role you narrowed, and every role you made, keeps your choices:
+add the new permission where you want it.
+
+## Backups
+
+Back up all of these.
+
+- **The database**, with your usual Postgres tooling. It holds personal
+  data: age-assurance IPs and user agents, email bodies, report texts and
+  internal notes. Protect every backup as you protect the database. A
+  backup taken before an age-assurance purge brings the purged details
+  back when restored; purge again afterwards.
+- **The key directory** (`[labelers] key_dir`), separately from the
+  database, and never restore an older copy of it over a newer one. After
+  a database restore it is how cairn recognises the keys that were in use.
+- **The configuration file and every file it names**: the signing keys,
+  the OAuth key, and any password or access-key files.
+- **Your logs**, at least the `safelink_rule_changed` lines, kept as long
+  as your database backups, if any link service follows cairn's
+  link-safety rules.
+- **The team's own records** of what they did (notes, a log shipper).
+  After a restore they are the only source for when each takedown was
+  meant to end.
+
+Restoring the database is not a plain restore: prism, your PDSes and your
+link services have all moved on since the backup. Follow
+[Restoring the database](restoring.md) step by step.
+
+## Monitoring
+
+`/metrics` on the primary's host serves Prometheus metrics. The ones worth
+an alert:
+
+| Metric | Alert when |
+|---|---|
+| `cairn_report_router_last_success_timestamp_seconds` | more than 300 seconds old: reports aren't becoming tickets |
+| `cairn_report_router_skipped_total` | above 0 |
+| `cairn_stats_last_success_timestamp_seconds` | more than two intervals old |
+| `cairn_stats_finalization_pending` | 1 |
+| `cairn_relay_connected{relay}`, `cairn_relay_lag_seconds{relay}` | no relay connected, or lag growing |
+| `cairn_outbox_dead`, `cairn_outbox_reconcile_failed` | above 0: a push to a PDS has given up |
+| `cairn_cdn_invalidations{sender,state}` | `state="failed"` above 0 |
+
+The UI's status header shows the rest to the team: the mode, restore
+holds, labeler records that have drifted from what cairn would publish,
+DID documents that don't match, keys that can't sign, failed CDN
+invalidations, and relays that have gone quiet. Logs are structured, with
+an `event` field in `snake_case`.
+
+**Postgres logging.** Link-safety rule URLs and comments reach Postgres
+only as bind parameters, which it logs only if told to. Keep
+`log_statement = none`, `log_min_duration_statement = -1`,
+`log_min_duration_sample = -1` and `log_parameter_max_length_on_error = 0`,
+and no `auto_explain` with parameter logging.
+
+## Relays
+
+cairn follows public relays and keeps its own log of every subject it has
+a moderation event on: edits, deletions, and account and identity changes.
+That log is how the team sees an edit made while a post is taken down,
+when neither prism nor the PDS will serve it.
+
+```toml
+[relays]
+urls = ["wss://bsky.network", "wss://relay.fire.hose.cam"]
+verify_fetches_per_minute = 60
+hosting_events = true
+```
+
+- **Your community's PDSes must federate to the configured relays** and
+  have asked them to crawl. Otherwise cairn never sees their members'
+  changes.
+- **Two relays are better than one.** Each covers the other's dropped
+  events, and cairn writes each change once.
+- **`urls = []` turns the log off.** cairn then warns at startup, exports
+  a metric and shows a banner. Edits made under a takedown are then caught
+  only by cairn's daily re-reads.
+- **Outages.** A relay that refuses, drops or goes quiet for 60 seconds is
+  reconnected with backoff, up to 5 minutes. It never stops cairn. The
+  status header warns when no relay has delivered anything for 5 minutes.
+
+### What it costs
+
+cairn reads the whole public firehose from each relay and decodes every
+event's header and list of changes, to keep the few it tracks. The cost
+grows with the firehose, not with what you track.
+
+Measured in November 2026, each default relay's firehose was about
+2.57 MB/s (about 21 Mbit/s, 471 events a second), so the two defaults
+together are about 5.1 MB/s inbound: about 440 GB a day, 13 TB a month.
+With both and a small tracked set, `cairn serve` used about 22% of one
+core on a 2-vCPU host and about 40 MB of memory.
+
+### Commit verification
+
+A relay is not trusted. Before storing a change, cairn checks it against
+the author's signature and repo tree: that the record was (or wasn't) at
+its path in the author's repo, at a revision signed by the author's
+current key. The result is recorded on the stored version, and the subject
+screen shows it.
+
+To check a signature cairn needs the author's DID document, so it fetches
+documents as needed. `verify_fetches_per_minute` caps the fetches each
+relay can cause. When authors' identity hosts are down for long, changes
+wait for a fetch; past cairn's limits they are refused, and each refusal
+is followed by a re-read from the author's PDS, which captures only what
+the PDS still serves.
+
+### Hosting events
+
+The relay log also keeps each subject's hosting status current. A worker
+turns the log's account, identity and record changes into Ozone's hosting
+events (`accountEvent`, `identityEvent`, `recordEvent`), so the hosting
+columns and filters work with no outside firehose consumer.
+
+- **For whom.** One event per moderation labeler that has a status for the
+  subject. A labeler with no status for it gets nothing.
+- **Changes only.** An account event is written when the hosting status
+  changes, an identity event when the handle changes, and a record event
+  for each edit and for the deletion of a tracked record. The same change
+  from a second relay writes nothing more. A record's creation writes
+  nothing.
+- **Verified record changes only.** A record change is written once its
+  commit verification succeeds. One that stays unverified for 24 hours is
+  dropped and logged (`hosting_event_unverified_skipped`).
+- **From now on.** The first start with the switch on begins at the newest
+  change in the log. Older changes are never written as events; they stay
+  in the relay log and on the subject screen.
+- **Bookkeeping only.** A hosting event never opens a case and never
+  changes a takedown, a label or what is pushed.
+- **Failures.** A change whose write fails is tried three times, then
+  passed over and logged (`hosting_event_row_failed`). While the database
+  is down the worker waits and carries on where it stopped.
+- **If you already run an outside consumer** that feeds hosting events to
+  `emitEvent`, it works unchanged, but both would write to the history.
+  Turn one off: `hosting_events = false`, or the consumer.
+
+## CDN invalidation
+
+When a record is taken down, its images may still sit in a CDN's cache and
+its videos in a transcoding service's. cairn can tell them to drop that
+media. It supports the same three targets Ozone does, with the same
+requests: Bunny's purge API, a CloudFront distribution, and a video
+invalidation service.
+
+### What triggers it
+
+A **record takedown** with blobs, on any moderation labeler, from the UI
+or the API. The blobs are every blob of every version of the record cairn
+has stored, whatever the author's PDS: a takedown that is label-only at
+the PDS still invalidates.
+
+Nothing else invalidates: not account takedowns or suspensions, not
+reversals (a purge has no inverse; the CDN fetches the media again once it
+is served), and not labels.
+
+A takedown of a **kryphocron post** invalidates too. Each configured
+target then learns that this author had a kryphocron post's blob with that
+content hash taken down. If a target doesn't front kryphocron media, leave
+it unconfigured.
+
+### Configuration
+
+```toml
+[cdn]
+paths = ["/img/feed_thumbnail/plain/%s/%s@jpeg", "/img/feed_fullsize/plain/%s/%s@jpeg"]
+image_uri_endpoint = "https://cdn.example.com"
+
+[cdn.bunny]
+access_key_file = "/etc/cairn/bunny-access.key"
+
+[cdn.cloudfront]
+distribution_id = "E2EXAMPLE"
+credentials_file = "/etc/cairn/aws-credentials"
+profile = "default"
+
+[cdn.video]
+url = "https://video.example.com/invalidate"
+key_file = "/etc/cairn/video-invalidation.key"
+```
+
+Each target is on when its table is present. Bunny and CloudFront need
+`paths`; Bunny also needs `image_uri_endpoint`. The video service needs
+neither. A missing or bad key exits 78, naming it.
+
+- **Path templates** are used as written. The first `%s` becomes the
+  author's DID and the second the blob's content hash. A template with no
+  `%s` would purge the same path on every takedown, which is almost always
+  a mistake, so cairn logs `cdn_path_without_placeholder` at start (and
+  still uses it).
+- **Bunny** purges `image_uri_endpoint` followed by each path.
+- **CloudFront** invalidates the endpoint's URL path followed by each
+  path, per blob. Where both bring a `/`, cairn keeps one, so the path
+  names the cached object.
+- **Video** is `POST <url>?did=<did>&cid=<cid>` with a `helper-key`
+  header, once per blob. The URL must be https.
+
+**Secrets** each live in a file with mode `0600`, owned by cairn's user,
+read at start. The CloudFront file is the AWS shared-credentials format:
+
+```ini
+[default]
+aws_access_key_id = AKIA…
+aws_secret_access_key = …
+```
+
+cairn reads it again whenever it changes, so a rotated key needs no
+restart. Instance roles and container credentials aren't supported. Issue
+an access key that can do one thing:
+
+```json
+{
+  "Version": "2012-10-17",
+  "Statement": [{
+    "Effect": "Allow",
+    "Action": "cloudfront:CreateInvalidation",
+    "Resource": "arn:aws:cloudfront::<account-id>:distribution/<distribution-id>"
+  }]
+}
+```
+
+### Delivery and failures
+
+The takedown saves one invalidation per blob and target in its own
+transaction, and a background worker sends them, at most four requests at
+a time. A restart picks up whatever wasn't sent. A failing or slow CDN
+never delays, fails or changes the takedown itself.
+
+- **Retried** on network errors, timeouts, `408`, `429`, `5xx` and
+  CloudFront's throttling answers: from 30 seconds, doubling, up to an
+  hour apart, at most 12 attempts (about six hours).
+- **Failed** at once on any other `4xx` (a wrong key, an unknown
+  distribution), or after the 12th attempt.
+
+When one fails, the status header says "N CDN invalidations failed", the
+**Outbox** screen lists each with its target, attempts and last error and
+a **Retry** button, and `cairn admin cdn retry` does the same from the
+host. A retry reads the configuration again, so fixing a template and
+retrying reaches the failed ones. Delivered invalidations are deleted
+after 30 days.
+
+**Configure → Integrations** in the UI shows which targets are on, their
+templates, and each one's last success and failure.
+
+## Commands
+
+Every command reads the configuration file given with `--config` (default
+`/etc/cairn/cairn.toml`). Exit codes are shared: 0 on success, 64 for a
+bad argument, 65 when the command refuses (it says why), 69 when a service
+it needs is unreachable, 70 for a database error, 78 for a configuration
+error.
+
+| Command | What it does |
+|---|---|
+| `cairn serve [--listen <addr>]` | Runs the service. Exactly one per database. |
+| `cairn migrate [--owner <did\|handle>]` | Applies the migrations and builds their indexes. Run it before the first start and after every update. `--owner` names the first owner on an empty database. |
+| `cairn migrate --contract` | Once, before adding a second moderation labeler. See [above](#before-adding-a-second-moderation-labeler). |
+| `cairn publish-service-record` | Publishes a labeler's records from the host. See [Labelers](labelers.md#publishing-from-the-command-line). |
+| `cairn import ozone …` | Imports a stopped Ozone's database into an empty cairn. See [below](#cairn-import-ozone). |
+| `cairn admin …` | The operator commands below. |
+
+### `cairn admin`
+
+Operator commands run on the host, against the configured database, with
+no sign-in, and ignore the role hierarchy. Moderation itself (takedowns,
+labels, reversals) is done by the team through the UI or the API, never
+with these. Every DID argument also takes a handle.
+
+**Everyday**
+
+| Command | What it does |
+|---|---|
+| `cairn admin status` | The mode in effect, any restore holds, outbox rows frozen by a restore, and the authors still using a renamed PDS's old URL. |
+| `cairn admin member add <did> <role> [--instance \| --labeler <slug>]` | Gives a member a role, adding them to the team if needed and re-enabling them. Without a flag the role is on the primary labeler; `--labeler` names another; `--instance` makes it their instance role. `member add <did> owner --instance` names or recovers an owner. |
+| `cairn admin member remove-role <did> [--instance \| --labeler <slug>]` | Removes a member's role on the primary, on a labeler, or their instance role. |
+| `cairn admin member disable <did>` / `enable <did>` | Disables a member everywhere, or clears that. The last enabled owner can never lose `owner` or be disabled (exit 65). |
+| `cairn admin labels <did\|at-uri>` | A subject's current labels, read from the database: which labeler holds them, each value's state (`active`, `negated` or `expired`), creation time and expiry. Kryphocron labels are included; use this instead of a twin's `queryLabels`, which answers prism only. |
+| `cairn admin retry <row>` / `retry --target <did>` | Retries a push to a PDS that went `dead` or `reconcile_failed`, or every failed push to one PDS. |
+| `cairn admin cdn retry <id>` / `cdn retry --failed` | Requeues a failed CDN invalidation, or all of them. |
+| `cairn admin reindex-note resolve <id> --reason "<text>"` | Resolves a re-index note by hand. See [Integrations](integrations.md#re-index-checks). |
+| `cairn admin audit verify` | Recomputes every labeler's audit chain and lists any broken link. Exits 0 when every chain is intact, 1 otherwise. |
+| `cairn admin relay-proof-backfill` | Marks stored relay versions verified where the author's PDS still holds them. Only needed for versions stored by a release without commit verification. |
+| `cairn admin locus-key` | Prints the key for the Aurora Locus trust link. See [Integrations](integrations.md#the-trust-link). |
+
+Each member change is recorded in the audit chain.
+
+**Labelers**
+
+| Command | What it does |
+|---|---|
+| `cairn admin labeler probe <did>` | Asks prism now whether it accepts this labeler identity. `cairn serve` asks hourly. Exit 0 confirmed, 65 refused by prism, 69 prism unreachable. |
+| `cairn admin labeler delete <did\|handle\|slug> [--yes]` | Deletes a labeler for good, as the UI's Delete does. Without `--yes` it prints what it would delete and exits 65. Refused for the primary, an active labeler (disable it first), one with a record still published, or one with takedowns in force. An Umbrae labeler has no DID or handle: name it by its slug. |
+| `cairn admin labeler account <did\|handle\|slug> --pds-url <https url> --repo-key <did:key> [--handle <handle>]` | Sets a labeler's public account: the PDS its repo is on, the repo's key and, optionally, its handle. A running `cairn serve` serves the change at once. |
+
+#### Labeler keys
+
+`cairn admin key` works on the key directory and the keys the database
+records. You need it after a database restore, and when the status header
+says an identity can't sign.
+
+| Command | What it does |
+|---|---|
+| `cairn admin key list [--identity <did>]` | Every identity's keys and states; whether it can sign and why not; key files the database doesn't know; keys left half-generated by a crash; and **lost identities**, whose files name a DID this database doesn't know. |
+| `cairn admin key adopt <did> <file> [--yes]` | Makes a key file the identity's active key. Any other active key is retired. |
+| `cairn admin key dismiss <did> <file>` | Records a key file as dismissed, so it no longer stops the identity from signing. The file is kept. |
+| `cairn admin key forget <did>` | Acknowledges a lost identity, so the status header stops naming it. |
+
+An identity stops signing (`503 LabelerKeyMismatch`) while a key file
+newer than the database knows sits in the key directory, until you adopt
+or dismiss it. A lost identity's host answers 404 to everything; delete
+its files only once its host is gone from DNS and the proxy.
+
+**Restoring.** `restored`, `release-labels`, `restore-replay`, `unfreeze`,
+`restore-done` and `safelink-extract` are used only in the
+[restore runbook](restoring.md), in the order it gives.
+
+### `cairn import ozone`
+
+Moves an existing Ozone instance to cairn: it reads a stopped Ozone's
+database and environment file and writes them into an empty cairn
+database, keeping the labeler's DID and key.
+
+```
+cairn import ozone --env-file <path> --owner <did|handle> --prism-did <did>
+                   [--config <path>] [--config-dir <dir>] [--key-dir <dir>]
+                   [--source-db <url>] [--source-schema <name>]
+                   [--rebase <from>=<to>]... [--public-url <https url>]
+                   [--private-host <host>]
+                   [--pds-url <https url> --repo-key <did:key>] [--handle <handle>]
+                   [--allow-newer] [--quiet-window <secs>] [--dry-run]
+```
+
+**Always run it with `--dry-run` first.** A dry run does every check,
+reads the source, and prints what it read and what it would write. It
+writes nothing.
+
+How to run it:
+
+- On the host, as the user `cairn serve` runs as, with **every Ozone
+  process stopped** and no `cairn serve` running on the target.
+- The target is the database `[database] url_env` names. It must be a
+  database of its own, and empty.
+- The source is `--source-db`, or else the env file's
+  `OZONE_DB_POSTGRES_URL`, in `--source-schema`, or else
+  `OZONE_DB_POSTGRES_SCHEMA`, or else `public`.
+- `--rebase` rewrites a container host (`postgres=127.0.0.1:5432`) or a
+  URL prefix (`http://pds:3000=https://pds.example.com`) in the env
+  values. Every URL cairn calls must be https afterwards: put TLS in front
+  of a service Ozone called over plain http.
+
+What it does:
+
+1. **Checks the source is quiet.** It locks every source table against
+   writes and watches the source for at least `--quiet-window` seconds
+   (default 75, at least 65). Anything that tries to write the source, or
+   any other session connected to it, stops the import. The source is
+   never changed.
+2. **Works out the identity and configuration.** With no file at
+   `--config`, it writes one from Ozone's environment: the labeler keeps
+   Ozone's DID and key, gets a kryphocron twin at `--private-host`
+   (default: the public host with `-private` before its first dot) with a
+   new key, and each feature Ozone had configured (its PDS, appview push,
+   chat, blob divert, verifier, CDN and video invalidation) is carried
+   over with its secrets in `0600` files. A feature Ozone had only half
+   configured is written commented out, with the reason, and every
+   variable not carried is listed with why. With an existing `--config`,
+   it checks that file against the environment and writes nothing to it.
+3. **Writes the data** in one transaction: the team, settings, queues,
+   events, statuses, labels, reports, scheduled actions, strikes, the
+   inbox and verifications. It checks its own counts before it commits,
+   then prints `committed` with the import's id.
+
+A run that fails removes exactly the files it made and commits nothing.
+
+The source role needs `USAGE` on the schema, `SELECT` on its tables and
+`label_id_seq`, and the right to lock them: `MAINTAIN` on PostgreSQL 17
+and later, `UPDATE` before that. Ozone's own role has all of these.
+
+Exit codes: 0 done; 64 a bad argument; 65 refused (it says why: the
+target not empty, the source in use, a newer Ozone without
+`--allow-newer`, missing grants, a value cairn's configuration refuses, a
+DID document that doesn't match); 69 the source, the target or a DID
+lookup unreachable; 70 a target database error.

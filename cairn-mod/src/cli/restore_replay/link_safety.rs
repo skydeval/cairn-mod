@@ -1,5 +1,5 @@
-//! Link safety after a restore (steps 0–7 of
-//! `docs/operator/link-safety-restore.md`), scripted.
+//! Link safety after a restore (steps 0–7 of "Link services" in
+//! `docs/restoring.md`), scripted.
 //!
 //! - **Steps 0 and 1** read a database's safelink log: `cairn admin
 //!   safelink-extract` ([`extract`]) writes it as JSON, once against the
@@ -141,7 +141,7 @@ pub async fn extract(pool: &PgPool) -> Result<Extract, sqlx::Error> {
 }
 
 // ---------------------------------------------------------------------------
-// The consumer's normalization (Horizon's link service, link-safety-restore.md step 3)
+// The consumer's normalization (Horizon's link service, docs/restoring.md step 3)
 // ---------------------------------------------------------------------------
 
 /// The length of a leading `scheme://` (Horizon's link service's scheme pattern,
@@ -468,7 +468,7 @@ fn log_says_in(log: &[LogEntry], b: &str, m: i64, skip: impl Fn(&LogEntry) -> bo
     true
 }
 
-/// The lineage test (link-safety-restore.md "First"). `log` is the restore
+/// The lineage test (docs/restoring.md, "Is the backup in the link services' lineage?"). `log` is the restore
 /// log's entries other than this run's own.
 pub fn lineage(input: &LinkInput, log: Option<&[LogEntry]>) -> Lineage {
     let b = &input.backup;
@@ -817,7 +817,7 @@ pub fn guarded(
     })
 }
 
-/// The re-add form of `key` (link-safety-restore.md "Re-add form"): `https://`
+/// The re-add form of `key` (docs/restoring.md "Re-add form"): `https://`
 /// (or the scheme an event of the key shows; `http://` for a host ending
 /// `:443`) before a `url` key; a `domain` key as it is (`http://<key>` when
 /// it ends `:443`).

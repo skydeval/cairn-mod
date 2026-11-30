@@ -1,4 +1,4 @@
-//! The scheduled-actions step (restore.md step 7b, scripted). It runs after the event replay and before `restore-done`,
+//! The scheduled-actions step (docs/restoring.md step 7b, scripted). It runs after the event replay and before `restore-done`,
 //! while the scheduler is held, so nothing fires in between.
 //!
 //! Like the state passes it works by final state, per account: the team's

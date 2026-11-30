@@ -112,7 +112,7 @@ pub enum AdminCommand {
         moderator_pds: Option<url::Url>,
         /// Link services' recovery (JSON): the extracts, each link
         /// service's copy, the feeds' answers, decisions, the ledger and
-        /// the restore log (link-safety-restore.md).
+        /// the restore log (docs/restoring.md, "Link services").
         #[arg(long)]
         link_safety: Option<std::path::PathBuf>,
         /// Recompute statistics from this date (the backup's, YYYY-MM-DD)
