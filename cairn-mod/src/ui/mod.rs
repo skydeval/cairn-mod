@@ -1025,7 +1025,10 @@ mod proxy_template_tests {
     #[test]
     fn caddy_serves_both_labeler_hosts_and_restricts_the_private_one() {
         let c = read("Caddyfile");
-        let private = block(&c, "{$CAIRN_PRIVATE_DOMAIN} {");
+        let private = block(
+            &c,
+            "{$CAIRN_PRIVATE_DOMAIN:http://kryphocron-twin.invalid} {",
+        );
         let public = block(&c, "{$CAIRN_DOMAIN} {");
         let matcher = private
             .lines()
