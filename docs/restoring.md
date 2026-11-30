@@ -1,22 +1,30 @@
-# Backups and restoring the database
+# Restoring the database
 
-## What to back up
+This page is for the operator who has to restore cairn's database from a
+backup. It is a runbook: read it once now, so you know what to keep (see
+[Backups](running.md#backups)), and follow it step by step on the day.
 
-- **The database**, with your usual Postgres tooling. It holds personal
-  data: age-assurance IPs and user agents, email bodies, report texts and
-  internal notes. Protect every backup as you protect the database. A
-  restored backup taken before an age-assurance purge brings the purged
-  details back; purge again after the restore.
-- **`[labelers] key_dir`**, separately, and never restore an older copy of
-  it over a newer one. After a database restore it is how cairn recognises
-  the keys that were in use.
-- **The configuration file and its key files** (`signing_key_path`s,
-  `oauth_key_path`).
-- **Your logs**, at least the `safelink_rule_changed` lines, kept as long as
-  your database backups if any link service follows cairn.
-- **The team's own records** of what they did (notes, a log shipper). After
-  a restore they are the only source for when each takedown was meant to
-  end.
+You don't need it for anything else. Upgrades, restarts and moving hosts
+with the current database are covered in [Running cairn](running.md).
+
+The commands it uses, in order:
+
+| Step | Command | What it does |
+|---|---|---|
+| 3 | `cairn admin restored [--again]` | Run on the restored database before `cairn serve` starts. Holds label writes, the timed reverser and the scheduler, and opens the 7-day restore window. |
+| 3a | `cairn admin key list`, `key adopt`, `key dismiss`, `key forget` | Settles the labeler keys. |
+| 5 | `cairn admin release-labels` | Releases the label hold once prism shows its replay. |
+| 6 | `cairn admin restore-replay …` | Replays what was done after the backup, as a moderator. |
+| 7 | `cairn admin unfreeze <row>` | Releases a frozen push so it runs. |
+| 8 | `cairn admin restore-done` | Releases the timed reverser and the scheduler. |
+| 9 | `cairn admin retry …` | Retries failed pushes. |
+| link services | `cairn admin safelink-extract --out <file>` | Writes the link-safety history as JSON (mode `0600`). |
+
+Some words used below: the **outbox** is cairn's list of takedowns and
+reversals to push to community PDSes, one **row** per push; the **timed
+reverser** is the worker that ends suspensions and timed labels; a
+**label head** is the highest sequence number in one labeler identity's
+label stream.
 
 ## Why a restore needs a runbook
 
@@ -237,16 +245,19 @@ reversed, expired mutes lifted, and every scheduled takedown now due fires.
 ### 9. Retry failed pushes
 
 Retry each `dead` or `reconcile_failed` row on the Outbox screen with
-`cairn admin retry` once its PDS answers. Within the restore window, use
-`--force` for a row that would lift a takedown only when step 6 confirmed
-that reversal is intended.
+`cairn admin retry` once its PDS answers. `retry` refuses a frozen row
+(use `unfreeze`). Within the 7-day restore window it also refuses a row
+that would lift a takedown unless you pass `--force`; pass it only when
+step 6 confirmed that reversal is intended.
 
 ### Afterwards: statistics (optional)
 
-Figures computed after the backup are gone. The stats computer redoes
-today and yesterday itself. Once the queue router has caught up, you can
-recompute from the backup's date to yesterday. See
-[Statistics](statistics.md#after-a-restore).
+Report statistics computed after the backup are gone. cairn redoes today
+and yesterday itself; the days between keep the backup's figures or none.
+Once new reports are becoming tickets again (`stats_finalization_waiting`
+is no longer logged), recompute from the backup's date to yesterday on the
+Analytics screen, or let `cairn admin restore-replay --refresh-stats-from`
+do it. See [Moderating](moderating.md#statistics).
 
 ## The scripted replay
 
@@ -376,7 +387,7 @@ drops what the backup doesn't hold. Redo what matters by hand.
 
 Restoring a backup taken before a PDS rename needs the target's
 `previous` entry still in the configuration (see
-[Integrations](integrations.md#renaming-a-target)).
+[Integrations](integrations.md#renaming-a-pds)).
 
 When **prism's** database is restored instead, nothing is needed from
 cairn: prism serves anything removed since its backup until its label

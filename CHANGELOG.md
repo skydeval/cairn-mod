@@ -7,40 +7,115 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.2.0] - 2026-11-30
+
+Umbrae support. One moderation labeler now covers three layers of content
+(public posts, kryphocron posts and Umbrae posts) and the team works all
+three from one set of lists. Umbrae is a way to keep posts inside a
+membership; it is optional, off by default, and needs a build with the
+`umbrae` feature.
+
 ### Added
 
-- Umbrae twins: a moderation labeler's presence on the Umbrae layer,
-  labelling Umbrae posts and reposts under the labeler's own public DID,
-  set up from the labeler's Umbrae tab (migration 0038).
-- One labeler, three layers: a moderation labeler's page has a Kryphocron
-  and an Umbrae tab, and its Umbrae twin is no longer listed as a labeler
-  of its own. With the labeler selected, anything done to an Umbrae post is
-  carried out by its Umbrae twin and stored there.
-- Manual labeling (`/ui/manual`): pull a subject up by a handle, DID, post
-  link or address, to label or moderate it.
-- Every report of the selected labeler in one place: Home, Reports, Queue
-  and Work show its public, kryphocron and Umbrae reports together, each
-  row marked with its layer. Kryphocron and Umbrae links under Home and
-  Reports in the side menu show one layer alone.
+- **Three layers for one labeler.** A moderation labeler's page has a
+  Kryphocron tab and an Umbrae tab beside its Overview. Moderators pick a
+  labeler, never a layer: whatever they do to a subject is carried out on
+  the layer that subject belongs to.
+- **Umbrae twins.** A moderation labeler can be present on the Umbrae
+  layer, labeling Umbrae posts and reposts and taking reports on them
+  under its own public DID. It is turned on from the labeler's Umbrae tab.
+  Nothing about an Umbrae post appears on the labeler's public API or
+  label stream.
+- **Community labelers.** An Umbrae labeler can belong to one Umbrae
+  community: its labels reach only that community's members, it takes
+  reports only from them, and it can take down posts in its own community.
+- **Labels written into community posts.** For a community, cairn can also
+  write its labels into each post's own Umbrae, signed in as the labeler's
+  account, where apps that serve the community read them. A failure there
+  never holds up a label.
+- **More for Umbrae labelers.** Umbrae reposts can be reported and
+  labeled; the team sees an Umbrae post's text, links and media, and the
+  post it quotes or reposts; and a team member can moderate on an Umbrae
+  labeler from the client (`tools.cairn.moderation.getDirectPermissions`,
+  `getDirectLabeler`, `getDirectSubject`, `emitDirectEvent`).
+- **The `at:space/` address form** for Umbrae posts and reposts. cairn
+  writes only this form and still reads the older `at://…/space/…` one.
+- **Verification.** One verifier account per instance. The team grants and
+  revokes verifications, one at a time or in bulk, and cairn keeps an
+  index of verifications other issuers have made. A built-in `verifier`
+  role and the `verification.manage` permission.
+- **Verification badges.** Besides the standard verification, the verifier
+  can award the badges prism defines. cairn names its verifier to prism,
+  so Horizon shows them.
+- **Verifier setup in the UI.** Configure → Verification sets the verifier
+  up, with a kept sign-in as the verifier account, and no configuration
+  file change or restart.
+- **A client setting.** Configure → Client chooses the app that "Open in"
+  links lead to, by address and name, and whether it shows kryphocron
+  posts.
+- **Manual labeling.** A page that pulls up any account or post by its
+  handle, DID, post link or address, to label or moderate it without a
+  report.
+- **One list for every layer.** Home, Reports, Queue and Work show the
+  selected labeler's public, kryphocron and Umbrae reports together, each
+  row marked with its layer. Kryphocron and Umbrae links in the side menu
+  show one layer alone.
+- **A home screen** that says what needs you: the most urgent cases, and
+  lanes for your pinned queues, reports, escalations and appeals.
+- **Case layouts.** Eight ways to work through cases besides the classic
+  list: Focus, Inbox, Board, Media wall and Thread lens for wide screens;
+  Card stack, Swipe rows and Thumb-zone case for narrow ones. Keyboard
+  shortcuts, and cards you can reorder.
+- **Preferences.** Each member chooses their layouts, density, start
+  screen, and whether media is blurred until shown. A team can set
+  defaults and hide menu items it doesn't use.
+- **Media is blurred** in posts until a moderator shows it.
+- **Chat moderation.** Chat messages and conversations are subjects, and
+  cairn can read a reported message's context from a chat service
+  (`[chat]`).
+- **Age assurance.** Ozone's age-assurance events, with override and
+  purge, and the `privacy.view` permission for the sensitive details.
+- **CDN invalidation.** After a record takedown, cairn can purge its media
+  from Bunny, CloudFront and a video service, with retries.
+- **Hosting events.** Account, identity and record changes from the relay
+  log become Ozone's hosting events, with no outside firehose consumer.
+- **More enforcement.** Blob divert, credential revocation, takedown
+  pushes to appviews (`[[enforcement.appview]]`), and extra headers for a
+  PDS target.
+- **`cairn import ozone`**: imports a stopped Ozone's database and
+  configuration into an empty cairn.
+- A start time for the inbox (`[inbox] start_at`), and
+  `tools.ozone.moderation.searchRepos` and
+  `tools.ozone.report.queryModeratorActivity`.
 
 ### Changed
 
-- Private twins are now called kryphocron twins; stored and wire names are
-  unchanged. Links say `?side=kryphocron` and `/ui/labelers/<id>/kryphocron`;
-  the earlier `?side=private` and `/twin` still work.
-- Umbrae labelers are called Umbrae labelers, not private (Umbrae) ones.
-- The screens, messages and docs say kryphocron posts and Umbrae posts,
-  not private and hidden posts; the badges read `kryphocron` and `Umbrae`.
-  The listing moved from `/ui/private-posts` to `/ui/kryphocron-posts`.
-  Stored and wire names are unchanged.
-- Switch labeler no longer offers "Show its Umbrae layer's lists": the
-  lists show every layer, and a session never sits on the Umbrae twin's
-  row, so Configure, Queues and Templates always belong to the labeler.
+- **Naming.** The screens, messages and docs say kryphocron and Umbrae
+  throughout. What was called a private twin is a kryphocron twin, and
+  what were called private and hidden posts are kryphocron posts and
+  Umbrae posts. Stored and wire names are unchanged, so nothing that
+  talks to cairn needs to change; the docs list them under "Names you
+  will see".
+- A moderation labeler's Umbrae twin is no longer listed as a labeler of
+  its own. It is the labeler's Umbrae tab.
+- The methods a client calls directly (`/direct/xrpc/`) accept calls from
+  any origin. `[service] horizon_origins` is no longer used.
+- A public labeler's `/.well-known/did.json` can be read from a browser on
+  any origin. A kryphocron twin's cannot.
+- `[service] horizon_url` is now only a fallback for the client setting.
+- Appearance moved into Preferences.
+- The image runs `cairn migrate` before every `cairn serve`.
+- Accounts are shown by their handle throughout the UI.
+- The documentation is reorganised into six guides.
+- Built against Umbrae 0.10.6.
+
+### Fixed
+
 - Labeling an Umbrae post with a moderation labeler selected no longer
   answers "this subject is not labeled here".
-- A public labeler's `/.well-known/did.json` carries
-  `Access-Control-Allow-Origin: *`; a kryphocron twin's does not.
-- Built against Umbrae 0.10.6.
+- The proxy templates keep Umbrae media paths out of access logs.
+- The nginx template passes `Host` and the forwarding headers on
+  WebSocket routes.
 
 ## [0.1.0] - 2026-11-14
 
@@ -88,5 +163,6 @@ First public release.
 - Deployment templates for Docker Compose, Caddy and nginx; backup and
   restore with replay.
 
-[Unreleased]: https://github.com/skydeval/cairn-mod/compare/v0.1.0...HEAD
+[Unreleased]: https://github.com/skydeval/cairn-mod/compare/v0.2.0...HEAD
+[0.2.0]: https://github.com/skydeval/cairn-mod/compare/v0.1.0...v0.2.0
 [0.1.0]: https://github.com/skydeval/cairn-mod/releases/tag/v0.1.0

@@ -1,4 +1,4 @@
-//! The strikes step (restore.md step 7a, scripted).
+//! The strikes step (docs/restoring.md step 7a, scripted).
 //!
 //! A restore loses the strike events made after the backup, and the state
 //! passes re-issue by final state, so they cannot carry strikes. This step

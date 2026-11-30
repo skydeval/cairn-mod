@@ -1,73 +1,90 @@
 # Architecture
 
-cairn is a moderation service for atproto communities that use kryphocron
-kryphocron posts alongside public `app.bsky.*` content. It takes reports,
-keeps a case history, signs and serves labels, pushes takedowns to the
-community's PDSes, and ships its own web UI. It reproduces Ozone's
-moderation semantics and serves Ozone's API, so the stock Ozone UI and
-Ozone-aware clients work against it. It is not a fork of Ozone and does not
-depend on it.
+This page is for contributors, and for anyone who wants to know how cairn
+works before trusting it. It covers the shape of the program, how a
+report and an action flow through it, the background workers, who trusts
+whom, and where things are in the source.
 
-cairn always runs beside **prism**, the appview that indexes kryphocron
-posts. prism tells cairn who the community's members are and how much it
-indexes, serves the records cairn snapshots, and enforces cairn's labels.
-There is no prism-less mode.
+To run cairn, read [Running cairn](running.md). To use it, read
+[Moderating](moderating.md).
+
+## What cairn is
+
+cairn is a moderation service for ATProto communities. It takes reports,
+keeps a case history, signs and serves labels, pushes takedowns to the
+community's PDSes, and has its own web UI. It reproduces the moderation
+model of Ozone, Bluesky's moderation tool, and serves Ozone's API, so the
+stock Ozone UI and Ozone-aware clients work against it. It is not a fork
+of Ozone and does not depend on it.
+
+What it adds is moderation of content that isn't public: kryphocron posts,
+which only their audience can read, and Umbrae posts, which only a group's
+members can read.
+
+cairn always runs beside **prism**, the appview that indexes that content.
+prism tells cairn who the community's members are and how much it indexes,
+serves the records cairn captures, and enforces cairn's labels. There is
+no mode without prism.
 
 ## One process, one database
 
 ```
-        reports (PDS-proxied createReport)            moderators (browser)
-                    │                                         │
-                    ▼                                         ▼
+        reports (createReport, through the reporter's PDS)   moderators (browser)
+                    │                                              │
+                    ▼                                              ▼
  ┌──────────────────────────────── cairn serve ───────────────────────────────┐
  │ XRPC: com.atproto.moderation / com.atproto.label, tools.ozone.*,          │
  │       tools.cairn.*                           web UI (server-rendered)    │
  │ ─────────────────────────────────────────────────────────────────────────  │
- │ auth (service JWT, OAuth sessions, roles)     labeler registry (by Host)  │
- │ intake + snapshots   event log → subject status   report tickets, queues  │
+ │ auth (service tokens, OAuth sessions, roles)  labeler registry (by Host)  │
+ │ intake + captures    event log → subject status   report tickets, queues  │
  │ label signers + per-labeler label streams     enforcement outbox          │
  │ relay log (firehose, verified)   workers   audit chains   notifications   │
  └─────────────────────────────────────┬──────────────────────────────────────┘
                                        │ Postgres (direct connection)
-  outbound: prism (membership, scope, records, restore checks, hydration)
-            author PDSes and record caches (snapshot fallbacks)
+  outbound: prism (membership, scope, records, restore checks, profiles)
+            author PDSes and record caches (capture fallbacks)
             public relays (subscribeRepos)
             community PDSes (updateSubjectStatus, sendEmail)
-            DID / PLC resolution, a fallback appview
-  inbound label consumers: prism, Bluesky's appview, any client (public
+            DID resolution, a fallback appview
+  inbound label consumers: prism, other appviews, any client (public
             labelers); prism only, authenticated (kryphocron twins)
 ```
 
-A single binary, `cairn`, with the subcommands `serve`, `migrate`,
-`admin …` and `publish-service-record`. Exactly one `cairn serve` runs per
+One binary, `cairn`, with the subcommands `serve`, `migrate`, `admin`,
+`import` and `publish-service-record`. Exactly one `cairn serve` runs per
 database: it holds a Postgres session lock for as long as it runs, and a
 second process waits for it to exit. Media tokens, the label sequencer and
 the background workers all assume that one process.
 
-## Labelers and kryphocron twins
+## Labelers and identities
 
-One `cairn serve` runs one or more **labelers**. Each is its own atproto
-labeler, with its own DID, signing key, label stream and hostname. cairn
-tells them apart by the request's `Host`.
+One `cairn serve` runs one or more **labelers**, and tells them apart by
+the request's `Host`.
 
 - **The primary labeler** comes from the configuration file. Its public
   DID is also cairn's service identity: it signs every request cairn makes
   to other services.
 - **Further labelers** are added in the UI and live in the database.
 - A labeler is either **moderation** (reports, cases, takedowns, labels;
-  an Ozone instance of its own) or **labels-only** (publishes labels,
-  nothing else).
-- A moderation labeler may have a **kryphocron twin**: a second identity that
-  signs labels on kryphocron posts and serves them only to prism.
-  The primary always has one.
-- An **Umbrae labeler**, in a build with Umbrae support, has no
-  identity, host or key at all. Its labels are Umbrae records that prism
-  pulls from cairn and shows to Horizon members only, and inside cairn only
-  members with a role on it see it.
+  an Ozone-compatible API of its own) or **labels-only**.
+- A moderation labeler works on up to three layers. Its public identity
+  handles public subjects. Its **kryphocron twin** is a second identity
+  with its own DID, host and key, which signs labels on kryphocron posts
+  and serves them to prism alone. Its **Umbrae twin** has no identity of
+  its own: it labels Umbrae posts under the labeler's public DID, and its
+  labels are Umbrae records that prism pulls from cairn.
+- An **Umbrae labeler** has no identity, host or key at all, and exists
+  only on the Umbrae layer.
 
-cairn picks the identity for every label from its subject alone: a
-`tools.kryphocron.*` record goes to the labeler's twin, anything else to its
-public identity. See [Labelers](labelers.md).
+cairn picks the layer for every label, case and report from the subject
+alone: a `tools.kryphocron.*` record goes to the kryphocron twin, an
+Umbrae post or repost to the Umbrae twin, and anything else to the public
+identity. See [Labelers](labelers.md).
+
+In the database an Umbrae twin is a labeler row of its own, linked to its
+labeler. That keeps everything about Umbrae subjects off the tables the
+public API reads. No screen lists it as a labeler.
 
 ## Modes
 
@@ -75,74 +92,55 @@ prism reports how much public content it indexes (`kryphocron_only`,
 `community` or `full`), and cairn takes that as its **mode**. The mode
 only describes what prism can serve. It does not change moderation policy:
 
-- The public labeler takes reports, labels and takedowns on any account and
-  any `app.bsky.*` record, member or not, in every mode.
-- A kryphocron post's author must be a community member (checked with prism),
-  in every mode.
+- The public labeler takes reports, labels and takedowns on any account
+  and any public record, member or not, in every mode.
+- A kryphocron post's author must be a community member (checked with
+  prism), in every mode.
 - cairn skips prism-side steps (such as asking prism to re-read a record)
   for public records prism doesn't index.
 
 `[service] mode` can set a lower ceiling. A ceiling wider than prism's
 scope runs at prism's scope, with a warning and a banner.
 
-## Data flow
+## How data flows
 
-**A report.** A client (Horizon, the Bluesky app) sends `createReport`
-through the reporter's PDS to a labeler's public DID. cairn verifies the
-service JWT, resolves the subject, and **snapshots** it: it fetches the
-record as it is now from prism, the author's PDS or a configured cache or
-appview, recomputes its CID, and stores the version with where it came
-from. The report becomes an event in the subject's log and, within a
-minute, a ticket in a queue.
+**A report.** A client sends `createReport` through the reporter's PDS to
+a labeler's public DID. cairn verifies the service token, resolves the
+subject, and **captures** it: it fetches the record as it is now from
+prism, the author's PDS or a configured cache or appview, recomputes its
+content hash, and stores the version with where it came from. The report
+becomes an event in the subject's log and, within a minute, a ticket in a
+queue. Reports about Umbrae content arrive on a separate path that no PDS
+proxies (see [Integrations](integrations.md#umbrae)).
 
 **An action.** A moderator acts in cairn's UI or through
 `tools.ozone.moderation.emitEvent`. cairn captures the subject once more,
-writes the event, folds it into the subject's status, and, in the same
+writes the event, folds it into the subject's status and, in the same
 transaction:
 
 - writes the label rows (signed, with the labeler's next sequence number)
   that its `subscribeLabels` stream then serves;
-- for a takedown on a configured community PDS, writes **outbox** rows that
-  a worker pushes to that PDS with `com.atproto.admin.updateSubjectStatus`
-  (account, record and each blob the record names);
+- for a takedown on a configured community PDS, writes **outbox** rows
+  that a worker pushes to that PDS with
+  `com.atproto.admin.updateSubjectStatus` (the account, the record, and
+  each blob the record names);
 - queues the author's notification and any strike.
 
-A takedown on any other PDS (`bsky.social` included) is label-only, as in
-Ozone: apps and appviews that follow the labeler hide it, and the PDS still
+A takedown on any other PDS is label-only, as with Ozone: apps and
+appviews that follow the labeler hide the subject, and the PDS still
 serves it.
 
-**Enforcement.** prism subscribes to every moderation labeler and its twin.
-It hides what cairn takes down and fetches it again when the takedown ends.
-After a reversal cairn asks prism how the re-index went, and flags subjects
-prism gave up on.
+**Enforcement.** prism subscribes to every moderation labeler and its
+kryphocron twin, and pulls Umbrae labels from cairn. It hides what cairn
+takes down and fetches it again when the takedown ends. After a reversal
+cairn asks prism how the re-index went, and flags subjects prism gave up
+on.
 
-**Edits under a takedown.** While cairn's takedown stands, neither prism nor
-the community PDS serves the record. cairn keeps its own log of tracked
-subjects from public relays, checks each change against the author's
-signed repo, and stores it. See [Relays](relays.md).
-
-## APIs
-
-| Surface | Served on | For |
-|---|---|---|
-| `com.atproto.moderation.createReport` | each moderation labeler's public host | reports from any app |
-| `com.atproto.label.queryLabels`, `subscribeLabels` | every labeler host | label consumers; a twin's answer only prism |
-| `tools.ozone.*` | each moderation labeler's public host | the stock Ozone UI, Horizon's inbox, link services, scripts |
-| `tools.cairn.team.*` | the primary's public host | cairn's roles and permissions |
-| `tools.cairn.team.getRevealHolders` | each moderation labeler's public host | prism, for Reveal in Horizon |
-| `tools.cairn.verification.getTrustedVerifier` | each moderation labeler's public host | prism, for the verifier it trusts (Horizon's badges) |
-| `tools.cairn.labeler.*` | labeler hosts | the Locus trust link's notifications; kryphocron twins' profiles for prism |
-| `tools.cairn.instance.getPrimaryLabeler` | every host | the primary's public DID, for clients that need to find it |
-| `tools.cairn.report.reasonSet` | a record in each moderation labeler's repo | the report reasons, with groups and translations |
-| `/direct/xrpc/tools.cairn.umbrae.*`, `tools.cairn.team.getHiddenPostReaders` | the primary's public host only, never PDS-proxied | prism: Umbrae labelers' records and holder lists |
-| `/direct/xrpc/tools.cairn.report.createDirectReport`, `getMyDirectReports` | the primary's public host only, never PDS-proxied | Horizon: reports to Umbrae labelers and about Umbrae posts |
-| `/ui/` | the primary's public host | cairn's web UI |
-| `/metrics` | the primary's public host | Prometheus metrics (the shipped proxy templates pass it through; restrict it there if it shouldn't be public) |
-
-cairn also calls `tools.cairn.appview.*` methods that prism implements:
-`getMemberships`, `getRecordVersions`, `listPrivatePosts`,
-`getRestoreStates` and, for Umbrae posts, `getHiddenBlob`. Every `tools.cairn.*` lexicon is in
-`cairn-mod/lexicons/`.
+**Edits under a takedown.** While cairn's takedown stands, neither prism
+nor the community PDS serves the record. cairn keeps its own log of
+tracked subjects from public relays, checks each change against the
+author's signed repo, and stores it. See
+[Running cairn](running.md#relays).
 
 ## Workers
 
@@ -150,66 +148,124 @@ All run inside `cairn serve`, in every mode:
 
 | Worker | Does |
 |---|---|
-| queue router | turns new reports into tickets, every 60 s |
+| queue router | turns new reports into tickets, every 60 seconds, up to 100 a run |
 | outbox pusher | delivers PDS takedowns and reversals, with retries |
 | timed reverser | ends suspensions and timed labels and mutes, expires tags, every minute |
 | scheduler | fires scheduled takedowns, every minute |
 | strike expiry | recomputes strike totals hourly |
 | stats computer | report statistics, every 15 minutes by default |
 | relay readers | one per configured relay |
+| hosting events | turns relay changes into hosting events |
 | re-index checker | asks prism how each restore after a reversal went |
 | read-back | re-reads every published labeler record hourly and reports drift |
 | DID-document check | checks each labeler identity's document hourly |
 | prism probe | asks prism hourly whether it accepts each labeler identity |
+| CDN invalidation | sends queued purges |
+| verification index | follows a jetstream, and reconciles daily |
+| community label writer | writes Umbrae labels into community posts, every 15 seconds |
 | purge | removes a deleted account's data after `[retention] deleted_account_days` |
 
-A restore's holds stop the label-writing workers until the runbook releases
-them. See [Restoring the database](restore.md).
+After a database restore, the label-writing workers are held until the
+runbook releases them. See [Restoring the database](restoring.md).
 
 ## The web UI
 
-Server-rendered HTML with htmx and a strict CSP. A saved change updates its
-section in place. Moderators sign in with atproto OAuth (cairn is a
-confidential client) and then need a role. Main screens: the review queue,
-Reports and Queues, Events, Scheduled actions, the Workspace (batch
-actions), Analytics, Communication templates, Team, Roles, the current
-labeler's pages, the Outbox, and Configure (labelers, policies, protected
-tags, severity and priority levels, sets, strike thresholds, link safety).
-Subject and report screens show the post as a client would, its labels by
-labeler, its history, standing, captured versions, and the action panel.
+Server-rendered HTML with htmx and a strict content security policy; no
+JavaScript framework. A saved change updates its section in place.
+Moderators sign in with ATProto OAuth (cairn is a confidential client) and
+then need a role. Each member can choose a case layout, reorder the cards
+on a case, and pick an appearance; those are stored per member.
 
 ## Trust model
 
-- **Inbound XRPC** is authenticated by service JWT: signature against the
-  issuer's DID document, `aud` the labeler's public DID, `lxm` the method,
-  a short expiry and a single-use `jti`. Non-members may call only
-  `createReport` and the inbox. A twin's label routes take only prism's
-  token.
-- **UI sessions** use atproto OAuth. cairn uses only the identity and
+- **Inbound XRPC** is authenticated by service token: its signature is
+  checked against the issuer's DID document, its audience must be the
+  labeler's public DID and its method the one called, with a short expiry
+  and a single use. Accounts that aren't team members may call only
+  `createReport` and the inbox. A kryphocron twin's label routes take only
+  prism's token.
+- **UI sessions** use ATProto OAuth. cairn uses only the identity and
   revokes the tokens after sign-in. Sessions are server-side rows behind a
   `Strict`, `HttpOnly` cookie, with CSRF tokens on every change.
 - **Roles** are checked by permission on every request, in the UI and the
-  API alike. See [Roles and permissions](roles-and-permissions.md).
+  API alike. See [Moderating](moderating.md#roles-and-permissions).
 - **The operator** works through `cairn admin` on the host, against the
   database. There is no password-based admin channel. Moderation itself
   always carries a moderator's DID.
 - **Labels are signed** by their labeler's key. Moderation events, label
   actions and configuration changes are linked into a tamper-evident hash
   chain, one per labeler; `cairn admin audit verify` checks it.
-- **Kryphocron posts.** Every member of the moderation team can read every
-  kryphocron post cairn has captured, decoded. cairn stores the encoded record
+- **Kryphocron and Umbrae posts.** Every member of the moderation team can
+  read any such post cairn has captured. cairn stores the encoded record
   and decodes it in memory when it shows it. Decoded content and media
-  bytes never reach disk: swap must be off or encrypted, cairn disables its
-  own core dumps, and the proxy must not buffer the UI to disk. See
-  [Kryphocron posts](kryphocron-posts.md).
+  bytes never reach disk: swap must be off or encrypted, cairn disables
+  its own core dumps, and the proxy must not buffer the UI to disk.
 - **prism** is trusted to enforce labels and to answer membership and
-  scope truthfully. Kryphocron labels are served to prism alone.
+  scope truthfully. Kryphocron labels are served to prism alone, and
+  Umbrae records are handed to prism alone.
 - **Umbrae labelers** are kept off every public surface and away from team
-  members without a role on them. They are not hidden from the operator or
-  the infrastructure: the database, the CLI, logs, backups and the proxy
-  see them. See
-  [Labelers](labelers.md#what-it-does-and-doesnt-protect-against).
+  members without a role on them. They are not kept from the operator or
+  the infrastructure. See
+  [Labelers](labelers.md#what-umbrae-does-and-doesnt-keep-from-whom).
 - **Community PDSes** trust cairn's public labeler DID for takedowns and
   email. cairn trusts them to report the account status they hold.
-- **Keys** are files with mode `0600`, owned by cairn's user. cairn refuses
-  a key passed through the environment.
+- **Relays** are not trusted: every change is checked against the
+  author's signature before it is stored.
+- **Keys** are files with mode `0600`, owned by cairn's user. cairn
+  refuses a key passed through the environment.
+
+## The source
+
+The crate is in [`cairn-mod/`](../cairn-mod): Rust, with Postgres through
+sqlx and HTML templates compiled into the binary.
+
+| Path | Holds |
+|---|---|
+| `src/cli/` | the command line: `serve`, `migrate`, `admin`, `import`, `publish-service-record` |
+| `src/config/` | the configuration file's loader |
+| `src/xrpc/` | every XRPC route: Ozone's API, cairn's own, the `/direct/` methods |
+| `src/ui/` | the web UI's handlers; `src/ui/work/` is the case layouts |
+| `src/auth/` | service tokens, keys, roles and permissions |
+| `src/intake/` | taking a report or an event: capture, checks, the write |
+| `src/model/` | the domain: events, subjects, labels, reports, queues, strikes, labelers, the inbox |
+| `src/private_labeler/` | the Umbrae layer: Umbrae labelers, twins, community labels |
+| `src/outbox/` | pushing takedowns to PDSes |
+| `src/relay/` | the relay log and commit verification |
+| `src/workers/` | the background workers |
+| `src/clients/` | calls to prism, PDSes, DID resolution, appviews |
+| `src/media/` | streaming and checking media for the UI |
+| `src/verification/` | the verifier and the verification index |
+| `src/cdn/`, `src/stats/`, `src/purge/`, `src/reindex/` | CDN invalidation, statistics, the deleted-account purge, re-index checks |
+| `src/import/` | the Ozone importer |
+| `src/stubs/`, `src/testing/` | stand-ins for outside services, and test support |
+| `migrations/` | the database schema; never edit one that has shipped |
+| `templates/`, `static/` | the UI's HTML, CSS and scripts |
+| `lexicons/` | the `tools.cairn.*` lexicons |
+| `deploy/` | the Dockerfile, compose file and proxy templates |
+
+Some module, table and wire names say "private" for the kryphocron layer
+and "hidden" for Umbrae. They are older names kept for compatibility; see
+[Names you will see](labelers.md#names-you-will-see).
+
+Cargo features: `umbrae` (the Umbrae layer; needs the Umbrae crates, see
+[Running cairn](running.md#umbrae-support-in-the-build)), `stubs` and
+`probe` (test tooling), all off by default.
+
+## Building and testing
+
+You need Rust 1.90 or later and a scratch Postgres for the tests.
+
+```sh
+cd cairn-mod
+cargo fmt --check
+cargo clippy --all-targets -- -D warnings
+cargo test
+```
+
+- `DATABASE_URL` names the scratch Postgres. Give it
+  `max_connections=400`: each test gets a database of its own.
+- The tests that run with a skewed clock need `CAIRN_FAKETIME_LIB`
+  pointing at `libfaketimeMT.so.1`.
+- The shipped Dockerfile installs `proto-blue-codegen` 0.3.3 before it
+  builds (`cargo install proto-blue-codegen --version "=0.3.3" --locked`).
+  Do the same on your machine.
