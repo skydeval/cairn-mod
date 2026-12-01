@@ -254,6 +254,20 @@ A `config/cairn.toml` wins over the wizard's file from the next
 `docker compose up -d --force-recreate cairn`. Its key paths still point
 into the `cairn-config` volume, which is fine: leave them.
 
+### Installing with cargo
+
+Without Docker, install the `cairn` binary from crates.io. One build tool
+comes first, because a dependency generates code from lexicons at build
+time:
+
+```sh
+cargo install proto-blue-codegen --version 0.3.3 --locked
+cargo install cairn-mod --locked
+```
+
+You then run Postgres and a proxy yourself, and configure cairn by file
+(below).
+
 ### Configuring by file
 
 You can skip the wizard and write the configuration yourself. With a
