@@ -272,6 +272,3 @@ cargo test
   `max_connections=400`: each test gets a database of its own.
 - The tests that run with a skewed clock need `CAIRN_FAKETIME_LIB`
   pointing at `libfaketimeMT.so.1`.
-- The shipped Dockerfile installs `proto-blue-codegen` 0.3.3 before it
-  builds (`cargo install proto-blue-codegen --version "=0.3.3" --locked`).
-  Do the same on your machine.

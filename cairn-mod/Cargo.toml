@@ -39,9 +39,8 @@ umbrae = []
 
 # Every version is pinned exactly. kryphocron-lexicons must be: it adds
 # struct fields in patch releases and rejects unknown NSIDs. The rest are
-# pinned so a build is the build that was reviewed. kryphocron-lexicons'
-# build needs `proto-blue-codegen` on PATH; kryphocron's zstd-sys needs a C
-# toolchain.
+# pinned so a build is the build that was reviewed. kryphocron's zstd-sys
+# needs a C toolchain.
 [dependencies]
 # The UI's compile-time checked templates, from cairn-mod/templates/,
 # HTML-escaped by default.
@@ -63,8 +62,8 @@ hickory-resolver = { version = "=0.26.3", default-features = false, features = [
 # The divert upload's streamed request body (a body type reqwest wraps).
 # Already built by reqwest and axum.
 http-body = "=1.1.0"
-kryphocron = "0.5"
-kryphocron-lexicons = "0.4"
+kryphocron = "=0.5.0"
+kryphocron-lexicons = "=0.4.0"
 libc = "=0.2.191"
 metrics = "=0.24.6"
 metrics-exporter-prometheus = { version = "=0.16.2", default-features = false }

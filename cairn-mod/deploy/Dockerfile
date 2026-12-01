@@ -7,10 +7,7 @@
 # ---- builder ----
 FROM rust:1.90-bookworm AS builder
 WORKDIR /build
-# kryphocron-lexicons' build script runs the proto-blue-codegen binary and
-# fails without it on PATH; kryphocron's zstd-sys needs a C toolchain (the
-# rust image ships gcc). Installed as its own layer so it caches.
-RUN cargo install proto-blue-codegen --version "=0.3.3" --locked
+# kryphocron's zstd-sys needs a C toolchain; the rust image ships gcc.
 # Everything the compile needs: the manifest and lock (the reproducibility
 # contract), build.rs, the migrations (embedded by sqlx::migrate!), the
 # committed lexicons, the UI's templates and static files (compiled in),
