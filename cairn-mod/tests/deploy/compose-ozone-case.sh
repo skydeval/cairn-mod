@@ -76,8 +76,9 @@ services:
   # The stand-in PLC directory on cairn's loopback.
   stub:
     image: $ozone_image
-    entrypoint: ["node", "/s/mock.mjs"]
-    volumes: ["$work/ozone/seed:/s:ro"]
+    # Beside the image's node modules, as Ozone's own mock runs.
+    entrypoint: ["node", "/usr/src/ozone/seed/mock.mjs"]
+    volumes: ["$work/ozone/seed:/usr/src/ozone/seed:ro"]
     network_mode: "service:cairn"
     depends_on: [cairn]
   caddy:
@@ -95,7 +96,7 @@ networks:
 EOF
 
 ozone_sql() { oz exec -T ozone-pg psql -qAt -U ozone -d ozone -c "$1"; }
-psql() { dc exec -T postgres psql -v ON_ERROR_STOP=1 -qAt -U cairn -d cairn -c "$1"; }
+psql() { dc exec -T postgres psql -v ON_ERROR_STOP=1 -qAt -U cairn -d cairn -c "$1" 2>&1 || true; }
 curl_() {
   docker run --rm --network "$net" -v "$work/curl:/c" "$curl_image" -sk --max-time 30 \
     --connect-to "$public:443:caddy:443" -b /c/jar -c /c/jar "$@" || true
@@ -141,6 +142,13 @@ for _ in $(seq 1 100); do
 done
 [ -n "$key" ] && check ok "cairn printed a setup key" || { check no "no setup key"; dc logs --no-color cairn | tail -n 40; exit 1; }
 for _ in $(seq 1 40); do [ "$(code "https://$public/setup")" = 200 ] && break; sleep 3; done
+if dc exec -T cairn bash -c 'exec 3<>/dev/tcp/127.0.0.1/2582' 2>/dev/null; then
+  check ok "the stand-in PLC directory answers on cairn's loopback"
+else
+  check no "the stand-in PLC directory is not on cairn's loopback"
+  dc ps -a
+  dc logs --no-color stub 2>&1 | tail -n 20
+fi
 [ "$(code -d "key=$key" "https://$public/setup/key")" = 303 ] && check ok "the key is taken" || { check no "the key"; exit 1; }
 
 echo "==> the Ozone steps"
