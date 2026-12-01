@@ -5,9 +5,9 @@ All notable changes to this project are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [Unreleased]
+## Unreleased
 
-## [0.2.0] - 2026-11-30
+## 0.2.0 - 2026-11-30
 
 Setup in the browser, and Umbrae support. A new install is a domain in the
 compose file, `docker compose up -d` and a setup wizard. One moderation
@@ -137,7 +137,7 @@ off by default, and needs a build with the `umbrae` feature.
 - The nginx template passes `Host` and the forwarding headers on
   WebSocket routes.
 
-## [0.1.0] - 2026-11-14
+## 0.1.0 - 2026-11-14
 
 
 ### Added
@@ -171,7 +171,3 @@ off by default, and needs a build with the `umbrae` feature.
   prism.
 - Deployment templates for Docker Compose, Caddy and nginx; backup and
   restore with replay.
-
-[Unreleased]: https://github.com/skydeval/cairn-mod/compare/v0.2.0...HEAD
-[0.2.0]: https://github.com/skydeval/cairn-mod/compare/v0.1.0...v0.2.0
-[0.1.0]: https://github.com/skydeval/cairn-mod/releases/tag/v0.1.0
