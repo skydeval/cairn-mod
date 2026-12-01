@@ -4,9 +4,13 @@ version = "0.2.0"
 edition = "2024"
 rust-version = "1.90"
 license = "MIT OR Apache-2.0"
-description = "ATProto moderation service for kryphocron and public communities, with Ozone-compatible APIs"
-publish = false
+description = "A moderation platform for the AT Protocol: many labelers in one instance, across public, kryphocron and Umbrae content"
 repository = "https://github.com/skydeval/cairn-mod"
+homepage = "https://github.com/skydeval/cairn-mod"
+readme = "../README.md"
+keywords = ["atproto", "bluesky", "moderation", "labeler", "ozone"]
+categories = ["web-programming::http-server", "command-line-utilities"]
+exclude = ["tests/**", "test-macros/**"]
 
 [lib]
 name = "cairn_mod"
