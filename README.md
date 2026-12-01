@@ -15,8 +15,6 @@ It labels and moderates on three layers with one team and one set of tools:
 A label on a kryphocron or Umbrae post reaches only the people allowed to
 see that post. Nothing about it appears on a public label stream.
 
-Status: 0.2. It runs a live service today; expect some rough edges.
-
 ## Why cairn-mod
 
 **Many labelers, one instance.** Run several moderation labelers and any
