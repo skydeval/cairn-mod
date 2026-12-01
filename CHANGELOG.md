@@ -7,6 +7,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## Unreleased
 
+## 0.2.1 - 2026-12-01
+
+### Changed
+
+- kryphocron 0.5 and kryphocron-lexicons 0.4. Building cairn-mod, with
+  `cargo install` or the image, no longer needs `proto-blue-codegen`.
+- The README has no status line.
+
 ## 0.2.0 - 2026-12-01
 
 Setup in the browser, and Umbrae support. A new install is a domain in the
