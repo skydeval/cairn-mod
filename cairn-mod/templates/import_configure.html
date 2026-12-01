@@ -1,0 +1,33 @@
+{% extends "screen.html" %}
+{% block title %}import{% endblock %}
+{% block nav %}{% let current = "configure" %}{% include "nav.html" %}{% endblock %}
+{% block banners %}{% include "status.html" %}{% endblock %}
+{% block eyebrow %}<a href="/ui/configure">Configure</a> · Import{% endblock %}
+{% block content %}
+<p class="back"><a href="/ui/configure">← Configure</a></p>
+<h1>Configure</h1>
+{% let ctab = "import" %}{% include "configure_tabs.html" %}
+<p class="muted">The report of each import from Ozone into this cairn: what was read and written per table, and the notes on rows the import changed, held back or skipped.</p>
+{% if runs.is_empty() %}<section class="card"><p>No import from Ozone ran on this cairn.</p></section>{% endif %}
+{% for r in runs %}
+<section class="card" id="run-{{ r.id }}">
+<h2>Import run {{ r.id }}</h2>
+<dl class="facts"><dt>Ozone version</dt><dd>{{ r.source_version }}</dd><dt>Read at</dt><dd>{{ r.snapshot_at }}</dd><dt>Committed at</dt><dd>{{ r.finished_at }}</dd><dt>Report sha256</dt><dd><code>{{ r.report_sha256 }}</code></dd></dl>
+<h3>Rows</h3>
+<table><thead><tr><th>Table</th><th>Read</th><th>Written</th><th>Held back or skipped</th></tr></thead><tbody>
+{% for (t, read, written, skipped) in r.counts %}<tr><td>{{ t }}</td><td>{{ read }}</td><td>{{ written }}</td><td>{{ skipped }}</td></tr>{% endfor %}
+</tbody></table>
+<h3>Notes</h3>
+{% if r.reasons.is_empty() %}<p>None.</p>{% else %}
+<table><thead><tr><th>What</th><th>Reason</th><th>Rows</th></tr></thead><tbody>
+{% for (action, reason, n) in r.reasons %}<tr><td>{{ action }}</td><td><code>{{ reason }}</code></td><td>{{ n }}</td></tr>{% endfor %}
+</tbody></table>
+<details><summary>Each note</summary>
+<table><thead><tr><th>Ozone table</th><th>Row</th><th>What</th><th>Reason</th></tr></thead><tbody>
+{% for (t, id, action, reason) in r.items %}<tr><td>{{ t }}</td><td><code>{{ id }}</code></td><td>{{ action }}</td><td><code>{{ reason }}</code></td></tr>{% endfor %}
+</tbody></table>
+{% if r.more > 0 %}<p class="muted">{{ r.more }} more; the database's import_item table holds them all.</p>{% endif %}
+</details>{% endif %}
+</section>
+{% endfor %}
+{% endblock %}

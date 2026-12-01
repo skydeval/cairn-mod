@@ -7,7 +7,7 @@
 <meta name="referrer" content="no-referrer">
 <title>cairn: setup</title>
 <link rel="stylesheet" href="{{ crate::ui::assets::css_href() }}">
-{% if stage == "done" %}<meta http-equiv="refresh" content="8; url=/ui/login">{% endif %}</head>
+{% if stage == "done" && lines.is_empty() %}<meta http-equiv="refresh" content="8; url=/ui/login">{% endif %}{% if refresh %}<meta http-equiv="refresh" content="5">{% endif %}</head>
 <body>
 <header class="top"><span class="brand"><span>cairn</span></span></header>
 <main id="main" class="narrow">
@@ -22,10 +22,35 @@
 {% else if stage == "done" %}
 <section class="card"><h2>Done</h2>
 <p>cairn is set up for <code>{{ domain }}</code> and is starting. In a few seconds, <a href="/ui/login">sign in</a> as the owner.</p>
-{% if !hint.is_empty() %}<p class="muted">{{ hint }}</p>{% endif %}</section>
+{% if !hint.is_empty() %}<p class="muted">{{ hint }}</p>{% endif %}
+{% if !lines.is_empty() %}<p>The import's report stays under Configure → Import.</p><pre class="report">{% for l in lines %}{{ l }}
+{% endfor %}</pre>{% endif %}</section>
 {% else %}
 <p class="muted">Step {{ n }} of {{ total }} · <code>{{ domain }}</code></p>
-{% if stage == "owner" %}
+{% if stage == "ozone" %}
+<section class="card"><h2>Moving from Ozone</h2>
+<p>cairn can take over an existing Ozone install: its labels, reports, moderation history, team, label definitions and labeler identity. Ozone must be stopped before the import runs.</p>
+<form method="post" action="/setup/step" class="stack"><input type="hidden" name="step" value="ozone">
+<label><input type="checkbox" name="on"{% if checked %} checked{% endif %}> Import an existing Ozone install</label>
+<p class="muted">Leave it unticked to set up a new cairn. The command <code>cairn import ozone</code> does the same import outside the wizard.</p>
+<button>Continue</button></form></section>
+{% else if stage == "source" %}
+<section class="card"><h2>Where Ozone is</h2>
+<p>The Ozone install's directory on this machine (the one with its compose file and env file), as cairn's container sees it. With the shipped compose file, uncomment the line marked "Moving from Ozone" under cairn's volumes, put your Ozone directory on its left side, run <code>docker compose up -d</code>, and keep <code>/import/ozone</code> here.</p>
+<p>cairn reads Ozone's env file for its database and its settings, and needs to reach that database: attach cairn to Ozone's compose network (the other lines marked "Moving from Ozone"), or give the database's address below.</p>
+<form method="post" action="/setup/step" class="stack"><input type="hidden" name="step" value="source">
+<label>Ozone directory, or its env file <input name="v1" value="{{ v1 }}" required autofocus></label>
+<label>Ozone's database URL (optional: in place of the env file's) <input name="v2" value="{{ v2 }}" placeholder="postgresql://user:password@host:5432/ozone" autocomplete="off"></label>
+<label>Rewrites (optional, one per line: a host <code>postgres=10.0.0.5:5432</code> or an address <code>http://pds:3000=https://pds.example.com</code>, applied to every env value) <textarea name="v3" rows="3">{{ v3 }}</textarea></label>
+<button>Find it</button></form></section>
+{% else if stage == "found" %}
+<section class="card"><h2>Found</h2>
+<p>cairn read Ozone's env file and reached its database.</p>
+<dl class="facts">{% for (k, v) in summary %}<dt>{{ k }}</dt><dd>{{ v }}</dd>{% endfor %}</dl>
+<p class="muted">The import brings the service DID, the labeler's key, the team and the label definitions, so the wizard skips the service name, client and relays steps: the imported configuration takes cairn's defaults for them, and you change them later. The owner, Cloudflare, twin and prism steps still apply; prism's DID is required.</p>
+<form method="post" action="/setup/step" class="stack"><input type="hidden" name="step" value="found">
+<button>Continue</button></form></section>
+{% else if stage == "owner" %}
 <section class="card"><h2>Owner</h2>
 <p>The account that owns this cairn: yours. The owner signs in and adds everyone else.</p>
 <form method="post" action="/setup/step" class="stack"><input type="hidden" name="step" value="owner">
@@ -73,7 +98,23 @@
 {% else %}
 <section class="card"><h2>Review</h2>
 <dl class="facts">{% for (k, v) in summary %}<dt>{{ k }}</dt><dd>{{ v }}</dd>{% endfor %}</dl>
+{% if !importing %}
 <form method="post" action="/setup/finish" class="stack"><button>Finish setup</button></form></section>
+{% else %}</section>
+<section class="card" id="import"><h2>The import</h2>
+{% if job == "checking" %}<p role="status">Checking the import (a dry run: it reads everything and writes nothing). It holds Ozone's database quiet for at least 75 seconds; this page refreshes until it ends.</p>
+{% else if job == "importing" %}<p role="status">Importing. It holds Ozone's database quiet for at least 75 seconds; this page refreshes until it ends.</p>
+{% else %}
+{% if job == "idle" %}<p>Stop Ozone first: stop its own containers (in its directory, <code>docker compose stop ozone</code>, and its daemon if it runs apart), keeping its database running. The check is the importer's dry run: it reads everything and writes nothing, and takes at least 75 seconds.</p>{% endif %}
+{% if job == "checked" %}<p>The dry run passed. Its report:</p>{% endif %}
+{% if job == "check-failed" %}<p class="banner error" role="alert">The dry run refused. Fix what it says and check again.</p>{% endif %}
+{% if job == "import-failed" %}<p class="banner error" role="alert">The import stopped. Nothing was committed unless the report says so.</p>{% endif %}
+{% if !lines.is_empty() %}<pre class="report">{% for l in lines %}{{ l }}
+{% endfor %}</pre>{% endif %}
+<div class="row">{% if job == "checked" %}<form method="post" action="/setup/finish"><button>Import and finish setup</button></form>{% endif %}
+<form method="post" action="/setup/check"><button{% if job == "checked" %} class="secondary"{% endif %}>{% if job == "idle" %}Check the import{% else %}Check again{% endif %}</button></form></div>
+{% endif %}</section>
+{% endif %}
 {% endif %}
 {% match back %}{% when Some with (b) %}<p class="back"><a href="/setup?step={{ b }}">← Back</a></p>{% when None %}{% endmatch %}
 {% endif %}

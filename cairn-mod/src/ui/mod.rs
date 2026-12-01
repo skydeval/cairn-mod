@@ -109,6 +109,7 @@ pub mod email;
 pub mod flag;
 pub mod handles;
 pub mod home;
+pub mod import_report;
 pub mod inbox;
 #[cfg(feature = "umbrae")]
 pub mod label_writer;
@@ -674,6 +675,7 @@ fn routes(state: UiState) -> Router {
         .route(team::SWITCH_PATH, get(team::switcher).post(team::switch))
         .route(client::PATH, get(client::configure).post(client::post))
         .route(proxy::PATH, get(proxy::configure).post(proxy::post))
+        .route(import_report::PATH, get(import_report::configure))
         .route(verification::CONFIGURE_PATH, get(verification::configure))
         .route(
             verification::NOTE_PATH,
