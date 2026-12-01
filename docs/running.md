@@ -63,7 +63,7 @@ Three words come up everywhere below:
 
 ## Install with Docker Compose
 
-`cairn-mod/deploy/docker-compose.yml` builds cairn's image and runs cairn,
+`cairn-mod/deploy/docker-compose.yml` pulls cairn's published image and runs cairn,
 Postgres 16 and Caddy. You need Docker with Compose, a domain pointing at
 the machine in DNS, and ports 80 and 443 free. Run every command below
 from `cairn-mod/deploy/`.
@@ -84,7 +84,9 @@ host. Nothing else needs editing, and there is no `.env` to write.
 docker compose up -d
 ```
 
-The first run builds the image, which takes a while.
+The first run pulls the image (`ghcr.io/skydeval/cairn-mod`, for amd64 and
+arm64). To build from source instead, for example with Umbrae support,
+swap the `image` line for the commented `build` block in the compose file.
 
 **3. Read the setup key:**
 
@@ -739,7 +741,8 @@ Every upgrade is the same four steps:
 4. **Start the new `cairn serve`.**
 
 With the compose file that is `docker compose stop cairn`, back up, then
-`docker compose up -d --build` from the new release's files; the image
+`docker compose pull` and `docker compose up -d` with the new release's
+files (`--build` if you build from source); the image
 runs the migrate itself.
 
 **Never run an older `cairn serve` against a database a newer version has

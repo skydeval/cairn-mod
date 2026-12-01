@@ -7,7 +7,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## Unreleased
 
-## 0.2.0 - 2026-11-30
+## 0.2.0 - 2026-12-01
 
 Setup in the browser, and Umbrae support. A new install is a domain in the
 compose file, `docker compose up -d` and a setup wizard. One moderation
@@ -22,6 +22,11 @@ off by default, and needs a build with the `umbrae` feature.
   one-time setup key in its log, and a wizard at `/setup` names the owner
   and the service, generates the keys and writes the configuration.
   Configuring by file remains for those who prefer it.
+- **A published image** for amd64 and arm64,
+  `ghcr.io/skydeval/cairn-mod`, which the Compose file pulls instead of
+  building from source.
+- **Moving from Ozone in the wizard**: a first-run option imports an
+  existing Ozone install, with a dry run before anything is written.
 - **A Cloudflare switch** in the wizard and under Configure → Proxy, for a
   domain behind Cloudflare's proxy.
 - **Umbrae labelers**, behind the optional `umbrae` cargo feature and
@@ -118,7 +123,7 @@ off by default, and needs a build with the `umbrae` feature.
   any origin. A kryphocron twin's cannot.
 - `[service] horizon_url` is now only a fallback for the client setting.
 - Community-only reporting accepts Zenith's OAuth client id
-  (`https://zenith.example.com/client-metadata.json`) by default, beside
+  (`https://atzenith.social/client-metadata.json`) by default, beside
   Horizon's.
 - Appearance moved into Preferences.
 - **The compose layout.** The compose file, its Caddyfile and an example
