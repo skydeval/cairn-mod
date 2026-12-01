@@ -25,7 +25,7 @@
 //!   `cairn serve` carries on from there in the same process as a normal
 //!   start. A start that finds the temporary configuration and a database
 //!   with members completes the rename.
-//! - **Moving from Ozone** ([`ozone`]): the first step asks whether an
+//! - **Moving from Ozone** (the `ozone` module): the first step asks whether an
 //!   existing Ozone install is imported. Ticked, the wizard asks where it
 //!   is, shows what it found, skips the steps the import's configuration
 //!   answers (name, client, relays), runs the importer's dry run from the

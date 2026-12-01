@@ -25,7 +25,7 @@ async fn import_tab(pool: PgPool) {
     let id: i64 = sqlx::query_scalar(
         "INSERT INTO import_run (source_kind, source_version, source_schema, snapshot_at,
                                  finished_at, options, counts, label_head, summary, report_sha256)
-         VALUES ('ozone', '20250101T000000000Z-test', 'public', now(), now(), '{}',
+         VALUES ('ozone', '20250101T000000000Z-test', 'public', '2026-01-01T00:00:00Z', '2026-01-01T00:01:00Z', '{}',
                  '{\"label\": {\"read\": 11, \"written\": 10, \"skipped\": 1}}', 0, '{}',
                  decode(repeat('ab', 32), 'hex'))
          RETURNING id",
