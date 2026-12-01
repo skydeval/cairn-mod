@@ -1,0 +1,58 @@
+# The Ozone install the wizard's import case moves from: Ozone, its
+# daemon, its Postgres, and a stand-in PLC directory, AppView and PDS, on a
+# network with no route out. The seeder fills it through Ozone's own API.
+# The test key and password are this case's only.
+networks:
+  ozone:
+    name: cairn-ozone-case-ozone
+    internal: true
+
+x-ozone: &ozone
+  image: ghcr.io/bluesky-social/ozone@sha256:4d88c2f12c0e48125411d1647c30a19a4211f89ee0e44f102cabb990829b3fc4
+  env_file: ozone.env
+  networks: [ozone]
+
+services:
+  ozone-pg:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_USER: ozone
+      POSTGRES_PASSWORD: ozone
+      POSTGRES_DB: ozone
+    networks: [ozone]
+    healthcheck:
+      test: ["CMD", "pg_isready", "-U", "ozone", "-d", "ozone"]
+      interval: 2s
+      retries: 30
+
+  mock:
+    <<: *ozone
+    env_file: []
+    entrypoint: ["node", "/usr/src/ozone/seed/mock.mjs"]
+    volumes: ["./seed:/usr/src/ozone/seed:ro"]
+    networks:
+      ozone:
+        aliases: [plc-mock, appview-mock, pds-mock]
+
+  ozone:
+    <<: *ozone
+    depends_on:
+      ozone-pg:
+        condition: service_healthy
+      mock:
+        condition: service_started
+
+  daemon:
+    <<: *ozone
+    command: ["node", "./service/daemon.js"]
+    # It exits when it starts before the API has run the migrations.
+    restart: on-failure
+    depends_on:
+      ozone:
+        condition: service_started
+
+  seed:
+    <<: *ozone
+    profiles: [seed]
+    entrypoint: ["node", "/usr/src/ozone/seed/seed.mjs"]
+    volumes: ["./seed:/usr/src/ozone/seed:ro"]

@@ -275,8 +275,20 @@ fn refused(f: &Failure) -> ExitCode {
 }
 
 fn print_outcome(o: &Outcome) {
-    println!(
-        "cairn import ozone: the source is quiet: Ozone version {}{}{}, {} tables, encoding {}, snapshot at {}",
+    for (i, l) in outcome_lines(o).iter().enumerate() {
+        if i == 0 {
+            println!("cairn import ozone: {l}");
+        } else {
+            println!("  {l}");
+        }
+    }
+}
+
+/// The report a run prints, one line each, without the command's prefix:
+/// the command prints them, and the setup wizard shows them.
+pub(crate) fn outcome_lines(o: &Outcome) -> Vec<String> {
+    let mut out = vec![format!(
+        "the source is quiet: Ozone version {}{}{}, {} tables, encoding {}, snapshot at {}",
         o.version.newest,
         if o.version.prefix {
             ""
@@ -294,55 +306,55 @@ fn print_outcome(o: &Outcome) {
         o.tables,
         o.encoding,
         o.snapshot_at.to_rfc3339()
-    );
+    )];
     let w = |m: &run::Watermarks| {
         format!(
             "event {:?}, label {:?}, label_id_seq {:?}, job_cursor {:?}, xact_commit {:?}, sessions {:?}",
             m.event, m.label, m.label_seq, m.job_cursors, m.xact_commit, m.sessions
         )
     };
-    println!("  watermarks at the snapshot: {}", w(&o.at_snapshot));
-    println!(
-        "  watermarks at the pre-commit check (xact_commit and sessions include autovacuum's and the importer's own work): {}",
+    out.push(format!("watermarks at the snapshot: {}", w(&o.at_snapshot)));
+    out.push(format!(
+        "watermarks at the pre-commit check (xact_commit and sessions include autovacuum's and the importer's own work): {}",
         w(&o.at_check)
-    );
+    ));
     let age = |a: Option<chrono::TimeDelta>| {
         a.map_or_else(
             || "none".to_owned(),
             |d| format!("{} s before the snapshot", d.num_seconds()),
         )
     };
-    println!(
-        "  Ozone's last strike-expiry run: {}; today's last report statistics: {} (a cleanly stopped Ozone has recent ones)",
+    out.push(format!(
+        "Ozone's last strike-expiry run: {}; today's last report statistics: {} (a cleanly stopped Ozone has recent ones)",
         age(o.ages.strike_expiry),
         age(o.ages.report_stat)
-    );
+    ));
     if o.hidden_backends > 0 {
-        println!(
-            "  {} source session(s) were not visible to the source role and were not counted; grant it pg_read_all_stats, or run as Ozone's role, to see every Ozone process",
+        out.push(format!(
+            "{} source session(s) were not visible to the source role and were not counted; grant it pg_read_all_stats, or run as Ozone's role, to see every Ozone process",
             o.hidden_backends
-        );
+        ));
     }
     if let Some(r) = &o.recovered {
-        println!(
-            "  a crashed import's files marker: {} of its files {}",
+        out.push(format!(
+            "a crashed import's files marker: {} of its files {}",
             r.removed.len(),
             if o.dry_run {
                 "would be removed"
             } else {
                 "removed"
             }
-        );
+        ));
         for p in &r.left {
-            println!(
-                "  left {}: a crashed import listed it, and another file is there now",
+            out.push(format!(
+                "left {}: a crashed import listed it, and another file is there now",
                 p.display()
-            );
+            ));
         }
     }
     if let Some(p) = &o.plan {
-        println!(
-            "  identity: {}, its DID document {}{}; the kryphocron twin {}; the owner {}",
+        out.push(format!(
+            "identity: {}, its DID document {}{}; the kryphocron twin {}; the owner {}",
             p.service_did,
             if p.fetched { "fetched" } else { "built" },
             if p.completed.is_empty() {
@@ -352,21 +364,21 @@ fn print_outcome(o: &Outcome) {
             },
             p.kryphocron_twin_did,
             p.owner
-        );
-        println!(
-            "  configuration: {}",
+        ));
+        out.push(format!(
+            "configuration: {}",
             if p.generated {
                 "generated, and loaded by cairn's loader"
             } else {
                 "the existing --config, loaded by cairn's loader"
             }
-        );
+        ));
         let verb = if o.dry_run { "would write" } else { "wrote" };
         for f in &p.files {
-            println!("  {verb} {}", f.display());
+            out.push(format!("{verb} {}", f.display()));
         }
         for i in &p.items {
-            println!("  item {i}");
+            out.push(format!("item {i}"));
         }
     }
     // The write pass's counts when it ran, else the plan pass's.
@@ -376,13 +388,10 @@ fn print_outcome(o: &Outcome) {
         .map(|c| &c.tally)
         .or_else(|| o.plan.as_ref().and_then(|p| p.planned.as_ref()));
     if let Some(t) = tally {
-        for l in tally_lines(t, o.committed.is_some()) {
-            println!("  {l}");
-        }
+        out.extend(tally_lines(t, o.committed.is_some()));
     }
-    for l in &o.files_left {
-        println!("  {l}");
-    }
+    out.extend(o.files_left.iter().cloned());
+    out
 }
 
 /// The data's counts as printed: one line per table with a row read,

@@ -188,6 +188,211 @@ fn an_existing_configuration_file_bypasses_setup() {
     );
 }
 
+/// Post `form` to `/setup/step`.
+async fn post_step(setup: &Arc<Setup>, cookie: &str, form: &str) -> (StatusCode, String) {
+    let (status, headers, body) =
+        send(setup, request("POST", "/setup/step", Some(cookie), form)).await;
+    let to = text_of(&headers, "location").unwrap_or_default().to_owned();
+    (status, if body.is_empty() { to } else { body })
+}
+
+/// Moving from Ozone: the asked steps, a path cairn's container does not
+/// see, an unreachable database, then (with a scripted importer) the dry
+/// run's report shown, a finish only after it, and the confirm running the
+/// import and putting its configuration in place.
+#[tokio::test]
+async fn the_ozone_import_steps() {
+    let dir = temp("ozone");
+    let (setup, key) = setup_in(&dir, "postgres://cairn@db.invalid/cairn");
+    let (_, cookie) = enter(&setup, &key).await;
+    let cookie = cookie.unwrap();
+
+    // The first step asks; unticked, the wizard goes on to the owner.
+    let (status, _, body) = send(&setup, request("GET", "/setup", Some(&cookie), "")).await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(
+        body.contains("Moving from Ozone") && body.contains("Step 1 of 9"),
+        "{body}"
+    );
+    let (status, to) = post_step(&setup, &cookie, "step=ozone").await;
+    assert_eq!(
+        (status, to.as_str()),
+        (StatusCode::SEE_OTHER, "/setup?step=3")
+    );
+    // Ticked: where it is, then what was found; name, client and relays
+    // are not asked.
+    let (status, to) = post_step(&setup, &cookie, "step=ozone&on=on").await;
+    assert_eq!(
+        (status, to.as_str()),
+        (StatusCode::SEE_OTHER, "/setup?step=1")
+    );
+    assert_eq!(
+        setup.lock().at,
+        1,
+        "a changed choice asks the steps between again"
+    );
+    let (_, _, body) = send(&setup, request("GET", "/setup", Some(&cookie), "")).await;
+    assert!(
+        body.contains("Where Ozone is") && body.contains("Step 2 of 8"),
+        "{body}"
+    );
+    let a = setup.lock().answers.clone();
+    let asked: Vec<&str> = STEPS.iter().copied().filter(|s| a.asks(s)).collect();
+    assert_eq!(
+        asked,
+        [
+            "ozone",
+            "source",
+            "found",
+            "owner",
+            "cloudflare",
+            "twin",
+            "prism",
+            "review"
+        ]
+    );
+
+    // A path the container does not see names the compose line.
+    let absent = dir.join("not-mounted");
+    let (status, body) = post_step(
+        &setup,
+        &cookie,
+        &format!("step=source&v1={}", absent.display()),
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert!(body.contains("/srv/ozone:/import/ozone:ro"), "{body}");
+    // An unreachable database is refused in plain words, and the typed
+    // values are kept on the page.
+    let ozone = dir.join("ozone");
+    std::fs::create_dir_all(&ozone).unwrap();
+    std::fs::write(
+        ozone.join("ozone.env"),
+        "OZONE_SERVER_DID=did:web:ozone.example\nOZONE_DB_POSTGRES_URL=postgresql://o:p@127.0.0.1:1/ozone\n",
+    )
+    .unwrap();
+    let (status, body) = post_step(
+        &setup,
+        &cookie,
+        &format!("step=source&v1={}", ozone.display()),
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert!(
+        body.contains("could not read Ozone") && body.contains("compose network"),
+        "{body}"
+    );
+    assert!(body.contains(&ozone.display().to_string()));
+    // Ozone's database named by cairn's own database's host is refused.
+    let (status, body) = post_step(
+        &setup,
+        &cookie,
+        &format!(
+            "step=source&v1={}&v2=postgres%3A%2F%2Fo%40db.invalid%2Fozone",
+            ozone.display()
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert!(body.contains("container name"), "{body}");
+    assert!(setup.lock().at <= 1, "nothing found: no step further");
+
+    // As if found (the database read is the live tests'), the rest.
+    {
+        let mut inner = setup.lock();
+        inner.answers.ozone = Some(OzoneSource {
+            path_input: ozone.display().to_string(),
+            env_path: ozone.join("ozone.env"),
+            found: vec![("Ozone version", "test".to_owned())],
+            ..OzoneSource::default()
+        });
+        inner.at = 2;
+    }
+    for form in [
+        "step=found".to_owned(),
+        format!("step=owner&v1={OWNER}"),
+        "step=cloudflare".to_owned(),
+        "step=twin&skip=1".to_owned(),
+    ] {
+        let (status, body) = post_step(&setup, &cookie, &form).await;
+        assert_eq!(status, StatusCode::SEE_OTHER, "{form}: {body}");
+    }
+    // Prism is required for an import.
+    let (status, body) = post_step(&setup, &cookie, "step=prism&skip=1").await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert!(body.contains("The import needs prism"), "{body}");
+    let (status, to) = post_step(&setup, &cookie, "step=prism&v1=did:web:prism.example").await;
+    assert_eq!(
+        (status, to.as_str()),
+        (StatusCode::SEE_OTHER, "/setup?step=10")
+    );
+
+    // The review: what the import brings, the skipped steps and why, and
+    // no finish before a check.
+    let (_, _, body) = send(&setup, request("GET", "/setup", Some(&cookie), "")).await;
+    assert!(
+        body.contains("Check the import")
+            && body.contains("not asked")
+            && !body.contains("Import and finish"),
+        "{body}"
+    );
+    let (status, _, body) = send(&setup, request("POST", "/setup/finish", Some(&cookie), "")).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert!(body.contains("Check the import first"), "{body}");
+
+    // A refused dry run is shown as the importer words it.
+    *setup.fake_import.lock().unwrap() = Some(Err(vec![
+        "refused: the source is live: Ozone runs (ImportSourceLive)".to_owned(),
+    ]));
+    let (status, _, _) = send(&setup, request("POST", "/setup/check", Some(&cookie), "")).await;
+    assert_eq!(status, StatusCode::SEE_OTHER);
+    let body = settled(&setup, &cookie).await;
+    assert!(
+        body.contains("ImportSourceLive") && body.contains("Check again"),
+        "{body}"
+    );
+    assert!(!body.contains("Import and finish"));
+    // A passing dry run's report, then the confirm.
+    *setup.fake_import.lock().unwrap() =
+        Some(Ok(vec!["rows label: read 11, would write 11".to_owned()]));
+    send(&setup, request("POST", "/setup/check", Some(&cookie), "")).await;
+    let body = settled(&setup, &cookie).await;
+    assert!(
+        body.contains("rows label: read 11, would write 11") && body.contains("Import and finish"),
+        "{body}"
+    );
+    *setup.fake_import.lock().unwrap() = Some(Ok(vec!["rows label: read 11, wrote 11".to_owned()]));
+    let (status, _, _) = send(&setup, request("POST", "/setup/finish", Some(&cookie), "")).await;
+    assert_eq!(status, StatusCode::SEE_OTHER);
+    for _ in 0..100 {
+        if setup.finished() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    assert!(setup.finished());
+    assert!(dir.join(CONFIG_FILE).exists() && !dir.join(PENDING_FILE).exists());
+    // The report once, to the session that ran it; then the wizard is shut.
+    let (status, _, body) = send(&setup, request("GET", "/setup", Some(&cookie), "")).await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(body.contains("Done") && body.contains("wrote 11"), "{body}");
+    let (status, _, _) = send(&setup, request("GET", "/setup", Some(&cookie), "")).await;
+    assert_eq!(status, StatusCode::GONE);
+}
+
+/// The review page once the import's run has ended.
+async fn settled(setup: &Arc<Setup>, cookie: &str) -> String {
+    for _ in 0..200 {
+        if !setup.lock().job.running() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    send(setup, request("GET", "/setup", Some(cookie), ""))
+        .await
+        .2
+}
+
 #[test]
 fn the_placeholder_domain_is_not_a_domain() {
     assert!(!domain_ok(PLACEHOLDER_DOMAIN));

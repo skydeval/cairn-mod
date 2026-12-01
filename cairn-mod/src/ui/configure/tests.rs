@@ -13,6 +13,45 @@ async fn option(pool: &PgPool, key: &str) -> Option<(Value, Option<String>)> {
         .unwrap()
 }
 
+/// Configure → Import shows a committed run's counts and notes; with none,
+/// it says so.
+#[crate::testing::cairn_test]
+async fn import_tab(pool: PgPool) {
+    let e = env(&pool, false).await;
+    let m = signed_in_as(&pool, MODERATOR, Role::Moderator).await;
+    let (s, body) = e.get("/ui/configure/import", &m).await;
+    assert_eq!(s, 200);
+    assert!(body.contains("No import from Ozone ran"), "{body}");
+    let id: i64 = sqlx::query_scalar(
+        "INSERT INTO import_run (source_kind, source_version, source_schema, snapshot_at,
+                                 finished_at, options, counts, label_head, summary, report_sha256)
+         VALUES ('ozone', '20250101T000000000Z-test', 'public', '2026-01-01T00:00:00Z', '2026-01-01T00:01:00Z', '{}',
+                 '{\"label\": {\"read\": 11, \"written\": 10, \"skipped\": 1}}', 0, '{}',
+                 decode(repeat('ab', 32), 'hex'))
+         RETURNING id",
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    sqlx::query(
+        "INSERT INTO import_item (run_id, source_table, source_id, action, reason)
+         VALUES ($1, 'label', '7', 'skipped', 'undefined_value_in_history')",
+    )
+    .bind(id)
+    .execute(&pool)
+    .await
+    .unwrap();
+    let (s, body) = e.get("/ui/configure/import", &m).await;
+    assert_eq!(s, 200);
+    assert!(
+        body.contains("20250101T000000000Z-test")
+            && body.contains("<td>label</td><td>11</td><td>10</td><td>1</td>")
+            && body.contains("undefined_value_in_history")
+            && body.contains(&"ab".repeat(32)),
+        "{body}"
+    );
+}
+
 /// A policy saved here round-trips with `managerRole` admin, keyed by
 /// `nameToKey`; a comma in a name is refused; a moderator sees no edit
 /// controls and a forged POST is `401`.

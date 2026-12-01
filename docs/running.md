@@ -106,6 +106,10 @@ refuses to start setup with the placeholder domain.
 
 **4. Open the address, enter the key and answer the wizard.** It asks for:
 
+- **Moving from Ozone:** tick the box to import an existing Ozone install
+  instead of starting empty. See [Moving from Ozone in the
+  wizard](#moving-from-ozone-in-the-wizard); unticked, the wizard goes on
+  as below.
 - **The owner:** your handle or DID. Nothing in the UI or the API can
   create the first owner, so setup does. A handle is resolved and checked
   in both directions, and the DID is what gets stored.
@@ -124,6 +128,55 @@ cairn then starts as a normal instance by itself, and the wizard and the
 key are gone for good.
 
 **5. Sign in** at `https://cairn.example.com/ui/login` as the owner.
+
+### Moving from Ozone in the wizard
+
+The wizard's first step runs [`cairn import ozone`](#cairn-import-ozone)
+for you. Before starting cairn:
+
+1. **Let cairn's container see the Ozone install.** In
+   `docker-compose.yml`, under the `cairn` service's volumes, uncomment
+   the line marked "Moving from Ozone" and put your Ozone directory (the
+   one with its compose file and env file) on its left:
+
+   ```yaml
+   - /ozone:/import/ozone:ro
+   ```
+
+2. **Let cairn reach Ozone's database.** Uncomment the `- ozone` network
+   under the `cairn` service and the `ozone` network at the end of the
+   file, with the name `docker network ls` shows for Ozone's network
+   (`ozone_default` for an install in `/ozone`). Or give the database's
+   address in the wizard instead.
+3. `docker compose up -d`, and open the wizard with the key from the log.
+
+Then, in the wizard:
+
+- **Where Ozone is:** keep `/import/ozone` (or name the env file itself).
+  cairn reads Ozone's env file and connects to its database at once, and
+  shows what it found: Ozone's service DID and address, the database, and
+  the Ozone version. A path the container doesn't see, or a database it
+  can't reach, is refused with what to change. Optional fields: Ozone's
+  database URL in place of the env file's, and rewrites (as `--rebase`:
+  a host `postgres=10.0.0.5:5432`, or an address). If Ozone's database
+  host is `postgres`, the name of cairn's own database too, name it by its
+  container name instead (`docker ps` shows it).
+- **The owner, Cloudflare, the twin's host and prism** as for a new
+  install; prism's DID is required. The name, client and relays steps are
+  skipped: the import's configuration takes cairn's defaults for them
+  (change them later), and the service DID, labeler key, team and label
+  definitions come from Ozone.
+- **Review:** stop Ozone's own containers, keeping its database running,
+  then **Check the import**. That is the importer's dry run: it holds
+  Ozone's database quiet for at least 75 seconds while the page refreshes,
+  then shows its report (rows per table, notes, refusals, worded as the
+  importer words them). When it passes, **Import and finish setup** runs
+  the import itself; cairn then starts on the imported data.
+
+cairn is served at your domain: with a did:web service DID the domain
+must be Ozone's host. The import's report stays readable under
+Configure → Import (the `import_run` and `import_item` rows). Afterwards,
+re-comment the lines you uncommented.
 
 ### What setup mode is
 
@@ -1049,6 +1102,11 @@ Part of the Ozone compatibility (see
 existing Ozone instance to cairn: it reads a stopped Ozone's
 database and environment file and writes them into an empty cairn
 database, keeping the labeler's DID and key.
+
+With the Compose install, the setup wizard is the usual way: it runs this
+command's dry run and import for you ([Moving from Ozone in the
+wizard](#moving-from-ozone-in-the-wizard)). The command is for installs
+without Compose, and for operators who prefer it.
 
 ```
 cairn import ozone --env-file <path> --owner <did|handle> --prism-did <did>

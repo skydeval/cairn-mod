@@ -212,6 +212,8 @@ pub struct ScopeWatcher<S> {
     clamped: Option<(Mode, Mode)>,
     drift_logged: Vec<DriftLine>,
     registry: Option<Registry>,
+    /// A `[prism]` is configured: without one, E1 is never read.
+    prism: bool,
 }
 
 fn gauge(ceiling: Mode, observed: Mode, v: f64) {
@@ -240,9 +242,19 @@ impl<S: MembershipSource> ScopeWatcher<S> {
                 clamped: None,
                 drift_logged: Vec::new(),
                 registry: None,
+                prism: true,
             },
             ScopeHandle { rx },
         )
+    }
+
+    /// This watcher with no prism configured: it never reads E1, the mode
+    /// stays unscoped (no kryphocron or Umbrae post is admitted), and the
+    /// start logs that once, at INFO.
+    #[must_use]
+    pub fn without_prism(mut self) -> Self {
+        self.prism = false;
+        self
     }
 
     /// This watcher computing drift for every labeler of `registry` at each
@@ -349,6 +361,14 @@ impl<S: MembershipSource> ScopeWatcher<S> {
     /// The startup read (before the listener binds): a live read within
     /// 10 s, else the persisted scope, else unscoped.
     pub async fn startup(&mut self) {
+        if !self.prism {
+            tracing::info!(
+                event = "prism_not_configured",
+                "no prism configured: the kryphocron and Umbrae layers are off"
+            );
+            self.check_drift().await;
+            return;
+        }
         if let Some(scope) = self.read(STARTUP_TIMEOUT).await {
             match self.persist(scope).await {
                 Ok(at) => self.publish(scope, at),
@@ -373,6 +393,10 @@ impl<S: MembershipSource> ScopeWatcher<S> {
     /// One watcher read. On failure the last observed scope is kept.
     /// Returns whether the read succeeded.
     pub async fn tick(&mut self) -> bool {
+        if !self.prism {
+            self.check_drift().await;
+            return true;
+        }
         let ok = match self.read(STARTUP_TIMEOUT).await {
             Some(scope) => match self.persist(scope).await {
                 Ok(at) => {

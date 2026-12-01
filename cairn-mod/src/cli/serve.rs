@@ -1065,6 +1065,9 @@ where
         loaded.config.service.mode,
     );
     let mut watcher = watcher.with_registry(registry.clone());
+    if !loaded.config.prism.is_set() {
+        watcher = watcher.without_prism();
+    }
     watcher.startup().await;
     let watcher_task = tokio::spawn(watcher.run());
     let intake_scope = scope.clone();
@@ -1245,48 +1248,53 @@ where
 
     // E6 for the re-index check: the public labeler shares the
     // prism client (and bucket) with E1 and E5; the kryphocron twin asks
-    // with its own identity, key and bucket, `getRestoreStates` only.
-    let restore = upstreams.prism.clone().map(|public| {
-        let http = upstream_http(loaded);
-        let resolver = upstream_resolver(loaded, http.clone());
-        let signer = ServiceSigner::new(
-            loaded.config.kryphocron_labeler.did.as_str(),
-            labelers.kryphocron.key.clone(),
-            Arc::new(SystemClock),
-        );
-        let kryphocron = PrismClient::kryphocron_labeler(
-            http,
-            resolver,
-            signer,
-            loaded.config.prism.did.as_str(),
-            loaded.config.prism.url.clone(),
-        );
-        // Every further identity whose key loaded asks as itself;
-        // one with no loaded key is not asked as.
-        let others: Vec<(String, E6Client)> = labelers
-            .identities()
-            .into_iter()
-            .filter(|i| i.labeler_id != crate::model::labeler::PRIMARY)
-            .filter_map(|i| {
-                let key = ring.active_key(&i.did)?;
-                let http = upstream_http(loaded);
-                let resolver = upstream_resolver(loaded, http.clone());
-                let client = PrismClient::kryphocron_labeler(
-                    http,
-                    resolver,
-                    ServiceSigner::new(&i.did, key, Arc::new(SystemClock)),
-                    loaded.config.prism.did.as_str(),
-                    loaded.config.prism.url.clone(),
-                );
-                Some((i.did.clone(), E6Client::new(Arc::new(client))))
-            })
-            .collect();
-        let restore = others.iter().fold(
-            Restore::new(E6Client::new(public), E6Client::new(Arc::new(kryphocron))),
-            |r, (did, client)| r.with_identity(did, client.clone()),
-        );
-        (Arc::new(restore), others)
-    });
+    // with its own identity, key and bucket, `getRestoreStates` only. With
+    // no `[prism]`, nothing asks.
+    let restore = upstreams
+        .prism
+        .clone()
+        .filter(|_| loaded.config.prism.is_set())
+        .map(|public| {
+            let http = upstream_http(loaded);
+            let resolver = upstream_resolver(loaded, http.clone());
+            let signer = ServiceSigner::new(
+                loaded.config.kryphocron_labeler.did.as_str(),
+                labelers.kryphocron.key.clone(),
+                Arc::new(SystemClock),
+            );
+            let kryphocron = PrismClient::kryphocron_labeler(
+                http,
+                resolver,
+                signer,
+                loaded.config.prism.did.as_str(),
+                loaded.config.prism.url.clone(),
+            );
+            // Every further identity whose key loaded asks as itself;
+            // one with no loaded key is not asked as.
+            let others: Vec<(String, E6Client)> = labelers
+                .identities()
+                .into_iter()
+                .filter(|i| i.labeler_id != crate::model::labeler::PRIMARY)
+                .filter_map(|i| {
+                    let key = ring.active_key(&i.did)?;
+                    let http = upstream_http(loaded);
+                    let resolver = upstream_resolver(loaded, http.clone());
+                    let client = PrismClient::kryphocron_labeler(
+                        http,
+                        resolver,
+                        ServiceSigner::new(&i.did, key, Arc::new(SystemClock)),
+                        loaded.config.prism.did.as_str(),
+                        loaded.config.prism.url.clone(),
+                    );
+                    Some((i.did.clone(), E6Client::new(Arc::new(client))))
+                })
+                .collect();
+            let restore = others.iter().fold(
+                Restore::new(E6Client::new(public), E6Client::new(Arc::new(kryphocron))),
+                |r, (did, client)| r.with_identity(did, client.clone()),
+            );
+            (Arc::new(restore), others)
+        });
     let (restore, other_e6) = match restore {
         Some((r, o)) => (Some(r), o),
         None => (None, Vec::new()),

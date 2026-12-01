@@ -86,6 +86,10 @@ services:
       # for new labelers and the sign-in sessions it keeps. The image
       # gives a new volume the owner and mode cairn requires.
       - cairn-keys:/var/lib/cairn/labeler-keys
+      # Moving from Ozone (the setup wizard's first step): uncomment, put
+      # your Ozone directory (the one with its compose file and env file)
+      # in place of /srv/ozone, and enter /import/ozone in the wizard.
+      # - /srv/ozone:/import/ozone:ro
     expose:
       # Not published: Caddy is the only ingress.
       - "8080"
@@ -125,6 +129,9 @@ services:
     logging: *logging
     networks:
       - cairn
+      # Moving from Ozone: cairn reads Ozone's database over Ozone's own
+      # compose network. Uncomment this and the `ozone` network at the end.
+      # - ozone
 
   postgres:
     # Postgres 14 or later (the instance lock sets idle_session_timeout).
@@ -204,3 +211,8 @@ volumes:
 
 networks:
   cairn:
+  # Moving from Ozone: Ozone's compose network (`docker network ls` names
+  # it; an install in /ozone has ozone_default).
+  # ozone:
+  #   name: ozone_default
+  #   external: true

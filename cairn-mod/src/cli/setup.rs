@@ -25,6 +25,14 @@
 //!   `cairn serve` carries on from there in the same process as a normal
 //!   start. A start that finds the temporary configuration and a database
 //!   with members completes the rename.
+//! - **Moving from Ozone** (the `ozone` module): the first step asks whether an
+//!   existing Ozone install is imported. Ticked, the wizard asks where it
+//!   is, shows what it found, skips the steps the import's configuration
+//!   answers (name, client, relays), runs the importer's dry run from the
+//!   review page and, on the operator's confirm, the import itself as the
+//!   finish: the importer writes the keys and the configuration (under the
+//!   temporary name, renamed once it committed), migrates and names the
+//!   owner.
 //!
 //! Nothing secret is rendered or logged except the setup key itself.
 
@@ -66,8 +74,17 @@ pub const FAILURE_WINDOW: Duration = Duration::from_secs(60);
 /// How long a setup session lasts.
 pub const SESSION_TTL: Duration = Duration::from_secs(30 * 60);
 
+mod ozone;
+use ozone::{Job, OzoneSource};
+
 const COOKIE: &str = "cairn_setup";
-const STEPS: [&str; 8] = [
+/// How long a finished import's setup waits for its page to be read
+/// before cairn starts anyway.
+const SHOW_REPORT_FOR: Duration = Duration::from_secs(120);
+const STEPS: [&str; 11] = [
+    "ozone",
+    "source",
+    "found",
     "owner",
     "name",
     "cloudflare",
@@ -149,6 +166,46 @@ struct Answers {
     client: String,
     /// The relays: `None` the defaults, empty none.
     relays: Option<Vec<String>>,
+    /// An existing Ozone install is imported.
+    importing: bool,
+    /// Where it is, once found.
+    ozone: Option<OzoneSource>,
+}
+
+/// The steps the import's configuration answers.
+const IMPORT_SKIPS: [(&str, &str); 3] = [
+    ("name", "Service name"),
+    ("client", "Client"),
+    ("relays", "Relays"),
+];
+
+impl Answers {
+    /// Whether `step` is asked.
+    fn asks(&self, step: &str) -> bool {
+        match step {
+            "source" | "found" => self.importing,
+            s if IMPORT_SKIPS.iter().any(|(k, _)| *k == s) => !self.importing,
+            _ => true,
+        }
+    }
+
+    /// The first step asked at or after `idx`.
+    fn from(&self, idx: usize) -> usize {
+        (idx..STEPS.len())
+            .find(|i| self.asks(STEPS[*i]))
+            .unwrap_or(STEPS.len() - 1)
+    }
+
+    /// The step asked before `idx`.
+    fn before(&self, idx: usize) -> Option<usize> {
+        (0..idx).rev().find(|i| self.asks(STEPS[*i]))
+    }
+
+    /// `idx`'s number among the steps asked, and how many are.
+    fn numbering(&self, idx: usize) -> (usize, usize) {
+        let asked = |r: std::ops::Range<usize>| r.filter(|i| self.asks(STEPS[*i])).count();
+        (asked(0..idx) + 1, asked(0..STEPS.len()))
+    }
 }
 
 #[derive(Default)]
@@ -162,6 +219,8 @@ struct Inner {
     finished: bool,
     /// A request arrived through Cloudflare's proxy.
     seen_cloudflare: bool,
+    /// The import's dry run or run.
+    job: Job,
 }
 
 /// One start's setup mode.
@@ -174,6 +233,9 @@ pub(crate) struct Setup {
     key_hash: [u8; 32],
     inner: Mutex<Inner>,
     done: tokio::sync::Notify,
+    /// A test's importer: what each run answers, in place of a run.
+    #[cfg(test)]
+    fake_import: Mutex<Option<Result<Vec<String>, Vec<String>>>>,
 }
 
 impl Setup {
@@ -196,6 +258,8 @@ impl Setup {
             key_hash: sha256(key.as_bytes()),
             inner: Mutex::new(Inner::default()),
             done: tokio::sync::Notify::new(),
+            #[cfg(test)]
+            fake_import: Mutex::new(None),
         };
         (Arc::new(setup), key)
     }
@@ -400,6 +464,7 @@ fn router(setup: Arc<Setup>) -> Router {
         .route("/setup/key", post(post_key))
         .route("/setup/step", post(post_step))
         .route("/setup/finish", post(post_finish))
+        .route("/setup/check", post(post_check))
         .route("/", get(|| async { Redirect::to("/setup") }))
         .route("/ui/login", get(|| async { Redirect::to("/setup") }))
         .route(crate::ui::assets::css_href(), get(crate::ui::assets::css))
@@ -419,9 +484,18 @@ struct SetupTemplate<'a> {
     v1: String,
     v2: String,
     checked: bool,
+    v3: String,
     hint: String,
     summary: Vec<(&'static str, String)>,
     back: Option<usize>,
+    /// Moving from Ozone.
+    importing: bool,
+    /// The import run's state ([`Job::stage`]).
+    job: &'static str,
+    /// Its report or refusal.
+    lines: Vec<String>,
+    /// The page reloads itself (a run is going).
+    refresh: bool,
 }
 
 fn html(status: StatusCode, t: &SetupTemplate<'_>) -> Response {
@@ -534,19 +608,50 @@ impl Setup {
             v1: String::new(),
             v2: String::new(),
             checked: false,
+            v3: String::new(),
             hint: String::new(),
             summary: Vec::new(),
             back: None,
+            importing: false,
+            job: "idle",
+            lines: Vec::new(),
+            refresh: false,
         }
     }
 
-    /// Step `idx` with `a`'s values.
-    fn step(&self, idx: usize, a: &Answers, seen_cloudflare: bool, error: &str) -> Response {
-        let idx = idx.min(STEPS.len() - 1);
+    /// Step `idx` (or the first asked after it) with `a`'s values.
+    fn step(
+        &self,
+        idx: usize,
+        a: &Answers,
+        seen_cloudflare: bool,
+        job: &Job,
+        error: &str,
+    ) -> Response {
+        let idx = a.from(idx.min(STEPS.len() - 1));
         let mut t = self.blank(STEPS[idx], error);
-        t.n = idx + 1;
-        t.back = idx.checked_sub(1);
+        (t.n, t.total) = a.numbering(idx);
+        t.back = a.before(idx);
+        t.importing = a.importing;
         match STEPS[idx] {
+            "ozone" => t.checked = a.importing,
+            "source" => {
+                let src = a.ozone.clone().unwrap_or_default();
+                t.v1 = if src.path_input.is_empty() {
+                    ozone::MOUNT.to_owned()
+                } else {
+                    src.path_input
+                };
+                t.v2 = src.db_input;
+                t.v3 = src.rebase_input;
+            }
+            "found" => {
+                t.summary = a
+                    .ozone
+                    .as_ref()
+                    .map(|s| s.found.clone())
+                    .unwrap_or_default();
+            }
             "owner" => t.v1 = a.owner_input.clone(),
             "name" => {
                 t.v1 = if a.name.is_empty() {
@@ -585,7 +690,12 @@ impl Setup {
                         .join("\n");
                 }
             },
-            _ => t.summary = self.summary(a),
+            _ => {
+                t.summary = self.summary(a);
+                t.job = job.stage();
+                t.lines = job.lines();
+                t.refresh = job.running();
+            }
         }
         let status = if error.is_empty() {
             StatusCode::OK
@@ -603,6 +713,39 @@ impl Setup {
                 v.to_owned()
             }
         };
+        if let Some(src) = a.ozone.as_ref().filter(|_| a.importing) {
+            let mut out = vec![
+                ("Address", format!("https://{}", self.domain)),
+                (
+                    "Moving from Ozone",
+                    format!("the install at {}", src.env_path.display()),
+                ),
+                (
+                    "Owner",
+                    match &a.owner_handle {
+                        Some(h) => format!("{h} ({})", a.owner_did),
+                        None => a.owner_did.clone(),
+                    },
+                ),
+                (
+                    "Behind Cloudflare's proxy",
+                    if a.cloudflare { "yes" } else { "no" }.to_owned(),
+                ),
+                ("Kryphocron twin host", or(&a.twin, &self.default_twin())),
+                ("Prism", or(&a.prism_did, "none")),
+            ];
+            out.push((
+                "From Ozone",
+                "the service DID, the labeler's key, the team, the label definitions, and the services Ozone's env names".to_owned(),
+            ));
+            for (_, label) in IMPORT_SKIPS {
+                out.push((
+                    label,
+                    "not asked: the imported configuration takes cairn's default; change it later under Configure or in cairn.toml".to_owned(),
+                ));
+            }
+            return out;
+        }
         vec![
             ("Address", format!("https://{}", self.domain)),
             (
@@ -648,6 +791,23 @@ async fn page(
     }
     let mut inner = setup.lock();
     if inner.finished {
+        // A finished import's report, once, to the session that ran it;
+        // then cairn starts.
+        if matches!(
+            inner.job,
+            Job::Done {
+                dry: false,
+                ok: true,
+                ..
+            }
+        ) && session_ok(&inner, &headers)
+        {
+            inner.session = None;
+            let lines = inner.job.lines();
+            let cloudflare = inner.answers.cloudflare;
+            drop(inner);
+            return done_page(&setup, cloudflare, lines);
+        }
         return html(StatusCode::GONE, &setup.blank("closed", ""));
     }
     if through_cloudflare(&headers) {
@@ -657,7 +817,29 @@ async fn page(
         return html(StatusCode::OK, &setup.blank("key", ""));
     }
     let idx = q.step.filter(|n| *n <= inner.at).unwrap_or(inner.at);
-    setup.step(idx, &inner.answers, inner.seen_cloudflare, "")
+    setup.step(idx, &inner.answers, inner.seen_cloudflare, &inner.job, "")
+}
+
+/// The finish page: cairn is set up, and the listener closes once it is
+/// sent.
+fn done_page(setup: &Arc<Setup>, cloudflare: bool, lines: Vec<String>) -> Response {
+    let closing = setup.clone();
+    tokio::spawn(async move {
+        tokio::time::sleep(Duration::from_millis(500)).await;
+        closing.done.notify_one();
+    });
+    let mut t = setup.blank("done", "");
+    t.lines = lines;
+    if cloudflare {
+        t.hint = "Cloudflare: set the SSL mode to Full (strict) with an origin certificate in config/proxy, or to Full without one.".to_owned();
+    }
+    let mut r = html(StatusCode::OK, &t);
+    if let Ok(v) = HeaderValue::from_str(&format!(
+        "{COOKIE}=; Path=/setup; Max-Age=0; HttpOnly; Secure; SameSite=Strict"
+    )) {
+        r.headers_mut().insert(header::SET_COOKIE, v);
+    }
+    r
 }
 
 /// `POST /setup/key`: the setup key for a session cookie.
@@ -769,8 +951,38 @@ async fn post_step(
     };
     let skip = form.contains_key("skip");
     let (v1, v2, on) = (field("v1"), field("v2"), form.contains_key("on"));
+    let was_importing = a.importing;
     let mut problem = None;
     match step.as_str() {
+        "ozone" => a.importing = on,
+        "source" => {
+            // On a thread of its own: the reads' futures need not be `Send`.
+            let (s, v3) = (setup.clone(), form.get("v3").cloned().unwrap_or_default());
+            let (p, d) = (v1.clone(), v2.clone());
+            let found = tokio::task::spawn_blocking(move || {
+                tokio::runtime::Handle::current().block_on(s.probe(&p, &d, v3.trim()))
+            })
+            .await
+            .unwrap_or_else(|_| {
+                Err("cairn could not read the Ozone install; its log says why.".to_owned())
+            });
+            match found {
+                Ok(src) => a.ozone = Some(src),
+                Err(e) => {
+                    let mut src = a.ozone.clone().unwrap_or_default();
+                    src.path_input = v1.clone();
+                    src.db_input = v2.clone();
+                    src.rebase_input = field("v3");
+                    a.ozone = Some(src);
+                    problem = Some(e);
+                }
+            }
+        }
+        "found" => {
+            if a.ozone.as_ref().is_none_or(|s| s.found.is_empty()) {
+                problem = Some("Name the Ozone install first.".to_owned());
+            }
+        }
         "owner" => match owner_of(&v1).await {
             Ok((did, handle)) => {
                 a.owner_did = did;
@@ -802,6 +1014,12 @@ async fn post_step(
             a.prism_url = if skip { String::new() } else { v2.clone() };
             if !skip && v1.is_empty() && !v2.is_empty() {
                 problem = Some("Prism's DID is needed with its address.".to_owned());
+            }
+            if a.importing && a.prism_did.is_empty() {
+                problem = Some(
+                    "The import needs prism's DID: the configuration it writes names the prism cairn runs beside."
+                        .to_owned(),
+                );
             }
         }
         "client" => {
@@ -838,12 +1056,104 @@ async fn post_step(
     let problem = problem.or_else(|| setup.check(&a).err());
     if let Some(problem) = problem {
         // The typed values are shown again; nothing is kept.
-        return setup.step(idx, &a, seen, &problem);
+        let job = setup.lock().job.clone();
+        return setup.step(idx, &a, seen, &job, &problem);
     }
     let mut inner = setup.lock();
+    if inner.job.running() {
+        return (
+            StatusCode::CONFLICT,
+            "the import is running; its page shows when it ends\n",
+        )
+            .into_response();
+    }
+    let next = a.from(idx + 1);
+    // A changed answer makes an earlier check's report stale; a changed
+    // choice of importing asks the steps between again.
+    inner.job = Job::Idle;
+    inner.at = if a.importing == was_importing {
+        inner.at.max(next)
+    } else {
+        next
+    };
     inner.answers = a;
-    inner.at = inner.at.max(idx + 1);
-    Redirect::to(&format!("/setup?step={}", idx + 1)).into_response()
+    Redirect::to(&format!("/setup?step={next}")).into_response()
+}
+
+/// `POST /setup/check`: the import's dry run, in the background; the
+/// review page shows it running, then its report.
+async fn post_check(State(setup): State<Arc<Setup>>, headers: HeaderMap) -> Response {
+    let (a, seen) = match begin(&setup, &headers) {
+        Ok(v) => v,
+        Err(r) => return r,
+    };
+    {
+        let mut inner = setup.lock();
+        if inner.job.running() || inner.busy {
+            return (StatusCode::CONFLICT, "the import is already running\n").into_response();
+        }
+        if !a.importing || a.ozone.is_none() || a.owner_did.is_empty() {
+            let job = inner.job.clone();
+            drop(inner);
+            return setup.step(
+                STEPS.len() - 1,
+                &a,
+                seen,
+                &job,
+                "Name the Ozone install and the owner first.",
+            );
+        }
+        inner.job = Job::Running { dry: true };
+    }
+    spawn_import(setup, a, true);
+    Redirect::to(&format!("/setup?step={}", STEPS.len() - 1)).into_response()
+}
+
+/// Run the importer for `a` on a thread of its own, and keep its ending in
+/// the job. A committed import finishes setup.
+fn spawn_import(setup: Arc<Setup>, a: Answers, dry: bool) {
+    tokio::task::spawn_blocking(move || {
+        let result =
+            tokio::runtime::Handle::current().block_on(async { setup.import(&a, dry).await });
+        let result = match result {
+            Ok(lines) if !dry => match finish_import(&setup, &a) {
+                Ok(()) => Ok(lines),
+                Err(e) => Err(lines.into_iter().chain([e]).collect()),
+            },
+            other => other,
+        };
+        let ok = result.is_ok();
+        let lines = result.unwrap_or_else(|l| l);
+        let mut inner = setup.lock();
+        inner.job = Job::Done { dry, ok, lines };
+        if ok && !dry {
+            inner.finished = true;
+            drop(inner);
+            tracing::info!(event = "setup_import_committed");
+            // Start anyway if the page is never read.
+            let closing = setup.clone();
+            tokio::runtime::Handle::current().spawn(async move {
+                tokio::time::sleep(SHOW_REPORT_FOR).await;
+                closing.done.notify_one();
+            });
+        }
+    });
+}
+
+/// After a committed import: the proxy told about Cloudflare, and the
+/// configuration the importer wrote put in place.
+fn finish_import(setup: &Setup, a: &Answers) -> Result<(), String> {
+    if let Some(dir) = &setup.proxy_dir
+        && let Err(e) = crate::proxy::set_cloudflare(dir, a.cloudflare)
+    {
+        tracing::warn!(event = "setup_proxy_write_failed", error = %e.kind());
+    }
+    std::fs::rename(setup.dir.join(PENDING_FILE), setup.dir.join(CONFIG_FILE)).map_err(|e| {
+        format!(
+            "the import committed, and cairn could not put its configuration in place ({}); restart cairn, which completes it",
+            e.kind()
+        )
+    })
 }
 
 /// Create `path` with mode 0600 holding `text`; an existing file is kept.
@@ -917,8 +1227,26 @@ async fn post_finish(State(setup): State<Arc<Setup>>, headers: HeaderMap) -> Res
     };
     {
         let mut inner = setup.lock();
-        if inner.busy {
+        if inner.busy || inner.job.running() {
             return (StatusCode::CONFLICT, "setup is already finishing\n").into_response();
+        }
+        if a.importing {
+            // The import is the finish, after a dry run that passed.
+            if !inner.job.checked() {
+                let job = inner.job.clone();
+                drop(inner);
+                return setup.step(
+                    STEPS.len() - 1,
+                    &a,
+                    seen,
+                    &job,
+                    "Check the import first: its dry run must pass before the import runs.",
+                );
+            }
+            inner.job = Job::Running { dry: false };
+            drop(inner);
+            spawn_import(setup, a, false);
+            return Redirect::to(&format!("/setup?step={}", STEPS.len() - 1)).into_response();
         }
         inner.busy = true;
     }
@@ -934,29 +1262,15 @@ async fn post_finish(State(setup): State<Arc<Setup>>, headers: HeaderMap) -> Res
     let mut inner = setup.lock();
     inner.busy = false;
     if let Err(problem) = result {
+        let job = inner.job.clone();
         drop(inner);
-        return setup.step(STEPS.len() - 1, &a, seen, &problem);
+        return setup.step(STEPS.len() - 1, &a, seen, &job, &problem);
     }
     inner.finished = true;
     inner.session = None;
     drop(inner);
     // The page is sent before the listener closes.
-    let closing = setup.clone();
-    tokio::spawn(async move {
-        tokio::time::sleep(Duration::from_millis(500)).await;
-        closing.done.notify_one();
-    });
-    let mut t = setup.blank("done", "");
-    if a.cloudflare {
-        t.hint = "Cloudflare: set the SSL mode to Full (strict) with an origin certificate in config/proxy, or to Full without one.".to_owned();
-    }
-    let mut r = html(StatusCode::OK, &t);
-    if let Ok(v) = HeaderValue::from_str(&format!(
-        "{COOKIE}=; Path=/setup; Max-Age=0; HttpOnly; Secure; SameSite=Strict"
-    )) {
-        r.headers_mut().insert(header::SET_COOKIE, v);
-    }
-    r
+    done_page(&setup, a.cloudflare, Vec::new())
 }
 
 #[cfg(test)]
