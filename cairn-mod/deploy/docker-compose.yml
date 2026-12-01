@@ -43,17 +43,12 @@ x-logging: &logging
 
 services:
   cairn:
-    # The published image. To build from source instead (for example with
-    # Umbrae support), comment out `image` and uncomment `build`.
+    # The published image, with Umbrae support. To build from source
+    # instead, comment out `image` and uncomment `build`.
     image: ghcr.io/skydeval/cairn-mod:0.2
     # build:
     #   context: ..
     #   dockerfile: deploy/Dockerfile
-    #   # Umbrae support is a cargo feature, off by default. To build with
-    #   # it, add the Umbrae crates to ../Cargo.toml (docs/running.md, Umbrae
-    #   # support in the build), then uncomment:
-    #   args:
-    #     CAIRN_FEATURES: umbrae
     restart: unless-stopped
     # A stop gives open connections 20 s and the outside calls in flight
     # (an email's send, a divert's uploads, and their recording) 60 s more

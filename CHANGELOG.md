@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## Unreleased
 
+### Changed
+
+- Umbrae support comes from the Umbrae crates on crates.io (0.10.16), and
+  the published image includes it; it stays off until `[umbrae] enabled`
+  is set. `cargo install cairn-mod --features umbrae` builds it too.
+
 ## 0.2.1 - 2026-12-01
 
 ### Changed

@@ -408,8 +408,8 @@ What stays optional, as commented lines to uncomment:
 
 - **A further labeler's host:** a site block in `Caddyfile` (it carries an
   example of each kind), then `docker compose restart caddy`.
-- **Umbrae support:** the `CAIRN_FEATURES` build argument in the compose
-  file, after adding the Umbrae crates (see
+- **Umbrae support:** included in the published image; turn it on with
+  `[umbrae] enabled` (see
   [Umbrae support in the build](#umbrae-support-in-the-build)).
 - **Your own proxy instead of Caddy:** the `ports` line of the cairn
   service, which publishes cairn to `127.0.0.1:8080` only, with the caddy
@@ -717,8 +717,15 @@ oauth_key_path = "/etc/cairn/oauth.key"
 
 Umbrae is an optional layer: labelers and posts that only a group's or
 community's members can see ([Labelers](labelers.md#the-umbrae-layer) explains it). It
-is a cargo feature, `umbrae`, off by default. The default build, and the
-image the shipped `Dockerfile` builds, have no Umbrae support:
+is a cargo feature, `umbrae`. The published image is built with it; it
+stays off until `[umbrae] enabled = true` is set. With cargo, add it at
+install time:
+
+```sh
+cargo install cairn-mod --locked --features umbrae
+```
+
+A build without the feature has no Umbrae support:
 
 - `[umbrae] enabled = true` stops the start (exit 78), naming the key;
 - an Umbrae labeler in the database is treated as absent: never shown,
@@ -726,13 +733,6 @@ image the shipped `Dockerfile` builds, have no Umbrae support:
 - the methods prism and the client call answer as if no Umbrae labeler
   exists, and an Umbrae post's address can't be parsed, so nothing can
   name one.
-
-The feature needs the Umbrae crates (`umbrae`, `umbrae_core` and
-`umbrae_lexicons`, version 0.10.6), which this repository doesn't list in
-its manifest. To build with it, add them to `cairn-mod/Cargo.toml`, list
-them in the `umbrae` feature as `dep:` entries, and build with
-`--features umbrae`. Without the crates, the build stops with a message
-that says so.
 
 The database schema is the same in both builds, so either can run against
 a database the other has used.

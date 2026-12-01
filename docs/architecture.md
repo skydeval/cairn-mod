@@ -253,7 +253,8 @@ sqlx and HTML templates compiled into the binary.
 The module `src/umbrae_labeler/` holds the Umbrae labelers; the
 `[kryphocron_labeler]` table configures the kryphocron twin.
 
-Cargo features: `umbrae` (the Umbrae layer; needs the Umbrae crates, see
+Cargo features: `umbrae` (the Umbrae layer, from the Umbrae crates on
+crates.io; the published image turns it on, see
 [Running cairn](running.md#umbrae-support-in-the-build)), and `stubs`,
 `probe` and `ozone-sandbox` (test tooling), all off by default.
 

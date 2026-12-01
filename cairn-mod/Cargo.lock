@@ -370,6 +370,9 @@ dependencies = [
  "tower-service",
  "tracing",
  "tracing-subscriber",
+ "umbrae",
+ "umbrae-core",
+ "umbrae-lexicons",
  "unicode-segmentation",
  "url",
  "webpki-roots",
@@ -914,6 +917,7 @@ dependencies = [
  "ff 0.13.1",
  "generic-array",
  "group 0.13.0",
+ "hkdf",
  "pem-rfc7468",
  "pkcs8",
  "rand_core 0.6.4",
@@ -2747,6 +2751,26 @@ dependencies = [
 ]
 
 [[package]]
+name = "ref-cast"
+version = "1.0.27"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "7e440fb4e4b4147295338efb76001ab9e4efc0e5839df2c47fc5ac2381d365c3"
+dependencies = [
+ "ref-cast-impl",
+]
+
+[[package]]
+name = "ref-cast-impl"
+version = "1.0.27"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "92ecd8964f8453721699a1ed72037b0db49ce2f5a5138486ee89bed6f67cdf3a"
+dependencies = [
+ "proc-macro2",
+ "quote",
+ "syn 3.0.9",
+]
+
+[[package]]
 name = "regex"
 version = "1.13.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -3081,6 +3105,17 @@ dependencies = [
  "itoa",
  "ryu",
  "serde",
+]
+
+[[package]]
+name = "sfv"
+version = "0.14.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "0d471eaefb14f4b30032525bdb124b36e55ba9cb1292080e06f1a236cd10fe87"
+dependencies = [
+ "base64 0.22.1",
+ "indexmap",
+ "ref-cast",
 ]
 
 [[package]]
@@ -3839,6 +3874,46 @@ name = "typenum"
 version = "1.20.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "b6f5e870be6c3b371b77fe0ee0bafb859fa4964b4404c27de1d380043c4dda20"
+
+[[package]]
+name = "umbrae"
+version = "0.10.16"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "698c6dfeb50c7e0826fe4903968b18a6d9d9de6a6c7d09b031fbccb911dbc099"
+dependencies = [
+ "umbrae-core",
+ "umbrae-lexicons",
+]
+
+[[package]]
+name = "umbrae-core"
+version = "0.10.16"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "41f3ba5a8c64b52b3cd4248f08d98b71acadaf42167dfd61ec3ce5948d81a2da"
+dependencies = [
+ "base64 0.22.1",
+ "blake3",
+ "bs58",
+ "hkdf",
+ "hmac 0.12.1",
+ "k256 0.13.4",
+ "p256 0.13.2",
+ "rand_core 0.6.4",
+ "serde_json",
+ "sfv",
+ "sha2 0.10.9",
+]
+
+[[package]]
+name = "umbrae-lexicons"
+version = "0.10.16"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "91f60b07e7cbdd9456d017e77337b5f8de4555b43e4ec432c8ffd208103ac83b"
+dependencies = [
+ "sha2 0.10.9",
+ "umbrae-core",
+ "unicode-segmentation",
+]
 
 [[package]]
 name = "unicase"

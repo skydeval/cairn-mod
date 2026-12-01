@@ -20,16 +20,10 @@ COPY lexicons lexicons
 COPY templates templates
 COPY static static
 COPY src src
-# Cargo features to build with, separated by commas. Empty (the default)
-# is the default build, from the committed lock. `umbrae` needs the Umbrae
-# crates added to Cargo.toml first; the committed lock does not list them,
-# so a build with features lets cargo add to the lock.
-ARG CAIRN_FEATURES=""
-RUN if [ -z "$CAIRN_FEATURES" ]; then \
-      cargo build --release --locked --bin cairn; \
-    else \
-      cargo build --release --bin cairn --features "$CAIRN_FEATURES"; \
-    fi
+# Cargo features to build with, separated by commas. The image ships with
+# Umbrae support; it stays off until `[umbrae] enabled` is set.
+ARG CAIRN_FEATURES="umbrae"
+RUN cargo build --release --locked --bin cairn --features "$CAIRN_FEATURES"
 
 # ---- runtime ----
 FROM debian:bookworm-slim
