@@ -478,6 +478,20 @@ fn effective_mode_is_the_narrower() {
     }
 }
 
+/// With no prism configured, E1 is never read: the mode stays unscoped and
+/// a tick counts as a quiet success (no retry loop, no warning).
+#[crate::testing::cairn_test]
+async fn without_prism_e1_is_never_read(pool: PgPool) {
+    let e1 = FakeE1::new(Some(Mode::Full));
+    let (w, h) = ScopeWatcher::new(pool.clone(), e1.clone(), None);
+    let mut w = w.without_prism();
+    w.startup().await;
+    assert!(w.tick().await);
+    assert!(w.tick().await);
+    assert_eq!(h.current().mode, ModeView::Unscoped);
+    assert_eq!(e1.calls.load(Ordering::SeqCst), 0);
+}
+
 #[crate::testing::cairn_test]
 async fn first_boot_with_e1_down_is_unscoped_until_a_read(pool: PgPool) {
     let e1 = FakeE1::new(None);
