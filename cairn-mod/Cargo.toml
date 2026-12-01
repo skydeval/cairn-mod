@@ -63,8 +63,8 @@ hickory-resolver = { version = "=0.26.3", default-features = false, features = [
 # The divert upload's streamed request body (a body type reqwest wraps).
 # Already built by reqwest and axum.
 http-body = "=1.1.0"
-kryphocron = "=0.4.5"
-kryphocron-lexicons = "=0.3.4"
+kryphocron = "0.5"
+kryphocron-lexicons = "0.4"
 libc = "=0.2.191"
 metrics = "=0.24.6"
 metrics-exporter-prometheus = { version = "=0.16.2", default-features = false }

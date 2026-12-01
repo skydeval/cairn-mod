@@ -256,12 +256,9 @@ into the `cairn-config` volume, which is fine: leave them.
 
 ### Installing with cargo
 
-Without Docker, install the `cairn` binary from crates.io. One build tool
-comes first, because a dependency generates code from lexicons at build
-time:
+Without Docker, install the `cairn` binary from crates.io:
 
 ```sh
-cargo install proto-blue-codegen --version 0.3.3 --locked
 cargo install cairn-mod --locked
 ```
 

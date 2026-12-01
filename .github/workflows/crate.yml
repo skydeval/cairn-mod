@@ -16,8 +16,6 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@1.90
-      - name: Install the lexicon code generator
-        run: cargo install proto-blue-codegen --version 0.3.3 --locked
       - name: Publish
         working-directory: cairn-mod
         env:
