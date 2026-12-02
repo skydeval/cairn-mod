@@ -829,8 +829,32 @@ async fn reports_are_filed_and_listed_by_labeler(pool: PgPool) {
             1
         )),
     });
-    let a = ask(&t, &who, CREATE_DIRECT_REPORT, &report(UMBRAE, kryphocron)).await;
+    let a = ask(
+        &t,
+        &who,
+        CREATE_DIRECT_REPORT,
+        &report(UMBRAE, kryphocron.clone()),
+    )
+    .await;
     assert_eq!(a.body["error"], "SubjectOutOfScope", "{}", a.body);
+    // A kryphocron post to the public labeler is filed as createReport files
+    // it, on the public labeler's row, with a reason past the PDS lexicon's
+    // 2,000 graphemes.
+    let mut long = report(SERVICE, kryphocron);
+    long["reason"] = Value::String("x".repeat(15_000));
+    let a = ask(&t, &who, CREATE_DIRECT_REPORT, &long).await;
+    assert_eq!(a.status, 200, "{}", a.body);
+    let (labeler, path, comment_len): (i64, String, i32) = sqlx::query_as(
+        "SELECT labeler_id, subject_record_path, length(comment) FROM moderation_event \
+         WHERE id = $1",
+    )
+    .bind(a.body["id"].as_i64().unwrap())
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(labeler, 1);
+    assert!(path.starts_with("tools.kryphocron."), "{path}");
+    assert_eq!(comment_len, 15_000);
     // The listing: newest first, the Umbrae post as its umbraePostRef.
     let a = ask(&t, &who, GET_MY_DIRECT_REPORTS, &json!({})).await;
     let reports = a.body["reports"].as_array().unwrap().clone();

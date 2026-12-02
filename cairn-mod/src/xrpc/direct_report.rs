@@ -10,9 +10,11 @@
 //!   `tools.cairn.moderation.defs#umbraePostRef`. To an active Umbrae
 //!   moderation labeler: a report on its own case space (a
 //!   `tools.kryphocron.*` subject is `400 SubjectOutOfScope`). To an active
-//!   public moderation labeler: an Umbrae post only, filed on its author's
+//!   public moderation labeler: an Umbrae post, filed on its author's
 //!   account with the post as evidence
-//!   ([`crate::intake::Intake::file_umbrae_account_report`]); any other
+//!   ([`crate::intake::Intake::file_umbrae_account_report`]), or a
+//!   kryphocron post, filed as `createReport` files it (to the labeler's
+//!   kryphocron twin) with the same 20,000-byte reason; any other
 //!   subject is `400 InvalidRequest` (it goes through the PDS), and a
 //!   `reason` naming an Umbrae post is `400 UmbraePostUriInText`. An unknown
 //!   id, a labels-only, draft or retired labeler all get one answer, `400
@@ -481,6 +483,56 @@ where
         ));
     }
     entry.reasons.get().check(&input.reason_type)?;
+    // A kryphocron post to a public moderation labeler: filed exactly as
+    // `createReport` through the reporter's PDS files it (routed to the
+    // labeler's kryphocron twin, or `400 SubjectOutOfScope` without one),
+    // with the longer reason this route allows.
+    if let DirectSubject::Plain(s, cid) = &subject
+        && s.is_kryphocron_post()
+        && !umbrae_gate::is_umbrae(&labeler)
+    {
+        st.labelers
+            .route(labeler.id, s)
+            .map_err(crate::model::labels::RouteError::to_xrpc)?;
+        if let Some(r) = &input.reason {
+            umbrae_gate::check_public_text([r.as_str()])?;
+        }
+        if reporter_taken_down(&st.pool, labeler.id, &reporter)
+            .await
+            .map_err(|e| Error::from(e).to_xrpc())?
+        {
+            return Err(account_takedown());
+        }
+        let report = crate::intake::Report {
+            subject: s.clone(),
+            cid: cid.clone(),
+            reason_type: input.reason_type.clone(),
+            reason: input.reason.clone(),
+            created_by: reporter.clone(),
+            path: crate::model::scope::Path::CreateReport { appeal: false },
+            mod_tool: None,
+            mod_tool_json: None,
+            labeler_id: labeler.id,
+        };
+        let filed = route.intake.file_report(&report, budget.deadline()).await?;
+        tracing::debug!(
+            event = "direct_report_filed",
+            labeler_id = labeler.id,
+            event_id = filed.event_id
+        );
+        let mut out = json!({
+            "id": filed.event_id,
+            "labeler": input.labeler,
+            "reasonType": input.reason_type,
+            "subject": subject.to_json(),
+            "reportedBy": reporter,
+            "createdAt": time(filed.created_at),
+        });
+        if let Some(r) = input.reason {
+            out["reason"] = Value::String(r);
+        }
+        return Ok(out);
+    }
     let emitted = if umbrae_gate::is_umbrae(&labeler) {
         let (s, cid) = subject.subject();
         let mut ev = Event::new(EventType::Report, s.clone(), &reporter);
@@ -505,8 +557,8 @@ where
     } else {
         let DirectSubject::Umbrae(umbrae, cid, _) = &subject else {
             return Err(XrpcError::invalid_request(
-                "only an Umbrae post is reported to this labeler directly; report anything \
-                 else through your PDS",
+                "only an Umbrae or kryphocron post is reported to this labeler directly; \
+                 report anything else through your PDS",
             ));
         };
         // The public labeler's moderators read the reason through their PDS.
