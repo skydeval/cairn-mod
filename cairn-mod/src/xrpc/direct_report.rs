@@ -12,10 +12,12 @@
 //!   `tools.kryphocron.*` subject is `400 SubjectOutOfScope`). To an active
 //!   public moderation labeler: an Umbrae post, filed on its author's
 //!   account with the post as evidence
-//!   ([`crate::intake::Intake::file_umbrae_account_report`]), or a
-//!   kryphocron post, filed as `createReport` files it (to the labeler's
-//!   kryphocron twin) with the same 20,000-byte reason; any other
-//!   subject is `400 InvalidRequest` (it goes through the PDS), and a
+//!   ([`crate::intake::Intake::file_umbrae_account_report`]); anything else
+//!   (an account, a public record, a kryphocron post) is filed as
+//!   `createReport` files it, a kryphocron post to the labeler's kryphocron
+//!   twin, with a reason of up to 20,000 bytes. An account or a public
+//!   record to a public labeler open to anyone needs no membership, as
+//!   through a PDS. A
 //!   `reason` naming an Umbrae post is `400 UmbraePostUriInText`. An unknown
 //!   id, a labels-only, draft or retired labeler all get one answer, `400
 //!   InvalidRequest` "labeler not available". A `umbraePostRef` while
@@ -33,10 +35,11 @@
 //! method, the reporter its `iss`. Every refusal is `401
 //! AuthenticationRequired`.
 //!
-//! **Membership first.** Before `labeler` or `subject` is read, the
-//! caller's community membership is asked of prism (E1, in every mode). A
+//! **Membership first.** Except for an account or a public record to a
+//! public labeler open to anyone, the caller's community membership is
+//! asked of prism (E1, in every mode) before the body is parsed. A
 //! non-member gets `400 InvalidRequest` "labeler not available" from
-//! `createDirectReport` whatever the body names, and `{reports: []}` from
+//! `createDirectReport` whatever else the body names, and `{reports: []}` from
 //! `getMyDirectReports`. When E1 cannot answer, `createDirectReport` is
 //! `503 MembershipUnavailable` and `getMyDirectReports` is `{reports:
 //! []}`.
@@ -90,7 +93,7 @@ use crate::intake::{AuthorResolver, Intake};
 use crate::model::cid::RecordCid;
 use crate::model::events::{APPEAL_REASONS, Event, EventType};
 use crate::model::labeler::registry::{Entry, Kind, Side};
-use crate::model::labeler::umbrae_gate;
+use crate::model::labeler::{reporting, umbrae_gate};
 use crate::model::reports::check_no_nul;
 use crate::model::scope::{E1Caller, MEMBERSHIP_BUDGET, MembershipSource};
 use crate::model::snapshot::chain::{AppviewSource, IndexSource};
@@ -449,11 +452,34 @@ where
     let budget = RequestBudget::start();
     let st = &route.app;
     let reporter = member(st, headers, CREATE_DIRECT_REPORT).await?;
-    // Membership first: nothing the body names is read for a non-member.
-    match membership(&*route.intake.membership, &reporter).await {
-        Membership::Member => {}
-        Membership::NotMember => return Err(not_available()),
-        Membership::Unknown => return Err(membership_unavailable()),
+    // Read loosely, only to tell an open report apart; the body is parsed for
+    // real after the membership check.
+    let raw: Value = serde_json::from_slice(body).unwrap_or(Value::Null);
+    // An account or a public record to a public labeler open to anyone takes
+    // anyone's report, as `createReport` through a PDS does. Everything else
+    // (an Umbrae or kryphocron post, an Umbrae labeler, a labeler set to
+    // community-only reporting, an id that names nothing) needs prism's
+    // membership first, before the subject is read, so a non-member learns
+    // nothing from the answer.
+    let raw_subject = &raw["subject"];
+    let open_subject = matches!(
+        raw_subject.get("$type").and_then(Value::as_str),
+        Some(STRONG_REF | REPO_REF)
+    ) && !names_umbrae_post(raw_subject);
+    let open_entry = match (open_subject, raw["labeler"].as_str()) {
+        (true, Some(named)) => reportable(st, named, false).filter(|e| {
+            let l = e.labeler.get();
+            !umbrae_gate::is_umbrae(&l) && reporting::check(&l.reporting, None).is_ok()
+        }),
+        _ => None,
+    };
+    let open = open_entry.is_some();
+    if !open {
+        match membership(&*route.intake.membership, &reporter).await {
+            Membership::Member => {}
+            Membership::NotMember => return Err(not_available()),
+            Membership::Unknown => return Err(membership_unavailable()),
+        }
     }
     let input: Input = body_json(body)?;
     if let Some(r) = &input.reason {
@@ -463,8 +489,22 @@ where
         check_no_nul("reason", r)?;
     }
     let subject = parse_subject(&input.subject, st.config.prism.umbrae_posts)?;
+    if open
+        && let DirectSubject::Plain(s, _) = &subject
+        && s.is_kryphocron_post()
+    {
+        // A kryphocron post is a member's report.
+        match membership(&*route.intake.membership, &reporter).await {
+            Membership::Member => {}
+            Membership::NotMember => return Err(not_available()),
+            Membership::Unknown => return Err(membership_unavailable()),
+        }
+    }
     let umbrae = matches!(subject, DirectSubject::Umbrae(..));
-    let entry = reportable(st, &input.labeler, umbrae).ok_or_else(not_available)?;
+    let entry = match open_entry {
+        Some(e) => e,
+        None => reportable(st, &input.labeler, umbrae).ok_or_else(not_available)?,
+    };
     let labeler = entry.labeler.get();
     // A community labeler takes reports from its community's members alone,
     // by prism's answer, asked before anything else about the report. An
@@ -483,14 +523,15 @@ where
         ));
     }
     entry.reasons.get().check(&input.reason_type)?;
-    // A kryphocron post to a public moderation labeler: filed exactly as
-    // `createReport` through the reporter's PDS files it (routed to the
-    // labeler's kryphocron twin, or `400 SubjectOutOfScope` without one),
-    // with the longer reason this route allows.
+    // An account, a public record or a kryphocron post to a public moderation
+    // labeler: filed exactly as `createReport` through the reporter's PDS
+    // files it (a kryphocron post routed to the labeler's kryphocron twin, or
+    // `400 SubjectOutOfScope` without one), with the longer reason this
+    // route allows.
     if let DirectSubject::Plain(s, cid) = &subject
-        && s.is_kryphocron_post()
         && !umbrae_gate::is_umbrae(&labeler)
     {
+        st.chat_gate.check(s)?;
         st.labelers
             .route(labeler.id, s)
             .map_err(crate::model::labels::RouteError::to_xrpc)?;
@@ -555,11 +596,9 @@ where
         };
         route.intake.emit(&ev, &opts).await?
     } else {
+        // Every other subject to a public labeler was filed above.
         let DirectSubject::Umbrae(umbrae, cid, _) = &subject else {
-            return Err(XrpcError::invalid_request(
-                "only an Umbrae or kryphocron post is reported to this labeler directly; \
-                 report anything else through your PDS",
-            ));
+            return Err(XrpcError::internal());
         };
         // The public labeler's moderators read the reason through their PDS.
         if let Some(r) = &input.reason {

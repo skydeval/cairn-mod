@@ -1,0 +1,32 @@
+{
+  "lexicon": 1,
+  "id": "tools.cairn.instance.listLabelers",
+  "defs": {
+    "main": {
+      "type": "query",
+      "description": "The active public labelers this cairn instance hosts, so a client can tell which labelers take reports on the instance's direct route. The same answer on every host the instance serves. No auth; CORS open (Access-Control-Allow-Origin *); cacheable for 60 seconds. Umbrae labelers and kryphocron twins are not listed.",
+      "output": {
+        "encoding": "application/json",
+        "schema": {
+          "type": "object",
+          "required": ["labelers"],
+          "properties": {
+            "labelers": {
+              "type": "array",
+              "items": { "type": "ref", "ref": "#labeler" }
+            }
+          }
+        }
+      }
+    },
+    "labeler": {
+      "type": "object",
+      "required": ["did", "kind", "reporting"],
+      "properties": {
+        "did": { "type": "string", "format": "did", "description": "The labeler's public DID." },
+        "kind": { "type": "string", "knownValues": ["moderation", "labels"], "description": "A moderation labeler takes reports; a labels-only labeler does not." },
+        "reporting": { "type": "string", "knownValues": ["anyone", "community"], "description": "Whether anyone may report to it, or only a community's members through accepted apps." }
+      }
+    }
+  }
+}

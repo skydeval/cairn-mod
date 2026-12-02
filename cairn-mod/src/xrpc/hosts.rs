@@ -221,7 +221,13 @@ pub fn dispatch(registry: Registry, lost: Live<LostHosts>, surfaces: Arc<Surface
         async move {
             if instance {
                 let p = &d.surfaces.primary;
-                return super::instance::respond(&p.pool, &d.registry, req.method()).await;
+                return super::instance::respond(
+                    &p.pool,
+                    &d.registry,
+                    req.method(),
+                    req.uri().path(),
+                )
+                .await;
             }
             let Some(mut target) = target else {
                 return StatusCode::NOT_FOUND.into_response();

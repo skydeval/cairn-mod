@@ -1262,3 +1262,32 @@ async fn the_primary_labeler_is_named_on_every_host_while_published(pool: PgPool
     let (status, body) = get(&e, "gone.mod.example", &path).await;
     assert_eq!((status, body.as_str()), (404, ""));
 }
+
+/// listLabelers: every active labeler with a public identity, on any host,
+/// with its kind and whether anyone may report to it; twins not listed.
+#[crate::testing::cairn_test]
+async fn the_hosted_labelers_are_listed_on_every_host(pool: PgPool) {
+    let e = env_of(&pool, config_with("postgres://u@h/d", "/k", "").config).await;
+    add_l2(&e).await;
+    add_l3(&e).await;
+    let path = format!("/xrpc/{}", instance::LIST_LABELERS);
+    for host in ["mod.example", "eu.mod.example", "elsewhere.example"] {
+        let (status, body) = get(&e, host, &path).await;
+        assert_eq!(status, 200, "{host}: {body}");
+        let v: Value = serde_json::from_str(&body).unwrap();
+        let list = v["labelers"].as_array().unwrap();
+        assert!(
+            list.iter()
+                .any(|l| l["did"] == L2 && l["kind"] == "moderation" && l["reporting"] == "anyone"),
+            "{body}"
+        );
+        assert!(
+            list.iter().any(|l| l["did"] == L3 && l["kind"] == "labels"),
+            "{body}"
+        );
+        assert!(
+            !list.iter().any(|l| l["did"] == L2_KRYPHOCRON_TWIN),
+            "{body}"
+        );
+    }
+}

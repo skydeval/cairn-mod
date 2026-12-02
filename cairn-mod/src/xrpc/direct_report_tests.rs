@@ -302,6 +302,10 @@ async fn a_non_member_learns_nothing(pool: PgPool) {
     let a = ask(&t, &who, GET_MY_DIRECT_REPORTS, &json!({})).await;
     assert_eq!(a.body, json!({"reports": []}));
     assert_eq!(events(&pool).await, before);
+    // An account to a public labeler open to anyone needs no membership,
+    // as through a PDS: taken even while prism can't answer.
+    let a = ask(&t, &who, CREATE_DIRECT_REPORT, &report(SERVICE, repo_ref())).await;
+    assert_eq!(a.status, 200, "{}", a.body);
 }
 
 /// CORS: any origin may call (web clients and their previews): the
@@ -814,11 +818,17 @@ async fn reports_are_filed_and_listed_by_labeler(pool: PgPool) {
             .await
             .unwrap();
     assert_eq!(evidence, umbrae_uri());
-    // A public labeler takes only an Umbrae post here; an unknown or
-    // labels-only id is not available; a kryphocron post not on Umbrae.
+    // A public labeler takes an account here too, filed on its own row; an
+    // unknown or labels-only id is not available; a kryphocron post not on
+    // Umbrae.
     let a = ask(&t, &who, CREATE_DIRECT_REPORT, &report(SERVICE, repo_ref())).await;
-    assert_eq!(a.body["error"], "InvalidRequest");
-    assert_ne!(a.body["message"], "labeler not available");
+    assert_eq!(a.status, 200, "{}", a.body);
+    let labeler: i64 = sqlx::query_scalar("SELECT labeler_id FROM moderation_event WHERE id = $1")
+        .bind(a.body["id"].as_i64().unwrap())
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert_eq!(labeler, 1);
     let a = ask(&t, &who, CREATE_DIRECT_REPORT, &report(UNUSED, repo_ref())).await;
     assert_eq!(a.body["message"], "labeler not available");
     let kryphocron = json!({
