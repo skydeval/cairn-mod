@@ -1,41 +1,50 @@
-//! Horizon's moderation methods on the direct surface, `/direct/xrpc/`: a
-//! team member moderating an Umbrae labeler from Horizon's Moderate dialog.
-//! Merged beside [`super::direct_report`], on the primary's public origin
-//! only. An Umbrae labeler has no host or DID, so its id travels only in
-//! these `POST` bodies, never in a URL or an `atproto-proxy` header.
+//! The moderation methods of the direct surface, `/direct/xrpc/`: a team
+//! member moderating from a client, on any labeler cairn hosts that the
+//! member holds a role on. Merged beside [`super::direct_report`], on the
+//! primary's public origin only. A labeler is named in the `POST` body by its
+//! public DID, or by its Umbrae id for an Umbrae labeler (which has no host or
+//! DID, so its id travels only in these bodies, never in a URL or an
+//! `atproto-proxy` header).
 //!
 //! - **`POST tools.cairn.moderation.getDirectPermissions`** `{}`: every
-//!   active Umbrae labeler the caller sees, with its kind and the caller's
-//!   effective permissions there, as `tools.cairn.team.getMyPermissions`
-//!   gives them: `{labelers: [{labeler, name, kind, did, member,
-//!   permissions}]}`. Anyone else gets `{labelers: []}`.
+//!   active labeler the caller holds a role on, with its kind, layers, the
+//!   caller's effective permissions there and the actions the action panel
+//!   offers them there: `{labelers: [{labeler, name, kind, umbrae, did,
+//!   member, layers, permissions, actions}], reveal, umbraePosts}`.
+//!   `reveal` and `umbraePosts` are whether the caller holds
+//!   `horizon.reveal` and `horizon.umbrae_posts` on any of them. A caller
+//!   with no role gets `{labelers: []}`.
 //! - **`POST tools.cairn.moderation.emitDirectEvent`** `{labeler, subject,
-//!   event, audience?}`: one event on the labeler, checked and written as
-//!   the UI's action panel writes it for that member there. On a moderation
-//!   labeler a `modEventLabel` (with `audience` an audience's id, and
-//!   `durationInHours`), `modEventComment`, `modEventEscalate` or
-//!   `modEventAcknowledge` goes through
-//!   [`super::emit_event::admit_parsed`] and [`crate::intake::Intake::emit`],
-//!   and a `tools.cairn.moderation.defs#flagEvent` through
-//!   [`crate::intake::Intake::file_flag`]. On a labels-only labeler a
-//!   `modEventLabel` creating or negating one value goes through
-//!   [`crate::model::labels::holding`], with `labels.apply`. Any other
-//!   event is refused, by the Umbrae labeler's own refusal when it has one
-//!   (`400 UmbraeLabelerCannotTakeDown`, `UmbraeLabelerNoEmail`, …), else
-//!   `400 UnsupportedEvent`. An event's `policies` and `severityLevel` go
-//!   only with a takedown or its reversal, as the panel's pickers put them,
-//!   so on every event taken here they are `400 InvalidRequest`.
+//!   event, audience?, subjectBlobCids?, reportAction?, scheduling?}`: one
+//!   event, checked and written as the action panel writes it for that member
+//!   there ([`super::emit_event::admit_parsed`], [`crate::intake::Intake::emit`]):
+//!   a label, comment, escalate, acknowledge, takedown and its reversal (with
+//!   one policy and a severity level, the strikes counted as the panel counts
+//!   them, [`crate::ui::strikes::prepare_with`], and their follow-ups), mute
+//!   and unmute (of the subject or of a reporter), tag, resolveAppeal; any of
+//!   them with a `reportAction` resolves the reports it names, linked to the
+//!   event. A `tools.ozone.moderation.scheduleAction#takedown` with
+//!   `scheduling` schedules a takedown of an account (`scheduled`); a
+//!   `tools.cairn.moderation.defs#flagEvent` flags the subject from an Umbrae
+//!   moderation labeler to a public one. On a labels-only labeler a label
+//!   creating or negating one value is written through
+//!   [`crate::model::labels::holding`], with `labels.apply`. Any other event
+//!   is refused, by an Umbrae labeler's own refusal when it has one, else
+//!   `400 UnsupportedEvent`.
 //! - **`POST tools.cairn.moderation.getDirectSubject`** `{labeler,
-//!   subject}`: the labeler's labels in force on the subject, each with its
-//!   audience; on a moderation labeler also the subject's status there and
-//!   its open reports, with their count.
-//! - **`POST tools.cairn.moderation.getDirectLabeler`** `{labeler}`: the
-//!   labeler's label values (its active definitions), its audiences (their
-//!   members only for a caller holding `labeler.setup`), its reasons record,
-//!   the policy names and severity levels the panel's pickers offer, and, for
-//!   a caller
-//!   holding `cases.triage` on a moderation labeler, the public labelers a
-//!   flag may go to.
+//!   subject}`: the layer acting on the subject, the labels in force there
+//!   (with audiences on an Umbrae layer), the subject's status, its open
+//!   reports (each with its reporter's handle when it resolves), its last 20
+//!   events, and the actions the panel offers on that subject.
+//! - **`POST tools.cairn.moderation.getDirectLabeler`** `{labeler}`: what the
+//!   client needs to draw the panel: the label values, the system values the
+//!   member may apply, audiences (their members only for `labeler.setup`),
+//!   reasons, policy names and severity levels, flag targets, and `actions`.
+//!
+//! **One labeler, three layers.** On a public moderation labeler a kryphocron
+//! post is carried out by its kryphocron identity, and an Umbrae post by its
+//! Umbrae layer while that is on ([`umbrae_gate::acting_for`]), exactly as the
+//! UI's panel does; the member's grants are the labeler's.
 //!
 //! `subject` is a `com.atproto.admin.defs#repoRef`, a
 //! `com.atproto.repo.strongRef` or a
@@ -47,16 +56,13 @@
 //! `401 AuthenticationRequired`. A missing permission is `401
 //! AuthenticationRequired` naming it, as on `emitEvent`.
 //!
-//! **One answer for an unavailable labeler.** Before anything else in the
-//! body is read: the caller's community membership is asked of prism (E1),
-//! then the labeler is looked up. A non-member, a member who does not see
-//! the labeler (no role on it and no instance role), an unknown id, a
-//! public labeler's DID, a draft or disabled labeler, a body with no
-//! `labeler`, and every id while Umbrae labelers are off (no feature, or
-//! `[umbrae] enabled = false`) all get the same `400 InvalidRequest`
-//! "labeler not available", and nothing is written. When E1 cannot answer
-//! it is `503 MembershipUnavailable`, and `getDirectPermissions` answers
-//! `{labelers: []}`.
+//! **One answer for an unavailable labeler.** The team is cairn's own
+//! roster: no community membership is asked of prism. Before anything else
+//! in the body is read the labeler is looked up, and a caller with no role
+//! on it (and no instance role), an unknown id, a draft or disabled
+//! labeler, a layer named on its own, a body with no `labeler`, and every
+//! Umbrae id while Umbrae labelers are off all get the same `400
+//! InvalidRequest` "labeler not available", and nothing is written.
 //!
 //! **CORS** as [`super::direct_report`]: any origin
 //! (`Access-Control-Allow-Origin: *` on every answer, so no `Vary`), `POST`
@@ -84,27 +90,27 @@ use sqlx::PgConnection;
 use super::AppState;
 use super::compat::{status_row, status_view, time};
 use super::direct::{body_json, not_available, umbrae_on};
-use super::direct_report::{
-    DirectSubject, Membership, finish, member, membership, membership_unavailable, parse_subject,
-    preflight_answer,
-};
-use super::emit_event::{EmitRoute, admit_parsed, run_emit_to};
+use super::direct_report::{DirectSubject, finish, member, parse_subject, preflight_answer};
+use super::emit_event::{EmitRoute, admit_parsed, event_of, run_emit_to};
 use super::input::{DEFAULT_JSON_LIMIT, route_body_limit};
 use crate::auth::roles::{self, Grants, Permission};
 use crate::clients::pds::RecordSource;
 use crate::config::Config;
 use crate::error::{Error, XrpcError};
 use crate::intake::AuthorResolver;
+use crate::intake::emit::Emitted;
 use crate::intake::flag::Flag;
 use crate::model::events::{Event, EventType};
-use crate::model::labeler::registry::{Kind, Labeler};
-use crate::model::labeler::umbrae_gate;
+use crate::model::labeler::registry::{Kind, Labeler, Side};
+use crate::model::labeler::umbrae_gate::{self, Layer};
 use crate::model::labels::holding::{self, HoldError, HoldSubject};
+use crate::model::labels::identity::{LabelerKind, kind_for_subject};
 use crate::model::scope::MembershipSource;
 use crate::model::snapshot::chain::{AppviewSource, IndexSource};
 use crate::model::snapshot::e5::RequestBudget;
-use crate::model::subject::{StatusKey, SubjectKind, keys, sql};
+use crate::model::subject::{StatusKey, Subject, SubjectKind, keys, sql};
 use crate::outbox::rows::TargetResolver;
+use crate::ui::actions::{ActionPanel, LabelerFacts, NO_TWIN_PANEL, SYSTEM_VALUES};
 
 /// `tools.cairn.moderation.getDirectPermissions`.
 pub const GET_DIRECT_PERMISSIONS: &str = "tools.cairn.moderation.getDirectPermissions";
@@ -120,6 +126,9 @@ pub const FLAG_EVENT: &str = "tools.cairn.moderation.defs#flagEvent";
 /// The most open reports `getDirectSubject` lists (newest first); the count
 /// is of all of them.
 pub const MAX_REPORTS: usize = 100;
+
+/// The most recent events `getDirectSubject` lists.
+pub const MAX_EVENTS: i64 = 20;
 
 /// The routes' state.
 #[derive(Debug)]
@@ -210,27 +219,70 @@ fn kind_str(kind: Kind) -> &'static str {
 
 // --- the gate ---------------------------------------------------------------
 
-/// An Umbrae labeler the caller sees, with what the caller holds there.
+/// A labeler the caller holds a role on, with what the caller holds there.
 #[derive(Debug, Clone)]
 struct Seen {
     id: i64,
-    umbrae_id: String,
+    /// What the client names it by: its public DID, or its Umbrae id.
+    named: String,
     name: String,
     kind: Kind,
+    /// An Umbrae labeler.
+    umbrae: bool,
+    /// An Umbrae labeler's layer (a community labeler's communities).
+    umbrae_layer: Layer,
+    /// A public moderation labeler with a kryphocron identity.
+    kryphocron: bool,
+    /// A public moderation labeler's Umbrae layer, while it is on.
+    layer: Option<i64>,
     grants: Grants,
 }
 
-/// The active Umbrae labelers, while Umbrae labelers are on (a build
-/// without the feature loads none).
-fn active_umbrae(st: &AppState) -> Vec<Arc<Labeler>> {
-    if !umbrae_on(st) {
-        return Vec::new();
+impl Seen {
+    /// The layers the labeler acts through.
+    fn layers(&self) -> Vec<&'static str> {
+        if self.umbrae {
+            return vec!["umbrae"];
+        }
+        let mut out = vec!["public"];
+        if self.kryphocron {
+            out.push("kryphocron");
+        }
+        if self.layer.is_some() {
+            out.push("umbrae");
+        }
+        out
     }
-    st.registry
-        .labelers()
-        .into_iter()
-        .filter(|l| umbrae_gate::is_umbrae(l) && l.state == "active")
-        .collect()
+}
+
+/// What the client names labeler `l` by.
+fn named_by(l: &Labeler) -> Option<String> {
+    l.umbrae_id
+        .clone()
+        .or_else(|| l.identity(Side::Public).map(|i| i.did.clone()))
+}
+
+/// The labelers a member may act on: every active one cairn hosts with a
+/// public identity, and every active Umbrae labeler while Umbrae labelers
+/// are on; never a moderation labeler's Umbrae layer on its own (it is
+/// reached through its labeler).
+fn actable(st: &AppState) -> (Vec<Arc<Labeler>>, Vec<Arc<Labeler>>) {
+    let on = umbrae_on(st);
+    let all = st.registry.labelers();
+    let actable = all
+        .iter()
+        .filter(|l| {
+            l.state == "active"
+                && !l.hidden
+                && l.umbrae_twin_of.is_none()
+                && match l.umbrae_id {
+                    Some(_) => on && umbrae_gate::is_umbrae(l),
+                    None => l.identity(Side::Public).is_some(),
+                }
+        })
+        .cloned()
+        .collect();
+    (actable, all)
 }
 
 /// Labeler `l` as the member `did` sees it: `None` unless the visibility
@@ -238,20 +290,42 @@ fn active_umbrae(st: &AppState) -> Vec<Arc<Labeler>> {
 /// the UI's session on it carries.
 async fn seen_by(
     conn: &mut PgConnection,
+    st: &AppState,
     did: &str,
     l: &Labeler,
+    all: &[Arc<Labeler>],
 ) -> Result<Option<Seen>, sqlx::Error> {
-    let Some(umbrae_id) = l.umbrae_id.clone() else {
+    let Some(named) = named_by(l) else {
         return Ok(None);
     };
     if !umbrae_gate::sees(&mut *conn, did, l.id).await? {
         return Ok(None);
     }
-    Ok(roles::grants_on(conn, did, l.id).await?.map(|grants| Seen {
+    let Some(grants) = roles::grants_on(&mut *conn, did, l.id).await? else {
+        return Ok(None);
+    };
+    let umbrae = l.umbrae_id.is_some();
+    let umbrae_layer = if umbrae {
+        umbrae_gate::layer_of(&mut *conn, l.id).await?
+    } else {
+        Layer::default()
+    };
+    let layer = if !umbrae && l.kind == Kind::Moderation && umbrae_on(st) {
+        all.iter()
+            .find(|t| t.umbrae_twin_of == Some(l.id) && t.state == "active")
+            .map(|t| t.id)
+    } else {
+        None
+    };
+    Ok(Some(Seen {
         id: l.id,
-        umbrae_id,
+        named,
         name: l.display_name.clone(),
         kind: l.kind,
+        umbrae,
+        umbrae_layer,
+        kryphocron: !umbrae && l.kind == Kind::Moderation && l.identity(Side::Kryphocron).is_some(),
+        layer,
         grants,
     }))
 }
@@ -263,39 +337,147 @@ struct Admitted {
     body: Value,
 }
 
-/// The token, then membership, then the labeler the body names, before
-/// anything else in the body is read; every labeler that is not there for
-/// the caller gets the one "labeler not available".
-async fn admit<M: MembershipSource>(
+/// The token, then the labeler the body names, before anything else in the
+/// body is read; every labeler that is not there for the caller gets the one
+/// "labeler not available".
+async fn admit(
     st: &AppState,
-    source: &M,
     headers: &HeaderMap,
     nsid: &str,
     body: &Bytes,
 ) -> Result<Admitted, XrpcError> {
     let did = member(st, headers, nsid).await?;
-    match membership(source, &did).await {
-        Membership::Member => {}
-        Membership::NotMember => return Err(not_available()),
-        Membership::Unknown => return Err(membership_unavailable()),
-    }
     let body: Value = body_json(body).map_err(|_| not_available())?;
     let named = body
         .get("labeler")
         .and_then(Value::as_str)
         .ok_or_else(not_available)?;
-    let Some(l) = active_umbrae(st)
+    let (actable, all) = actable(st);
+    let Some(l) = actable
         .into_iter()
-        .find(|l| l.umbrae_id.as_deref() == Some(named))
+        .find(|l| named_by(l).as_deref() == Some(named))
     else {
         return Err(not_available());
     };
     let mut conn = st.pool.acquire().await.map_err(db)?;
-    let seen = seen_by(&mut conn, &did, &l)
+    let seen = seen_by(&mut conn, st, &did, &l, &all)
         .await
         .map_err(db)?
         .ok_or_else(not_available)?;
     Ok(Admitted { did, seen, body })
+}
+
+/// The labeler row that carries out `seen`'s work on `subject`: itself, its
+/// kryphocron identity being the same row, or its Umbrae layer for an Umbrae
+/// post ([`umbrae_gate::acting_for`]).
+async fn acting(
+    conn: &mut PgConnection,
+    seen_id: i64,
+    subject: &Subject,
+) -> Result<i64, XrpcError> {
+    umbrae_gate::acting_for(conn, seen_id, subject.umbrae_uri().is_some())
+        .await
+        .map_err(db)?
+        .id(seen_id)
+        .ok_or_else(umbrae_gate::no_umbrae_layer)
+}
+
+/// `400 SubjectOutOfScope` for a kryphocron post on a public moderation
+/// labeler with no kryphocron identity, as the panel says.
+fn no_twin(seen: &Seen, subject: &Subject) -> Result<(), XrpcError> {
+    if !seen.umbrae
+        && seen.kind == Kind::Moderation
+        && !seen.kryphocron
+        && kind_for_subject(subject) == LabelerKind::Kryphocron
+    {
+        return Err(XrpcError::bad_request("SubjectOutOfScope", NO_TWIN_PANEL));
+    }
+    Ok(())
+}
+
+// --- actions ----------------------------------------------------------------
+
+/// The actions the panel offers `seen`'s member on the labeler, by their
+/// grants and the labeler's gates.
+fn labeler_actions(seen: &Seen) -> Vec<&'static str> {
+    let g = seen.grants;
+    let mut out = Vec::new();
+    if g.has(Permission::LabelsApply) {
+        out.push("label");
+    }
+    if seen.kind != Kind::Moderation {
+        return out;
+    }
+    if g.has(Permission::CasesTriage) {
+        out.extend([
+            "comment",
+            "escalate",
+            "acknowledge",
+            "tag",
+            "resolve",
+            "resolveAppeal",
+        ]);
+    }
+    // An Umbrae labeler takes nothing down but a community labeler's
+    // community posts.
+    if g.has(Permission::Takedowns) && (!seen.umbrae || !seen.umbrae_layer.communities.is_empty()) {
+        out.extend(["takedown", "reverseTakedown"]);
+    }
+    if g.has(Permission::Mutes) {
+        out.extend(["mute", "unmute", "muteReporter", "unmuteReporter"]);
+    }
+    if g.has(Permission::Scheduled) && !seen.umbrae {
+        out.push("schedule");
+    }
+    if seen.umbrae && g.has(Permission::CasesTriage) {
+        out.push("flag");
+    }
+    out
+}
+
+/// The actions the panel offers `seen`'s member on one subject, from the
+/// panel's own flags for the acting labeler.
+fn subject_actions(seen: &Seen, p: &ActionPanel) -> Vec<&'static str> {
+    let g = seen.grants;
+    let mut out = Vec::new();
+    if seen.kind != Kind::Moderation {
+        if g.has(Permission::LabelsApply) && !p.is_message {
+            out.push("label");
+        }
+        return out;
+    }
+    if !p.open() {
+        return out;
+    }
+    if p.can_label {
+        out.push("label");
+    }
+    if g.has(Permission::CasesTriage) {
+        out.extend([
+            "comment",
+            "escalate",
+            "acknowledge",
+            "tag",
+            "resolve",
+            "resolveAppeal",
+        ]);
+    }
+    if p.can_takedown && !p.is_message {
+        out.extend(["takedown", "reverseTakedown"]);
+    }
+    if p.can_mute {
+        out.extend(["mute", "unmute"]);
+        if p.account {
+            out.extend(["muteReporter", "unmuteReporter"]);
+        }
+    }
+    if g.has(Permission::Scheduled) && p.account && !p.umbrae {
+        out.push("schedule");
+    }
+    if seen.umbrae && p.umbrae && g.has(Permission::CasesTriage) {
+        out.push("flag");
+    }
+    out
 }
 
 // --- getDirectPermissions ---------------------------------------------------
@@ -303,40 +485,43 @@ async fn admit<M: MembershipSource>(
 async fn permissions<M, I, R, A, D>(
     route: &DirectModerationRoute<M, I, R, A, D>,
     headers: &HeaderMap,
-) -> Result<Value, XrpcError>
-where
-    M: MembershipSource,
-{
+) -> Result<Value, XrpcError> {
     let st = &route.emit.app;
     let did = member(st, headers, GET_DIRECT_PERMISSIONS).await?;
-    // Membership first: a non-member, or one whose membership cannot be
-    // checked, sees no labeler here.
-    if membership(&*route.emit.intake.membership, &did).await != Membership::Member {
-        return Ok(json!({"labelers": []}));
-    }
+    let (actable, all) = actable(st);
     let mut seen = Vec::new();
-    let all = active_umbrae(st);
-    if !all.is_empty() {
+    if !actable.is_empty() {
         let mut conn = st.pool.acquire().await.map_err(db)?;
-        for l in &all {
-            if let Some(s) = seen_by(&mut conn, &did, l).await.map_err(db)? {
+        for l in &actable {
+            if let Some(s) = seen_by(&mut conn, st, &did, l, &all).await.map_err(db)? {
                 seen.push(s);
             }
         }
     }
-    seen.sort_by(|a, b| (&a.name, &a.umbrae_id).cmp(&(&b.name, &b.umbrae_id)));
+    if seen.is_empty() {
+        tracing::debug!(event = "direct_permissions_listed", labelers = 0);
+        return Ok(json!({"labelers": []}));
+    }
+    seen.sort_by(|a, b| (&a.name, &a.named).cmp(&(&b.name, &b.named)));
+    let reveal = seen.iter().any(|s| s.grants.has(Permission::HorizonReveal));
+    let umbrae_posts = seen
+        .iter()
+        .any(|s| s.grants.has(Permission::HorizonUmbraePosts));
     let labelers: Vec<Value> = seen
         .iter()
         .map(|s| {
             let mut ids = s.grants.perms.ids();
             ids.sort_unstable();
             json!({
-                "labeler": s.umbrae_id,
+                "labeler": s.named,
                 "name": s.name,
                 "kind": kind_str(s.kind),
+                "umbrae": s.umbrae,
                 "did": did,
                 "member": true,
+                "layers": s.layers(),
                 "permissions": ids,
+                "actions": labeler_actions(s),
             })
         })
         .collect();
@@ -344,17 +529,18 @@ where
         event = "direct_permissions_listed",
         labelers = labelers.len()
     );
-    Ok(json!({ "labelers": labelers }))
+    Ok(json!({
+        "labelers": labelers,
+        "reveal": reveal,
+        "umbraePosts": umbrae_posts,
+    }))
 }
 
 /// `POST /direct/xrpc/tools.cairn.moderation.getDirectPermissions`.
 pub async fn get_direct_permissions<M, I, R, A, D>(
     State(route): State<DirectModerationRoute<M, I, R, A, D>>,
     headers: HeaderMap,
-) -> Response
-where
-    M: MembershipSource,
-{
+) -> Response {
     let r = permissions(&route, &headers).await;
     answer(&route.emit.app.config, &headers, r)
 }
@@ -365,47 +551,38 @@ where
 #[serde(rename_all = "camelCase")]
 struct EmitInput {
     subject: Value,
-    event: EventInput,
+    event: Value,
     audience: Option<String>,
+    #[serde(default)]
+    subject_blob_cids: Vec<String>,
+    report_action: Option<Value>,
+    scheduling: Option<Value>,
 }
 
-/// The fields of the events taken here; anything else is ignored.
+/// The flag's fields.
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
-struct EventInput {
-    #[serde(rename = "$type")]
-    kind: String,
+struct FlagInput {
     comment: Option<String>,
-    sticky: Option<bool>,
-    duration_in_hours: Option<i64>,
-    create_label_vals: Option<Vec<String>>,
-    negate_label_vals: Option<Vec<String>>,
-    acknowledge_account_subjects: Option<bool>,
-    // A takedown's or reversal's, as the panel's policy and severity
-    // pickers set them.
-    policies: Option<Vec<String>>,
-    severity_level: Option<String>,
-    // The flag's.
     target: Option<String>,
     reason_type: Option<String>,
     escalate_target: Option<bool>,
 }
 
-/// Whether the event names a policy or a severity level.
-fn strike_fields(e: &EventInput) -> bool {
-    e.policies.as_ref().is_some_and(|p| !p.is_empty())
-        || e.severity_level
-            .as_deref()
+/// Whether the raw event names a policy or a severity level.
+fn strike_fields(e: &Value) -> bool {
+    e.get("policies")
+        .and_then(Value::as_array)
+        .is_some_and(|p| !p.is_empty())
+        || e.get("severityLevel")
+            .and_then(Value::as_str)
             .is_some_and(|s| !s.trim().is_empty())
 }
 
 /// `400 InvalidRequest`: a policy or severity level on an event that takes
 /// none.
 fn strikes_refused() -> XrpcError {
-    invalid(
-        "policies and severityLevel go only with a takedown or its reversal, which an Umbrae \
-         labeler does not take",
-    )
+    invalid("policies and severityLevel go only with a takedown or its reversal")
 }
 
 /// A text field as the UI's forms take it: trimmed, `None` when empty.
@@ -413,6 +590,81 @@ fn text(v: Option<&str>) -> Option<String> {
     v.map(str::trim)
         .filter(|t| !t.is_empty())
         .map(str::to_owned)
+}
+
+/// The events the action panel writes.
+fn on_panel(kind: EventType) -> bool {
+    matches!(
+        kind,
+        EventType::Label
+            | EventType::Comment
+            | EventType::Escalate
+            | EventType::Acknowledge
+            | EventType::Takedown
+            | EventType::ReverseTakedown
+            | EventType::Mute
+            | EventType::Unmute
+            | EventType::MuteReporter
+            | EventType::UnmuteReporter
+            | EventType::Tag
+            | EventType::ResolveAppeal
+    )
+}
+
+/// One event as the UI's service layer writes it
+/// ([`crate::ui::service::UiService::emit_to`]): on the layer acting on its
+/// subject, through the role and value checks, then the event path.
+async fn emit_on<M, I, R, A, D>(
+    route: &EmitRoute<M, I, R, A, D>,
+    grants: Grants,
+    mut ev: Event,
+    raw_cids: &[String],
+    audience: Option<String>,
+    deadline: tokio::time::Instant,
+) -> Result<Emitted, XrpcError>
+where
+    M: MembershipSource + 'static,
+    I: IndexSource + 'static,
+    R: RecordSource + 'static,
+    A: AppviewSource + 'static,
+    D: AuthorResolver + TargetResolver + 'static,
+{
+    {
+        let mut conn = route.app.pool.acquire().await.map_err(db)?;
+        ev.labeler_id = acting(&mut conn, ev.labeler_id, &ev.subject).await?;
+    }
+    admit_parsed(route, Some(grants), &mut ev, raw_cids)?;
+    run_emit_to(route.clone(), ev, grants, deadline, audience).await
+}
+
+/// The strike follow-ups' writer: each follow-up through [`emit_on`] with
+/// the member's grants, as the panel's are.
+struct Follower<M, I, R, A, D> {
+    route: EmitRoute<M, I, R, A, D>,
+    grants: Grants,
+}
+
+impl<M, I, R, A, D> crate::ui::strikes::Emit for Follower<M, I, R, A, D>
+where
+    M: MembershipSource + 'static,
+    I: IndexSource + 'static,
+    R: RecordSource + 'static,
+    A: AppviewSource + 'static,
+    D: AuthorResolver + TargetResolver + 'static,
+{
+    fn emit_one(
+        &self,
+        ev: Event,
+    ) -> impl std::future::Future<Output = Result<i64, XrpcError>> + Send {
+        let route = self.route.clone();
+        let grants = self.grants;
+        async move {
+            let deadline = RequestBudget::start().deadline();
+            emit_on(&route, grants, ev, &[], None, deadline)
+                .await
+                .map(|e| e.event_id)
+        }
+    }
 }
 
 async fn emit<M, I, R, A, D>(
@@ -429,44 +681,58 @@ where
 {
     let deadline = RequestBudget::start().deadline();
     let st = &route.emit.app;
-    let a = admit(
-        st,
-        &*route.emit.intake.membership,
-        headers,
-        EMIT_DIRECT_EVENT,
-        body,
-    )
-    .await?;
+    let a = admit(st, headers, EMIT_DIRECT_EVENT, body).await?;
     let input: EmitInput = serde_json::from_value(a.body.clone())
         .map_err(|_| invalid("the body needs labeler, subject and event"))?;
     let subject = parse_subject(&input.subject, st.config.prism.umbrae_posts)?;
-    if input.event.kind == FLAG_EVENT {
+    let ty = input
+        .event
+        .get("$type")
+        .and_then(Value::as_str)
+        .unwrap_or_default()
+        .to_owned();
+    if ty == FLAG_EVENT {
         if input.audience.is_some() {
             return Err(invalid("an audience applies only to a label event"));
         }
         if strike_fields(&input.event) {
             return Err(strikes_refused());
         }
-        return flag(route, &a, &subject, &input.event, deadline).await;
+        let f: FlagInput = serde_json::from_value(input.event.clone())
+            .map_err(|_| invalid("event must be an event object"))?;
+        return flag(route, &a, &subject, &f, deadline).await;
     }
-    let e = &input.event;
-    let kind = EventType::from_lexicon_type(&e.kind)?;
+    if ty == crate::model::scheduled::TAKEDOWN_TYPE {
+        return schedule(route, &a, &subject, input).await;
+    }
+    if input.scheduling.is_some() {
+        return Err(invalid("scheduling goes only with a scheduled takedown"));
+    }
     let (s, cid) = subject.subject();
-    let mut ev = Event::new(kind, s.clone(), &a.did);
-    ev.labeler_id = a.seen.id;
-    ev.comment = text(e.comment.as_deref());
     // As the action panel: a record event names the version it was shown.
-    if matches!(s.kind(), SubjectKind::Record(_)) {
-        ev.subject_cid = cid.map(str::to_owned);
+    let cid = matches!(s.kind(), SubjectKind::Record(_))
+        .then(|| cid.map(str::to_owned))
+        .flatten();
+    let mut raw = input.event.clone();
+    // A label's two lists default to empty, as the panel's form sends them.
+    if let Some(o) = raw.as_object_mut()
+        && ty.ends_with("#modEventLabel")
+    {
+        for k in ["createLabelVals", "negateLabelVals"] {
+            o.entry(k).or_insert_with(|| json!([]));
+        }
     }
-    let supported = matches!(
-        kind,
-        EventType::Label | EventType::Comment | EventType::Escalate | EventType::Acknowledge
-    );
-    if !supported || (a.seen.kind == Kind::LabelsOnly && kind != EventType::Label) {
-        // The Umbrae labeler's own refusal when it has one.
-        umbrae_gate::admit_event(&ev)?;
-        return Err(if supported {
+    let mut ev = event_of(raw, s.clone(), cid, &a.did)?;
+    ev.labeler_id = a.seen.id;
+    ev.comment = text(ev.comment.as_deref());
+    let kind = ev.kind;
+    let panel = on_panel(kind);
+    if !panel || (a.seen.kind == Kind::LabelsOnly && kind != EventType::Label) {
+        // An Umbrae labeler's own refusal when it has one.
+        if a.seen.umbrae {
+            umbrae_gate::admit_event(&ev)?;
+        }
+        return Err(if panel {
             labels_only_event()
         } else {
             unsupported_event()
@@ -475,59 +741,141 @@ where
     if input.audience.is_some() && kind != EventType::Label {
         return Err(invalid("an audience applies only to a label event"));
     }
-    // A policy and a severity level go where the panel's pickers put them:
-    // on a takedown or its reversal, which an Umbrae labeler refused above.
-    if strike_fields(e) {
-        if !kind.carries_strikes() {
-            return Err(strikes_refused());
-        }
-        ev.policies = e.policies.clone().unwrap_or_default();
-        ev.severity_level = text(e.severity_level.as_deref());
-    }
-    if kind == EventType::Label {
-        ev.create_label_vals = e.create_label_vals.clone().unwrap_or_default();
-        ev.negate_label_vals = e.negate_label_vals.clone().unwrap_or_default();
-        ev.duration_in_hours = e
-            .duration_in_hours
-            .map(|h| {
-                i32::try_from(h)
-                    .ok()
-                    .filter(|h| *h >= 0)
-                    .ok_or_else(|| invalid("durationInHours must be between 0 and 2^31"))
-            })
-            .transpose()?;
-    } else if kind == EventType::Comment {
-        ev.sticky = e.sticky.unwrap_or(false);
-    } else if kind == EventType::Acknowledge {
-        ev.acknowledge_account_subjects = matches!(s.kind(), SubjectKind::Account)
-            && e.acknowledge_account_subjects.unwrap_or(false);
+    if strike_fields(&input.event) && !kind.carries_strikes() {
+        return Err(strikes_refused());
     }
     if a.seen.kind == Kind::LabelsOnly {
+        if input.report_action.as_ref().is_some_and(|v| !v.is_null()) {
+            return Err(invalid("a labels-only labeler has no reports"));
+        }
         return labels_only(route, &a, &ev, input.audience.as_deref()).await;
     }
-    // The action panel's checks and write, with the member's grants on this
-    // labeler: the permission for the event type, the labeler's own values
-    // and reasons, then the event path.
+    if let Some(ra) = input.report_action.as_ref().filter(|v| !v.is_null()) {
+        ev.report_action = Some(crate::model::reports::action::parse(ra)?);
+    }
+    // An Umbrae labeler's own refusals come first: the panel never offers
+    // what they refuse.
+    if a.seen.umbrae {
+        umbrae_gate::admit_event_as(&ev, &a.seen.umbrae_layer)?;
+    }
+    no_twin(&a.seen, s)?;
+    {
+        let mut conn = st.pool.acquire().await.map_err(db)?;
+        ev.labeler_id = acting(&mut conn, a.seen.id, s).await?;
+    }
+    // The strikes as the panel counts them: one policy and a severity level
+    // picked, the count and expiry the labeler's settings give.
+    let policies = std::mem::take(&mut ev.policies);
+    let severity = ev.severity_level.take();
+    ev.strike_count = None;
+    ev.strike_expires_at = None;
+    if policies.len() > 1 {
+        return Err(invalid("a takedown names one policy"));
+    }
+    let follow = crate::ui::strikes::prepare_with(
+        &st.pool,
+        st.config.service.did.as_str(),
+        &st.config.strikes.suspension,
+        text(policies.first().map(String::as_str)),
+        text(severity.as_deref()),
+        &mut ev,
+    )
+    .await
+    .map_err(|e| e.to_xrpc())?
+    .map_err(XrpcError::invalid_request)?;
     let grants = a.seen.grants;
-    admit_parsed(&route.emit, Some(grants), &mut ev, &[])?;
-    let emitted = run_emit_to(route.emit.clone(), ev, grants, deadline, input.audience).await?;
+    let written = ev.clone();
+    let emitted = emit_on(
+        &route.emit,
+        grants,
+        ev,
+        &input.subject_blob_cids,
+        input.audience,
+        deadline,
+    )
+    .await?;
+    let follower = Follower {
+        route: route.emit.clone(),
+        grants,
+    };
+    let steps = crate::ui::strikes::follow_up_with(
+        &st.pool,
+        &st.config.strikes.suspension,
+        &follower,
+        &written,
+        follow,
+    )
+    .await
+    .map_err(db)?;
     tracing::debug!(
         event = "direct_event_emitted",
         labeler_id = a.seen.id,
         event_id = emitted.event_id
     );
-    Ok(json!({"eventId": emitted.event_id, "createdAt": time(emitted.created_at)}))
+    let mut out = json!({"eventId": emitted.event_id, "createdAt": time(emitted.created_at)});
+    if !steps.lines.is_empty() {
+        out["steps"] = json!(steps.lines);
+    }
+    Ok(out)
 }
 
-/// A labels-only Umbrae labeler's label: one value created or negated, as
-/// the labels page applies or removes it, with `labels.apply`.
+/// A scheduled takedown of an account, as `scheduleAction` takes it
+/// (`scheduled`), on a moderation labeler.
+async fn schedule<M, I, R, A, D>(
+    route: &DirectModerationRoute<M, I, R, A, D>,
+    a: &Admitted,
+    subject: &DirectSubject,
+    input: EmitInput,
+) -> Result<Value, XrpcError>
+where
+    M: MembershipSource + 'static,
+    I: IndexSource + 'static,
+    R: RecordSource + 'static,
+    A: AppviewSource + 'static,
+    D: AuthorResolver + TargetResolver + 'static,
+{
+    if a.seen.kind != Kind::Moderation {
+        return Err(labels_only_event());
+    }
+    if a.seen.umbrae {
+        return Err(umbrae_gate::cannot_take_down());
+    }
+    roles::require(Some(a.seen.grants), Permission::Scheduled)?;
+    let (s, _) = subject.subject();
+    if !matches!(s.kind(), SubjectKind::Account) {
+        return Err(invalid("a scheduled takedown names an account"));
+    }
+    if input.audience.is_some() {
+        return Err(invalid("an audience applies only to a label event"));
+    }
+    let scheduling = input
+        .scheduling
+        .ok_or_else(|| invalid("a scheduled takedown needs scheduling"))?;
+    let body = json!({
+        "action": input.event,
+        "subjects": [s.did()],
+        "createdBy": a.did,
+        "scheduling": scheduling,
+    });
+    let req = super::scheduled::parse_schedule(body.to_string().as_bytes())?;
+    let out = super::scheduled::run_schedule(&route.emit, a.seen.id, &a.did, req).await?;
+    tracing::debug!(event = "direct_takedown_scheduled", labeler_id = a.seen.id);
+    Ok(out.to_json())
+}
+
+/// A labels-only labeler's label: one value created or negated, as the
+/// labels page applies or removes it, with `labels.apply`.
 async fn labels_only<M, I, R, A, D>(
     route: &DirectModerationRoute<M, I, R, A, D>,
     a: &Admitted,
     ev: &Event,
     audience: Option<&str>,
 ) -> Result<Value, XrpcError> {
-    umbrae_gate::admit_event(ev)?;
+    if a.seen.umbrae {
+        umbrae_gate::admit_event(ev)?;
+    } else if audience.is_some() {
+        return Err(umbrae_gate::audience_not_umbrae());
+    }
     if !a.seen.grants.has(Permission::LabelsApply) {
         return Err(roles::not_held(Permission::LabelsApply));
     }
@@ -605,7 +953,7 @@ async fn flag<M, I, R, A, D>(
     route: &DirectModerationRoute<M, I, R, A, D>,
     a: &Admitted,
     subject: &DirectSubject,
-    e: &EventInput,
+    e: &FlagInput,
     deadline: tokio::time::Instant,
 ) -> Result<Value, XrpcError>
 where
@@ -617,6 +965,10 @@ where
 {
     if a.seen.kind != Kind::Moderation {
         return Err(labels_only_event());
+    }
+    // Only an Umbrae labeler flags; a public one acts itself.
+    if !a.seen.umbrae {
+        return Err(unsupported_event());
     }
     if !a.seen.grants.has(Permission::CasesTriage) {
         return Err(roles::not_held(Permission::CasesTriage));
@@ -728,23 +1080,92 @@ async fn open_reports(
     .await
 }
 
+/// `(id, action, createdBy, createdAt, comment, createLabelVals,
+/// negateLabelVals, addedTags, removedTags, durationInHours)`.
+type EventRow = (
+    i64,
+    String,
+    String,
+    DateTime<Utc>,
+    Option<String>,
+    Vec<String>,
+    Vec<String>,
+    Vec<String>,
+    Vec<String>,
+    Option<i32>,
+);
+
+/// Labeler `labeler_id`'s last [`MAX_EVENTS`] events on the subject of
+/// status key `key`, newest first.
+async fn recent_events(
+    conn: &mut PgConnection,
+    labeler_id: i64,
+    key: &StatusKey,
+) -> Result<Vec<EventRow>, sqlx::Error> {
+    let [did, path, convo] = key.columns();
+    sqlx::query_as(&format!(
+        "SELECT e.id, e.action, e.created_by, e.created_at, e.comment, e.create_label_vals,
+                e.negate_label_vals, e.added_tags, e.removed_tags, e.duration_in_hours
+         FROM (SELECT $2::text, $3::text, $4::text) AS k({})
+         JOIN moderation_event e ON e.labeler_id = $1 AND {}
+         ORDER BY e.id DESC
+         LIMIT $5",
+        keys::STATUS_KEY_COLUMNS,
+        sql::status_event_join("k", "e")
+    ))
+    .bind(labeler_id)
+    .bind(did)
+    .bind(path)
+    .bind(convo)
+    .bind(MAX_EVENTS)
+    .fetch_all(conn)
+    .await
+}
+
+/// A public labeler's labels in force on `target` (any of its identities'),
+/// as the panel's negation list reads them, with `!takedown` and
+/// `!suspend` too: `(val, cts, exp)`.
+async fn public_labels(
+    conn: &mut PgConnection,
+    labeler_id: i64,
+    target: &str,
+) -> Result<Vec<(String, String, Option<String>)>, sqlx::Error> {
+    let on = crate::model::labels::keys::uri_sql("l", target);
+    on.bind(
+        sqlx::query_as(&format!(
+            "SELECT val, cts, exp FROM (
+                 SELECT DISTINCT ON (l.src, l.cid, l.val) l.val, l.neg, l.cts, l.exp
+                 FROM label l JOIN labeler_identity i ON i.did = l.src
+                 WHERE i.labeler_id = $1 AND {}
+                 ORDER BY l.src, l.cid, l.val, l.id DESC
+             ) latest
+             WHERE NOT neg AND (exp IS NULL OR exp::timestamptz > clock_timestamp())
+             ORDER BY val",
+            on.render(2)
+        ))
+        .bind(labeler_id),
+    )
+    .fetch_all(conn)
+    .await
+}
+
+/// `did`'s handle, when it resolves (from the cache when there).
+async fn handle_of(st: &AppState, did: &str) -> Option<String> {
+    st.auth
+        .resolver()
+        .resolve(did, crate::clients::did::Freshness::Cached)
+        .await
+        .ok()
+        .and_then(|d| d.handle().map(str::to_owned))
+}
+
 async fn subject_read<M, I, R, A, D>(
     route: &DirectModerationRoute<M, I, R, A, D>,
     headers: &HeaderMap,
     body: &Bytes,
-) -> Result<Value, XrpcError>
-where
-    M: MembershipSource,
-{
+) -> Result<Value, XrpcError> {
     let st = &route.emit.app;
-    let a = admit(
-        st,
-        &*route.emit.intake.membership,
-        headers,
-        GET_DIRECT_SUBJECT,
-        body,
-    )
-    .await?;
+    let a = admit(st, headers, GET_DIRECT_SUBJECT, body).await?;
     // Every member there holds it, as on every UI page.
     roles::require(Some(a.seen.grants), Permission::CasesView)?;
     let input: SubjectInput = serde_json::from_value(a.body.clone())
@@ -752,58 +1173,141 @@ where
     let subject = parse_subject(&input.subject, st.config.prism.umbrae_posts)?;
     let (s, _) = subject.subject();
     let mut conn = st.pool.acquire().await.map_err(db)?;
-    let labels = match s.label_target() {
-        Some(t) => umbrae_gate::current_labels(&mut conn, a.seen.id, &a.seen.umbrae_id, &t)
-            .await
-            .map_err(db)?,
-        None => Vec::new(),
+    // The layer acting on the subject: a labels-only labeler acts as itself.
+    let acting_id = if a.seen.kind == Kind::Moderation {
+        no_twin(&a.seen, s)?;
+        acting(&mut conn, a.seen.id, s).await?
+    } else {
+        a.seen.id
     };
-    let labels: Vec<Value> = labels
-        .into_iter()
-        .map(|l| {
-            let mut v = json!({"val": l.val, "cts": l.cts});
-            if let Some(e) = l.exp {
-                v["exp"] = Value::String(e);
-            }
-            if let Some(au) = l.audience {
-                v["audience"] = Value::String(au);
-            }
-            v
-        })
-        .collect();
+    let acting_umbrae = umbrae_gate::umbrae_id_of(&mut conn, acting_id)
+        .await
+        .map_err(db)?;
+    let layer = if acting_umbrae.is_some() {
+        "umbrae"
+    } else if kind_for_subject(s) == LabelerKind::Kryphocron {
+        "kryphocron"
+    } else {
+        "public"
+    };
+    let labels: Vec<Value> = match (s.label_target(), &acting_umbrae) {
+        (None, _) => Vec::new(),
+        (Some(t), Some(u)) => umbrae_gate::current_labels(&mut conn, acting_id, u, &t)
+            .await
+            .map_err(db)?
+            .into_iter()
+            .map(|l| {
+                let mut v = json!({"val": l.val, "cts": l.cts});
+                if let Some(e) = l.exp {
+                    v["exp"] = Value::String(e);
+                }
+                if let Some(au) = l.audience {
+                    v["audience"] = Value::String(au);
+                }
+                v
+            })
+            .collect(),
+        (Some(t), None) => public_labels(&mut conn, acting_id, &t)
+            .await
+            .map_err(db)?
+            .into_iter()
+            .map(|(val, cts, exp)| {
+                let mut v = json!({"val": val, "cts": cts});
+                if let Some(e) = exp {
+                    v["exp"] = Value::String(e);
+                }
+                v
+            })
+            .collect(),
+    };
+    let facts = LabelerFacts::read(&mut conn, acting_id).await.map_err(db)?;
+    let panel = ActionPanel::flags(a.seen.grants, "", s, &facts);
     let mut out = json!({
-        "labeler": a.seen.umbrae_id,
+        "labeler": a.seen.named,
         "subject": subject.to_json(),
+        "layer": layer,
         "labels": labels,
         "reports": [],
         "openReportCount": 0,
+        "events": [],
+        "actions": subject_actions(&a.seen, &panel),
     });
     // A labels-only labeler has no case space.
     if a.seen.kind == Kind::Moderation {
         let key = s.status_key();
-        if let Some(row) = status_row(&st.pool, a.seen.id, &key).await.map_err(db)? {
+        if let Some(row) = status_row(&st.pool, acting_id, &key).await.map_err(db)? {
             let mut v = status_view(&row);
             v["subject"] = subject.to_json();
             out["status"] = v;
         }
-        let mut reports = open_reports(&mut conn, a.seen.id, &key).await.map_err(db)?;
+        let mut reports = open_reports(&mut conn, acting_id, &key).await.map_err(db)?;
         out["openReportCount"] = reports.len().into();
         reports.truncate(MAX_REPORTS);
+        let events = recent_events(&mut conn, acting_id, &key)
+            .await
+            .map_err(db)?;
+        drop(conn);
+        let mut reporters: Vec<&str> = reports.iter().map(|r| r.4.as_str()).collect();
+        reporters.sort_unstable();
+        reporters.dedup();
+        let handles: std::collections::HashMap<&str, String> = futures_util::future::join_all(
+            reporters
+                .iter()
+                .map(|d| async move { handle_of(st, d).await.map(|h| (*d, h)) }),
+        )
+        .await
+        .into_iter()
+        .flatten()
+        .collect();
         out["reports"] = reports
-            .into_iter()
+            .iter()
             .map(|(id, status, reason_type, comment, by, at)| {
                 let mut v = json!({
                     "id": id,
                     "status": status,
                     "reasonType": reason_type,
                     "reportedBy": by,
-                    "createdAt": time(at),
+                    "createdAt": time(*at),
                 });
+                if let Some(h) = handles.get(by.as_str()) {
+                    v["reporterHandle"] = Value::String(h.clone());
+                }
                 if let Some(c) = comment {
-                    v["comment"] = Value::String(c);
+                    v["reason"] = Value::String(c.clone());
+                    v["comment"] = Value::String(c.clone());
                 }
                 v
             })
+            .collect();
+        out["events"] = events
+            .into_iter()
+            .map(
+                |(id, action, by, at, comment, create, negate, add, remove, hours)| {
+                    let mut v = json!({
+                        "id": id,
+                        "action": action,
+                        "createdBy": by,
+                        "createdAt": time(at),
+                    });
+                    if let Some(c) = comment {
+                        v["comment"] = Value::String(c);
+                    }
+                    for (k, list) in [
+                        ("createLabelVals", create),
+                        ("negateLabelVals", negate),
+                        ("addedTags", add),
+                        ("removedTags", remove),
+                    ] {
+                        if !list.is_empty() {
+                            v[k] = json!(list);
+                        }
+                    }
+                    if let Some(h) = hours {
+                        v["durationInHours"] = h.into();
+                    }
+                    v
+                },
+            )
             .collect();
     }
     tracing::debug!(event = "direct_subject_read", labeler_id = a.seen.id);
@@ -815,10 +1319,7 @@ pub async fn get_direct_subject<M, I, R, A, D>(
     State(route): State<DirectModerationRoute<M, I, R, A, D>>,
     headers: HeaderMap,
     body: Bytes,
-) -> Response
-where
-    M: MembershipSource,
-{
+) -> Response {
     let r = subject_read(&route, &headers, &body).await;
     answer(&route.emit.app.config, &headers, r)
 }
@@ -839,13 +1340,7 @@ async fn flag_targets(conn: &mut PgConnection, did: &str) -> Result<Vec<Value>, 
     .await?;
     let mut out = Vec::with_capacity(rows.len());
     for (id, target_did, name) in rows {
-        let list = crate::model::labeler::store::reasons(&mut *conn, id).await?;
-        let reasons: Vec<&str> = list
-            .reasons
-            .iter()
-            .filter(|r| list.accepts(&r.token))
-            .map(|r| r.token.as_str())
-            .collect();
+        let reasons = reason_types(&mut *conn, id).await?;
         let can_escalate = roles::grants_on(&mut *conn, did, id)
             .await?
             .is_some_and(|g| g.has(Permission::CasesTriage));
@@ -859,34 +1354,34 @@ async fn flag_targets(conn: &mut PgConnection, did: &str) -> Result<Vec<Value>, 
     Ok(out)
 }
 
-/// Labeler `labeler_id`'s policy names and severity levels, read from its
-/// instance settings as the action panel reads them for its pickers.
+/// Labeler `labeler_id`'s reason types a report or flag may name.
+async fn reason_types(
+    conn: &mut PgConnection,
+    labeler_id: i64,
+) -> Result<Vec<String>, sqlx::Error> {
+    let list = crate::model::labeler::store::reasons(conn, labeler_id).await?;
+    Ok(list
+        .reasons
+        .iter()
+        .filter(|r| list.accepts(&r.token))
+        .map(|r| r.token.clone())
+        .collect())
+}
+
+/// Labeler `labeler_id`'s policy names and severity levels, as the
+/// takedown's pickers and the strike count read them.
 async fn pickers(
     conn: &mut PgConnection,
     labeler_id: i64,
+    service_did: &str,
 ) -> Result<(Vec<String>, Vec<String>), sqlx::Error> {
-    async fn read(
-        conn: &mut PgConnection,
-        labeler_id: i64,
-        key: &str,
-    ) -> Result<serde_json::Map<String, Value>, sqlx::Error> {
-        let v: Option<Value> = sqlx::query_scalar(
-            "SELECT value FROM setting
-             WHERE scope = 'instance' AND key = $1 AND labeler_id = $2",
-        )
-        .bind(key)
-        .bind(labeler_id)
-        .fetch_optional(conn)
-        .await?;
-        Ok(v.and_then(|v| v.as_object().cloned()).unwrap_or_default())
-    }
-    let policies = read(&mut *conn, labeler_id, crate::model::settings::POLICY_LIST)
+    let policies = crate::model::settings::policy_list(&mut *conn, labeler_id, service_did)
         .await?
         .values()
         .filter_map(|v| v.get("name").and_then(Value::as_str))
         .map(str::to_owned)
         .collect();
-    let severities = read(conn, labeler_id, crate::model::settings::SEVERITY_LEVELS)
+    let severities = crate::model::settings::severity_levels(conn, labeler_id, service_did)
         .await?
         .keys()
         .cloned()
@@ -894,23 +1389,32 @@ async fn pickers(
     Ok((policies, severities))
 }
 
+/// Labeler `labeler_id`'s audiences, their members for `members`.
+async fn audiences(
+    conn: &mut PgConnection,
+    labeler_id: i64,
+    members: bool,
+) -> Result<Vec<Value>, sqlx::Error> {
+    Ok(umbrae_gate::audience_rows(conn, labeler_id)
+        .await?
+        .into_iter()
+        .map(|au| {
+            let mut v = json!({"id": au.id, "name": au.name});
+            if members {
+                v["members"] = json!(au.members);
+            }
+            v
+        })
+        .collect())
+}
+
 async fn labeler_read<M, I, R, A, D>(
     route: &DirectModerationRoute<M, I, R, A, D>,
     headers: &HeaderMap,
     body: &Bytes,
-) -> Result<Value, XrpcError>
-where
-    M: MembershipSource,
-{
+) -> Result<Value, XrpcError> {
     let st = &route.emit.app;
-    let a = admit(
-        st,
-        &*route.emit.intake.membership,
-        headers,
-        GET_DIRECT_LABELER,
-        body,
-    )
-    .await?;
+    let a = admit(st, headers, GET_DIRECT_LABELER, body).await?;
     roles::require(Some(a.seen.grants), Permission::CasesView)?;
     let mut conn = st.pool.acquire().await.map_err(db)?;
     let defs = crate::model::labeler::store::definitions(&mut conn, a.seen.id)
@@ -933,41 +1437,60 @@ where
     // An audience's members are the audience settings page's, which needs
     // `labeler.setup`.
     let members = a.seen.grants.has(Permission::LabelerSetup);
-    let audiences: Vec<Value> = umbrae_gate::audience_rows(&mut conn, a.seen.id)
-        .await
-        .map_err(db)?
-        .into_iter()
-        .map(|au| {
-            let mut v = json!({"id": au.id, "name": au.name});
-            if members {
-                v["members"] = json!(au.members);
-            }
-            v
-        })
-        .collect();
     let mut out = json!({
-        "labeler": a.seen.umbrae_id,
+        "labeler": a.seen.named,
         "name": a.seen.name,
         "kind": kind_str(a.seen.kind),
+        "umbrae": a.seen.umbrae,
+        "layers": a.seen.layers(),
         "labelValues": values,
-        "audiences": audiences,
+        "audiences": [],
+        "actions": labeler_actions(&a.seen),
     });
-    // Its reasons as its reasons record holds them (a moderation labeler's).
-    if let Some(mut r) = umbrae_gate::reasons_record(&mut conn, a.seen.id)
+    // The takedown's pickers, as the panel reads them.
+    let (policies, severities) = pickers(&mut conn, a.seen.id, st.config.service.did.as_str())
         .await
-        .map_err(db)?
-    {
-        if let Some(m) = r.as_object_mut() {
-            m.remove("$type");
-        }
-        out["reasons"] = r;
-    }
-    // The policy and severity pickers, as the action panel reads them.
-    let (policies, severities) = pickers(&mut conn, a.seen.id).await.map_err(db)?;
+        .map_err(db)?;
     out["policies"] = json!(policies);
     out["severityLevels"] = json!(severities);
-    if a.seen.kind == Kind::Moderation && a.seen.grants.has(Permission::CasesTriage) {
-        out["flagTargets"] = flag_targets(&mut conn, &a.did).await.map_err(db)?.into();
+    if a.seen.umbrae {
+        out["audiences"] = audiences(&mut conn, a.seen.id, members)
+            .await
+            .map_err(db)?
+            .into();
+    } else if let Some(layer) = a.seen.layer {
+        // The Umbrae layer's audiences, for a label on an Umbrae post.
+        out["umbraeAudiences"] = audiences(&mut conn, layer, members)
+            .await
+            .map_err(db)?
+            .into();
+    }
+    // The system values, where the member may apply them.
+    if a.seen.kind == Kind::Moderation
+        && let Ok(me) = Subject::account(&a.did)
+        && roles::authorize_label_event(Some(a.seen.grants), &me, ["!hide"], []).is_ok()
+    {
+        out["systemLabelValues"] = SYSTEM_VALUES
+            .iter()
+            .map(|(val, name)| json!({"identifier": val, "name": name}))
+            .collect();
+    }
+    if a.seen.kind == Kind::Moderation {
+        // Its reasons record as it holds them (an Umbrae labeler's).
+        if a.seen.umbrae
+            && let Some(mut r) = umbrae_gate::reasons_record(&mut conn, a.seen.id)
+                .await
+                .map_err(db)?
+        {
+            if let Some(m) = r.as_object_mut() {
+                m.remove("$type");
+            }
+            out["reasons"] = r;
+        }
+        out["reasonTypes"] = json!(reason_types(&mut conn, a.seen.id).await.map_err(db)?);
+        if a.seen.umbrae && a.seen.grants.has(Permission::CasesTriage) {
+            out["flagTargets"] = flag_targets(&mut conn, &a.did).await.map_err(db)?.into();
+        }
     }
     tracing::debug!(event = "direct_labeler_read", labeler_id = a.seen.id);
     Ok(out)
@@ -978,10 +1501,7 @@ pub async fn get_direct_labeler<M, I, R, A, D>(
     State(route): State<DirectModerationRoute<M, I, R, A, D>>,
     headers: HeaderMap,
     body: Bytes,
-) -> Response
-where
-    M: MembershipSource,
-{
+) -> Response {
     let r = labeler_read(&route, &headers, &body).await;
     answer(&route.emit.app.config, &headers, r)
 }

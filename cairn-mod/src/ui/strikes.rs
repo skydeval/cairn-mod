@@ -761,26 +761,51 @@ pub(crate) async fn prepare(
     f: &super::actions::Fields,
     ev: &mut Event,
 ) -> Result<Result<Follow, &'static str>, crate::error::Error> {
-    let pool = &st.pool;
+    prepare_with(
+        &st.pool,
+        &st.service_did,
+        &st.panel.thresholds,
+        f.text("policy"),
+        f.text("severity"),
+        ev,
+    )
+    .await
+}
+
+/// The panel's `prepare` from its parts: the pool, the service DID, the suspension
+/// thresholds, and the policy and severity level picked (the direct
+/// moderation surface's, as the panel's form gives them).
+///
+/// # Errors
+///
+/// A database error; `Ok(Err(..))` is a refusal for the form.
+// As `prepare`: only a takedown and its reversal carry strikes.
+#[allow(clippy::wildcard_enum_match_arm)]
+pub async fn prepare_with(
+    pool: &sqlx::PgPool,
+    service_did: &str,
+    thresholds: &crate::model::strikes::Thresholds,
+    policy: Option<String>,
+    severity: Option<String>,
+    ev: &mut Event,
+) -> Result<Result<Follow, &'static str>, crate::error::Error> {
     // The event's labeler's settings and case space.
     let labeler = ev.labeler_id;
     match ev.kind {
         EventType::Takedown => {
             let mut c = pool.acquire().await?;
-            let list =
-                crate::model::settings::policy_list(&mut c, labeler, &st.service_did).await?;
-            let policy = f.text("policy");
+            let list = crate::model::settings::policy_list(&mut c, labeler, service_did).await?;
             if !list.is_empty() && policy.is_none() {
                 return Ok(Err("Pick a policy for the takedown."));
             }
             if let Some(p) = &policy {
                 ev.policies = vec![p.clone()];
             }
-            let Some(sev_name) = f.text("severity") else {
+            let Some(sev_name) = severity else {
                 return Ok(Ok(Follow::Nothing));
             };
             let levels =
-                crate::model::settings::severity_levels(&mut c, labeler, &st.service_did).await?;
+                crate::model::settings::severity_levels(&mut c, labeler, service_did).await?;
             let Some(sev) = levels.get(&sev_name).map(Severity::of) else {
                 return Ok(Err("Unknown severity level."));
             };
@@ -791,7 +816,7 @@ pub(crate) async fn prepare(
                 Some(p) => previous_occurrences(pool, labeler, &did, p).await?,
                 None => 0,
             };
-            let rec = recommend(&sev, previous, active, &st.panel.thresholds);
+            let rec = recommend(&sev, previous, active, thresholds);
             ev.strike_count = i32::try_from(rec.strikes).ok();
             if rec.strikes != 0
                 && let Some(days) = sev.expiry_days.filter(|d| *d > 0)
@@ -841,11 +866,26 @@ pub async fn follow_up<E: Emit>(
     ev: &Event,
     follow: Follow,
 ) -> Result<Steps, sqlx::Error> {
+    follow_up_with(&st.pool, &st.panel.thresholds, e, ev, follow).await
+}
+
+/// [`follow_up`] from its parts: the pool and the suspension thresholds.
+///
+/// # Errors
+///
+/// A database error.
+pub async fn follow_up_with<E: Emit>(
+    pool: &sqlx::PgPool,
+    thresholds: &crate::model::strikes::Thresholds,
+    e: &E,
+    ev: &Event,
+    follow: Follow,
+) -> Result<Steps, sqlx::Error> {
     match follow {
         Follow::Nothing => Ok(Steps::default()),
-        Follow::Crossed(h) => after_record_takedown(&st.pool, e, ev, h).await,
+        Follow::Crossed(h) => after_record_takedown(pool, e, ev, h).await,
         Follow::Reduced { before, removed } => {
-            after_record_reversal(&st.pool, e, ev, before, removed, &st.panel.thresholds).await
+            after_record_reversal(pool, e, ev, before, removed, thresholds).await
         }
     }
 }

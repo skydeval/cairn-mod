@@ -85,7 +85,7 @@ use crate::model::reports::{check_no_nul, check_no_nul_all};
 use crate::model::scope::MembershipSource;
 use crate::model::snapshot::chain::{AppviewSource, IndexSource};
 use crate::model::snapshot::e5::RequestBudget;
-use crate::model::subject::SubjectKind;
+use crate::model::subject::{Subject, SubjectKind};
 use crate::outbox::pusher::PusherHandle;
 use crate::outbox::rows::{TargetResolver, caller_blob_cids};
 
@@ -303,13 +303,45 @@ fn required<T>(v: Option<T>, msg: &'static str) -> Result<T, XrpcError> {
 // Event types outside the arms carry no extra fields.
 #[allow(clippy::wildcard_enum_match_arm)]
 fn parse(input: Input, created_by: &str) -> Result<(Event, Vec<String>, Option<Value>), XrpcError> {
-    let kind = EventType::from_lexicon_type(&input.event.kind)?;
+    EventType::from_lexicon_type(&input.event.kind)?;
     let (subject, cid) = parse_subject(&input.subject)?;
-    let e = input.event;
+    let ev = build(input.event, subject, cid, input.external_id, created_by)?;
+    Ok((ev, input.subject_blob_cids, input.mod_tool))
+}
+
+/// Step 2 for a subject another surface has already parsed (the direct
+/// moderation surface's): the `event` object, read as this method reads
+/// it, on `subject` with the version `cid`.
+///
+/// # Errors
+///
+/// `400 UnsupportedEvent` for a type outside the union, `400
+/// InvalidRequest` for a malformed event.
+pub(crate) fn event_of(
+    event: Value,
+    subject: Subject,
+    cid: Option<String>,
+    created_by: &str,
+) -> Result<Event, XrpcError> {
+    let e: EventInput =
+        serde_json::from_value(event).map_err(|_| invalid("event must be an event object"))?;
+    build(e, subject, cid, None, created_by)
+}
+
+// Event types outside the arms carry no extra fields.
+#[allow(clippy::wildcard_enum_match_arm)]
+fn build(
+    e: EventInput,
+    subject: Subject,
+    cid: Option<String>,
+    external_id: Option<String>,
+    created_by: &str,
+) -> Result<Event, XrpcError> {
+    let kind = EventType::from_lexicon_type(&e.kind)?;
     let mut ev = Event::new(kind, subject, created_by);
     ev.subject_cid = cid;
     ev.comment.clone_from(&e.comment);
-    ev.external_id = input.external_id;
+    ev.external_id = external_id;
     if kind.carries_strikes() {
         parse_strikes(&mut ev, &e)?;
     }
@@ -419,7 +451,7 @@ fn parse(input: Input, created_by: &str) -> Result<(Event, Vec<String>, Option<V
         }
         _ => {}
     }
-    Ok((ev, input.subject_blob_cids, input.mod_tool))
+    Ok(ev)
 }
 
 /// Step 3: one permission per event type ([`roles::CALL_SITES`]).

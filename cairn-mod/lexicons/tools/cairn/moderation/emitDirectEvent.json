@@ -4,14 +4,14 @@
   "defs": {
     "main": {
       "type": "procedure",
-      "description": "A team member's moderation event on an Umbrae labeler, checked and written as the moderation service's own action panel writes it for that member there. On a moderation labeler: a label (created and negated values, an optional audience and durationInHours), a comment, an escalation, an acknowledgement, or a flag to a public moderation labeler. On a labels-only labeler: a label creating or negating one value. Auth: the member's own service JWT, aud the service's DID exactly, lxm this method. Served at /direct/xrpc/ on the service's own origin only. Membership and the labeler are checked before anything else in the body is read: a non-member, a member who does not see the labeler, an unknown id, a public labeler's DID, and any id while Umbrae labelers are off all get InvalidRequest 'labeler not available', and nothing is written.",
+      "description": "A team member's moderation event on a labeler of this service they hold a role on, checked and written as the moderation service's own action panel writes it for that member there: the same role check per event type, the labeler's own values and reasons, the same event path, strikes and follow-ups. On a public moderation labeler a kryphocron post is carried out by its kryphocron identity and an Umbrae post by its Umbrae layer (refused with SubjectOutOfScope while that layer is off). On a moderation labeler: a label, comment, escalation, acknowledgement, takedown or its reversal, mute or unmute (of the subject or a reporter), tag, or resolveAppeal, any of them with a reportAction resolving the reports it names; a scheduled takedown of an account; or, from an Umbrae moderation labeler, a flag to a public moderation labeler. On a labels-only labeler: a label creating or negating one value. Auth: the member's own service JWT, aud the service's DID exactly, lxm this method. Served at /direct/xrpc/ on the service's own origin only. The labeler is checked before anything else in the body is read: a caller with no role on it, an unknown id, a draft or disabled labeler, an Umbrae layer named on its own, and any Umbrae id while Umbrae labelers are off all get InvalidRequest 'labeler not available', and nothing is written. No community membership is asked.",
       "input": {
         "encoding": "application/json",
         "schema": {
           "type": "object",
           "required": ["labeler", "subject", "event"],
           "properties": {
-            "labeler": { "type": "string", "format": "did", "description": "The Umbrae labeler's id." },
+            "labeler": { "type": "string", "format": "did", "description": "A public labeler's public DID, or an Umbrae labeler's id, as getDirectPermissions lists it." },
             "subject": {
               "type": "union",
               "refs": [
@@ -27,11 +27,23 @@
                 "tools.ozone.moderation.defs#modEventComment",
                 "tools.ozone.moderation.defs#modEventEscalate",
                 "tools.ozone.moderation.defs#modEventAcknowledge",
+                "tools.ozone.moderation.defs#modEventTakedown",
+                "tools.ozone.moderation.defs#modEventReverseTakedown",
+                "tools.ozone.moderation.defs#modEventMute",
+                "tools.ozone.moderation.defs#modEventUnmute",
+                "tools.ozone.moderation.defs#modEventMuteReporter",
+                "tools.ozone.moderation.defs#modEventUnmuteReporter",
+                "tools.ozone.moderation.defs#modEventTag",
+                "tools.ozone.moderation.defs#modEventResolveAppeal",
+                "tools.ozone.moderation.scheduleAction#takedown",
                 "tools.cairn.moderation.defs#flagEvent"
               ],
-              "description": "A labels-only labeler takes modEventLabel only, with one value in createLabelVals or negateLabelVals. An event may carry policies (strings) and severityLevel as a takedown or its reversal does; they go only with those, which an Umbrae labeler refuses, so on any event taken here they are InvalidRequest."
+              "description": "Read as tools.ozone.moderation.emitEvent reads it; a label's createLabelVals and negateLabelVals default to empty. A takedown names at most one policy (in policies; required when the labeler has a policy list) and a severityLevel, as the panel's pickers do; the strike count and expiry are the labeler's, as the panel counts them, never the body's. policies and severityLevel on any other event are InvalidRequest. A labels-only labeler takes modEventLabel only, with one value in createLabelVals or negateLabelVals."
             },
-            "audience": { "type": "string", "description": "A label event only: the id (record key) of one of the labeler's audiences, which alone may see the labels created." }
+            "audience": { "type": "string", "description": "A label event on an Umbrae labeler or an Umbrae layer only: the id (record key) of one of its audiences, which alone may see the labels created." },
+            "subjectBlobCids": { "type": "array", "items": { "type": "string", "format": "cid" }, "description": "A record's label, takedown, mute or unmute: the blobs it covers, as on emitEvent." },
+            "reportAction": { "type": "unknown", "description": "As on tools.ozone.moderation.emitEvent: the reports this event resolves ({ids, note?} or {types} or {all}), closed linked to it. A moderation labeler only." },
+            "scheduling": { "type": "unknown", "description": "With a scheduleAction#takedown only: as tools.ozone.moderation.scheduleAction's scheduling (executeAt, or executeAfter with an optional executeUntil)." }
           }
         }
       },
@@ -40,25 +52,27 @@
         "schema": {
           "type": "object",
           "properties": {
-            "eventId": { "type": "integer", "description": "The event written; for a flag, the escalation on the Umbrae labeler. Absent for a labels-only labeler's label." },
+            "eventId": { "type": "integer", "description": "The event written; for a flag, the escalation on the Umbrae labeler. Absent for a labels-only labeler's label and a scheduled takedown." },
             "flagId": { "type": "integer", "description": "A flag's id." },
-            "createdAt": { "type": "string", "format": "datetime" }
+            "createdAt": { "type": "string", "format": "datetime" },
+            "steps": { "type": "array", "items": { "type": "string" }, "description": "A takedown's or reversal's strike follow-ups (an account suspension the thresholds call for, a tier reduction), one line each, as the panel shows them." },
+            "succeeded": { "type": "array", "items": { "type": "string" }, "description": "A scheduled takedown: as scheduleAction answers it." },
+            "failed": { "type": "array", "items": { "type": "unknown" }, "description": "A scheduled takedown: as scheduleAction answers it." }
           }
         }
       },
       "errors": [
-        { "name": "InvalidRequest", "description": "labeler not available (see above); a malformed event, subject, value, duration or flag target; or policies or severityLevel on an event other than a takedown or its reversal." },
-        { "name": "MembershipUnavailable", "description": "The caller's membership could not be checked; try again." },
-        { "name": "AuthenticationRequired", "description": "Not the member's service JWT for this method, addressed to this service; or the caller's role on the labeler lacks the event's permission (named in the message): cases.triage for a comment, escalation, acknowledgement or flag, labels.apply for a label, labels.system for a ! value." },
-        { "name": "UnsupportedEvent", "description": "Any other event type, or anything but a label on a labels-only labeler." },
-        { "name": "UmbraeLabelerCannotTakeDown", "description": "A takedown, its reversal, or a !takedown or !suspend value." },
-        { "name": "UmbraeLabelerNoEmail", "description": "An email." },
-        { "name": "UmbraeLabelerUnsupported", "description": "A chat subject, or age assurance." },
+        { "name": "InvalidRequest", "description": "labeler not available (see above); a malformed event, subject, value, duration, reportAction, scheduling or flag target; more than one policy, a missing policy where the labeler has a list, an unknown severity level; or policies or severityLevel on an event other than a takedown or its reversal." },
+        { "name": "AuthenticationRequired", "description": "Not the member's service JWT for this method, addressed to this service; or the caller's role on the labeler lacks the event's permission (named in the message): cases.triage for a comment, escalation, acknowledgement, tag, resolveAppeal or flag, labels.apply for a label, takedowns for a takedown or reversal, mutes for a mute, scheduled for a scheduled takedown." },
+        { "name": "UnsupportedEvent", "description": "Any other event type, anything but a label on a labels-only labeler, or a flag from a public labeler." },
+        { "name": "UmbraeLabelerCannotTakeDown", "description": "On an Umbrae labeler: a takedown, its reversal, a scheduled takedown, or a !takedown or !suspend value (a community labeler's takedown of a post in its community excepted)." },
+        { "name": "UmbraeLabelerNoEmail", "description": "An email to an Umbrae labeler." },
+        { "name": "UmbraeLabelerUnsupported", "description": "A chat subject, or age assurance, on an Umbrae labeler." },
         { "name": "UseTakedownEvent", "description": "A label naming !takedown or !suspend." },
         { "name": "UnknownAudience", "description": "The audience is not one of the labeler's audiences." },
-        { "name": "SubjectOutOfScope", "description": "A kryphocron post; a label on an Umbrae repost cairn holds no version of; on a labels-only labeler, anything but an account or an app.bsky record." },
+        { "name": "SubjectOutOfScope", "description": "A kryphocron post on a labeler with no kryphocron identity; an Umbrae post on a labeler whose Umbrae layer is off; a subject outside the community's scope; on a labels-only labeler, anything but an account or an app.bsky record." },
         { "name": "InvalidReasonType", "description": "A flag's reasonType is not one of the target's." },
-        { "name": "UmbraePostUriInText", "description": "A flag's comment names an Umbrae post." },
+        { "name": "UmbraePostUriInText", "description": "A public labeler's text, or a flag's comment, names an Umbrae post." },
         { "name": "UmbraePostsUnavailable", "description": "Umbrae posts are not available on this service." },
         { "name": "SubjectBusy", "description": "The subject is being written by another request; try again." },
         { "name": "LabelWriteFailed", "description": "A labels-only label could not be written; try again." }

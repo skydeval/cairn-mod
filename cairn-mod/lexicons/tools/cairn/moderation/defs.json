@@ -32,6 +32,15 @@
         "comment": { "type": "string", "description": "For the target's moderators. It must not name an Umbrae post." },
         "escalateTarget": { "type": "boolean", "default": false, "description": "Also escalate the target's case; it takes effect only where the caller holds cases.triage on the target." }
       }
+    },
+    "directAction": {
+      "type": "string",
+      "description": "An action the action panel offers a member, as the direct moderation methods list it. label: modEventLabel. comment, escalate, acknowledge, tag, resolveAppeal: the event of that name. resolve: any offered event with a reportAction closing the reports it names. takedown, reverseTakedown: modEventTakedown and modEventReverseTakedown, with a policy and a severity level. mute, unmute, muteReporter, unmuteReporter: the event of that name. schedule: tools.ozone.moderation.scheduleAction#takedown with scheduling, on an account. flag: tools.cairn.moderation.defs#flagEvent.",
+      "knownValues": [
+        "label", "comment", "escalate", "acknowledge", "tag", "resolve", "resolveAppeal",
+        "takedown", "reverseTakedown", "mute", "unmute", "muteReporter", "unmuteReporter",
+        "schedule", "flag"
+      ]
     }
   }
 }

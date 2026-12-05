@@ -4,14 +4,14 @@
   "defs": {
     "main": {
       "type": "procedure",
-      "description": "What the Moderate dialog offers on one Umbrae labeler: its label values (its active definitions), its audiences, and, for a caller holding cases.triage on a moderation labeler, the public labelers a flag may go to. An audience's members are given only to a caller holding labeler.setup there. Needs a role on the labeler (cases.view). Same auth, membership and labeler checks as emitDirectEvent: anything unavailable is InvalidRequest 'labeler not available'.",
+      "description": "What a client needs to draw the action panel on one labeler for the caller: its label values (its active definitions) and the system values the caller may apply, its audiences (an Umbrae labeler's, or a public labeler's Umbrae layer's as umbraeAudiences), its reasons, the policy names and severity levels the takedown's pickers offer, the public labelers a flag may go to (an Umbrae moderation labeler, for a caller holding cases.triage), and the actions the caller may take there. An audience's members are given only to a caller holding labeler.setup there. Needs a role on the labeler (cases.view). Same auth and labeler checks as emitDirectEvent: anything unavailable is InvalidRequest 'labeler not available'.",
       "input": {
         "encoding": "application/json",
         "schema": {
           "type": "object",
           "required": ["labeler"],
           "properties": {
-            "labeler": { "type": "string", "format": "did", "description": "The Umbrae labeler's id." }
+            "labeler": { "type": "string", "format": "did", "description": "A public labeler's public DID, or an Umbrae labeler's id." }
           }
         }
       },
@@ -19,23 +19,28 @@
         "encoding": "application/json",
         "schema": {
           "type": "object",
-          "required": ["labeler", "name", "kind", "labelValues", "audiences", "policies", "severityLevels"],
+          "required": ["labeler", "name", "kind", "umbrae", "layers", "labelValues", "audiences", "policies", "severityLevels", "actions"],
           "properties": {
             "labeler": { "type": "string", "format": "did" },
             "name": { "type": "string" },
             "kind": { "type": "string", "knownValues": ["moderation", "labels_only"] },
+            "umbrae": { "type": "boolean" },
+            "layers": { "type": "array", "items": { "type": "string", "knownValues": ["public", "kryphocron", "umbrae"] } },
             "labelValues": { "type": "array", "items": { "type": "ref", "ref": "#labelValue" } },
-            "audiences": { "type": "array", "items": { "type": "ref", "ref": "#audience" }, "description": "Oldest first." },
-            "reasons": { "type": "unknown", "description": "The labeler's tools.umbrae.labelerReasons record without its $type: its reason groups and reasons, with tokens and display names. Absent when the labeler has none (a labels-only labeler)." },
-            "policies": { "type": "array", "items": { "type": "string" }, "description": "The policy names the action panel's policy picker offers on this labeler." },
-            "severityLevels": { "type": "array", "items": { "type": "string" }, "description": "The severity level names the action panel's severity picker offers on this labeler." },
-            "flagTargets": { "type": "array", "items": { "type": "ref", "ref": "#flagTarget" } }
+            "systemLabelValues": { "type": "array", "items": { "type": "ref", "ref": "#systemLabelValue" }, "description": "The ! values the panel offers the caller (a moderation labeler); absent when the caller may apply none." },
+            "audiences": { "type": "array", "items": { "type": "ref", "ref": "#audience" }, "description": "An Umbrae labeler's, oldest first; empty on a public labeler." },
+            "umbraeAudiences": { "type": "array", "items": { "type": "ref", "ref": "#audience" }, "description": "A public moderation labeler's Umbrae layer's, while it is on: a label on an Umbrae post may name one." },
+            "reasons": { "type": "unknown", "description": "An Umbrae moderation labeler's tools.umbrae.labelerReasons record without its $type: its reason groups and reasons, with tokens and display names." },
+            "reasonTypes": { "type": "array", "items": { "type": "string" }, "description": "A moderation labeler's reason types a report or flag may name." },
+            "policies": { "type": "array", "items": { "type": "string" }, "description": "The policy names the takedown's policy picker offers on this labeler; a takedown must name one when this is not empty." },
+            "severityLevels": { "type": "array", "items": { "type": "string" }, "description": "The severity level names the takedown's severity picker offers on this labeler." },
+            "flagTargets": { "type": "array", "items": { "type": "ref", "ref": "#flagTarget" } },
+            "actions": { "type": "array", "items": { "type": "ref", "ref": "tools.cairn.moderation.defs#directAction" }, "description": "The actions the panel offers the caller on this labeler." }
           }
         }
       },
       "errors": [
         { "name": "InvalidRequest", "description": "labeler not available." },
-        { "name": "MembershipUnavailable", "description": "The caller's membership could not be checked; try again." },
         { "name": "AuthenticationRequired", "description": "Not the member's service JWT for this method, addressed to this service." }
       ]
     },
@@ -49,6 +54,14 @@
         "defaultSetting": { "type": "string", "knownValues": ["ignore", "warn", "hide"] },
         "adultOnly": { "type": "boolean" },
         "locales": { "type": "array", "items": { "type": "ref", "ref": "com.atproto.label.defs#labelValueDefinitionStrings" } }
+      }
+    },
+    "systemLabelValue": {
+      "type": "object",
+      "required": ["identifier", "name"],
+      "properties": {
+        "identifier": { "type": "string", "knownValues": ["!hide", "!warn", "!no-unauthenticated"] },
+        "name": { "type": "string" }
       }
     },
     "audience": {

@@ -36,6 +36,7 @@ const TRIAGE: &str = "did:plc:triagezaaaaaaaaaaaaaaaaa";
 const VERIFIER: &str = "did:plc:verifierzaaaaaaaaaaaaaaa";
 const ADMIN: &str = "did:plc:adminzaaaaaaaaaaaaaaaaaa";
 const STRANGER: &str = "did:plc:strangerzaaaaaaaaaaaaaaa";
+const NOBODY: &str = "did:plc:nobodyzaaaaaaaaaaaaaaaaa";
 
 const DEFS: &str = "tools.ozone.moderation.defs";
 const ALL: [&str; 4] = [
@@ -125,6 +126,14 @@ async fn setup(pool: &PgPool, enabled: bool) -> T {
     let mut h = intake(pool, scoped(Mode::Community));
     let mut c = (*h.config).clone();
     c.prism.umbrae_posts = UmbraePosts::Read;
+    // The author's PDS is a takedown target, so a takedown writes outbox rows.
+    c.enforcement.pds = vec![crate::config::PdsTarget {
+        current: crate::config::PdsIdentity {
+            url: crate::config::normalize_url(crate::intake::tests::PDS).unwrap(),
+            did: Did::parse("did:web:pds.example").unwrap(),
+        },
+        previous: Vec::new(),
+    }];
     h.config = Arc::new(c);
     *h.index.umbrae.lock().unwrap() = true;
     *h.index.answer.lock().unwrap() =
@@ -337,10 +346,34 @@ async fn only_the_members_own_token_is_answered(pool: PgPool) {
             .is_empty()
     );
     assert_eq!(writes(&pool).await, before);
-    let a = ask(&t, &m, GET_DIRECT_PERMISSIONS, &json!({})).await;
-    assert_eq!(a.status, 200, "{}", a.body);
-    let calls = t.route.emit.intake.membership.calls.lock().unwrap().clone();
-    assert_eq!(calls, [(E1Caller::Request, vec![MODERATOR.to_owned()])]);
+    // The team is cairn's own roster: prism is never asked, and a member
+    // prism does not count (or cannot answer for) is still answered.
+    *t.route.emit.intake.membership.member.lock().unwrap() = false;
+    *t.route.emit.intake.membership.fail.lock().unwrap() = true;
+    if cfg!(feature = "umbrae") {
+        let a = ask(&t, &m, GET_DIRECT_PERMISSIONS, &json!({})).await;
+        assert_eq!(a.status, 200, "{}", a.body);
+        assert_eq!(
+            a.body["labelers"].as_array().unwrap().len(),
+            2,
+            "{}",
+            a.body
+        );
+        let a = ask(&t, &m, EMIT_DIRECT_EVENT, &ev(UMBRAE, comment())).await;
+        assert_eq!(a.status, 200, "{}", a.body);
+    }
+    assert!(
+        t.route
+            .emit
+            .intake
+            .membership
+            .calls
+            .lock()
+            .unwrap()
+            .iter()
+            .all(|(c, _)| *c != E1Caller::Request),
+        "no membership asked for the caller"
+    );
 }
 
 /// One byte-identical answer, and nothing written, for a member who does not
@@ -379,10 +412,27 @@ async fn a_caller_the_labeler_is_not_there_for_learns_nothing(pool: PgPool) {
         json!(UMBRAE),
         json!(TAGS),
         json!(UNUSED),
-        json!(SERVICE),
+        json!(KRYPHOCRON_DID),
         json!(3),
         Value::Null,
     ];
+    // Someone with no role anywhere, whatever the body names.
+    let nobody = t.e.issuer(NOBODY);
+    for l in named.iter().chain([&json!(SERVICE)]) {
+        for (nsid, b) in bodies(l.clone()) {
+            answers.push((
+                format!("nobody {nsid} {l}"),
+                ask(&t, &nobody, nsid, &b).await,
+            ));
+        }
+    }
+    // A member with no role on the primary, asking for it.
+    for (nsid, b) in bodies(json!(SERVICE)) {
+        answers.push((
+            format!("moderator {nsid} primary"),
+            ask(&t, &moderator, nsid, &b).await,
+        ));
+    }
     // A member with no role on the Umbrae labelers and no instance role.
     for l in &named {
         for (nsid, b) in bodies(l.clone()) {
@@ -411,16 +461,6 @@ async fn a_caller_the_labeler_is_not_there_for_learns_nothing(pool: PgPool) {
             ));
         }
     }
-    // A non-member, whatever the body names.
-    *t.route.emit.intake.membership.member.lock().unwrap() = false;
-    for l in &named {
-        for (nsid, b) in bodies(l.clone()) {
-            answers.push((
-                format!("non-member {nsid} {l}"),
-                ask(&t, &moderator, nsid, &b).await,
-            ));
-        }
-    }
     let one = &answers[0].1.bytes;
     for (why, a) in &answers {
         assert_eq!(a.status, 400, "{why}");
@@ -431,26 +471,15 @@ async fn a_caller_the_labeler_is_not_there_for_learns_nothing(pool: PgPool) {
         json!({"error": "InvalidRequest", "message": "labeler not available"})
     );
     assert_eq!(writes(&pool).await, before, "nothing written");
-    for (who, base) in [
-        (&moderator, &t.base),
-        (&stranger, &t.base),
-        (&moderator, &off),
-    ] {
+    for (who, base) in [(&nobody, &t.base), (&moderator, &off)] {
         let a = ask_at(base, who, GET_DIRECT_PERMISSIONS, &json!({})).await;
         assert_eq!((a.status, a.body), (200, json!({"labelers": []})));
     }
-    *t.route.emit.intake.membership.member.lock().unwrap() = true;
+    // The stranger sees the primary alone, where they hold a role.
     let a = ask(&t, &stranger, GET_DIRECT_PERMISSIONS, &json!({})).await;
-    assert_eq!(a.body, json!({"labelers": []}), "a stranger sees none");
-    // E1 down: try again, and still nothing listed.
-    *t.route.emit.intake.membership.fail.lock().unwrap() = true;
-    let a = ask(&t, &moderator, EMIT_DIRECT_EVENT, &ev(UMBRAE, comment())).await;
-    assert_eq!(
-        (a.status, a.body["error"].clone()),
-        (503, json!("MembershipUnavailable"))
-    );
-    let a = ask(&t, &moderator, GET_DIRECT_PERMISSIONS, &json!({})).await;
-    assert_eq!(a.body, json!({"labelers": []}));
+    let list = a.body["labelers"].as_array().unwrap();
+    assert_eq!(list.len(), 1, "{}", a.body);
+    assert_eq!(list[0]["labeler"], SERVICE);
     assert_eq!(writes(&pool).await, before);
 }
 
@@ -600,11 +629,6 @@ async fn the_permission_per_event_type_is_the_panels(pool: PgPool) {
             UMBRAE,
             json!({"$type": format!("{DEFS}#modEventEmail"), "subjectLine": "x"}),
             "UmbraeLabelerNoEmail",
-        ),
-        (
-            UMBRAE,
-            json!({"$type": format!("{DEFS}#modEventMute"), "durationInHours": 1}),
-            "UnsupportedEvent",
         ),
         (TAGS, comment(), "UnsupportedEvent"),
         (TAGS, flag_event(), "UnsupportedEvent"),
@@ -934,4 +958,212 @@ async fn each_method_answers_for_the_labeler(pool: PgPool) {
     .await;
     assert_eq!(a.body["error"], "UmbraePostsUnavailable", "{}", a.body);
     assert_eq!(writes(&pool).await, before);
+}
+
+fn takedown() -> Value {
+    json!({"$type": format!("{DEFS}#modEventTakedown")})
+}
+
+/// What a takedown of account `did` left: its events, outbox rows and
+/// labels, without ids or times.
+async fn takedown_rows(pool: &PgPool, did: &str) -> Vec<Value> {
+    let events: Vec<(String, i64, String)> = sqlx::query_as(
+        "SELECT action, labeler_id, created_by FROM moderation_event
+         WHERE subject_did = $1 ORDER BY id",
+    )
+    .bind(did)
+    .fetch_all(pool)
+    .await
+    .unwrap();
+    let outbox: Vec<(String, String, bool)> = sqlx::query_as(
+        "SELECT kind, target_did, applied FROM enforcement_outbox WHERE did = $1 ORDER BY id",
+    )
+    .bind(did)
+    .fetch_all(pool)
+    .await
+    .unwrap();
+    let labels: Vec<(String, String, bool)> =
+        sqlx::query_as("SELECT src, val, neg FROM label WHERE uri = $1 ORDER BY id")
+            .bind(did)
+            .fetch_all(pool)
+            .await
+            .unwrap();
+    vec![json!(events), json!(outbox), json!(labels)]
+}
+
+/// On a public moderation labeler the role gates each action as the panel
+/// does (triage may comment but not take down; a moderator may), the
+/// actions listed say the same, and a takedown through the direct method
+/// leaves the same events, outbox rows and labels as the UI's service
+/// layer writing it.
+#[crate::testing::cairn_test]
+async fn a_public_labelers_takedown_is_the_panels(pool: PgPool) {
+    let t = setup(&pool, true).await;
+    assign(&pool, MODERATOR, 1, "moderator").await;
+    assign(&pool, TRIAGE, 1, "triage").await;
+    let moderator = t.e.issuer(MODERATOR);
+    let triage = t.e.issuer(TRIAGE);
+    // The actions each is offered.
+    let offered = |a: &Answer| -> Vec<String> {
+        let l = a.body["labelers"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|l| l["labeler"] == SERVICE)
+            .unwrap()
+            .clone();
+        assert_eq!(l["kind"], "moderation");
+        assert!(
+            l["layers"]
+                .as_array()
+                .unwrap()
+                .contains(&json!("kryphocron"))
+        );
+        serde_json::from_value(l["actions"].clone()).unwrap()
+    };
+    let tr = offered(&ask(&t, &triage, GET_DIRECT_PERMISSIONS, &json!({})).await);
+    assert!(tr.contains(&"comment".to_owned()) && !tr.contains(&"takedown".to_owned()));
+    let mo = offered(&ask(&t, &moderator, GET_DIRECT_PERMISSIONS, &json!({})).await);
+    assert!(mo.contains(&"takedown".to_owned()) && mo.contains(&"label".to_owned()));
+    // Triage: a comment is written, a takedown refused with nothing written.
+    let mut on_reporter = ev(SERVICE, comment());
+    on_reporter["subject"]["did"] = json!(REPORTER);
+    let a = ask(&t, &triage, EMIT_DIRECT_EVENT, &on_reporter).await;
+    assert_eq!(a.status, 200, "{}", a.body);
+    let before = writes(&pool).await;
+    let a = ask(&t, &triage, EMIT_DIRECT_EVENT, &ev(SERVICE, takedown())).await;
+    assert_eq!(a.status, 401, "{}", a.body);
+    assert_eq!(a.body["error"], "AuthenticationRequired");
+    assert_eq!(writes(&pool).await, before);
+    // The moderator's takedown, directly and through the UI's service layer.
+    let a = ask(&t, &moderator, EMIT_DIRECT_EVENT, &ev(SERVICE, takedown())).await;
+    assert_eq!(a.status, 200, "{}", a.body);
+    let mut conn = pool.acquire().await.unwrap();
+    let grants = roles::grants_on(&mut conn, MODERATOR, 1)
+        .await
+        .unwrap()
+        .unwrap();
+    drop(conn);
+    let other = "did:plc:otherzaaaaaaaaaaaaaaaaaa";
+    let mut ui = Event::new(
+        EventType::Takedown,
+        crate::model::subject::Subject::account(other).unwrap(),
+        MODERATOR,
+    );
+    ui.labeler_id = 1;
+    crate::ui::service::UiService::emit_to(&t.route.emit, grants, ui, Vec::new(), None)
+        .await
+        .unwrap();
+    let direct = takedown_rows(&pool, AUTHOR).await;
+    assert_eq!(direct, takedown_rows(&pool, other).await);
+    assert_ne!(direct[1], json!([]), "outbox rows written: {direct:?}");
+    // getDirectSubject: taken down, the takedown among its events, and the
+    // moderator offered the reversal while triage is not.
+    let body = json!({"labeler": SERVICE, "subject": repo_ref()});
+    let a = ask(&t, &moderator, GET_DIRECT_SUBJECT, &body).await;
+    assert_eq!(a.status, 200, "{}", a.body);
+    assert_eq!(a.body["layer"], "public");
+    assert_eq!(a.body["status"]["takendown"], true, "{}", a.body);
+    assert_eq!(a.body["events"][0]["action"], "modEventTakedown");
+    assert!(
+        a.body["actions"]
+            .as_array()
+            .unwrap()
+            .contains(&json!("reverseTakedown"))
+    );
+    let a = ask(&t, &triage, GET_DIRECT_SUBJECT, &body).await;
+    assert!(
+        !a.body["actions"]
+            .as_array()
+            .unwrap()
+            .contains(&json!("reverseTakedown"))
+    );
+}
+
+/// On the primary a kryphocron post's label is its kryphocron identity's,
+/// and an Umbrae post's event is its Umbrae layer's: refused, saying so,
+/// while that layer is off, and written on the layer's row once it is on.
+#[cfg(feature = "umbrae")]
+#[crate::testing::cairn_test]
+async fn the_primarys_layers_act_on_their_subjects(pool: PgPool) {
+    use crate::intake::tests::{cid_of, e5_version};
+    use crate::model::subject::POST_PRIVATE;
+    let t = setup(&pool, true).await;
+    assign(&pool, MODERATOR, 1, "moderator").await;
+    let moderator = t.e.issuer(MODERATOR);
+    // A kryphocron post: the label is signed as the kryphocron identity.
+    let uri = format!("at://{AUTHOR}/{POST_PRIVATE}/3kp");
+    let v = json!({"$type": POST_PRIVATE, "n": 1});
+    *t.route.emit.intake.index.answer.lock().unwrap() = Some(e5_version(&v));
+    let subject = json!({"$type": "com.atproto.repo.strongRef", "uri": uri, "cid": cid_of(&v)});
+    let a = ask(
+        &t,
+        &moderator,
+        EMIT_DIRECT_EVENT,
+        &json!({"labeler": SERVICE, "subject": subject, "event": label(&["!warn"], &[])}),
+    )
+    .await;
+    assert_eq!(a.status, 200, "{}", a.body);
+    let src: Vec<String> = sqlx::query_scalar("SELECT src FROM label WHERE uri = $1")
+        .bind(&uri)
+        .fetch_all(&pool)
+        .await
+        .unwrap();
+    assert_eq!(src, [KRYPHOCRON_DID]);
+    let a = ask(
+        &t,
+        &moderator,
+        GET_DIRECT_SUBJECT,
+        &json!({"labeler": SERVICE, "subject": subject}),
+    )
+    .await;
+    assert_eq!(a.body["layer"], "kryphocron", "{}", a.body);
+    assert_eq!(a.body["labels"][0]["val"], "!warn", "{}", a.body);
+    // An Umbrae post: refused while the primary's Umbrae layer is off.
+    let post = json!({
+        "$type": crate::xrpc::direct_report::UMBRAE_POST_REF,
+        "uri": format!(
+            "at:space/{AUTHOR}/tools.umbrae.space/3kgroupaaaaa2/{AUTHOR}/tools.umbrae.post/3kpostaaaaaa2"
+        ),
+    });
+    let on_post = json!({"labeler": SERVICE, "subject": post, "event": comment()});
+    let before = writes(&pool).await;
+    let a = ask(&t, &moderator, EMIT_DIRECT_EVENT, &on_post).await;
+    assert_eq!(a.status, 400, "{}", a.body);
+    assert_eq!(a.body["error"], "SubjectOutOfScope", "{}", a.body);
+    assert_eq!(writes(&pool).await, before);
+    // With it on, the event is the layer's.
+    let twin = crate::umbrae_labeler::twin::enable(
+        &pool,
+        "operator",
+        1,
+        &crate::umbrae_labeler::twin::Settings {
+            apps: vec!["https://prism.example/umbrae/client-metadata.json".to_owned()],
+            communities: Vec::new(),
+        },
+    )
+    .await
+    .unwrap();
+    t.e.state.registry.reload(twin).await.unwrap();
+    // As serve loads it: the layer among the labelers events route to.
+    let mut route = t.route.clone();
+    route.emit.app.labelers = route.emit.app.labelers.clone().with_umbrae(twin, SERVICE);
+    let base = serve(&route).await;
+    let a = ask_at(&base, &moderator, EMIT_DIRECT_EVENT, &on_post).await;
+    assert_eq!(a.status, 200, "{}", a.body);
+    let on: i64 = sqlx::query_scalar("SELECT labeler_id FROM moderation_event WHERE id = $1")
+        .bind(a.body["eventId"].as_i64().unwrap())
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert_eq!(on, twin);
+    let a = ask(&t, &moderator, GET_DIRECT_PERMISSIONS, &json!({})).await;
+    let primary = a.body["labelers"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|l| l["labeler"] == SERVICE)
+        .unwrap()
+        .clone();
+    assert_eq!(primary["layers"], json!(["public", "kryphocron", "umbrae"]));
 }

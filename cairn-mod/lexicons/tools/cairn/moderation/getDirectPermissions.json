@@ -4,7 +4,7 @@
   "defs": {
     "main": {
       "type": "procedure",
-      "description": "The Umbrae labelers the caller moderates and the caller's effective permissions on each (its instance role's and its role on the labeler). Each active Umbrae labeler the caller sees: one it holds an enabled role on, or every one for a caller with an instance role. Auth: the member's own service JWT, aud the service's DID exactly, lxm this method. Served at /direct/xrpc/ on the service's own origin only. The body is not read. A caller who is not a community member, or whose membership cannot be checked, gets no labelers.",
+      "description": "Every labeler of this service the caller holds a role on, with the caller's effective permissions there (its instance role's and its role on the labeler) and the actions the action panel offers them there: each active public labeler, and each active Umbrae labeler while Umbrae labelers are on (one the caller holds an enabled role on, or every one for a caller with an instance role). A moderation labeler's Umbrae layer is not listed on its own; it is one of its labeler's layers. The team is the service's own roster: no community membership is asked. Auth: the member's own service JWT, aud the service's DID exactly, lxm this method. Served at /direct/xrpc/ on the service's own origin only. The body is not read. A caller with no role gets {labelers: []} alone.",
       "input": {
         "encoding": "application/json",
         "schema": { "type": "object", "properties": {} }
@@ -15,7 +15,9 @@
           "type": "object",
           "required": ["labelers"],
           "properties": {
-            "labelers": { "type": "array", "items": { "type": "ref", "ref": "#labelerPermissions" } }
+            "labelers": { "type": "array", "items": { "type": "ref", "ref": "#labelerPermissions" } },
+            "reveal": { "type": "boolean", "description": "The caller holds horizon.reveal on some labeler listed. Absent when none is listed." },
+            "umbraePosts": { "type": "boolean", "description": "The caller holds horizon.umbrae_posts on some labeler listed. Absent when none is listed." }
           }
         }
       },
@@ -25,15 +27,18 @@
     },
     "labelerPermissions": {
       "type": "object",
-      "description": "As tools.cairn.team.getMyPermissions answers it, with the labeler's name and kind.",
-      "required": ["labeler", "name", "kind", "did", "member", "permissions"],
+      "description": "As tools.cairn.team.getMyPermissions answers it, with the labeler's name, kind, layers and the actions offered.",
+      "required": ["labeler", "name", "kind", "umbrae", "did", "member", "layers", "permissions", "actions"],
       "properties": {
-        "labeler": { "type": "string", "format": "did", "description": "The Umbrae labeler's id. It never resolves; it is sent only in direct call bodies." },
+        "labeler": { "type": "string", "format": "did", "description": "What the other direct methods name it by: a public labeler's public DID, or an Umbrae labeler's id (which never resolves and is sent only in direct call bodies)." },
         "name": { "type": "string" },
         "kind": { "type": "string", "knownValues": ["moderation", "labels_only"] },
+        "umbrae": { "type": "boolean", "description": "An Umbrae labeler." },
         "did": { "type": "string", "format": "did", "description": "The caller." },
         "member": { "type": "boolean", "const": true },
-        "permissions": { "type": "array", "items": { "type": "ref", "ref": "tools.cairn.team.defs#permission" }, "description": "Its effective permissions there, sorted." }
+        "layers": { "type": "array", "items": { "type": "string", "knownValues": ["public", "kryphocron", "umbrae"] }, "description": "The layers that act for it: a public moderation labeler's public identity, its kryphocron identity (kryphocron posts) and its Umbrae layer while on (Umbrae posts); an Umbrae labeler's own." },
+        "permissions": { "type": "array", "items": { "type": "ref", "ref": "tools.cairn.team.defs#permission" }, "description": "Its effective permissions there, sorted." },
+        "actions": { "type": "array", "items": { "type": "ref", "ref": "tools.cairn.moderation.defs#directAction" }, "description": "The actions the panel offers the caller there, by role and the labeler's gates; tools.cairn.moderation.getDirectSubject narrows them for one subject." }
       }
     }
   }

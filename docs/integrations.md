@@ -318,10 +318,10 @@ about an Umbrae post, to any labeler.
 |---|---|
 | `tools.cairn.report.createDirectReport` `{labeler, subject, reasonType, reason?}` | Files a report. `labeler` is an Umbrae labeler's id or a public labeler's DID. `subject` is an account reference, a record reference, or a `tools.cairn.moderation.defs#umbraePostRef` (`{uri, cid?}`) for an Umbrae post. |
 | `tools.cairn.report.getMyDirectReports` `{cursor?, limit?}` | The caller's own reports filed this way, newest first, each with `labeler`, `subject`, `state` (`open` or `closed`) and `updatedAt`. `limit` is 1 to 100 (default 50). |
-| `tools.cairn.moderation.getDirectPermissions` `{}` | Every active Umbrae labeler the caller has a role on, with their permissions there. |
-| `tools.cairn.moderation.getDirectLabeler` `{labeler}` | The labeler's label values, audiences, reasons, and the public labelers a flag can go to. |
-| `tools.cairn.moderation.getDirectSubject` `{labeler, subject}` | The labeler's labels in force on the subject and, on a moderation labeler, its status and open reports. |
-| `tools.cairn.moderation.emitDirectEvent` `{labeler, subject, event, audience?}` | One moderation event on an Umbrae labeler: a label, a comment, an escalation, an acknowledgement, or a flag to a public labeler. |
+| `tools.cairn.moderation.getDirectPermissions` `{}` | Every labeler the caller has a role on (public and Umbrae), with their permissions and actions there. See [Moderating from a client](#moderating-from-a-client). |
+| `tools.cairn.moderation.getDirectLabeler` `{labeler}` | What the action panel needs on one labeler. |
+| `tools.cairn.moderation.getDirectSubject` `{labeler, subject}` | One subject's case on one labeler. |
+| `tools.cairn.moderation.emitDirectEvent` `{labeler, subject, event, …}` | One moderation event, as cairn's own action panel writes it. |
 
 Where a report goes:
 
@@ -339,11 +339,13 @@ Rules shared by all six methods:
 - **Auth.** The member's own service token, from their PDS's
   `com.atproto.server.getServiceAuth`, with `aud` exactly `[service] did`
   and `lxm` the method. The caller is the token's `iss`.
-- **Membership first.** cairn checks the caller's community membership
-  with prism before it reads the request. A non-member gets the same
-  answer as for a labeler that doesn't exist. When membership can't be
-  checked, the answer is `503 MembershipUnavailable` (the two listing
-  methods answer with an empty list instead).
+- **Membership first, for reports.** For the two report methods cairn
+  checks the caller's community membership with prism before it reads the
+  request. A non-member gets the same answer as for a labeler that doesn't
+  exist. When membership can't be checked, the answer is
+  `503 MembershipUnavailable` (`getMyDirectReports` answers with an empty
+  list instead). The four moderation methods don't ask prism: the team is
+  cairn's own roster.
 - **One answer for an unavailable labeler.** An unknown id, a draft or
   disabled labeler, a labeler the caller can't see, and every Umbrae id
   while Umbrae is off, all get `400 InvalidRequest` "labeler not
@@ -351,8 +353,7 @@ Rules shared by all six methods:
 - **A community labeler** takes reports from its community's members only:
   a non-member gets `403 NotCommunityMember`.
 - **Permissions** on the moderation methods are the same as in cairn's own
-  action panel: `cases.triage` for a comment, escalation, acknowledgement
-  or flag; `labels.apply` for a label. A missing one is
+  action panel (see below). A missing one is
   `401 AuthenticationRequired`, naming it.
 - **What an Umbrae labeler refuses stays refused**: takedowns
   (`400 UmbraeLabelerCannotTakeDown`), email (`400 UmbraeLabelerNoEmail`),
@@ -369,6 +370,89 @@ Rules shared by all six methods:
 
 An Umbrae labeler sends no notifications, so a reporter follows their
 report through `getMyDirectReports`.
+
+### Moderating from a client
+
+A team member signed in to a client can moderate any post or account from
+it, on every labeler of the instance they hold a role on, without waiting
+for a report: the client shows a Moderate option (for example in a post's
+"…" menu) to team members only, and offers what cairn's own action panel
+would offer that member. cairn checks everything again on every call.
+
+**At sign-in**, the client calls `getDirectPermissions` `{}`:
+
+```json
+{
+  "labelers": [
+    {
+      "labeler": "did:web:mod.example",
+      "name": "Example moderation",
+      "kind": "moderation",
+      "umbrae": false,
+      "did": "did:plc:the-member",
+      "member": true,
+      "layers": ["public", "kryphocron", "umbrae"],
+      "permissions": ["cases.triage", "cases.view", "labels.apply", "…"],
+      "actions": ["label", "comment", "escalate", "acknowledge", "tag", "resolve", "…"]
+    }
+  ],
+  "reveal": true,
+  "umbraePosts": true
+}
+```
+
+- `labelers` is empty, and nothing else is in the answer, for anyone with
+  no role. That is how the client knows to show nothing.
+- `labeler` is what every other method names it by: a public labeler's
+  DID, or an Umbrae labeler's id.
+- `layers` says who acts for it. On a public moderation labeler a
+  kryphocron post is handled by its kryphocron identity, and an Umbrae
+  post by its Umbrae layer, as in cairn's own screens; the client always
+  names the labeler itself.
+- `reveal` and `umbraePosts` say whether the member holds `horizon.reveal`
+  or `horizon.umbrae_posts` anywhere, so the client can offer Reveal and
+  Umbrae-post reading.
+
+**To draw the panel**, `getDirectLabeler` `{labeler}` gives the label
+values, the `!` values the member may apply (`systemLabelValues`),
+audiences (`umbraeAudiences` for a public labeler's Umbrae layer), reasons
+(`reasonTypes`), the takedown's `policies` and `severityLevels`, flag
+targets, and `actions`.
+
+**To decide a case**, `getDirectSubject` `{labeler, subject}` gives the
+acting `layer`, the labels in force, the `status`, the open `reports`
+(`id`, `reasonType`, `reason`, `reportedBy`, `reporterHandle`, `createdAt`),
+the last 20 `events`, and the `actions` the member may take on this
+subject.
+
+**To act**, `emitDirectEvent` `{labeler, subject, event, audience?,
+subjectBlobCids?, reportAction?, scheduling?}`. `event` is read as
+`tools.ozone.moderation.emitEvent` reads it:
+
+| Action | `event.$type` | Permission |
+|---|---|---|
+| `label` | `tools.ozone.moderation.defs#modEventLabel` | `labels.apply` (a `!` value as the panel allows) |
+| `comment`, `escalate`, `acknowledge`, `tag`, `resolveAppeal` | the `modEvent…` of that name | `cases.triage` |
+| `takedown`, `reverseTakedown` | `#modEventTakedown`, `#modEventReverseTakedown` | `takedowns` (and admin for a feed generator) |
+| `mute`, `unmute`, `muteReporter`, `unmuteReporter` | the `modEvent…` of that name | `mutes` |
+| `schedule` | `tools.ozone.moderation.scheduleAction#takedown`, with `scheduling` | `scheduled`; an account only |
+| `flag` | `tools.cairn.moderation.defs#flagEvent` | `cases.triage`; from an Umbrae moderation labeler |
+
+- **Resolve** is any of these events with `reportAction`
+  (`{ids: [...], note?}`, ids from `getDirectSubject`): the reports close
+  with the event, and the reporter sees the outcome (no action for an
+  acknowledge, removed or suspended for a takedown, labeled for a label).
+- **Takedowns** name at most one policy in `policies` (one is required
+  when the labeler has a policy list) and a `severityLevel`. The strike
+  count and expiry come from the labeler's settings, as in the panel, and
+  any follow-ups (such as a suspension the thresholds call for) are listed
+  in the answer's `steps`.
+- **A labels-only labeler** takes a label creating or removing one value.
+- The answer is `{eventId, createdAt, steps?}`; a scheduled takedown
+  answers as `scheduleAction` does.
+
+Email, diverts, credential revocations and age-assurance overrides stay in
+cairn's own screens.
 
 ## PDS targets
 

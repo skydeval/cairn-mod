@@ -7,7 +7,22 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## Unreleased
 
+### Added
+
+- Moderating from a client: the direct moderation methods
+  (`getDirectPermissions`, `getDirectLabeler`, `getDirectSubject`,
+  `emitDirectEvent`) cover every labeler a team member holds a role on,
+  public and Umbrae, and everything cairn's own action panel offers them
+  there: labels, comments, escalations, acknowledgements, resolving
+  reports, takedowns and reversals with their strikes, mutes, tags,
+  scheduled takedowns and flags. A kryphocron or Umbrae post is handled by
+  the right layer, as in cairn's screens. See "Moderating from a client" in
+  `docs/integrations.md`.
+
 ### Changed
+
+- The direct moderation methods no longer ask prism for community
+  membership: a team member is anyone holding a role on the instance.
 
 - Umbrae support comes from the Umbrae crates on crates.io (0.10.16), and
   the published image includes it; it stays off until `[umbrae] enabled`

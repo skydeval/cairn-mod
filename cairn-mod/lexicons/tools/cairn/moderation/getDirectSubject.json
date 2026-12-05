@@ -4,14 +4,14 @@
   "defs": {
     "main": {
       "type": "procedure",
-      "description": "A subject as one Umbrae labeler holds it: its labels in force there, each with its audience, and, on a moderation labeler, the subject's status there and its reports not yet closed. Needs a role on the labeler (cases.view, which every role holds). Same auth, membership and labeler checks as emitDirectEvent: anything unavailable is InvalidRequest 'labeler not available'.",
+      "description": "A subject as one labeler holds it, enough to decide its case from a client: the layer acting on it (on a public moderation labeler a kryphocron post is its kryphocron identity's and an Umbrae post its Umbrae layer's), the labels in force there (each with its audience on an Umbrae layer), and, on a moderation labeler, the subject's status there, its reports not yet closed, its last 20 events, and the actions the panel offers the caller on it. Needs a role on the labeler (cases.view, which every role holds). Same auth and labeler checks as emitDirectEvent: anything unavailable is InvalidRequest 'labeler not available'.",
       "input": {
         "encoding": "application/json",
         "schema": {
           "type": "object",
           "required": ["labeler", "subject"],
           "properties": {
-            "labeler": { "type": "string", "format": "did", "description": "The Umbrae labeler's id." },
+            "labeler": { "type": "string", "format": "did", "description": "A public labeler's public DID, or an Umbrae labeler's id." },
             "subject": {
               "type": "union",
               "refs": [
@@ -27,7 +27,7 @@
         "encoding": "application/json",
         "schema": {
           "type": "object",
-          "required": ["labeler", "subject", "labels", "reports", "openReportCount"],
+          "required": ["labeler", "subject", "layer", "labels", "reports", "openReportCount", "events", "actions"],
           "properties": {
             "labeler": { "type": "string", "format": "did" },
             "subject": {
@@ -39,16 +39,19 @@
               ],
               "description": "The subject as sent."
             },
-            "labels": { "type": "array", "items": { "type": "ref", "ref": "#labelView" }, "description": "In force now, by value." },
-            "status": { "type": "ref", "ref": "tools.ozone.moderation.defs#subjectStatusView", "description": "The subject's status on the labeler, when it has one (a moderation labeler only). Its subject is the subject as sent." },
+            "layer": { "type": "string", "knownValues": ["public", "kryphocron", "umbrae"], "description": "The layer acting on the subject, where its status, reports, events and labels are held." },
+            "labels": { "type": "array", "items": { "type": "ref", "ref": "#labelView" }, "description": "In force now, by value (a takedown's !takedown or !suspend included)." },
+            "status": { "type": "ref", "ref": "tools.ozone.moderation.defs#subjectStatusView", "description": "The subject's status on the acting layer, when it has one (a moderation labeler only). Its subject is the subject as sent." },
             "reports": { "type": "array", "items": { "type": "ref", "ref": "#reportView" }, "description": "Reports not yet closed, newest first, at most 100." },
-            "openReportCount": { "type": "integer", "description": "How many reports are not yet closed." }
+            "openReportCount": { "type": "integer", "description": "How many reports are not yet closed." },
+            "events": { "type": "array", "items": { "type": "ref", "ref": "#eventView" }, "description": "The last 20 events on the subject there, newest first." },
+            "actions": { "type": "array", "items": { "type": "ref", "ref": "tools.cairn.moderation.defs#directAction" }, "description": "The actions the panel offers the caller on this subject." }
           }
         }
       },
       "errors": [
         { "name": "InvalidRequest", "description": "labeler not available, or a malformed subject." },
-        { "name": "MembershipUnavailable", "description": "The caller's membership could not be checked; try again." },
+        { "name": "SubjectOutOfScope", "description": "A kryphocron post on a labeler with no kryphocron identity, or an Umbrae post on a labeler whose Umbrae layer is off." },
         { "name": "UmbraePostsUnavailable", "description": "Umbrae posts are not available on this service." },
         { "name": "AuthenticationRequired", "description": "Not the member's service JWT for this method, addressed to this service." }
       ]
@@ -67,12 +70,30 @@
       "type": "object",
       "required": ["id", "status", "reasonType", "reportedBy", "createdAt"],
       "properties": {
-        "id": { "type": "integer" },
+        "id": { "type": "integer", "description": "As a reportAction's ids name it." },
         "status": { "type": "string", "knownValues": ["open", "queued", "assigned", "escalated"] },
         "reasonType": { "type": "string" },
-        "comment": { "type": "string" },
+        "reason": { "type": "string", "description": "The reporter's text." },
+        "comment": { "type": "string", "description": "The same as reason, kept for older clients." },
         "reportedBy": { "type": "string", "format": "did" },
+        "reporterHandle": { "type": "string", "format": "handle", "description": "The reporter's handle, when it resolves." },
         "createdAt": { "type": "string", "format": "datetime" }
+      }
+    },
+    "eventView": {
+      "type": "object",
+      "required": ["id", "action", "createdBy", "createdAt"],
+      "properties": {
+        "id": { "type": "integer" },
+        "action": { "type": "string", "description": "The event's type as stored, such as modEventTakedown." },
+        "createdBy": { "type": "string", "format": "did" },
+        "createdAt": { "type": "string", "format": "datetime" },
+        "comment": { "type": "string" },
+        "createLabelVals": { "type": "array", "items": { "type": "string" } },
+        "negateLabelVals": { "type": "array", "items": { "type": "string" } },
+        "addedTags": { "type": "array", "items": { "type": "string" } },
+        "removedTags": { "type": "array", "items": { "type": "string" } },
+        "durationInHours": { "type": "integer" }
       }
     }
   }
