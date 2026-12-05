@@ -421,7 +421,8 @@ pub async fn team(
         let (can_assign, can_instance) = powers(&st.pool, &s.did, shown).await?;
         // The Team link opens on the whole team for a member who may manage
         // it; a labeler's page is one click away.
-        let instance = q.scope == "instance" || (q.scope.is_empty() && q.labeler.is_none() && can_instance);
+        let instance =
+            q.scope == "instance" || (q.scope.is_empty() && q.labeler.is_none() && can_instance);
         let all = labelers(&st.pool, &s.did, labeler).await?;
         let labeler_name = all
             .iter()
