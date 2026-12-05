@@ -5,15 +5,14 @@
 //! that origin's labeler, [`super::AppState::origin`].
 //!
 //! **`GET /xrpc/tools.cairn.team.getRevealHolders[?labeler=<public DID>]`**:
-//! who may use Reveal in Horizon on the labeler's kryphocron posts. prism
-//! reads it and keeps a copy, so Horizon's Reveal keeps working while cairn
-//! is down.
+//! who may use Reveal in the client on this labeler: the members holding
+//! `horizon.reveal` there.
 //!
-//! - **Auth.** prism's service JWT: `iss` exactly `[prism] did`, `aud` the
+//! - **Auth.** The configured reader's service JWT: `iss` exactly `[prism] did`, `aud` the
 //!   labeler's public DID (bare or `#atproto_labeler`), `lxm` this method;
 //!   the kryphocron-label verifier's checks otherwise
 //!   ([`crate::auth::service::ServiceAuth::verify_header_to`]). No team role
-//!   is asked of prism. Every refusal is `401 AuthenticationRequired`.
+//!   is asked of the reader. Every refusal is `401 AuthenticationRequired`.
 //! - **`labeler`** is optional; given, it must be the origin's labeler's
 //!   public DID (not its twin's, not another labeler's), else `400
 //!   InvalidRequest`, after the auth.

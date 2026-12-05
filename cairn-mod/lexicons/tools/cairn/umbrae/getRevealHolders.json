@@ -4,7 +4,7 @@
   "defs": {
     "main": {
       "type": "procedure",
-      "description": "Who may use Reveal in Horizon for an Umbrae moderation labeler: the members holding horizon.reveal on it. The labeler is named in the body, never the URL. Same auth as listLabelers. The answer carries an ETag; If-None-Match with it answers 304.",
+      "description": "Who may use Reveal in the client for an Umbrae moderation labeler: the members holding horizon.reveal on it. The labeler is named in the body, never the URL. Same auth as listLabelers. The answer carries an ETag; If-None-Match with it answers 304.",
       "input": {
         "encoding": "application/json",
         "schema": {
@@ -29,7 +29,7 @@
       },
       "errors": [
         { "name": "InvalidRequest", "description": "labeler not available: a labels-only, unknown or unlisted id." },
-        { "name": "AuthenticationRequired", "description": "Not prism's service JWT for this method." }
+        { "name": "AuthenticationRequired", "description": "Not the configured reader's service JWT for this method." }
       ]
     }
   }

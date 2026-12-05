@@ -89,7 +89,7 @@
 </section>
 <section class="card" id="prism">
 <h2>prism</h2>
-<p class="muted">prism reads the verifier this cairn names, when it starts and each time it checks who may use Reveal, and trusts its verifications, so Horizon shows them. Only the prism whose label service is this cairn reads it. Nothing else waits on it.</p>
+<p class="muted">prism reads the verifier this cairn names and trusts its verifications, so the client shows them. Only the prism whose label service is this cairn reads it. Nothing else waits on it.</p>
 <dl class="facts">
 <dt>Named to prism</dt><dd>{% if v.prism_value.is_empty() %}<span class="muted">none: {{ v.prism_none }}</span>{% else %}{{ v.prism_value }}{% endif %}</dd>
 <dt>State</dt><dd>{% if v.prism_confirmed %}Confirmed: prism has read this value.{% else %}Pending: prism has not read this value yet. <span class="muted">That is expected until prism reads it. A prism without verification support never reads it.</span>{% endif %}</dd>

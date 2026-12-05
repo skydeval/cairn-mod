@@ -33,8 +33,9 @@ pub const ROLES_PATH: &str = "/ui/configure/roles";
 pub struct PermBox {
     /// The id.
     pub id: &'static str,
-    /// What it allows.
-    pub description: &'static str,
+    /// What it allows, with the configured client's name in place of
+    /// `{client}`.
+    pub description: String,
     /// Held by the role.
     pub checked: bool,
     /// Why it cannot be changed here, or empty.
@@ -139,13 +140,13 @@ const LOCK_NOT_HELD: &str = "your instance role does not hold it";
 const LOCK_ALWAYS: &str = "every role holds it";
 const LOCK_NO_PERMISSION: &str = "needs instance.roles";
 
-fn boxes(perms: Perms, editable: bool, mine: Perms, scope: Scope) -> Vec<PermBox> {
+fn boxes(perms: Perms, editable: bool, mine: Perms, scope: Scope, client: &str) -> Vec<PermBox> {
     Permission::ALL
         .iter()
         .filter(|p| p.scope() == scope)
         .map(|p| PermBox {
             id: p.id(),
-            description: p.description(),
+            description: p.description().replace("{client}", client),
             checked: perms.has(*p) || *p == Permission::CasesView,
             locked: if *p == Permission::CasesView {
                 LOCK_ALWAYS
@@ -210,10 +211,14 @@ pub async fn screen(State(st): State<UiState>, headers: HeaderMap) -> Response {
             sqlx::query_as("SELECT token, role_id FROM ozone_wire_default ORDER BY token")
                 .fetch_all(&mut *conn)
                 .await?;
-        Ok::<_, sqlx::Error>((me, all, counts, wire))
+        drop(conn);
+        let client = super::client::effective(&st.pool, st.panel.horizon_url.as_deref())
+            .await?
+            .map_or_else(|| "the client".to_owned(), |c| c.name);
+        Ok::<_, sqlx::Error>((me, all, counts, wire, client))
     }
     .await;
-    let (me, all, counts, wire) = match r {
+    let (me, all, counts, wire, client) = match r {
         Ok(x) => x,
         Err(e) => return Error::from(e).into_response(),
     };
@@ -248,8 +253,8 @@ pub async fn screen(State(st): State<UiState>, headers: HeaderMap) -> Response {
                     .iter()
                     .find(|(id, _)| *id == r.id)
                     .map_or(0, |(_, n)| *n),
-                instance: boxes(r.perms, editable, mine, Scope::Instance),
-                labeler: boxes(r.perms, editable, mine, Scope::Labeler),
+                instance: boxes(r.perms, editable, mine, Scope::Instance, &client),
+                labeler: boxes(r.perms, editable, mine, Scope::Labeler, &client),
                 locked,
                 can_up: pos.is_some_and(|p| p > 0),
                 can_down: pos.is_some_and(|p| p + 1 < below.len()),
@@ -291,8 +296,8 @@ pub async fn screen(State(st): State<UiState>, headers: HeaderMap) -> Response {
             csrf: &s.csrf,
             can_edit,
             roles: cards,
-            new_instance: boxes(fresh, can_edit, mine, Scope::Instance),
-            new_labeler: boxes(fresh, can_edit, mine, Scope::Labeler),
+            new_instance: boxes(fresh, can_edit, mine, Scope::Instance, &client),
+            new_labeler: boxes(fresh, can_edit, mine, Scope::Labeler, &client),
             wire,
             tokens: token_options(),
         },

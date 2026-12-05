@@ -1,4 +1,4 @@
-//! `getRevealHolders` answers prism alone, per
+//! `getRevealHolders` answers the configured reader alone, per
 //! labeler origin; its holders are exactly the members holding
 //! `horizon.reveal` on that labeler; its `ETag` and `updatedAt`; and
 //! `getMyPermissions` resolves the same grants for the caller.

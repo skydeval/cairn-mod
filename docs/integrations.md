@@ -237,15 +237,24 @@ after 7 days of failed reads and marks the note **unverified**. Public
 records have no such fallback: if prism can't be asked at all, a public
 record whose restore prism abandoned isn't flagged.
 
-### Reveal, Umbrae readers and the verifier
+### Reveal
 
-prism reads three lists from cairn, with its own token, and keeps a copy
+Reveal lets a team member see past blocks in the client. Who may use it
+is decided in cairn: the members holding `horizon.reveal` on a labeler
+(only `owner` holds it by default). `tools.cairn.team.getRevealHolders`
+lists them on each moderation labeler, and
+`tools.cairn.umbrae.getRevealHolders` on an Umbrae moderation labeler. A
+member's client learns it holds Reveal from `getDirectPermissions`
+(`reveal: true`).
+
+### Umbrae readers and the verifier
+
+prism reads two lists from cairn, with its own token, and keeps a copy
 of each so they keep working while cairn is down. There is nothing to
 configure beyond `[prism] did`.
 
 | prism reads | From | It decides |
 |---|---|---|
-| `tools.cairn.team.getRevealHolders` | each moderation labeler | who may use Reveal on kryphocron posts, in a client that supports it (the `horizon.reveal` permission) |
 | `tools.cairn.team.getUmbraePostReaders` | the primary, under `/direct/` | who may read Umbrae posts in the client (the `horizon.umbrae_posts` permission) |
 | `tools.cairn.verification.getTrustedVerifier` | each moderation labeler | which verifier prism trusts, so clients such as Zenith show its badges |
 
@@ -277,7 +286,6 @@ is no prism setting that lists them.
 | `GET tools.cairn.umbrae.listLabelers` | Every active Umbrae labeler, and every disabled one that was once active, each with `id`, `kind` and `state`. Drafts and deleted labelers are left out. A moderation labeler's Umbrae twin is listed with `id` the labeler's public DID and `public: true`. A community labeler also carries `community` (`{app, key}`), its `policy` and, once signed in, its `writer` account. |
 | `POST tools.cairn.umbrae.pullRecords` `{cursor?, limit?}` | The listed labelers' records changed after `cursor`, in order, deletions as `deleted: true`, and the next `cursor`. `limit` is 1 to 1000 (default 500). No cursor is a full pull. A cursor ahead of cairn's own is `400 CursorAhead`: cairn's database was restored, and prism starts a full pull. |
 | `POST tools.cairn.umbrae.getImage` `{labeler, cid}` | A profile image's bytes and type, or `400 ImageNotFound`. |
-| `POST tools.cairn.umbrae.getRevealHolders` `{labeler}` | The members holding `horizon.reveal` on an Umbrae moderation labeler. |
 | `GET tools.cairn.team.getUmbraePostReaders` | Every member holding `horizon.umbrae_posts` on any moderation labeler. |
 
 **Auth.** prism's service token: `iss` exactly `[prism] did`, `aud`
@@ -709,7 +717,7 @@ cairn's own methods are under `tools.cairn.*`. Their lexicons are in
 |---|---|---|
 | `tools.cairn.team.listPermissions`, `listRoles`, `createRole`, `updateRole`, `reorderRoles`, `deleteRole`, `listAssignments`, `setAssignment`, `setWireDefault`, `getViewer` | each moderation labeler's public host | cairn's roles and permissions |
 | `tools.cairn.team.getMyPermissions` | each moderation labeler's public host | the caller's permissions on that labeler |
-| `tools.cairn.team.getRevealHolders` | each moderation labeler's public host | prism |
+| `tools.cairn.team.getRevealHolders` | each moderation labeler's public host | who may use Reveal |
 | `tools.cairn.verification.getTrustedVerifier` | each moderation labeler's public host | prism |
 | `tools.cairn.instance.getPrimaryLabeler` | every host | finding the primary labeler's public DID from any of cairn's hosts |
 | `tools.cairn.labeler.notifyAccountCreated`, `notifyRecordWritten`, `notifyAccountReleased` | the primary's public host | Aurora Locus, for the trust link |

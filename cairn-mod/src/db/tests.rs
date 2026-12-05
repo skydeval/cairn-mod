@@ -124,7 +124,7 @@ async fn migrations_apply_on_an_empty_database_and_are_idempotent(pool: PgPool) 
         "ozone_wire_default",
         "report_reason",
         "role",
-        // Horizon reveal (0028).
+        // Reveal (0028).
         "reveal_holders",
         // Per-member card layouts (0029).
         "ui_layout",

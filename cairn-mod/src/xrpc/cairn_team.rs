@@ -147,7 +147,7 @@ pub async fn list_permissions(State(st): State<AppState>, headers: HeaderMap) ->
             member(&st, &headers, LIST_PERMISSIONS).await?;
             let list: Vec<Value> = Permission::ALL
                 .iter()
-                .map(|p| json!({"id": p.id(), "scope": p.scope().as_str(), "description": p.description()}))
+                .map(|p| json!({"id": p.id(), "scope": p.scope().as_str(), "description": p.description().replace("{client}", "the client")}))
                 .collect();
             Ok(json!({"permissions": list}))
         }

@@ -4,7 +4,7 @@
   "defs": {
     "main": {
       "type": "query",
-      "description": "Who may use Reveal in Horizon, through prism, on this moderation labeler's kryphocron posts: the members holding horizon.reveal on it. Served on each moderation labeler's public origin. prism only: a service JWT whose iss is cairn's configured prism DID and whose aud is the labeler's public DID. The answer carries an ETag; If-None-Match with it answers 304.",
+      "description": "Who may use Reveal in the client on this moderation labeler: the members holding horizon.reveal on it. Served on each moderation labeler's public origin. The configured reader only: a service JWT whose iss is the DID cairn is configured to answer and whose aud is the labeler's public DID. The answer carries an ETag; If-None-Match with it answers 304.",
       "parameters": {
         "type": "params",
         "properties": {

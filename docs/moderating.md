@@ -313,8 +313,8 @@ post yet, its card says so.
 from reading in cairn. prism reads who holds them and enforces them. Their
 names say "horizon", but they apply in any client that supports them:
 
-- `horizon.reveal`: use Reveal on this labeler's kryphocron posts, in a
-  client that supports Reveal. Only `owner` holds it by default.
+- `horizon.reveal`: use Reveal in the client, seeing past blocks. Only
+  `owner` holds it by default.
 - `horizon.umbrae_posts`: read Umbrae posts in the client. Every built-in
   role except `verifier` holds it by default.
 
@@ -553,7 +553,7 @@ Per labeler:
 | `labeler.definitions` | edit the labeler's label definitions and reasons |
 | `labeler.setup` | the labeler's identity, layers, reporting settings and accounts |
 | `labeler.publish` | publish the labeler's records |
-| `horizon.reveal` | use Reveal on this labeler's kryphocron posts, in a client that supports Reveal |
+| `horizon.reveal` | use Reveal in the client (the roles page names the client set under Configure → Client) |
 | `horizon.umbrae_posts` | read Umbrae posts in the client |
 
 Two choices differ from Ozone on purpose. Muting needs `mutes` (Ozone lets

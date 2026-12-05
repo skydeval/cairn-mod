@@ -44,8 +44,8 @@
 //! - link safety, `tools.ozone.safelink.*` ([`safelink`]);
 //! - `tools.ozone.moderation.listScheduledActions` and
 //!   `cancelScheduledActions` ([`scheduled`]);
-//! - `tools.cairn.team.getRevealHolders` (prism only: who may use Reveal in
-//!   Horizon on this labeler) and `tools.cairn.team.getMyPermissions` (the
+//! - `tools.cairn.team.getRevealHolders` (who may use Reveal in the client
+//!   on this labeler) and `tools.cairn.team.getMyPermissions` (the
 //!   caller's own permissions here), [`labeler_team`];
 //! - `tools.ozone.verification.*`: the instance's one verifier and its
 //!   index, every origin serving the same ([`verification`], merged by

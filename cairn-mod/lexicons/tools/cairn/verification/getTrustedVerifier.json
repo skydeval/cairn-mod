@@ -4,7 +4,7 @@
   "defs": {
     "main": {
       "type": "query",
-      "description": "The verifier DID this cairn asks prism to trust as an issuer of app.bsky.graph.verification records. The instance's one value, served the same on each moderation labeler's public origin. prism only: a service JWT whose iss is cairn's configured prism DID and whose aud is the origin labeler's public DID. The answer carries an ETag; If-None-Match with it answers 304. prism reads it from its label service cairn on start and with its reveal-holder polling, and stops trusting a DID the answer no longer names.",
+      "description": "The verifier DID this cairn asks prism to trust as an issuer of app.bsky.graph.verification records. The instance's one value, served the same on each moderation labeler's public origin. prism only: a service JWT whose iss is cairn's configured prism DID and whose aud is the origin labeler's public DID. The answer carries an ETag; If-None-Match with it answers 304. prism reads it from its label service cairn and stops trusting a DID the answer no longer names.",
       "output": {
         "encoding": "application/json",
         "schema": {
