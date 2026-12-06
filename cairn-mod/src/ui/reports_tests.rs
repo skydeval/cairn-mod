@@ -429,7 +429,10 @@ async fn each_filter_and_tab_lists_what_it_should(pool: PgPool) {
     let (_, html) = e.get("/ui/reports?status=queued", &t).await;
     assert_eq!(subjects(&html), [post.uri_or_did()]);
     assert_eq!(spans(&html, "chip reason"), ["misleading spam"]);
-    assert_eq!(spans(&html, "fact reporter"), ["did:plc:reporterzaaaaaaaaaaaaaaa"]);
+    assert_eq!(
+        spans(&html, "fact reporter"),
+        ["did:plc:reporterzaaaaaaaaaaaaaaa"]
+    );
     assert_eq!(spans(&html, "chip state amber"), ["queued"]);
     assert_eq!(spans(&html, "chip queue"), ["Spam queue"]);
     assert_eq!(spans(&html, "fact age"), ["7h ago"]);
@@ -437,7 +440,9 @@ async fn each_filter_and_tab_lists_what_it_should(pool: PgPool) {
     assert_eq!(spans(&html, "chip queue"), ["Unmatched"; 3]);
     // A filter in use is a chip that removes it, the tab kept; the folded
     // filters open when one of them is in use.
-    let (_, html) = e.get(&format!("/ui/reports?status=queued&queue={q}"), &t).await;
+    let (_, html) = e
+        .get(&format!("/ui/reports?status=queued&queue={q}"), &t)
+        .await;
     let chip = "href=\"/ui/reports?status=queued\" title=\"Remove this filter\">Queue: Spam";
     assert!(html.contains(chip), "{html}");
     assert!(!html.contains("<details class=\"more-filters\" open>"));

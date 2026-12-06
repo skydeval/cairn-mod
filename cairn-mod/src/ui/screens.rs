@@ -426,7 +426,10 @@ fn queue_row(
         chips.push(Chip::new("chat", "chat"));
     }
     if r.priority_score > 0 {
-        chips.push(Chip::new("priority", format!("priority {}", r.priority_score)));
+        chips.push(Chip::new(
+            "priority",
+            format!("priority {}", r.priority_score),
+        ));
     }
     if r.mute_until.is_some_and(|t| t > now) || r.mute_reporting_until.is_some_and(|t| t > now) {
         chips.push(Chip::new("muted", "muted"));

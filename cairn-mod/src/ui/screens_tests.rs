@@ -733,10 +733,7 @@ async fn check_queue_mute_on_db_clock(e: &Env, pool: &PgPool) {
     exec(pool, "UPDATE moderation_subject_status SET mute_until = clock_timestamp() + interval '2 minutes' WHERE id = $1", ids[0]).await;
     exec(pool, "UPDATE moderation_subject_status SET mute_until = clock_timestamp() - interval '2 minutes' WHERE id = $1", ids[1]).await;
     let (_, html) = e.get("/ui/queue", &t).await;
-    assert_eq!(
-        card_subjects(&html),
-        ["did:plc:endedzaaaaaaaaaaaaaaaaaa"]
-    );
+    assert_eq!(card_subjects(&html), ["did:plc:endedzaaaaaaaaaaaaaaaaaa"]);
 }
 
 #[crate::testing::cairn_test]
