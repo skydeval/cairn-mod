@@ -1,0 +1,12 @@
+{% extends "screen.html" %}
+{% block title %}activity{% endblock %}
+{% block head %}{% call super() %}{% if !css.is_empty() %}<link rel="stylesheet" href="{{ css }}">
+{% endif %}{% endblock %}
+{% block nav %}{% let current = "activity" %}{% include "nav.html" %}{% endblock %}
+{% block banners %}{% include "status.html" %}{% endblock %}
+{% block eyebrow %}Moderation · Activity{% endblock %}
+{% block content %}<div class="work work-{{ shape }} activity" data-layout="{{ shape }}">
+<h1>Activity</h1>
+<p class="muted">What the team did on this labeler, newest first, from cairn and from a client. Reports are in their own lists.</p>
+{% include "activity_rows.html" %}
+</div>{% endblock %}

@@ -937,6 +937,31 @@ html[data-density="compact"] .case-story { font-size: 0.85rem; }
    holding a case layout. */
 body:has(.work) .swipe-toast { position: fixed; left: 50%; bottom: max(1rem, env(safe-area-inset-bottom)); transform: translateX(-50%); z-index: 50; box-sizing: border-box; width: min(32rem, calc(100vw - 2rem)); display: flex; flex-wrap: wrap; align-items: center; gap: 0.5rem 0.75rem; padding: 0.7rem 0.9rem; border-radius: 12px; background: var(--fg); color: var(--bg); box-shadow: var(--shadow); overflow: hidden; }
 body:has(.work) .swipe-toast[hidden] { display: none; }
+
+/* Event cards: the Activity screen (templates/activity_rows.html, in the
+   member's case layout) and the subject screen's Events card. The action is
+   a pill, then who and when, what changed as chips, and the comment. */
+ol.event-list { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 0.75rem; }
+ol.event-list > li { margin: 0; }
+.event-chips { display: flex; flex-wrap: wrap; align-items: center; gap: 0.3rem; margin: 0.35rem 0 0; }
+.event-card .chip, .event-chips .chip { display: inline-block; padding: 0.1rem 0.55rem; border-radius: 999px; background: var(--pill); border: 1px solid var(--line); font-size: 0.78rem; }
+.event-card .chip.action, .event-chips .chip.action { background: var(--accent-subtle); color: var(--accent); border-color: var(--accent); font-weight: 600; }
+.event-card .chip.client, .event-chips .chip.client { background: transparent; border-style: dashed; border-color: var(--line-strong); color: var(--fg-strong); }
+.event-card .chip.layer { font-weight: 600; }
+.event-card .chip.label.add, .event-chips .chip.label.add { background: var(--warn-bg); color: var(--warn); border-color: var(--warn-border); }
+.event-card .chip.remove, .event-chips .chip.remove { color: var(--muted); }
+.event-by { margin: 0.35rem 0 0; font-size: 0.86rem; color: var(--muted); overflow-wrap: anywhere; }
+.event-comment { margin: 0.45rem 0 0; padding: 0.35rem 0.65rem; border-left: 3px solid var(--line-strong); color: var(--fg); white-space: pre-wrap; overflow-wrap: anywhere; }
+.event-card .case-body { margin-top: 0.6rem; }
+.event-card .case-chips { flex-basis: 100%; }
+.activity-more { margin: 1rem 0 0; text-align: center; }
+.card.events ol.event-list { gap: 0; }
+.card.events ol.event-list > li { padding: 0.6rem 0; border-top: 1px solid var(--line); }
+.card.events ol.event-list > li:first-child { border-top: 0; padding-top: 0; }
+.event-head { margin: 0; gap: 0.35rem 0.5rem; }
+.event-head time { font-size: 0.82rem; }
+html[data-density="compact"] ol.event-list { gap: 0.4rem; }
+html[data-density="compact"] .card.events ol.event-list > li { padding: 0.35rem 0; }
 body:has(.work) .swipe-toast-text { flex: 1 1 auto; }
 body:has(.work) .swipe-toast a { color: inherit; }
 body:has(.work) .swipe-toast button { flex: 0 0 auto; }

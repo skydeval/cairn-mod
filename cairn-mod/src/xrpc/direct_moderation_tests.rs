@@ -1057,6 +1057,16 @@ async fn a_public_labelers_takedown_is_the_panels(pool: PgPool) {
     let direct = takedown_rows(&pool, AUTHOR).await;
     assert_eq!(direct, takedown_rows(&pool, other).await);
     assert_ne!(direct[1], json!([]), "outbox rows written: {direct:?}");
+    // The direct events are marked as from a client; the UI's is not.
+    let marked = |did: &str, action: &str| {
+        format!(
+            "SELECT count(*) FROM moderation_event
+             WHERE subject_did = '{did}' AND action = '{action}' AND from_client"
+        )
+    };
+    assert_eq!(count(&pool, &marked(REPORTER, "modEventComment")).await, 1);
+    assert_eq!(count(&pool, &marked(AUTHOR, "modEventTakedown")).await, 1);
+    assert_eq!(count(&pool, &marked(other, "modEventTakedown")).await, 0);
     // getDirectSubject: taken down, the takedown among its events, and the
     // moderator offered the reversal while triage is not.
     let body = json!({"labeler": SERVICE, "subject": repo_ref()});

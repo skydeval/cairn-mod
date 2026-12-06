@@ -564,7 +564,7 @@ fn group(rows: Vec<ReportRow>) -> Vec<Group> {
 }
 
 /// What a story calls the subject.
-fn what(subject: &Subject) -> &'static str {
+pub(crate) fn what(subject: &Subject) -> &'static str {
     match subject.kind() {
         SubjectKind::Account => "the account",
         SubjectKind::Record(r) => {
@@ -621,7 +621,7 @@ fn media_of(card: &preview::PostCard) -> Vec<MediaRef> {
 }
 
 /// The author, excerpt and media of `subject`, from stored rows only.
-async fn content(
+pub(crate) async fn content(
     conn: &mut PgConnection,
     subject: &Subject,
     viewing: Viewing,

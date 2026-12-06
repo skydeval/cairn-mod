@@ -66,6 +66,7 @@ The side menu has three groups.
 | **Manual labeling** | Pull up any account or post by its handle, link or address. |
 | **Reports** | Every report as a list, with filters. |
 | **Queue** | Every subject and its review state. |
+| **Activity** | What the team did on this labeler lately, newest first, including actions taken from a client. |
 | **Events** | The history of everything done, with filters. |
 | **Scheduled** | Scheduled takedowns. |
 | **Workspace** | Act on many subjects at once. |
@@ -126,6 +127,26 @@ Nobody switches labeler, or layer, to reach a report.
 In the side menu, **Kryphocron** and **Umbrae** under Home and under
 Reports show that one layer alone. A layer the labeler doesn't have has no
 link.
+
+### Activity
+
+**Activity** lists the selected labeler's recent moderation events, newest
+first, on every layer, each marked with its layer as the other lists are.
+Reports are left out, since they have their own lists; every other action
+is there: labels, tags, comments, takedowns, mutes and the rest. Each card
+shows the action, who did it, when, what changed, the comment, and the
+subject, which opens its screen.
+
+An action a team member takes from a client carries a **from a client**
+pill. A comment made in a client opens no review, so it never reaches the
+queue or the reports lists; Activity is where it shows up, with no need to
+look the post up.
+
+The cards follow your case layout (Preferences): the Media wall shows them
+as a grid of tiles, the Thread lens as one column of messages, the Board as
+columns by kind of action, and every other layout as a column of cards. The
+subject screen's **Events** card uses the same card look. Activity needs
+`cases.view`, which every role has.
 
 ### Queues
 

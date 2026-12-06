@@ -23,7 +23,9 @@
 //!   them, [`crate::ui::strikes::prepare_with`], and their follow-ups), mute
 //!   and unmute (of the subject or of a reporter), tag, resolveAppeal; any of
 //!   them with a `reportAction` resolves the reports it names, linked to the
-//!   event. A `tools.ozone.moderation.scheduleAction#takedown` with
+//!   event. Each event written here, and each strike follow-up, is marked
+//!   `from_client`, which the Activity screen shows ([`crate::ui::activity`]).
+//!   A `tools.ozone.moderation.scheduleAction#takedown` with
 //!   `scheduling` schedules a takedown of an account (`scheduled`); a
 //!   `tools.cairn.moderation.defs#flagEvent` flags the subject from an Umbrae
 //!   moderation labeler to a public one. On a labels-only labeler a label
@@ -637,8 +639,19 @@ where
     run_emit_to(route.clone(), ev, grants, deadline, audience).await
 }
 
+/// Mark event `id` as written from a client (`moderation_event.from_client`):
+/// the Activity screen shows it so.
+async fn mark_from_client(pool: &sqlx::PgPool, id: i64) -> Result<(), XrpcError> {
+    sqlx::query("UPDATE moderation_event SET from_client = true WHERE id = $1")
+        .bind(id)
+        .execute(pool)
+        .await
+        .map_err(db)?;
+    Ok(())
+}
+
 /// The strike follow-ups' writer: each follow-up through [`emit_on`] with
-/// the member's grants, as the panel's are.
+/// the member's grants, as the panel's are; each marked as from a client.
 struct Follower<M, I, R, A, D> {
     route: EmitRoute<M, I, R, A, D>,
     grants: Grants,
@@ -660,9 +673,11 @@ where
         let grants = self.grants;
         async move {
             let deadline = RequestBudget::start().deadline();
-            emit_on(&route, grants, ev, &[], None, deadline)
-                .await
-                .map(|e| e.event_id)
+            let id = emit_on(&route, grants, ev, &[], None, deadline)
+                .await?
+                .event_id;
+            mark_from_client(&route.app.pool, id).await?;
+            Ok(id)
         }
     }
 }
@@ -794,6 +809,7 @@ where
         deadline,
     )
     .await?;
+    mark_from_client(&st.pool, emitted.event_id).await?;
     let follower = Follower {
         route: route.emit.clone(),
         grants,

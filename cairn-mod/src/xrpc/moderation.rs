@@ -909,6 +909,9 @@ pub struct EventRow {
     pub age_detail: Option<Value>,
     /// The purge event that removed an `ageAssuranceEvent`'s detail.
     pub detail_purged_by: Option<i64>,
+    /// Written from a client, through the direct moderation methods
+    /// (`moderation_event.from_client`); `None` for every other route.
+    pub from_client: Option<bool>,
     /// The event's subject columns.
     #[sqlx(flatten)]
     pub key: crate::model::subject::EventKey,
@@ -923,7 +926,7 @@ const EVENT_COLUMNS: &str = "e.id, e.action, e.subject_did, e.subject_record_pat
      e.target_services, e.severity_level, e.strike_count, e.strike_expires_at, e.policies, \
      e.priority_score, e.reporter_muted, e.execute_at, e.execute_after, e.execute_until, \
      e.email_subject_line, e.email_content, e.email_is_delivered, e.mod_tool_json, \
-     aa.payload AS age_detail, e.detail_purged_by, \
+     aa.payload AS age_detail, e.detail_purged_by, e.from_client, \
      e.subject_type, e.subject_uri, e.subject_message_id, e.subject_convo_id";
 
 /// A stored comma-joined policies string as served: split on `,` when
@@ -1170,6 +1173,41 @@ pub(crate) async fn event_rows_by_ids(
         .iter()
         .filter_map(|id| rows.iter().find(|r| r.id == *id).cloned())
         .collect())
+}
+
+/// The events the Activity screen lists ([`crate::ui::activity`]): those on
+/// labeler rows `rows` (a labeler's own and its Umbrae layer's, or the one
+/// layer it is narrowed to), every action but `modEventReport`, each on a
+/// row the member `did` sees ([`crate::model::labeler::umbrae_gate::sees_sql`]);
+/// newest first, older than event `before` when given, at most `limit`.
+///
+/// # Errors
+///
+/// A database error.
+pub(crate) async fn activity_rows(
+    pool: &sqlx::PgPool,
+    rows: &sql::Rows,
+    did: &str,
+    before: Option<i64>,
+    limit: i64,
+) -> Result<Vec<EventRow>, sqlx::Error> {
+    sqlx::query_as(&format!(
+        "SELECT {EVENT_COLUMNS} FROM {} JOIN labeler al ON al.id = e.labeler_id
+         WHERE e.action <> 'modEventReport' AND e.labeler_id = ANY($1) AND {}
+           AND ($3::bigint IS NULL OR e.id < $3)
+           AND ($4::boolean IS NULL OR starts_with(e.subject_record_path, $5) = $4)
+         ORDER BY e.id DESC LIMIT $6",
+        event_from(),
+        crate::model::labeler::umbrae_gate::sees_sql("al", "$2")
+    ))
+    .bind(rows.labelers.as_slice())
+    .bind(did)
+    .bind(before)
+    .bind(rows.kryphocron)
+    .bind(crate::model::labels::identity::KRYPHOCRON_COLLECTION_PREFIX)
+    .bind(limit)
+    .fetch_all(pool)
+    .await
 }
 
 /// The `queryEvents` answer for `p` in labeler `labeler_id`'s case space,

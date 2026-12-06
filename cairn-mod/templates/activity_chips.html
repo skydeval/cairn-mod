@@ -1,0 +1,1 @@
+<span class="chip action">{{ c.line.name }}</span>{% if !c.layer.is_empty() %} <span class="chip layer">{{ c.layer }}</span>{% endif %}{% if c.line.client %} <span class="chip client">from a client</span>{% endif %}{% for ch in c.line.changes %} <span class="chip {{ ch.class }}">{{ ch.text }}</span>{% endfor %}

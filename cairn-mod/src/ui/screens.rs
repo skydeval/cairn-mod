@@ -503,6 +503,16 @@ pub struct EventLine {
     pub at: String,
     /// The short type, without `modEvent`.
     pub kind: String,
+    /// The action's name on the event cards ([`super::case::story::action_name`]).
+    pub name: String,
+    /// When, shortly ("Dec 5, 14:03").
+    pub at_short: String,
+    /// What changed, one chip each: the report reason, labels and tags
+    /// added or removed, the duration, the policies, an age-assurance
+    /// event's detail.
+    pub changes: Vec<Change>,
+    /// Written from a client, through the direct moderation methods.
+    pub client: bool,
     /// The DID or at-URI.
     pub subject: String,
     /// The creator's DID (shown by its handle, [`super::handles`]).
@@ -521,6 +531,46 @@ pub struct EventLine {
     /// (`Bunny blob <cid>: done after 1 attempt`); filled on the subject
     /// screen only, empty elsewhere.
     pub cdn: Vec<String>,
+}
+
+/// One chip of an event card: what the event changed.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Change {
+    /// Its kind, as classes (`label add`, `tag remove`, `reason`, `note`).
+    pub class: &'static str,
+    /// Its words.
+    pub text: String,
+}
+
+/// The chips of event row `r` ([`Change`]).
+fn changes(r: &EventRow) -> Vec<Change> {
+    let chip = |class, text: String| Change { class, text };
+    let mut out = Vec::new();
+    if let Some(reason) = r.report_type.as_deref().filter(|t| !t.is_empty()) {
+        out.push(chip("reason", super::case::story::short_reason(reason)));
+    }
+    for (class, sign, vals) in [
+        ("label add", "+ ", &r.create_label_vals),
+        ("label remove", "\u{2212} ", &r.negate_label_vals),
+        ("tag add", "+ #", &r.added_tags),
+        ("tag remove", "\u{2212} #", &r.removed_tags),
+    ] {
+        out.extend(vals.iter().map(|v| chip(class, format!("{sign}{v}"))));
+    }
+    match r.duration_in_hours {
+        // A mute's 0 is no duration; anything else's is permanent.
+        Some(0) if r.action == "modEventMute" => {}
+        h @ Some(_) => out.push(chip("note", super::case::story::for_how_long(h))),
+        None => {}
+    }
+    // An email's policies are in its own block.
+    if r.action != "modEventEmail" {
+        for p in moderation::split_policies(r.policies.as_deref()) {
+            out.push(chip("note", format!("policy: {p}")));
+        }
+    }
+    out.extend(age_assurance_detail(r).map(|d| chip("note", d)));
+    out
 }
 
 /// One CDN invalidation as an event's history line shows it: its sender,
@@ -651,6 +701,10 @@ pub fn event_line(r: &EventRow, privacy: Privacy) -> EventLine {
             .strip_prefix("modEvent")
             .unwrap_or(&r.action)
             .to_owned(),
+        name: super::case::story::action_name(&r.action).to_owned(),
+        at_short: r.created_at.format("%b %-d, %H:%M").to_string(),
+        changes: changes(r),
+        client: r.from_client == Some(true),
         subject: r.key.view_subject(&r.meta).to_param(),
         by: r.created_by.clone(),
         reason: r.report_type.clone().unwrap_or_default(),

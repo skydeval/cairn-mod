@@ -185,6 +185,41 @@ pub fn event_sentence(f: &EventFacts) -> String {
     }
 }
 
+/// A stored action's name as the event cards show it ("Label", "Takedown
+/// reversed"); an action cairn does not know is shown as stored.
+pub fn action_name(action: &str) -> &str {
+    let Some(kind) = EventType::from_action(action) else {
+        return action;
+    };
+    match kind {
+        EventType::Report => "Report",
+        EventType::Acknowledge => "Acknowledged",
+        EventType::Escalate => "Escalated",
+        EventType::Takedown => "Takedown",
+        EventType::ReverseTakedown => "Takedown reversed",
+        EventType::ResolveAppeal => "Appeal answered",
+        EventType::Mute => "Muted",
+        EventType::Unmute => "Unmuted",
+        EventType::Comment => "Comment",
+        EventType::Tag => "Tags",
+        EventType::Label => "Label",
+        EventType::PriorityScore => "Priority",
+        EventType::MuteReporter => "Reports muted",
+        EventType::UnmuteReporter => "Reports unmuted",
+        EventType::ScheduleTakedown => "Takedown scheduled",
+        EventType::CancelScheduledTakedown => "Scheduled takedown cancelled",
+        EventType::Email => "Email",
+        EventType::Divert => "Diverted",
+        EventType::AgeAssurance => "Age assurance",
+        EventType::AgeAssuranceOverride => "Age assurance override",
+        EventType::AgeAssurancePurge => "Age assurance purged",
+        EventType::RevokeAccountCredentials => "Credentials revoked",
+        EventType::Account => "Hosting",
+        EventType::Identity => "Identity",
+        EventType::Record => "Record changed",
+    }
+}
+
 fn capital(s: &str) -> String {
     let mut c = s.chars();
     c.next().map_or_else(String::new, |f| {

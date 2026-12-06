@@ -63,10 +63,15 @@
 </section>
 <section class="card events">
 <h3>Events</h3>
-<div class="scroll"><table><tbody>
-{% for e in view.events %}<tr><td class="when">{{ e.at }}</td><td class="name">{{ e.kind }}</td><td>{{ e.by }}</td><td>{{ e.reason }}</td><td>{{ e.detail }}{% if !e.batch.is_empty() %} <a class="batch" href="{{ e.batch }}">batch</a>{% endif %}{% if !e.cdn.is_empty() %}<ul class="cdn-lines">{% for c in e.cdn %}<li class="cdn-line">{{ c }}</li>{% endfor %}</ul>{% endif %}</td><td class="text">{{ e.comment }}</td></tr>
-{% match e.email %}{% when Some with (m) %}<tr class="email"><td colspan="6">{% include "email_event.html" %}</td></tr>{% when None %}{% endmatch %}
-{% endfor %}</tbody></table></div>
+{% if view.events.is_empty() %}<p class="empty">No events.</p>{% else %}<ol class="event-list">
+{% for e in view.events %}<li class="event-card" data-event="{{ e.id }}">
+<p class="event-head event-chips"><span class="chip action">{{ e.name }}</span>{% if e.client %} <span class="chip client">from a client</span>{% endif %} <code class="did">{{ e.by }}</code> <time class="muted" datetime="{{ e.at }}">{{ e.at_short }}</time></p>
+{% if !e.changes.is_empty() || !e.batch.is_empty() %}<p class="event-chips">{% for ch in e.changes %}<span class="chip {{ ch.class }}">{{ ch.text }}</span> {% endfor %}{% if !e.batch.is_empty() %}<a class="batch" href="{{ e.batch }}">batch</a>{% endif %}</p>
+{% endif %}{% if !e.comment.is_empty() %}<p class="event-comment">{{ e.comment }}</p>
+{% endif %}{% if !e.cdn.is_empty() %}<ul class="cdn-lines">{% for c in e.cdn %}<li class="cdn-line">{{ c }}</li>{% endfor %}</ul>
+{% endif %}{% match e.email %}{% when Some with (m) %}{% include "email_event.html" %}{% when None %}{% endmatch %}
+</li>
+{% endfor %}</ol>{% endif %}
 </section>
 {% if view.is_record && !view.views.is_empty() %}<section class="card views">
 <h3>Reveal history</h3>

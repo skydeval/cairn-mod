@@ -69,7 +69,8 @@
 //! `GET /ui/oauth/callback`, the client metadata and JWKS documents,
 //! `POST /ui/logout`, `GET /ui` (signed in: the home screen, [`mod@home`]) with
 //! `GET /ui/home/lanes`, `GET /ui/partials/status`,
-//! `GET /ui/queue`, `GET /ui/reports`, `GET /ui/reports/{id}` with its
+//! `GET /ui/queue`, `GET /ui/activity` ([`activity`]), `GET /ui/reports`,
+//! `GET /ui/reports/{id}` with its
 //! `claim`, `unclaim`, `view`, `viewers`, `activity`, `reassign`, `action`,
 //! `resolve` and `no-action` routes, `POST /ui/subject/resolve`, `GET /ui/queues` with its `create`, `update`,
 //! `delete`, `route`, `join` and `leave` posts, `GET /ui/analytics`,
@@ -92,6 +93,7 @@
 //! ([`assets::security_headers`]).
 
 pub mod actions;
+pub mod activity;
 pub mod age_assurance;
 pub mod analytics;
 pub mod appearance;
@@ -578,6 +580,7 @@ fn routes(state: UiState) -> Router {
         .route(home::LANES_PATH, get(home::lanes_partial))
         .route("/ui/partials/status", get(status_partial))
         .route("/ui/queue", get(screens::queue))
+        .route(activity::ACTIVITY_PATH, get(activity::activity))
         .route(reports::REPORTS_PATH, get(reports::reports))
         .route("/ui/reports/{id}", get(report::report))
         .route("/ui/reports/{id}/claim", axum::routing::post(report::claim))
@@ -1148,6 +1151,8 @@ mod proxy_template_tests {
 
 #[cfg(test)]
 mod actions_tests;
+#[cfg(test)]
+mod activity_tests;
 #[cfg(test)]
 mod analytics_tests;
 #[cfg(test)]

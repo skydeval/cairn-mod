@@ -18,6 +18,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   scheduled takedowns and flags. A kryphocron or Umbrae post is handled by
   the right layer, as in cairn's screens. See "Moderating from a client" in
   `docs/integrations.md`.
+- An Activity screen (`/ui/activity`): the selected labeler's recent
+  moderation events on every layer, newest first, reports left out, each
+  as a card in the member's case layout, and an action taken from a client
+  marked "from a client" (migration 0041). The subject screen's Events
+  card uses the same card look.
 
 ### Changed
 
