@@ -772,8 +772,12 @@ p.publish-caption { margin: 0.5rem 0 0.25rem; font-size: 0.9rem; }
    identifier whole, the name and badges on one line, the description
    under it), and one entry's form with its fields stacked. */
 ul.entries { list-style: none; padding: 0; margin: 0.5rem 0 1rem; border: 1px solid var(--line); border-radius: var(--radius); background: var(--card-glass); }
-ul.entries > li { padding: 0.6rem 0.9rem; border-bottom: 1px solid var(--line); }
-ul.entries > li:last-child { border-bottom: none; }
+ul.entries > li { padding: 0.7rem 0.9rem; border-bottom: 1px solid var(--line); background: var(--card); }
+ul.entries > li:first-child { border-radius: var(--radius) var(--radius) 0 0; }
+ul.entries > li:last-child { border-bottom: none; border-radius: 0 0 var(--radius) var(--radius); }
+ul.entries > li:only-child { border-radius: var(--radius); }
+ul.entries > li:hover { background: var(--card-hover); }
+ul.entries .chip { display: inline-block; padding: 0.1rem 0.55rem; border-radius: 999px; background: var(--pill); border: 1px solid var(--line); font-size: 0.78rem; }
 ul.entries > li.removed { opacity: 0.65; }
 .entry-head { display: flex; flex-wrap: wrap; align-items: center; gap: 0.35rem 0.6rem; }
 .entry-head code { white-space: nowrap; overflow-wrap: normal; }
@@ -1046,6 +1050,44 @@ form.team-add .banner { flex-basis: 100%; margin: 0; }
 .pill.action-whitelist { background: var(--ok-bg); color: var(--ok); }
 .member-chip a { text-decoration: none; }
 .member-chip a:hover code.did { text-decoration: underline; }
+/* Labeler cards: Configure → Labelers and the switcher
+   (templates/labeler_card.html). The name, then its type, layers and state
+   as pills; on the list its status as pills too. */
+.labeler-card .labeler-name { font-weight: 600; color: var(--fg-strong); }
+.labeler-card .item-head .card-chips { margin: 0; }
+.labeler-card p.card-chips.labeler-status { margin-top: 0.45rem; }
+.labeler-card form.item-actions { margin: 0.5rem 0 0; }
+/* Settings cards: the Configure tabs (templates/configure.html). The name
+   and its flags, a line of text, each value group as a label and chips;
+   the controls folded under "Change". */
+.setting-card .setting-name { font-weight: 600; color: var(--fg-strong); }
+.setting-card .setting-key { font-size: 0.8rem; }
+.setting-card .setting-note { margin: 0.35rem 0 0; color: var(--muted); font-size: 0.9rem; }
+.setting-card .setting-field { margin-top: 0.3rem; }
+.list-card .field-label { color: var(--muted); font-size: 0.78rem; font-weight: 600; text-transform: uppercase; letter-spacing: 0.03em; margin-right: 0.15rem; }
+.setting-card details.setting-change > summary { color: var(--muted); width: max-content; }
+.chips.set-values { margin: 0.35rem 0 0.75rem; }
+/* An add form folded to one compact card: short fields side by side,
+   long text and choices on their own line. */
+.card.add-card { padding: 0.9rem 1.1rem; margin: 1rem 0; }
+.card.add-card > h2 { font-size: 1rem; margin-bottom: 0.5rem; }
+.card.add-card form.stack { display: flex; flex-wrap: wrap; gap: 0.5rem 0.75rem; align-items: flex-end; }
+.card.add-card form.stack > label { flex: 1 1 12rem; margin: 0; }
+.card.add-card form.stack > label:has(textarea), .card.add-card form.stack > fieldset { flex-basis: 100%; margin: 0; }
+.card.add-card form.stack > button { margin: 0; }
+/* Number tables (Analytics, Import): the theme's card, a zebra stripe. */
+table.numbers tbody tr:nth-child(even) { background: var(--pill); }
+table.numbers tbody tr:nth-child(even):hover { background-color: var(--card-hover); }
+table.numbers td.num, table.numbers th.num { text-align: right; font-variant-numeric: tabular-nums; }
+/* A role's permissions, one fold per scope with how many it holds. */
+details.perm-scope { border: 1px solid var(--line); border-radius: var(--radius-sm); background: var(--card); margin: 0.4rem 0; }
+details.perm-scope > summary { padding: 0.45rem 0.75rem; color: var(--fg); font-size: 0.9rem; }
+details.perm-scope > summary .pill { margin-left: 0.4rem; }
+details.perm-scope > .perm-body { padding: 0.25rem 0.75rem 0.6rem; }
+.layout main details.perm-scope fieldset { border: 0; padding: 0; margin: 0; }
+details.perm-scope fieldset > legend { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+/* Keys: one card per key. */
+.key-card .key-public { font-size: 0.8rem; }
 /* A form folded to one tidy card: the main fields in a row, the rest under
    "More options". */
 .run-card fieldset { border: 0; padding: 0; margin: 0 0 0.6rem; min-width: 0; display: flex; flex-wrap: wrap; gap: 0.5rem 0.75rem; align-items: flex-end; }

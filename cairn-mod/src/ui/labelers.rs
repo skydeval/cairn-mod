@@ -2,9 +2,11 @@
 //! [`crate::model::labeler::setup`].
 //!
 //! - **The list** (`GET /ui/configure/labelers`, the first Configure tab):
-//!   every labeler, to every member: name, type, state, public DID and
-//!   handle, twin, the document state per identity, the record status, and
-//!   unable-to-sign flags. "New labeler" for `instance.labelers`.
+//!   every labeler, to every member, as a card ([`LabelerCard`],
+//!   `templates/labeler_card.html`, shared with the switcher): name, type,
+//!   layers and state as pills, public DID and handle, and the document
+//!   state per identity, the record status and unable-to-sign flags as
+//!   pills. "New labeler" for `instance.labelers`.
 //! - **A labeler's pages** (`GET /ui/labelers/{id}` and
 //!   `/ui/labelers/{id}/{tab}`), readable by every member, edited with the
 //!   tab's permission: Overview (per identity: DID, handle, origin and, on
@@ -177,35 +179,115 @@ fn doc_mode_words(m: DocMode) -> &'static str {
     }
 }
 
-/// One row of the labelers list.
+/// One status pill on a labeler card: its words, and its tone (`on` when
+/// all is well, `amber` when it needs a look, `off` when it is broken).
 #[derive(Debug, Clone)]
-pub struct LabelerRow {
+pub struct StatusPill {
+    /// What it says.
+    pub text: String,
+    /// `on`, `amber` or `off`.
+    pub tone: &'static str,
+}
+
+impl StatusPill {
+    pub(crate) fn new(text: impl Into<String>, tone: &'static str) -> Self {
+        Self {
+            text: text.into(),
+            tone,
+        }
+    }
+}
+
+/// One labeler card (`templates/labeler_card.html`), shared by
+/// Configure → Labelers and the labeler switcher: its name, its type and
+/// layers and state as pills, and (on the list) its status as pills.
+#[derive(Debug, Clone)]
+pub struct LabelerCard {
     /// `labeler.id`.
     pub id: i64,
     /// Its name.
     pub name: String,
     /// Where its name links (setup for a draft).
     pub href: String,
-    /// Its type, in words.
+    /// `moderation` or `labels-only`.
     pub kind: &'static str,
-    /// Its state.
+    /// Its layers: `Public`, `Kryphocron`, `Umbrae`.
+    pub layers: Vec<&'static str>,
+    /// Its state, in words.
     pub state: String,
+    /// The state pill's tone.
+    pub state_tone: &'static str,
     /// Its public DID, or empty.
     pub did: String,
     /// Its public handle, or empty.
     pub handle: String,
-    /// Whether it has a Kryphocron twin.
-    pub twin: bool,
-    /// Whether its Umbrae layer is on.
-    pub umbrae: bool,
-    /// The document state per identity, as `side: state`.
-    pub docs: Vec<String>,
-    /// The record status.
-    pub records: String,
-    /// The identities unable to sign.
-    pub unable: Vec<String>,
+    /// Its documents, records and signing, as pills (the list only).
+    pub status: Vec<StatusPill>,
     /// The session's labeler (the one the member is working on).
     pub current: bool,
+    /// On the switcher: where to go after choosing it. Empty on the list.
+    pub switch_to: String,
+}
+
+impl LabelerCard {
+    /// A card with no status pills, DID or handle: the switcher's.
+    pub fn brief(
+        id: i64,
+        name: String,
+        kind: &str,
+        state: &str,
+        layers: Vec<&'static str>,
+        current: bool,
+    ) -> Self {
+        Self {
+            id,
+            name,
+            href: if state == "draft" {
+                format!("/ui/labelers/{id}/setup")
+            } else {
+                format!("/ui/labelers/{id}")
+            },
+            kind: if kind == "moderation" {
+                "moderation"
+            } else {
+                "labels-only"
+            },
+            layers,
+            state: state_words(state),
+            state_tone: state_tone(state),
+            did: String::new(),
+            handle: String::new(),
+            status: Vec::new(),
+            current,
+            switch_to: String::new(),
+        }
+    }
+}
+
+/// A labeler's layers: an Umbrae labeler has only its Umbrae one; any other
+/// has its public one, then its Kryphocron twin and its Umbrae layer when
+/// it has them.
+pub fn layers_of(umbrae_labeler: bool, kryphocron: bool, umbrae_layer: bool) -> Vec<&'static str> {
+    if umbrae_labeler {
+        return vec!["Umbrae"];
+    }
+    let mut v = vec!["Public"];
+    if kryphocron {
+        v.push("Kryphocron");
+    }
+    if umbrae_layer {
+        v.push("Umbrae");
+    }
+    v
+}
+
+/// The state pill's tone: active is well, a draft needs finishing.
+fn state_tone(state: &str) -> &'static str {
+    match state {
+        "active" => "on",
+        "draft" => "amber",
+        _ => "",
+    }
 }
 
 #[derive(Template)]
@@ -215,7 +297,7 @@ struct ListTemplate<'a> {
     did: &'a str,
     role: &'a str,
     csrf: &'a str,
-    rows: Vec<LabelerRow>,
+    rows: Vec<LabelerCard>,
     can_create: bool,
     /// The Locus trust link's key, or empty when none is loaded.
     locus_key: String,
@@ -309,46 +391,59 @@ pub async fn list(State(st): State<UiState>, headers: HeaderMap) -> Response {
                 .filter(|d| l.identities.iter().any(|i| i.did == d.did))
                 .map(|d| format!("{} {}", d.record, d.state))
                 .collect();
-            LabelerRow {
-                id: l.id,
-                name: l.display_name.clone(),
-                href: if l.state == "draft" {
-                    format!("/ui/labelers/{}/setup", l.id)
-                } else {
-                    format!("/ui/labelers/{}", l.id)
-                },
-                kind: kind_words(l.kind),
-                state: state_words(&l.state),
-                did: public.map(|i| i.did.clone()).unwrap_or_default(),
-                handle: public.and_then(|i| ex(i).handle).unwrap_or_default(),
-                twin: l.identity(Side::Kryphocron).is_some(),
-                umbrae: layers.contains_key(&l.id),
-                docs: l
-                    .identities
-                    .iter()
-                    .map(|i| {
-                        format!(
-                            "{}: {}",
-                            i.side.slug(),
-                            ex(i).doc_state.unwrap_or_else(|| "not checked".into())
-                        )
-                    })
-                    .collect(),
-                records: if public.is_some_and(model_publish::no_account) {
-                    "not published (no account)".into()
+            // Its status as pills: each identity's document, its records,
+            // and its signing. An Umbrae labeler has no identity, so none.
+            let mut status: Vec<StatusPill> = l
+                .identities
+                .iter()
+                .map(|i| match ex(i).doc_state {
+                    Some(d) if d == "match" => {
+                        StatusPill::new(format!("{} document matches", i.side.slug()), "on")
+                    }
+                    Some(d) => {
+                        StatusPill::new(format!("{} document: {d}", i.side.slug()), "amber")
+                    }
+                    None => StatusPill::new(format!("{} document not checked", i.side.slug()), ""),
+                })
+                .collect();
+            if !l.identities.is_empty() {
+                if public.is_some_and(model_publish::no_account) {
+                    status.push(StatusPill::new("records not published (no account)", ""));
                 } else if drifting.is_empty() {
-                    "in sync".into()
+                    status.push(StatusPill::new("records in sync", "on"));
                 } else {
-                    drifting.join(", ")
-                },
-                unable: l
+                    status.extend(drifting.into_iter().map(|d| StatusPill::new(d, "amber")));
+                }
+                let unable: Vec<StatusPill> = l
                     .identities
                     .iter()
                     .filter(|i| !ex(i).can_sign)
-                    .map(|i| format!("{} unable to sign", i.side.slug()))
-                    .collect(),
-                current: l.id == s.labeler_id || layers.get(&l.id) == Some(&s.labeler_id),
+                    .map(|i| StatusPill::new(format!("{} unable to sign", i.side.slug()), "off"))
+                    .collect();
+                if unable.is_empty() {
+                    status.push(StatusPill::new("signing ok", "on"));
+                } else {
+                    status.extend(unable);
+                }
             }
+            let layers_on = layers_of(
+                umbrae_gate::is_umbrae(l),
+                l.identity(Side::Kryphocron).is_some(),
+                layers.contains_key(&l.id),
+            );
+            let current = l.id == s.labeler_id || layers.get(&l.id) == Some(&s.labeler_id);
+            let mut card = LabelerCard::brief(
+                l.id,
+                l.display_name.clone(),
+                kind_words(l.kind),
+                &l.state,
+                layers_on,
+                current,
+            );
+            card.did = public.map(|i| i.did.clone()).unwrap_or_default();
+            card.handle = public.and_then(|i| ex(i).handle).unwrap_or_default();
+            card.status = status;
+            card
         })
         .collect();
     let locus_key = p

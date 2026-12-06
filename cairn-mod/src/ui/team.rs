@@ -65,7 +65,35 @@ pub struct LabelerOption {
     /// as a labeler of its own: choosing it chooses its labeler, whose
     /// lists show the layer ([`super::layer`]).
     pub umbrae: Option<i64>,
+    /// Its state (`active`, `draft`, `retired`).
+    pub state: String,
+    /// It has a Kryphocron twin.
+    pub kryphocron: bool,
+    /// It is an Umbrae labeler.
+    pub umbrae_labeler: bool,
 }
+
+impl LabelerOption {
+    /// Its card on the switcher, going to `to` once chosen.
+    fn card(&self, to: &str) -> super::labelers::LabelerCard {
+        let mut c = super::labelers::LabelerCard::brief(
+            self.id,
+            self.name.clone(),
+            &self.kind,
+            &self.state,
+            super::labelers::layers_of(self.umbrae_labeler, self.kryphocron, self.umbrae.is_some()),
+            self.current,
+        );
+        c.switch_to = to.to_owned();
+        c
+    }
+}
+
+/// The SQL columns of a [`LabelerOption`] beyond id, name and kind, of
+/// labeler `l`: its state, whether it is an Umbrae labeler, and whether it
+/// has a Kryphocron twin.
+const OPTION_FACTS: &str = "l.state, l.umbrae_id IS NOT NULL,
+    EXISTS (SELECT 1 FROM labeler_identity k WHERE k.labeler_id = l.id AND k.side = 'kryphocron')";
 
 /// Every labeler member `did` sees, by id (not a deleted one, and not a
 /// labeler's Umbrae layer, which is part of its labeler).
@@ -74,8 +102,8 @@ async fn labelers(
     did: &str,
     current: i64,
 ) -> Result<Vec<LabelerOption>, sqlx::Error> {
-    let rows: Vec<(i64, String, String)> = sqlx::query_as(&format!(
-        "SELECT l.id, l.display_name, l.kind FROM labeler l
+    let rows: Vec<(i64, String, String, String, bool, bool)> = sqlx::query_as(&format!(
+        "SELECT l.id, l.display_name, l.kind, {OPTION_FACTS} FROM labeler l
          WHERE l.state <> 'deleted' AND l.hidden_at IS NULL AND l.umbrae_twin_of IS NULL
            AND {}
          ORDER BY l.id",
@@ -86,12 +114,15 @@ async fn labelers(
     .await?;
     Ok(rows
         .into_iter()
-        .map(|(id, name, kind)| LabelerOption {
+        .map(|(id, name, kind, state, umbrae_labeler, kryphocron)| LabelerOption {
             current: id == current,
             id,
             name,
             kind,
             umbrae: None,
+            state,
+            kryphocron,
+            umbrae_labeler,
         })
         .collect())
 }
@@ -103,10 +134,12 @@ async fn my_labelers(
     did: &str,
     current: i64,
 ) -> Result<Vec<LabelerOption>, sqlx::Error> {
-    let rows: Vec<(i64, String, String, Option<i64>)> = sqlx::query_as(&format!(
+    type Row = (i64, String, String, Option<i64>, String, bool, bool);
+    let rows: Vec<Row> = sqlx::query_as(&format!(
         "SELECT l.id, l.display_name, l.kind,
                 (SELECT t.id FROM labeler t
-                 WHERE t.umbrae_twin_of = l.id AND t.state = 'active' AND {})
+                 WHERE t.umbrae_twin_of = l.id AND t.state = 'active' AND {}),
+                {OPTION_FACTS}
          FROM labeler l
          WHERE EXISTS (SELECT 1 FROM member_effective e WHERE e.did = $1 AND e.labeler_id = l.id)
            AND l.umbrae_twin_of IS NULL AND {}
@@ -119,12 +152,15 @@ async fn my_labelers(
     .await?;
     Ok(rows
         .into_iter()
-        .map(|(id, name, kind, umbrae)| LabelerOption {
+        .map(|(id, name, kind, umbrae, state, umbrae_labeler, kryphocron)| LabelerOption {
             current: id == current || umbrae == Some(current),
             id,
             name,
             kind,
             umbrae,
+            state,
+            kryphocron,
+            umbrae_labeler,
         })
         .collect())
 }
@@ -146,10 +182,8 @@ pub struct SwitcherTemplate<'a> {
     pub role: &'a str,
     /// The CSRF token.
     pub csrf: &'a str,
-    /// The labelers offered.
-    pub labelers: Vec<LabelerOption>,
-    /// Where to go after.
-    pub to: String,
+    /// The labelers offered, as cards that go back to `to` once chosen.
+    pub labelers: Vec<super::labelers::LabelerCard>,
 }
 
 /// `GET /ui/labeler`'s query.
@@ -191,8 +225,10 @@ pub async fn switcher(
             did: &s.0,
             role: "",
             csrf: &s.2,
-            labelers: offered,
-            to: safe_to(&q.to),
+            labelers: {
+                let to = safe_to(&q.to);
+                offered.iter().map(|l| l.card(&to)).collect()
+            },
         },
     ))
 }

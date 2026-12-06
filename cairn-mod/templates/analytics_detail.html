@@ -20,7 +20,7 @@
 <p class="legend">{% for s in chart.series %}<span class="key {{ s.0 }}">{{ s.1 }}</span> {% endfor %}</p>
 </section>
 {% if days.is_empty() %}<p class="empty">No data for this range.</p>{% else %}
-<div class="scroll"><table class="days">
+<div class="scroll"><table class="days numbers">
 {% if view == "targets" %}<thead><tr><th>Day</th><th class="num">Met</th><th class="num">Missed</th><th class="num">Met rate</th><th class="num">Past target (pending)</th></tr></thead>
 <tbody>{% for d in days %}<tr><td class="when">{{ d.date }}</td><td class="num">{{ d.met }}</td><td class="num">{{ d.missed }}</td><td class="num">{{ d.met_rate }}</td><td class="num">{{ d.overdue }}</td></tr>
 {% endfor %}</tbody>{% else %}<thead><tr><th>Day</th><th class="num">Inbound</th><th class="num">Closed</th><th class="num">Actioned</th><th class="num">Action rate</th><th class="num">Escalated</th><th class="num">Pending</th><th class="num">Avg handling</th></tr></thead>

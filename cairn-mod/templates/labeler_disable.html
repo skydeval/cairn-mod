@@ -7,7 +7,7 @@
 {% block content %}
 <p class="back"><a href="/ui/configure/labelers">← All labelers</a></p>
 <h1>{{ name }}</h1>
-<p class="labeler-facts" id="labeler-facts" data-oob>{{ kind }} labeler · <span class="labeler-state">{{ state }}</span>{% if hidden %} · deleted{% endif %}</p>
+<p class="card-chips labeler-facts" id="labeler-facts" data-oob><span class="pill info kind">{{ kind }}</span><span class="pill state labeler-state{% if state == "active" %} on{% endif %}">{{ state }}</span>{% if hidden %}<span class="pill">deleted</span>{% endif %}</p>
 <nav class="tabs" aria-label="Labeler">{% for t in tabs %}<a href="{{ t.href }}"{% if t.current %} aria-current="page"{% endif %}>{{ t.label }}</a>{% endfor %}</nav>
 <div id="labeler-panel" hx-target="this">
 {% if !notice.is_empty() %}<p class="banner labeler-notice" data-notice>{{ notice }}</p>{% endif %}

@@ -1,0 +1,11 @@
+{#- One labeler card (`LabelerCard`), as `c`: Configure → Labelers and the
+    labeler switcher. Its name links to its page; its type, layers and
+    state are pills; on the list its status is pills too. A switcher card
+    (`c.switch_to` set) has a button to work on it instead of the status;
+    `csrf` comes from the page. -#}
+<li class="item-card list-card labeler-card labeler-row" id="labeler-{{ c.id }}">
+<div class="item-head"><a class="labeler-name" href="{{ c.href }}">{{ c.name }}</a><span class="card-chips"><span class="pill info kind">{{ c.kind }}</span>{% for y in c.layers %}<span class="chip layer">{{ y }}</span>{% endfor %}<span class="pill state {{ c.state_tone }}">{{ c.state }}</span>{% if c.current %}<span class="pill info current-labeler">working on</span>{% endif %}</span></div>
+{% if !c.switch_to.is_empty() %}<form method="post" action="/ui/labeler" class="item-actions"><input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="labeler" value="{{ c.id }}"><input type="hidden" name="to" value="{{ c.switch_to }}"><button{% if c.current %} class="secondary" aria-current="true"{% endif %}>{% if c.current %}Keep working here{% else %}Work here{% endif %}</button></form>
+{% else %}{% if !c.did.is_empty() || !c.handle.is_empty() %}<p class="card-facts">{% if !c.handle.is_empty() %}<span class="fact handle">{{ c.handle }}</span>{% endif %}{% if !c.did.is_empty() %}{% if !c.handle.is_empty() %} · {% endif %}<code data-did-raw>{{ c.did }}</code>{% endif %}</p>{% endif %}
+{% if !c.status.is_empty() %}<p class="card-chips labeler-status">{% for p in c.status %}<span class="pill {{ p.tone }}">{{ p.text }}</span>{% endfor %}</p>{% endif %}{% endif %}
+</li>

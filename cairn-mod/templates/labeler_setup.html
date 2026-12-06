@@ -84,7 +84,7 @@
 {% else if facts.doc_mode == "plc" %}<p>The document change runs on the <a href="/ui/labelers/{{ id }}/publish">Publish</a> screen: sign in as the labeler account, enter the emailed PLC code. This step completes when the document check matches.</p>
 {% else %}<p>Set these entries in the document at its host: <code>#atproto_labeler</code> the origin, <code>#atproto_label</code> the active key <code>{{ facts.active_key }}</code>. This step completes when the document check matches.</p>{% endif %}
 {% if !facts.unreadable.is_empty() %}<p class="doc-unreadable">{{ facts.unreadable }}</p>{% endif %}
-<ul class="checks">{% for c in facts.checks %}<li class="{% if c.ok %}ok{% else %}missing{% endif %}"><code>{{ c.term }}</code> {{ c.what }}: {% if c.ok %}yes{% else %}no{% endif %}</li>{% endfor %}</ul>
+<ul class="checks">{% for c in facts.checks %}<li class="{% if c.ok %}ok{% else %}missing{% endif %}"><code>{{ c.term }}</code> {{ c.what }} {% if c.ok %}<span class="pill on">ok</span>{% else %}<span class="pill amber">missing</span>{% endif %}</li>{% endfor %}</ul>
 {% if !facts.served.is_empty() %}<pre class="served">{{ facts.served }}</pre>{% endif %}
 <form method="post" action="{{ action }}" hx-post="{{ action }}">{% call csrf_input() %}<button>Check and continue</button></form>
 {% else if step == 7 %}<h2>Definitions{% if moderation %} and reasons{% endif %}</h2>
@@ -104,7 +104,7 @@
 <p>Caddy</p><pre class="proxy">{{ facts.caddy }}</pre><p>nginx</p><pre class="proxy">{{ facts.nginx }}</pre>
 <p class="reach">{{ facts.reach }}</p>
 {% if !facts.unreadable.is_empty() %}<p class="doc-unreadable">{{ facts.unreadable }}</p>{% endif %}
-<ul class="checks">{% for c in facts.checks %}<li class="{% if c.ok %}ok{% else %}missing{% endif %}"><code>{{ c.term }}</code> {{ c.what }}: {% if c.ok %}yes{% else %}no{% endif %}</li>{% endfor %}</ul>
+<ul class="checks">{% for c in facts.checks %}<li class="{% if c.ok %}ok{% else %}missing{% endif %}"><code>{{ c.term }}</code> {{ c.what }} {% if c.ok %}<span class="pill on">ok</span>{% else %}<span class="pill amber">missing</span>{% endif %}</li>{% endfor %}</ul>
 {% if !facts.served.is_empty() %}<details><summary>The document cairn serves</summary><pre class="served">{{ facts.served }}</pre></details>{% endif %}
 <form method="post" action="{{ action }}" hx-post="{{ action }}">{% call csrf_input() %}<input type="hidden" name="op" value="done"><button>Continue</button></form>
 {% if facts.doc_mode == "cairn_web" %}<form method="post" action="{{ action }}" class="inline" hx-post="{{ action }}">{% call csrf_input() %}<input type="hidden" name="op" value="add">

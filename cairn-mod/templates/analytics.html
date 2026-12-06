@@ -20,27 +20,27 @@
 <p class="legend">{% for s in c.series %}<span class="key {{ s.0 }}">{{ s.1 }}</span> {% endfor %}</p>
 </section>{% endif %}
 {% else if data.tab == "categories" %}
-<div class="scroll"><table class="categories">
+<div class="scroll"><table class="categories numbers">
 <thead><tr><th>Category</th><th class="num">Inbound</th><th class="num">Closed</th><th class="num">Actioned</th><th class="num">Action rate</th><th class="num">Escalated</th><th class="num">Pending</th><th class="num">Avg handling</th><th class="num">Avg resolution</th><th class="num">Target met</th><th></th></tr></thead>
 <tbody>{% for l in data.lines %}<tr><td class="name"><a href="{{ l.href }}">{{ l.name }}</a></td><td class="num">{{ l.inbound }}</td><td class="num">{{ l.closed }}</td><td class="num">{{ l.actioned }}</td><td class="num">{{ l.action_rate }}</td><td class="num">{{ l.escalated }}</td><td class="num">{{ l.pending }}</td><td class="num">{{ l.avg_handling }}</td><td class="num">{{ l.avg_resolution }}</td><td class="num">{{ l.met_rate }}</td><td></td></tr>
 {% endfor %}{% if let Some(o) = data.other %}<tr class="other-reasons"><td class="name">{{ o.name }}</td><td class="num">{{ o.inbound }}</td><td class="num">{{ o.closed }}</td><td class="num">{{ o.actioned }}</td><td class="num">{{ o.action_rate }}</td><td class="num">{{ o.escalated }}</td><td class="num">{{ o.pending }}</td><td class="num">{{ o.avg_handling }}</td><td class="num">{{ o.avg_resolution }}</td><td class="num">{{ o.met_rate }}</td><td class="note">{{ o.note }}</td></tr>{% endif %}</tbody>
 </table></div>
 <p class="muted">Other reasons: every reason outside the nine groups, counted as all reports minus the nine groups, on the days whose figures were computed together. Durations and averages cannot be derived that way.</p>
 {% else if data.tab == "moderators" %}
-<div class="scroll"><table class="moderators">
+<div class="scroll"><table class="moderators numbers">
 <thead><tr><th>Member</th><th class="num">Closed</th><th class="num">Actioned</th><th class="num">Escalated</th><th class="num">Avg handling</th></tr></thead>
 <tbody>{% for l in data.lines %}<tr><td class="name"><a href="{{ l.href }}">{{ l.name }}</a></td><td class="num">{{ l.closed }}</td><td class="num">{{ l.actioned }}</td><td class="num">{{ l.escalated }}</td><td class="num">{{ l.avg_handling }}</td></tr>
 {% endfor %}</tbody>
 </table></div>
 <p class="muted">By each report's current permanent assignee.</p>
 {% else %}
-<div class="scroll"><table class="queues">
+<div class="scroll"><table class="queues numbers">
 <thead><tr><th>Queue</th><th class="num">Inbound</th><th class="num">Closed</th><th class="num">Actioned</th><th class="num">Action rate</th><th class="num">Escalated</th><th class="num">Avg resolution</th></tr></thead>
 <tbody>{% for l in data.lines %}<tr><td class="name"><a href="{{ l.href }}">{{ l.name }}</a></td><td class="num">{{ l.inbound }}</td><td class="num">{{ l.closed }}</td><td class="num">{{ l.actioned }}</td><td class="num">{{ l.action_rate }}</td><td class="num">{{ l.escalated }}</td><td class="num">{{ l.avg_resolution }}</td></tr>
 {% endfor %}</tbody>
 </table></div>
 <h2>Queue aging</h2>
-<div class="scroll"><table class="aging">
+<div class="scroll"><table class="aging numbers">
 <thead><tr><th>Queue</th><th class="num">Pending now</th><th class="num">Past target</th></tr></thead>
 <tbody>{% for l in data.lines %}<tr><td class="name">{{ l.name }}</td><td class="num">{{ l.pending }}</td><td class="num">{{ l.overdue }}</td></tr>
 {% endfor %}</tbody>

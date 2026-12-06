@@ -391,7 +391,7 @@ async fn step_8_adds_the_twin_in_one_step_without_an_account(pool: PgPool) {
             && page.contains("twin-manual")
             && page.contains("eu-kryphocron.example {")
             && page.contains("#atproto_labeler")
-            && page.contains("<code>matching.key</code> #atproto_label is the active key: yes")
+            && page.contains("<code>matching.key</code> #atproto_label is the active key <span class=\"pill on\">ok</span>")
             && !page.contains("needs.pds"),
         "{page}"
     );

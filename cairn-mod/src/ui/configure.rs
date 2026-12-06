@@ -28,6 +28,7 @@ use serde::Deserialize;
 use serde_json::{Map, Value, json};
 
 use super::actions::Fields;
+use super::labelers::StatusPill;
 use super::session::Session;
 use super::status::StatusView;
 use super::{
@@ -65,15 +66,58 @@ pub struct Tab {
     pub current: bool,
 }
 
-/// One row of a key/value table.
+/// One entry of a settings tab, shown as a small card: its name, its
+/// flags as pills, a line of text, its values as chips, and quiet facts.
 #[derive(Debug, Clone, Default)]
 pub struct Row {
-    /// The entry's key.
+    /// The entry's key (what Remove sends).
     pub key: String,
-    /// Its shown fields, in order.
-    pub cells: Vec<String>,
+    /// Its shown name (the key when it has none of its own).
+    pub title: String,
+    /// Its flags, as pills.
+    pub pills: Vec<StatusPill>,
+    /// A line of text (a description), or empty.
+    pub note: String,
+    /// Its values, each a label and chips; an empty one is left out.
+    pub fields: Vec<Field>,
+    /// Quiet facts (when it was updated), or empty.
+    pub facts: String,
     /// A set's values link (the Sets tab).
     pub href: String,
+}
+
+/// One labelled group of chips on a settings card.
+#[derive(Debug, Clone)]
+pub struct Field {
+    /// What the values are.
+    pub label: &'static str,
+    /// The values, one chip each.
+    pub values: Vec<String>,
+}
+
+impl Row {
+    fn new(key: impl Into<String>) -> Self {
+        let key = key.into();
+        Self {
+            title: key.clone(),
+            key,
+            ..Self::default()
+        }
+    }
+
+    /// Adds a field of `values`, unless it has none.
+    fn field(mut self, label: &'static str, values: Vec<String>) -> Self {
+        let values: Vec<String> = values.into_iter().filter(|v| !v.is_empty()).collect();
+        if !values.is_empty() {
+            self.fields.push(Field { label, values });
+        }
+        self
+    }
+
+    fn pill(mut self, text: impl Into<String>, tone: &'static str) -> Self {
+        self.pills.push(StatusPill::new(text, tone));
+        self
+    }
 }
 
 fn set_link(name: &str, cursor: Option<&str>) -> String {
@@ -103,14 +147,12 @@ pub struct ConfigureTemplate<'a> {
     pub tab: &'static str,
     /// Whether the member may edit this tab.
     pub edit: bool,
-    /// The table's headings.
-    pub heads: Vec<&'static str>,
-    /// The table.
+    /// The entries, one card each.
     pub rows: Vec<Row>,
-    /// A second table (the priority mapping), with its headings.
-    pub heads2: Vec<&'static str>,
-    /// Its rows.
+    /// A second list (the priority mapping).
     pub rows2: Vec<Row>,
+    /// The add form's id, which an entry's "Change" links to, or empty.
+    pub add_anchor: &'static str,
     /// The sets tab: the open set's name, values and next cursor.
     pub set_name: String,
     /// Its values.
@@ -231,10 +273,15 @@ async fn view(
         tabs: tabs(tab),
         tab,
         edit: may_edit(tab, s.role),
-        heads: Vec::new(),
         rows: Vec::new(),
-        heads2: Vec::new(),
         rows2: Vec::new(),
+        add_anchor: match tab {
+            "policies" => "add-policy",
+            "protected-tags" => "add-protected-tag",
+            "severity-levels" => "add-severity-level",
+            "priority-levels" => "add-priority-level",
+            _ => "",
+        },
         set_name: String::new(),
         set_values: Vec::new(),
         next: String::new(),
@@ -242,7 +289,6 @@ async fn view(
     };
     match tab {
         "policies" => {
-            t.heads = vec!["Key", "Name", "Description", "URL", "Severity levels"];
             for (k, v) in settings::policy_list(&mut conn, lid, svc).await? {
                 let sev = v
                     .get("severityLevels")
@@ -265,107 +311,80 @@ async fn view(
                                 parts.join(" · ")
                             })
                             .collect::<Vec<_>>()
-                            .join("; ")
                     })
                     .unwrap_or_default();
-                t.rows.push(Row {
-                    cells: vec![
-                        k.clone(),
-                        text(v.get("name")),
-                        text(v.get("description")),
-                        text(v.get("url")),
-                        sev,
-                    ],
-                    key: k,
-                    href: String::new(),
-                });
+                let mut row = Row::new(k)
+                    .field("URL", vec![text(v.get("url"))])
+                    .field("Severity levels", sev);
+                let name = text(v.get("name"));
+                if !name.is_empty() {
+                    row.title = name;
+                }
+                row.note = text(v.get("description"));
+                t.rows.push(row);
             }
         }
         "protected-tags" => {
-            t.heads = vec!["Tag", "Roles", "Moderators"];
             for (tag, rule) in settings::protected_tags(&mut conn, lid, svc).await? {
-                t.rows.push(Row {
-                    cells: vec![
-                        tag.clone(),
-                        rule.roles.unwrap_or_default().join(", "),
-                        rule.moderators.unwrap_or_default().join(", "),
-                    ],
-                    key: tag,
-                    href: String::new(),
-                });
+                t.rows.push(
+                    Row::new(tag)
+                        .field("Roles", rule.roles.unwrap_or_default())
+                        .field("Moderators", rule.moderators.unwrap_or_default()),
+                );
             }
         }
         "severity-levels" => {
-            t.heads = vec![
-                "Level",
-                "Strike count",
-                "First occurrence",
-                "Strike on occurrence",
-                "Expiry (days)",
-                "Needs takedown",
-            ];
             for (k, v) in settings::severity_levels(&mut conn, lid, svc).await? {
-                t.rows.push(Row {
-                    cells: vec![
-                        k.clone(),
-                        text(v.get("strikeCount")),
-                        text(v.get("firstOccurrenceStrikeCount")),
-                        text(v.get("strikeOnOccurrence")),
-                        text(v.get("expiryInDays")),
-                        text(v.get("needsTakedown")),
-                    ],
-                    key: k,
-                    href: String::new(),
-                });
+                let mut row = Row::new(k)
+                    .field("Strike count", vec![text(v.get("strikeCount"))])
+                    .field("First occurrence", vec![text(v.get("firstOccurrenceStrikeCount"))])
+                    .field("Strike on occurrence", vec![text(v.get("strikeOnOccurrence"))])
+                    .field("Expiry (days)", vec![text(v.get("expiryInDays"))]);
+                if v.get("needsTakedown").and_then(Value::as_bool) == Some(true) {
+                    row = row.pill("needs takedown", "amber");
+                }
+                t.rows.push(row);
             }
         }
         "priority-levels" => {
-            t.heads = vec!["Level", "Name", "Target (minutes)", "Score"];
             let levels = settings::instance_value(&mut conn, lid, svc, settings::PRIORITY_LEVELS)
                 .await?
                 .and_then(|v| v.as_object().cloned())
                 .unwrap_or_default();
             for (k, v) in levels {
-                t.rows.push(Row {
-                    cells: vec![
-                        k.clone(),
-                        text(v.get("name")),
-                        text(v.get("targetResolutionMinutes")),
-                        text(v.get("score")),
-                    ],
-                    key: k,
-                    href: String::new(),
-                });
+                let mut row = Row::new(k)
+                    .field("Target (minutes)", vec![text(v.get("targetResolutionMinutes"))])
+                    .field("Score", vec![text(v.get("score"))]);
+                let name = text(v.get("name"));
+                if !name.is_empty() {
+                    row.title = name;
+                }
+                t.rows.push(row);
             }
-            t.heads2 = vec!["Report reason", "Level"];
             let mapping =
                 settings::instance_value(&mut conn, lid, svc, settings::REPORT_PRIORITY_LEVELS)
                     .await?
                     .and_then(|v| v.as_object().cloned())
                     .unwrap_or_default();
             for (k, v) in mapping {
-                t.rows2.push(Row {
-                    cells: vec![k.clone(), text(Some(&v))],
-                    key: k,
-                    href: String::new(),
-                });
+                t.rows2.push(Row::new(k).field("Level", vec![text(Some(&v))]));
             }
         }
         "sets" => {
-            t.heads = vec!["Name", "Description", "Values", "Updated"];
             let (rows, _) =
                 sets::query(&st.pool, lid, 100, None, None, sets::SortBy::Name, true).await?;
             for r in rows {
-                t.rows.push(Row {
-                    cells: vec![
-                        r.name.clone(),
-                        r.description.clone().unwrap_or_default(),
-                        r.set_size.to_string(),
-                        crate::xrpc::compat::time(r.updated_at),
-                    ],
-                    href: set_link(&r.name, None),
-                    key: r.name,
-                });
+                let n = r.set_size;
+                let count = if n == 1 {
+                    "1 value".to_owned()
+                } else {
+                    format!("{n} values")
+                };
+                let mut row = Row::new(r.name.clone()).pill(count, "");
+                row.note = r.description.clone().unwrap_or_default();
+                row.facts = format!("updated {}", crate::xrpc::compat::time(r.updated_at));
+                row.href = set_link(&r.name, None);
+                t.rows.push(row);
             }
             if !q.set.is_empty() {
                 let cursor = (!q.cursor.is_empty()).then_some(q.cursor.as_str());
@@ -381,7 +400,6 @@ async fn view(
         "integrations" => {
             // The CDN senders, from the configuration (read-only), with
             // each one's last success and failure as the worker wrote them.
-            t.heads = vec!["Sender", "On", "Sends", "Last success", "Last failure"];
             let cdn = &st.panel.cdn;
             let health = crate::cdn::worker::sender_health(&st.pool).await?;
             let templates = if cdn.paths.is_empty() {
@@ -408,33 +426,34 @@ async fn view(
                         .unwrap_or_default(),
                 };
                 let h = &health[sender.as_str()];
-                t.rows.push(Row {
-                    key: sender.as_str().to_owned(),
-                    cells: vec![
-                        sender.label().to_owned(),
-                        if on { "yes" } else { "no" }.to_owned(),
-                        sends,
-                        h["lastSuccess"].as_str().unwrap_or("never").to_owned(),
-                        h["lastFailure"].as_str().unwrap_or("never").to_owned(),
-                    ],
-                    href: String::new(),
-                });
+                let mut row = Row::new(sender.as_str())
+                    .pill(if on { "on" } else { "off" }, if on { "on" } else { "" })
+                    .field("Sends", vec![sends])
+                    .field(
+                        "Last success",
+                        vec![h["lastSuccess"].as_str().unwrap_or("never").to_owned()],
+                    )
+                    .field(
+                        "Last failure",
+                        vec![h["lastFailure"].as_str().unwrap_or("never").to_owned()],
+                    );
+                row.title = sender.label().to_owned();
+                t.rows.push(row);
             }
         }
         _ => {
-            t.heads = vec!["Strikes", "Suspension"];
             for (c, h) in st.panel.thresholds.tiers() {
-                t.rows.push(Row {
-                    key: c.to_string(),
-                    cells: vec![
-                        c.to_string(),
-                        match h {
-                            Hours::Finite(h) => format!("{h} hours"),
-                            Hours::Infinite => "permanent".into(),
-                        },
-                    ],
-                    href: String::new(),
-                });
+                let suspension = match h {
+                    Hours::Finite(h) => format!("{h} hours"),
+                    Hours::Infinite => "permanent".to_owned(),
+                };
+                let mut row = Row::new(c.to_string()).field("Suspension", vec![suspension]);
+                row.title = if c == 1 {
+                    "1 strike".to_owned()
+                } else {
+                    format!("{c} strikes")
+                };
+                t.rows.push(row);
             }
         }
     }

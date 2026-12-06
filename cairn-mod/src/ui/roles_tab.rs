@@ -71,6 +71,27 @@ pub struct RoleCard {
     pub can_down: bool,
 }
 
+impl RoleCard {
+    /// How many instance permissions it holds, in words.
+    pub fn instance_held(&self) -> String {
+        held(&self.instance)
+    }
+
+    /// How many per-labeler permissions it holds, in words.
+    pub fn labeler_held(&self) -> String {
+        held(&self.labeler)
+    }
+}
+
+/// How many of `perms` are ticked, as a scope's summary says it.
+pub fn held(perms: &[PermBox]) -> String {
+    format!(
+        "{} of {} held",
+        perms.iter().filter(|p| p.checked).count(),
+        perms.len()
+    )
+}
+
 /// One wire default's line.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct WireLine {
@@ -132,6 +153,18 @@ pub struct RolesTemplate<'a> {
     pub wire: Vec<WireLine>,
     /// The token selects' options.
     pub tokens: Vec<TokenOption>,
+}
+
+impl RolesTemplate<'_> {
+    /// How many instance permissions the new-role form starts with.
+    pub fn new_instance_held(&self) -> String {
+        held(&self.new_instance)
+    }
+
+    /// How many per-labeler permissions the new-role form starts with.
+    pub fn new_labeler_held(&self) -> String {
+        held(&self.new_labeler)
+    }
 }
 
 const LOCK_OWNER: &str = "the owner role cannot be changed";

@@ -45,7 +45,7 @@ async fn import_tab(pool: PgPool) {
     assert_eq!(s, 200);
     assert!(
         body.contains("20250101T000000000Z-test")
-            && body.contains("<td>label</td><td>11</td><td>10</td><td>1</td>")
+            && body.contains("<td>label</td><td class=\"num\">11</td><td class=\"num\">10</td><td class=\"num\">1</td>")
             && body.contains("undefined_value_in_history")
             && body.contains(&"ab".repeat(32)),
         "{body}"
@@ -246,8 +246,8 @@ async fn priority_levels_and_sets(pool: PgPool) {
     )
     .await;
     let (_, body) = e.get("/ui/configure/sets?set=blocked", &m).await;
-    assert_eq!(body.matches("<code>a</code>").count(), 1);
-    assert!(body.contains("<code>c</code>"));
+    assert_eq!(body.matches("<code class=\"chip\">a</code>").count(), 1);
+    assert!(body.contains("<code class=\"chip\">c</code>"));
     let (s, _) = e.get("/ui/configure/sets", &t).await;
     assert_eq!(s, 403, "no Sets tab for triage");
     let (s, _, _) = e

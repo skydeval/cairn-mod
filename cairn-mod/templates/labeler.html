@@ -16,7 +16,7 @@
 {% block content %}
 <p class="back"><a href="/ui/configure/labelers">← All labelers</a></p>
 <h1>{{ name }}</h1>
-<p class="labeler-facts">{{ kind }} labeler · {{ state }}{% if draft %} · <a href="/ui/labelers/{{ id }}/setup">continue setup</a>{% endif %}</p>
+<p class="card-chips labeler-facts"><span class="pill info kind">{{ kind }}</span><span class="pill state{% if state == "active" %} on{% else if draft %} amber{% endif %}">{{ state }}</span>{% if draft %} <a href="/ui/labelers/{{ id }}/setup">Continue setup</a>{% endif %}</p>
 <nav class="tabs" aria-label="Labeler">{% for t in tabs %}<a href="{{ t.href }}"{% if t.current %} aria-current="page"{% endif %}>{{ t.label }}</a>{% endfor %}</nav>
 <div id="labeler-panel" hx-target="this">
 {% if !notice.is_empty() %}<p class="banner labeler-notice" data-notice>{{ notice }}</p>{% endif %}
@@ -42,7 +42,7 @@
 {% if !i.unable.is_empty() %}<p class="banner unable">{{ i.unable }}</p>{% endif %}
 <h3>Document check</h3>
 {% if !i.unreadable.is_empty() %}<p class="doc-unreadable">{{ i.unreadable }}</p>{% endif %}
-<ul class="checks">{% for c in i.checks %}<li class="{% if c.ok %}ok{% else %}missing{% endif %}"><code>{{ c.term }}</code> {{ c.what }}: {% if c.ok %}yes{% else %}no{% endif %}</li>{% endfor %}</ul>
+<ul class="checks">{% for c in i.checks %}<li class="{% if c.ok %}ok{% else %}missing{% endif %}"><code>{{ c.term }}</code> {{ c.what }} {% if c.ok %}<span class="pill on">ok</span>{% else %}<span class="pill amber">missing</span>{% endif %}</li>{% endfor %}</ul>
 {% if !i.caddy.is_empty() %}<h3>Proxy blocks</h3><p>Caddy</p><pre class="proxy">{{ i.caddy }}</pre><p>nginx</p><pre class="proxy">{{ i.nginx }}</pre>{% endif %}
 {% if !i.served.is_empty() %}<h3>The document cairn serves</h3><pre class="served">{{ i.served }}</pre>{% endif %}
 </section>
@@ -51,7 +51,7 @@
 {% if tab == "umbrae" %}
 {% if let Some(u) = umbrae_layer %}<section class="card umbrae-layer" id="umbrae-layer"><h2>Umbrae layer</h2>
 <p class="muted">On the Umbrae layer this labeler labels Umbrae posts and reposts, and takes reports on them, under its own DID{% if !u.did.is_empty() %} (<code data-did-raw>{{ u.did }}</code>){% endif %}. Its labels reach prism directly and show only to people who may see the post. Public posts and accounts stay with its public identity, kryphocron posts with its kryphocron twin. Moderators pick no layer: an Umbrae post opened with this labeler selected is handled here.</p>
-<dl class="facts"><dt>State</dt><dd>{% if u.on %}on{% else if u.twin != 0 %}off: it takes no new label or report; the labels it wrote stay{% else %}off{% endif %}</dd></dl>
+<p class="card-chips umbrae-layer-state">{% if u.on %}<span class="pill on">on</span>{% else %}<span class="pill">off</span>{% if u.twin != 0 %} <span class="muted">It takes no new label or report; the labels it wrote stay.</span>{% endif %}{% endif %}</p>
 {% if can_setup %}<form method="post" action="/ui/labelers/{{ u.parent }}/umbrae-layer" class="stack">{% call csrf_input() %}
 <label>Serving apps (their OAuth client IDs, one per line; prism's first) <textarea name="apps" required>{{ u.apps }}</textarea></label>
 <label>Umbrae communities whose app names this labeler (optional; one per line, the app's service ref and the community's key) <textarea name="communities">{{ u.communities }}</textarea></label>
@@ -78,7 +78,7 @@
 {% if sortable %}{% call sort_help("definition", "") %}<form id="definitions-order" method="post" action="/ui/labelers/{{ id }}/definitions/order" hx-post="/ui/labelers/{{ id }}/definitions/order" hidden>{% call csrf_input() %}</form>{% endif %}
 <ul class="entries definitions" id="definitions-sort"{% if sortable %} data-sort data-sort-items data-sort-form="definitions-order"{% endif %}>{% for d in definitions %}<li class="definition{% if d.state == "removed" %} removed{% endif %}" id="definition-{{ d.identifier }}"{% if sortable && d.state == "active" %} data-sort-item data-sort-id="{{ d.identifier }}" data-sort-label="{% if d.name.is_empty() %}{{ d.identifier }}{% else %}{{ d.name }}{% endif %}"{% endif %}>
 <div class="entry-head">{% if sortable && d.state == "active" %}{% call grip(d.identifier) %}{% endif %}<code>{{ d.identifier }}</code>{% if !d.name.is_empty() %} <span class="entry-name">{{ d.name }}</span>{% endif %}
-<span class="badges"><span class="badge">{{ d.severity }}</span><span class="badge">blurs {{ d.blurs }}</span><span class="badge">default {{ d.default_setting }}</span>{% if d.adult_only %}<span class="badge muted">adult only</span>{% endif %}{% if d.state == "removed" %}<span class="badge muted">removed</span>{% endif %}{% if d.in_force > 0 %}<span class="badge status">{{ d.in_force }} in force</span>{% endif %}</span>
+<span class="badges"><span class="pill">{{ d.severity }}</span><span class="chip">blurs {{ d.blurs }}</span><span class="chip">default {{ d.default_setting }}</span>{% if d.adult_only %}<span class="pill amber">adult only</span>{% endif %}{% if d.state == "removed" %}<span class="pill">removed</span>{% endif %}{% if d.in_force > 0 %}<span class="pill info">{{ d.in_force }} in force</span>{% endif %}</span>
 {% if can_definitions && d.state == "active" %}<span class="entry-actions"><a class="button secondary" href="/ui/labelers/{{ id }}/definitions?edit={{ d.identifier }}#entry-form">Edit</a><form method="post" action="/ui/labelers/{{ id }}/definitions" class="inline" hx-post="/ui/labelers/{{ id }}/definitions">{% call csrf_input() %}<input type="hidden" name="key" value="{{ d.identifier }}"><span class="moves{% if sortable %} sort-fallback{% endif %}"><button name="op" value="up" class="secondary" title="Move up">↑</button> <button name="op" value="down" class="secondary" title="Move down">↓</button> </span><button name="op" value="remove" class="danger" hx-post="/ui/labelers/{{ id }}/definitions">Remove{% if d.in_force > 0 %} ({{ d.in_force }} in force){% endif %}</button></form></span>{% endif %}</div>
 {% if !d.description.is_empty() %}<p class="entry-desc">{{ d.description }}</p>{% endif %}</li>
 {% endfor %}</ul>{% endif %}
@@ -107,7 +107,7 @@
 <h3 class="group-head">{% if sortable && !g.ungrouped %}{% call grip(g.name) %}{% endif %}<span class="group-name">{{ g.name }}</span>{% if !g.ungrouped %} <code>{{ g.id }}</code>{% endif %}</h3>
 <ul class="entries reasons" data-sort-items>{% for r in g.reasons %}<li class="reason{% if r.state == "removed" %} removed{% endif %}"{% if sortable && r.state == "active" %} data-sort-item data-sort-id="{{ r.token }}" data-sort-label="{% if r.name.is_empty() %}{{ r.token }}{% else %}{{ r.name }}{% endif %}"{% endif %}>
 <div class="entry-head">{% if sortable && r.state == "active" %}{% call grip(r.token) %}{% endif %}<code>{{ r.token }}</code>{% if !r.name.is_empty() %} <span class="entry-name">{{ r.name }}</span>{% endif %}
-<span class="badges">{% if g.ungrouped %}<span class="badge">{{ r.group }}</span>{% endif %}{% if r.state == "removed" %}<span class="badge muted">removed</span>{% endif %}</span>
+<span class="badges">{% if g.ungrouped %}<span class="chip">{{ r.group }}</span>{% endif %}{% if r.state == "removed" %}<span class="pill">removed</span>{% endif %}</span>
 {% if can_definitions && r.state == "active" %}<span class="entry-actions"><a class="button secondary" href="{{ r.edit_href }}">Edit</a><form method="post" action="/ui/labelers/{{ id }}/reasons" class="inline" hx-post="/ui/labelers/{{ id }}/reasons">{% call csrf_input() %}<input type="hidden" name="key" value="{{ r.token }}"><span class="moves{% if sortable %} sort-fallback{% endif %}"><button name="op" value="up" class="secondary" title="Move up within its group">↑</button> <button name="op" value="down" class="secondary" title="Move down within its group">↓</button> </span><button name="op" value="remove" class="danger" hx-post="/ui/labelers/{{ id }}/reasons">Remove</button></form></span>{% endif %}</div>
 {% if !r.description.is_empty() %}<p class="entry-desc">{{ r.description }}</p>{% endif %}</li>
 {% endfor %}</ul></section>{% endfor %}</div>{% endif %}
@@ -127,9 +127,14 @@
 {% if tab == "keys" %}
 <p class="muted">Each identity's signing keys. Each identity keeps the key it was set up with; keys can't be rotated.</p>
 {% for k in keys %}<section class="card keys" id="keys-{{ k.side }}" hx-target="this"><h2>{{ k.side }} identity <code data-did-raw>{{ k.did }}</code></h2>
-{% if k.keys.is_empty() %}<p class="empty">No keys.</p>{% else %}<div class="scroll"><table class="keys"><thead><tr><th class="num">n</th><th>File</th><th>Public key</th><th>State</th>{% if can_setup %}<th></th>{% endif %}</tr></thead><tbody>
-{% for r in k.keys %}<tr><td class="num">{{ r.n }}</td><td class="name"><code>{{ r.file }}</code></td><td class="name"><code>{{ r.public_key }}</code></td><td class="state">{{ r.state }}</td>{% if can_setup %}<td class="actions">{% if r.state == "generating" %}<form method="post" action="/ui/labelers/{{ id }}/keys" class="inline" hx-confirm="Delete this orphan key?" hx-post="/ui/labelers/{{ id }}/keys">{% call csrf_input() %}<input type="hidden" name="op" value="delete_orphan"><input type="hidden" name="key" value="{{ r.id }}"><button class="danger">Delete orphan</button></form>{% endif %}</td>{% endif %}</tr>
-{% endfor %}</tbody></table></div>{% endif %}
+{% if k.keys.is_empty() %}<p class="empty">No keys.</p>{% else %}<ol class="item-list keys">
+{% for r in k.keys %}<li class="item-card list-card key-card">
+<div class="item-head"><span class="pill">key {{ r.n }}</span><span class="pill state{% if r.state == "active" %} on{% else if r.state == "generating" %} amber{% endif %}">{{ r.state }}</span></div>
+{% if !r.public_key.is_empty() %}<p class="item-title"><code class="key-public">{{ r.public_key }}</code></p>{% endif %}
+<p class="card-facts">file <code>{{ r.file }}</code></p>
+{% if can_setup && r.state == "generating" %}<details class="item-more key-change"><summary>Remove</summary><div class="item-actions"><form method="post" action="/ui/labelers/{{ id }}/keys" class="inline" hx-confirm="Delete this orphan key?" hx-post="/ui/labelers/{{ id }}/keys">{% call csrf_input() %}<input type="hidden" name="op" value="delete_orphan"><input type="hidden" name="key" value="{{ r.id }}"><button class="danger">Delete orphan</button></form></div></details>{% endif %}
+</li>
+{% endfor %}</ol>{% endif %}
 {% if can_setup && !k.active %}<form method="post" action="/ui/labelers/{{ id }}/keys" hx-post="/ui/labelers/{{ id }}/keys">{% call csrf_input() %}<input type="hidden" name="op" value="generate"><input type="hidden" name="side" value="{{ k.side }}"><button>Generate a key</button></form>{% endif %}
 </section>{% endfor %}
 {% endif %}
