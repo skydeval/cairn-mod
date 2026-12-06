@@ -269,7 +269,8 @@ async fn a_label_batch(pool: PgPool) {
     let (_, page) = e.get("/ui/events/batch/batch-1", &m).await;
     assert_eq!(page.matches("data-event=\"").count(), 3, "{page}");
     assert_eq!(
-        page.matches("class=\"chip batch\" href=\"/ui/events/batch/batch-1\"").count(),
+        page.matches("class=\"chip batch\" href=\"/ui/events/batch/batch-1\"")
+            .count(),
         3,
         "{page}"
     );

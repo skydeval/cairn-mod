@@ -476,7 +476,10 @@ async fn the_event_log_filters_and_pages(pool: PgPool) {
     assert!(html.contains("chip label add\">+ porn<"), "{html}");
     let (_, html) = e.get("/ui/events?type=modEventReport", &t).await;
     let reason = crate::ui::case::story::short_reason(SPAM);
-    assert!(unescape(&html).contains(&format!("chip reason\">{reason}<")), "{html}");
+    assert!(
+        unescape(&html).contains(&format!("chip reason\">{reason}<")),
+        "{html}"
+    );
     // A folded filter in use: "More filters" open, the filter a chip that
     // removes it.
     let (_, html) = e.get("/ui/events?label=porn&type=modEventLabel", &t).await;
@@ -498,7 +501,11 @@ async fn the_event_log_filters_and_pages(pool: PgPool) {
     assert!(next.contains("subject=did%3Aplc%3Az"), "{next}");
     let (_, page2) = e.swap(&next, &t).await;
     assert!(page2.starts_with("<section id=\"events-results\""));
-    assert_eq!(event_ids(&page2), [e5], "the oldest of the subject's 51 events");
+    assert_eq!(
+        event_ids(&page2),
+        [e5],
+        "the oldest of the subject's 51 events"
+    );
 }
 
 #[crate::testing::cairn_test]
