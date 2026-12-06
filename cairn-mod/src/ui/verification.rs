@@ -1014,8 +1014,8 @@ async fn list_view(st: &UiState, s: &Session, ext: &Ext, q: &ListQuery) -> Resul
             _ => None,
         }
     };
-    v.active = super::screens::active_filters(LIST_PATH, &pairs, &chip);
-    v.clear_all = super::screens::clear_all(LIST_PATH, &pairs, &chip);
+    v.active = super::screens::active_filters(LIST_PATH, &pairs, chip);
+    v.clear_all = super::screens::clear_all(LIST_PATH, &pairs, chip);
     v.more_open = !q.badge.is_empty() || !q.via.is_empty();
     let mut f = Filter {
         limit: PAGE,
