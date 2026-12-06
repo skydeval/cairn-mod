@@ -13,7 +13,7 @@
 <form method="get" action="/ui/events" class="filters events-filters" hx-get="/ui/events" hx-target="#events-results" hx-swap="outerHTML" hx-push-url="true">
 <label>Subject <input name="subject" value="{{ filter.subject }}" placeholder="handle, DID or link"></label>
 <label>Type <select name="type"><option value="">any</option>
-{% for t in types %}<option value="{{ t.value }}"{% if t.selected %} selected{% endif %}>{{ t.value }}</option>
+{% for t in types %}<option value="{{ t.value }}"{% if t.selected %} selected{% endif %}>{{ crate::ui::case::story::action_name(t.value.as_str()) }}</option>
 {% endfor %}</select></label>
 <label>By <input name="by" value="{{ filter.by }}" placeholder="handle or DID"></label>
 <button class="secondary">Filter</button>
