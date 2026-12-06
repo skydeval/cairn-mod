@@ -1,5 +1,7 @@
 {% extends "screen.html" %}
 {% macro csrf_input() %}<input type="hidden" name="csrf" value="{{ csrf }}">{% endmacro %}
+{% macro chip_bar(post, clear) %}{% if !chips.is_empty() %}<div class="active-filters"><span class="muted">Filtered by</span>{% for c in chips %} <form method="post" action="{{ post }}" class="filter-chip-form" data-quiet hx-post="{{ post }}">{% call csrf_input() %}{% for (k, v) in c.keep %}<input type="hidden" name="{{ k }}" value="{{ v }}">{% endfor %}<button class="filter-chip" title="Remove this filter">{{ c.name }}: {{ c.value }} <span class="filter-x" aria-hidden="true">×</span></button></form>{% endfor %} <a class="filter-clear" href="{{ clear }}">Clear all</a></div>
+{% endif %}{% endmacro %}
 {% block title %}link safety{% endblock %}
 {% block nav %}{% let current = "configure" %}{% include "nav.html" %}{% endblock %}
 {% block banners %}{% include "status.html" %}{% endblock %}
@@ -13,24 +15,31 @@
 {% if rules_view %}
 <h2>Rules</h2>
 <div id="safelink-rules" hx-target="this" data-oob>
-<form method="post" action="/ui/configure/safelink/rules" class="filters rule-filters" data-quiet hx-post="/ui/configure/safelink/rules">{% call csrf_input() %}
-<label>URLs or domains (exact, comma-separated) <input name="urls" value="{{ rf.urls }}"></label>
-<label>Pattern <select name="pattern"><option value="">any</option>{% for c in patterns %}<option value="{{ c.value }}"{% if c.selected %} selected{% endif %}>{{ c.label }}</option>{% endfor %}</select></label>
-<fieldset><legend>Actions</legend>{% for c in actions %}<label><input type="checkbox" name="actions" value="{{ c.value }}"{% if c.selected %} checked{% endif %}> {{ c.label }}</label> {% endfor %}</fieldset>
+<form method="post" action="/ui/configure/safelink/rules" class="filters compact-filters rule-filters" data-quiet hx-post="/ui/configure/safelink/rules">{% call csrf_input() %}
+<label>URLs or domains <input name="urls" value="{{ rf.urls }}" placeholder="exact, comma-separated"></label>
 <label>Reason <select name="reason"><option value="">any</option>{% for c in reasons %}<option value="{{ c.value }}"{% if c.selected %} selected{% endif %}>{{ c.label }}</option>{% endfor %}</select></label>
+<fieldset class="inline-choices"><legend>Actions</legend>{% for c in actions %}<label><input type="checkbox" name="actions" value="{{ c.value }}"{% if c.selected %} checked{% endif %}> {{ c.label }}</label> {% endfor %}</fieldset>
+<button class="secondary">Filter</button>
+<details class="more-filters"{% if !rf.pattern.is_empty() || !rf.source.is_empty() || !rf.created_by.is_empty() || rf.sort == "asc" %} open{% endif %}><summary>More filters</summary>
+<div class="more-filters-body">
+<label>Pattern <select name="pattern"><option value="">any</option>{% for c in patterns %}<option value="{{ c.value }}"{% if c.selected %} selected{% endif %}>{{ c.label }}</option>{% endfor %}</select></label>
 <label>Source <input name="source" value="{{ rf.source }}"></label>
-<label>Author <input name="created_by" value="{{ rf.created_by }}"></label>
+<label>Author <input name="created_by" value="{{ rf.created_by }}" placeholder="a handle or DID"></label>
 <label>Order <select name="sort"><option value="desc"{% if rf.sort != "asc" %} selected{% endif %}>newest first</option><option value="asc"{% if rf.sort == "asc" %} selected{% endif %}>oldest first</option></select></label>
-<button class="secondary">Filter</button></form>
+</div>
+</details>
+</form>
+{% call chip_bar("/ui/configure/safelink/rules", "/ui/configure/safelink") %}
 {% if rules.is_empty() %}<p class="empty">No rules.</p>{% else %}
-<div class="scroll"><table class="rules"><thead><tr><th>URL or domain</th><th>Pattern</th><th>Action</th><th>Reason</th><th>Source</th><th>Author</th><th>Created</th><th>Updated</th><th>Comment</th><th></th></tr></thead>
-<tbody>{% for r in rules %}<tr class="rule">
-<td><code class="rule-url" id="rule-url-{{ r.id }}">{{ r.url }}</code> <button type="button" class="copy" data-copy-from="rule-url-{{ r.id }}">Copy</button></td>
-<td class="state">{{ r.pattern_label }}</td><td class="state action action-{{ r.action }}">{{ r.action_label }}</td><td class="name">{{ r.reason_label }}</td><td class="source name">{{ r.source }}</td><td class="name">{{ r.created_by }}</td><td class="when">{{ r.created_at }}</td><td class="when">{{ r.updated_at }}</td><td class="comment text"><div class="cell-text">{{ r.comment }}</div></td>
-<td class="actions"><a href="/ui/configure/safelink/rules/{{ r.id }}">{% if edit %}Edit{% else %}View{% endif %}</a>
-<form method="post" action="/ui/configure/safelink/events" class="rule-events">{% call csrf_input() %}<input type="hidden" name="url" value="{{ r.url }}"><input type="hidden" name="pattern" value="{{ r.pattern }}"><button class="secondary">Events</button></form></td>
-</tr>
-{% endfor %}</tbody></table></div>{% endif %}
+<ol class="item-list safelink-rules">{% for r in rules %}<li class="item-card list-card rule">
+<p class="item-title"><code class="rule-url" id="rule-url-{{ r.id }}">{{ r.url }}</code> <button type="button" class="copy" data-copy-from="rule-url-{{ r.id }}">Copy</button></p>
+<p class="card-chips"><span class="pill action action-{{ r.action }}">{{ r.action_label }}</span><span class="pill reason">{{ r.reason_label }}</span><span class="chip pattern">{{ r.pattern_label }}</span><span class="chip source">{{ r.source }}</span></p>
+<p class="card-facts">by <span class="fact name">{{ r.created_by }}</span> · created <span class="fact when">{{ r.created_at }}</span>{% if r.updated_at != r.created_at %} · updated <span class="fact when">{{ r.updated_at }}</span>{% endif %}</p>
+{% if !r.comment.is_empty() %}<p class="event-comment comment">{{ r.comment }}</p>{% endif %}
+<div class="item-actions"><a href="/ui/configure/safelink/rules/{{ r.id }}">{% if edit %}Edit{% else %}View{% endif %}</a>
+<form method="post" action="/ui/configure/safelink/events" class="rule-events">{% call csrf_input() %}<input type="hidden" name="url" value="{{ r.url }}"><input type="hidden" name="pattern" value="{{ r.pattern }}"><button class="secondary">Events</button></form></div>
+</li>
+{% endfor %}</ol>{% endif %}
 {% if !next.is_empty() %}<form method="post" action="/ui/configure/safelink/rules" class="next-page" data-quiet hx-post="/ui/configure/safelink/rules">{% call csrf_input() %}<input type="hidden" name="urls" value="{{ rf.urls }}"><input type="hidden" name="pattern" value="{{ rf.pattern }}">{% for a in rf.actions %}<input type="hidden" name="actions" value="{{ a }}">{% endfor %}<input type="hidden" name="reason" value="{{ rf.reason }}"><input type="hidden" name="source" value="{{ rf.source }}"><input type="hidden" name="created_by" value="{{ rf.created_by }}"><input type="hidden" name="sort" value="{{ rf.sort }}"><input type="hidden" name="cursor" value="{{ next }}"><button>Next page</button></form>{% endif %}
 </div>
 {% if edit %}<section class="card add" id="safelink-add" hx-target="this">
@@ -47,19 +56,21 @@
 {% else %}
 <h2>Events</h2>
 <div id="safelink-events" hx-target="this">
-<form method="post" action="/ui/configure/safelink/events" class="filters event-filters" data-quiet hx-post="/ui/configure/safelink/events">{% call csrf_input() %}
-<label>URLs or domains (exact, comma-separated) <input name="urls" value="{{ ef.urls }}"></label>
+<form method="post" action="/ui/configure/safelink/events" class="filters compact-filters event-filters" data-quiet hx-post="/ui/configure/safelink/events">{% call csrf_input() %}
+<label>URLs or domains <input name="urls" value="{{ ef.urls }}" placeholder="exact, comma-separated"></label>
 {% if !ef.url.is_empty() %}<p class="one-url">For one rule: <code>{{ ef.url }}</code> <label><input type="checkbox" name="url" value="{{ ef.url }}" checked> keep</label></p>{% endif %}
 <label>Pattern <select name="pattern"><option value="">any</option>{% for c in patterns %}<option value="{{ c.value }}"{% if c.selected %} selected{% endif %}>{{ c.label }}</option>{% endfor %}</select></label>
 <label>Order <select name="sort"><option value="desc"{% if ef.sort != "asc" %} selected{% endif %}>newest first</option><option value="asc"{% if ef.sort == "asc" %} selected{% endif %}>oldest first</option></select></label>
 <button class="secondary">Filter</button></form>
+{% call chip_bar("/ui/configure/safelink/events", "/ui/configure/safelink/events") %}
 {% if events.is_empty() %}<p class="empty">No events.</p>{% else %}
-<div class="scroll"><table class="events"><thead><tr><th>Type</th><th>URL or domain</th><th>Pattern</th><th>Action</th><th>Reason</th><th>Source</th><th>Author</th><th>Time</th><th>Comment</th></tr></thead>
-<tbody>{% for e in events %}<tr class="event">
-<td class="state">{{ e.kind }}</td><td><code class="rule-url" id="event-url-{{ e.id }}">{{ e.url }}</code> <button type="button" class="copy" data-copy-from="event-url-{{ e.id }}">Copy</button></td>
-<td class="state">{{ e.pattern_label }}</td><td class="state action action-{{ e.action }}">{{ e.action_label }}</td><td class="name">{{ e.reason_label }}</td><td class="source name">{{ e.source }}</td><td class="name">{{ e.created_by }}</td><td class="when">{{ e.created_at }}</td><td class="comment text"><div class="cell-text">{{ e.comment }}</div></td>
-</tr>
-{% endfor %}</tbody></table></div>{% endif %}
+<ol class="item-list safelink-events">{% for e in events %}<li class="item-card list-card event">
+<div class="item-head"><span class="pill info kind">{{ e.kind }}</span><span class="pill action action-{{ e.action }}">{{ e.action_label }}</span><span class="pill reason">{{ e.reason_label }}</span><span class="chip pattern">{{ e.pattern_label }}</span></div>
+<p class="item-title"><code class="rule-url" id="event-url-{{ e.id }}">{{ e.url }}</code> <button type="button" class="copy" data-copy-from="event-url-{{ e.id }}">Copy</button></p>
+<p class="card-facts">by <span class="fact name">{{ e.created_by }}</span> · <span class="fact when">{{ e.created_at }}</span> · source <span class="fact source">{{ e.source }}</span></p>
+{% if !e.comment.is_empty() %}<p class="event-comment comment">{{ e.comment }}</p>{% endif %}
+</li>
+{% endfor %}</ol>{% endif %}
 {% if !next.is_empty() %}<form method="post" action="/ui/configure/safelink/events" class="next-page" data-quiet hx-post="/ui/configure/safelink/events">{% call csrf_input() %}<input type="hidden" name="urls" value="{{ ef.urls }}"><input type="hidden" name="url" value="{{ ef.url }}"><input type="hidden" name="pattern" value="{{ ef.pattern }}"><input type="hidden" name="sort" value="{{ ef.sort }}"><input type="hidden" name="cursor" value="{{ next }}"><button>Next page</button></form>{% endif %}
 </div>
 {% endif %}

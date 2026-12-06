@@ -9,7 +9,10 @@
 //!   now (one database clock read per request), the creator, `updatedAt`
 //!   (the stock UI shows `createdAt` there: a UI difference only), the
 //!   failure reason, `modTool`, and for a due `pending` row the scheduler
-//!   deferred, `deferred since <time>: <reason>`. Moderators select pending
+//!   deferred, `deferred since <time>: <reason>`. Each card shows the account
+//!   by avatar and handle, its status and time as pills, the creator,
+//!   policies, failure and comment in a line, and the rest under Details.
+//!   Moderators select pending
 //!   rows and cancel them with an optional comment.
 //! - `POST /ui/scheduled-actions/cancel` ([`cancel`], CSRF): moderator+
 //!   (else `401`), [`crate::model::scheduled::cancel`] for the selected
@@ -98,6 +101,8 @@ pub struct Card {
     pub pill: &'static str,
     /// The account screen's link.
     pub link: String,
+    /// The account's avatar, or empty (the screen's card).
+    pub avatar: String,
 }
 
 /// The screen.
@@ -286,6 +291,7 @@ pub fn card(pool: &PgPool, r: &Row, now: DateTime<Utc>, privacy: Privacy) -> Car
             _ => "",
         },
         link: super::screens::href("/ui/subject", &[("subject", &r.did)]),
+        avatar: String::new(),
     }
 }
 
@@ -337,10 +343,24 @@ pub async fn screen(
         let now = crate::xrpc::compat::db_now(&st.pool).await?;
         let (rows, cursor) = scheduled::list(&st.pool, s.labeler_id, &lq).await?;
         let privacy = Privacy::of(Some(s.role));
-        let cards: Vec<Card> = rows
+        let mut cards: Vec<Card> = rows
             .iter()
             .map(|r| card(&st.pool, r, now, privacy))
             .collect();
+        // Each account's avatar, read once for the page.
+        if !cards.is_empty() {
+            let mut conn = st.pool.acquire().await?;
+            let mut read: std::collections::HashMap<String, String> =
+                std::collections::HashMap::new();
+            for c in &mut cards {
+                if let Some(a) = read.get(&c.did) {
+                    c.avatar.clone_from(a);
+                } else {
+                    c.avatar = super::preview::avatar(&mut conn, &c.did).await?;
+                    read.insert(c.did.clone(), c.avatar.clone());
+                }
+            }
+        }
         let next = cursor.filter(|_| rows.len() as i64 == PAGE).map(|c| {
             let mut ser = url::form_urlencoded::Serializer::new(String::new());
             for st in &statuses {

@@ -475,6 +475,7 @@ fn queue_row(
         facts,
         fields: String::new(),
         column,
+        pick: false,
         subject,
     }
 }

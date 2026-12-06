@@ -1,4 +1,4 @@
-//! Subject cards: the Reports and Queue screens list their rows as the
+//! Subject cards: the Reports, Queue and Workspace screens list their rows as the
 //! Work screen's case cards, in the member's case layout on this device
 //! ([`Laid`], `templates/subject_cards.html`), as the Activity and Events
 //! screens list events ([`super::activity::Shape`]).
@@ -89,6 +89,9 @@ pub struct Row {
     pub fields: String,
     /// Its Board column (an index into [`Laid::of`]'s `columns`).
     pub column: usize,
+    /// The Workspace's card: a select box for the run form and Remove (its
+    /// form `rm-<id>`) in place of Add to workspace.
+    pub pick: bool,
 }
 
 /// One card.

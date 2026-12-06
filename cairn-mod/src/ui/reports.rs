@@ -540,6 +540,7 @@ pub async fn lines(
                 facts,
                 fields: fields.get(&r.key.to_param()).cloned().unwrap_or_default(),
                 column: column_of(&subject),
+                pick: false,
                 subject,
             }
         })

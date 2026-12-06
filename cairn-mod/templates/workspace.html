@@ -1,40 +1,48 @@
 {% extends "screen.html" %}
 {% macro csrf_input() %}<input type="hidden" name="csrf" value="{{ csrf }}">{% endmacro %}
 {% block title %}workspace{% endblock %}
+{% block head %}{% call super() %}{% if !css.is_empty() %}<link rel="stylesheet" href="{{ css }}">
+{% endif %}{% endblock %}
 {% block nav %}{% let current = "workspace" %}{% include "nav.html" %}{% endblock %}
 {% block banners %}{% include "status.html" %}{% endblock %}
 {% block eyebrow %}Moderation · Workspace{% endblock %}
-{% block content %}
-<h1>Workspace</h1>
+{% block content %}<div class="work work-{{ shape }} subject-list" data-layout="{{ shape }}">
+<div class="page-head"><h1>Workspace</h1>{% if crate::ui::work::offered() %}{% let switch_from = "classic" %}{% include "layout_switch.html" %}{% endif %}</div>
 <section class="card batch">
-<h2>Batch</h2>
+<div class="batch-bar">
 <form method="post" action="{{ paths.batch }}" class="inline" hx-post="{{ paths.batch }}">{% call csrf_input() %}<label>Batch id <input name="batch" value="{{ batch }}"></label> <button class="secondary">Save</button></form>
 <form method="post" action="{{ paths.batch }}" class="inline" hx-post="{{ paths.batch }}">{% call csrf_input() %}<input type="hidden" name="batch" value=""><button class="secondary">Regenerate</button></form>
-<form method="post" action="{{ paths.clear }}" class="inline" hx-confirm="Clear the workspace?" hx-post="{{ paths.clear }}">{% call csrf_input() %}<button class="danger">Clear workspace</button></form>
+<form method="post" action="{{ paths.clear }}" class="inline batch-clear" hx-confirm="Clear the workspace?" hx-post="{{ paths.clear }}">{% call csrf_input() %}<button class="danger">Clear workspace</button></form>
+</div>
+<div class="batch-bar"><form method="post" action="{{ paths.add }}" class="inline" hx-post="{{ paths.add }}">{% call csrf_input() %}<label>Add a subject <input name="subject" placeholder="a handle, did:plc:… or at://…"></label> <button class="secondary">Add</button></form></div>
 </section>
-<form method="post" action="{{ paths.add }}" class="inline" hx-post="{{ paths.add }}">{% call csrf_input() %}<label>Add a subject <input name="subject" placeholder="a handle, did:plc:… or at://…"></label> <button class="secondary">Add</button></form>
 {% if items.is_empty() %}<p class="empty">The workspace is empty. Add subjects here or from the Queue, Events and Subject screens.</p>{% else %}
 <form id="workspace-form" method="post" action="{{ paths.submit }}" class="stack" hx-post="{{ paths.submit }}" hx-target="#workspace-results" hx-swap="innerHTML" data-quiet>
 {% call csrf_input() %}
-<div class="scroll"><table class="workspace">
-<thead><tr><th>Select</th><th>Subject</th><th>Added</th><th>Scheduled</th><th class="actions"></th></tr></thead>
-<tbody>{% for i in items %}<tr><td><input type="checkbox" name="subject" value="{{ i.subject }}" checked aria-label="select {{ i.subject }}"></td><td class="text"><a href="{{ i.link }}"><code>{{ i.subject }}</code></a></td><td class="when">{{ i.added }}</td><td>{{ i.scheduled }}</td><td class="actions"><button class="secondary" type="submit" form="rm-{{ loop.index }}">Remove</button></td></tr>
-{% endfor %}</tbody></table></div>
-{% match next %}{% when Some with (link) %}<p><a class="next" href="{{ link }}">More subjects</a></p>{% when None %}{% endmatch %}
+<section id="workspace-list" class="activity-results">
+{% if !cards.is_empty() %}{% include "subject_cards.html" %}{% endif %}
+{% for i in items %}{% if !i.parsed %}<p class="item-card"><label class="item-pick"><input type="checkbox" name="subject" value="{{ i.subject }}" checked aria-label="select {{ i.subject }}"> <code>{{ i.subject }}</code></label> <span class="muted">added {{ i.added }}</span> <button class="secondary" type="submit" form="rm-{{ loop.index }}">Remove</button></p>
+{% endif %}{% endfor %}
+{% match next %}{% when Some with (link) %}<p class="activity-more"><a class="next" href="{{ link }}">More subjects</a></p>{% when None %}{% endmatch %}
+</section>
+<section class="card run-card">
+<h2>Run on the selected subjects</h2>
 <fieldset><legend>Action</legend>
 <label>Event <select name="action">{% for t in types %}<option value="{{ t.value }}">{{ t.text }}</option>{% endfor %}</select></label>
 <label>Comment <input name="comment"></label>
-<label class="check"><input type="checkbox" name="sticky"> Sticky comment</label>
 <label>Labels to add <input name="create" placeholder="comma-separated"></label>
 <label>Labels to remove <input name="negate" placeholder="comma-separated"></label>
+</fieldset>
+<details class="run-more"><summary>More options</summary><fieldset>
+<label class="check"><input type="checkbox" name="sticky"> Sticky comment</label>
 <label>Tags to add <input name="add" placeholder="comma-separated"></label>
 <label>Tags to remove <input name="remove" placeholder="comma-separated"></label>
 <label>Duration in hours (label, mute, tag, suspension) <input name="duration" inputmode="numeric"></label>
 <label class="check"><input type="checkbox" name="cascade"> Also acknowledge the account's open record subjects</label>
-</fieldset>
+</fieldset></details>
 {% if enforce %}<fieldset><legend>Takedown</legend>
 <label class="check"><input type="radio" name="mode" value="permanent" checked> Permanent</label>
-<label class="check"><input type="radio" name="mode" value="suspension"> Suspension, for the duration above</label>
+<label class="check"><input type="radio" name="mode" value="suspension"> Suspension, for the duration under More options</label>
 {% if umbrae %}{% else if all_accounts %}<label class="check"><input type="radio" name="mode" value="scheduled"> Scheduled</label>
 <label>Runs <select name="days">{% for d in days %}<option value="{{ d.value }}">{{ d.text }}</option>{% endfor %}</select></label>
 <label class="check"><input type="checkbox" name="randomize" checked> Randomize execution time by +8 hours</label>{% else %}<p class="muted">Scheduled is offered when every listed subject is an account.</p>{% endif %}
@@ -42,15 +50,16 @@
 {% if !severities.is_empty() %}<label>Severity <select name="severity"><option value="">none</option>{% for v in severities %}<option value="{{ v }}">{{ v }}</option>{% endfor %}</select></label>{% endif %}
 </fieldset>{% endif %}
 <button>Run on the selected subjects</button>
-{% if email %}<fieldset class="workspace-email"><legend>Email</legend>
+{% if email %}<details class="run-more workspace-email"><summary>Email the selected accounts</summary><fieldset class="workspace-email"><legend>Email</legend>
 <p class="email-warning">{{ email_warning }}</p>
 <p class="hint">Accounts only, 25 per post. Each account's <code>&#123;&#123;handle&#125;&#125;</code> is filled with its own handle. Only the subject line, the content and the comment above are sent: no strikes, policies or reports.</p>
 <label>Subject line <input name="subject_line"></label>
 <label>Content (markdown) <textarea name="content" rows="6"></textarea></label>
 <button class="secondary" formaction="{{ paths.email }}" hx-post="{{ paths.email }}">Email the selected accounts</button>
-</fieldset>{% endif %}
+</fieldset></details>{% endif %}
+</section>
 </form>
 {% for i in items %}<form id="rm-{{ loop.index }}" method="post" action="{{ paths.remove }}" class="inline" hx-post="{{ paths.remove }}">{% call csrf_input() %}<input type="hidden" name="subject" value="{{ i.subject }}"></form>
 {% endfor %}
 <section id="workspace-results" aria-live="polite"></section>{% endif %}
-{% endblock %}
+</div>{% endblock %}

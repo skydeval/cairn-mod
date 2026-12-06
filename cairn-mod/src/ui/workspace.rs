@@ -78,6 +78,7 @@ use super::email::fill_handle_and_render;
 use super::status::StatusView;
 use super::strikes::Follow;
 use super::subject::parse_subject;
+use super::subject_cards::{Card, Chip, Column, Fact, Laid, Row};
 use super::{
     UiState, csrf_field, csrf_refusal, no_store, page, render, screens::is_swap, see_other,
     signed_in,
@@ -347,7 +348,12 @@ pub struct Item {
     pub scheduled: String,
     /// Its screen's link.
     pub link: String,
+    /// It reads as a subject (shown as a card; else a plain line).
+    pub parsed: bool,
 }
+
+/// The Board's columns.
+pub const COLUMNS: [&str; 2] = ["Accounts", "Records"];
 
 /// An option of a select.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -372,8 +378,20 @@ pub struct WorkspaceTemplate<'a> {
     pub csrf: &'a str,
     /// The batch id.
     pub batch: &'a str,
-    /// The items.
+    /// The items (each one's Remove form, and those that are not cards).
     pub items: Vec<Item>,
+    /// The layout stylesheet, or empty.
+    pub css: &'static str,
+    /// The shape's name ([`super::activity::Shape::as_str`]).
+    pub shape: &'static str,
+    /// The items as subject cards, in the list's order.
+    pub cards: Vec<Card>,
+    /// The Board's columns (empty for another shape).
+    pub columns: Vec<Column>,
+    /// No Add to workspace on the cards (they are in it).
+    pub add: &'static str,
+    /// The section the cards are in.
+    pub target: &'static str,
     /// The next page's link.
     pub next: Option<String>,
     /// The event types.
@@ -473,7 +491,8 @@ pub async fn screen(
         let (rows, more) = items(&st.pool, &s.did, page_no * PAGE).await?;
         let now = crate::xrpc::compat::db_now(&st.pool).await?;
         let mut list = Vec::new();
-        for (subject, added) in rows {
+        let mut lines = Vec::new();
+        for (n, (subject, added)) in rows.into_iter().enumerate() {
             let parsed = parse_subject(&subject);
             let account = parsed.as_ref().is_some_and(is_account);
             let mut scheduled = String::new();
@@ -490,14 +509,21 @@ pub async fn screen(
                 );
                 scheduled = format!("scheduled takedown {} ({})", c.when, c.distance);
             }
+            let link = super::screens::href("/ui/subject", &[("subject", &subject)]);
+            if let Some(p) = &parsed {
+                lines.push(card_row(n + 1, p, &link, now, added, account, &scheduled));
+            }
             list.push(Item {
-                link: super::screens::href("/ui/subject", &[("subject", &subject)]),
+                link,
                 subject,
                 added: time(added),
                 account,
                 scheduled,
+                parsed: parsed.is_some(),
             });
         }
+        // The same cards and layouts as the Reports and Queue screens.
+        let laid = Laid::of(&st.pool, &s, lines, &COLUMNS, &headers).await?;
         let all_accounts = !list.is_empty() && list.iter().all(|i| i.account);
         let policies = instance_names(
             &st.pool,
@@ -526,6 +552,12 @@ pub async fn screen(
                 csrf: &s.csrf,
                 batch: &batch,
                 items: list,
+                css: laid.shape.css(),
+                shape: laid.shape.as_str(),
+                cards: laid.cards,
+                columns: laid.columns,
+                add: "",
+                target: "workspace-list",
                 next,
                 types: TYPES
                     .iter()
@@ -558,6 +590,44 @@ pub async fn screen(
     }
     .await;
     r.unwrap_or_else(IntoResponse::into_response)
+}
+
+/// Listed item `n` (from 1, its Remove form `rm-<n>`) as a subject card's
+/// row: its layer and kind as chips, when it was added and its pending
+/// scheduled takedown as facts.
+fn card_row(
+    n: usize,
+    subject: &Subject,
+    link: &str,
+    now: DateTime<Utc>,
+    added: DateTime<Utc>,
+    account: bool,
+    scheduled: &str,
+) -> Row {
+    let what = super::case::what(subject);
+    let mut chips = Vec::new();
+    let layer = super::layer::mark(subject);
+    if !layer.is_empty() {
+        chips.push(Chip::new("layer", layer));
+    }
+    chips.push(Chip::new("kind", what));
+    let age = super::reports::age(now, added);
+    let mut facts = vec![Fact::new("age", "added", format!("{age} ago"))];
+    if !scheduled.is_empty() {
+        facts.push(Fact::new("scheduled", "", scheduled));
+    }
+    Row {
+        id: n.to_string(),
+        subject: subject.clone(),
+        href: link.to_owned(),
+        open: format!("Open {what}"),
+        age,
+        chips,
+        facts,
+        fields: String::new(),
+        column: usize::from(!account),
+        pick: true,
+    }
 }
 
 /// A safe redirect target: a path under `/ui/`, else the workspace.

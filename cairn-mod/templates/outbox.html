@@ -1,4 +1,10 @@
 {% extends "screen.html" %}
+{% macro row_card(r, state, tone) %}<li class="item-card list-card outbox-item" id="row-{{ r.id }}">
+<div class="item-head"><span class="pill info kind">{{ r.kind }}</span><span class="pill {{ tone }} state">{{ state }}</span>{% if !r.mark.is_empty() %}<strong class="pill amber released">{{ r.mark }}</strong>{% endif %}<span class="muted item-id">#{{ r.id }}</span></div>
+<p class="item-title"><code class="item-subject">{{ r.subject }}</code></p>
+<p class="card-facts">cairn wants it <span class="fact wants">{{ r.wants }}</span> · at <span class="fact target">{{ r.target }}</span></p>
+{% if !r.hint.is_empty() %}<p class="card-facts hint">Operator: <code>{{ r.hint }}</code></p>{% endif %}
+</li>{% endmacro %}
 {% block title %}outbox{% endblock %}
 {% block nav %}{% let current = "outbox" %}{% include "nav.html" %}{% endblock %}
 {% block banners %}{% include "status.html" %}{% endblock %}
@@ -7,41 +13,57 @@
 <h1>Outbox</h1>
 <p class="settled">{{ view.settled }} rows confirmed by their PDS.</p>
 <section class="card pending"><h2>Pending</h2>
-{% if view.pending.is_empty() %}<p class="empty">None.</p>{% endif %}
-<ul>{% for r in view.pending %}<li class="row" id="row-{{ r.id }}">#{{ r.id }} {{ r.kind }} {{ r.subject }} at {{ r.target }}: cairn wants it {{ r.wants }}</li>
-{% endfor %}</ul></section>
+{% if view.pending.is_empty() %}<p class="empty">None.</p>{% else %}
+<ol class="item-list">{% for r in view.pending %}{% call row_card(r, "pending", "amber") %}
+{% endfor %}</ol>{% endif %}</section>
 <section class="card dead"><h2>Dead</h2>
-{% if view.dead.is_empty() %}<p class="empty">None.</p>{% endif %}
-<ul>{% for r in view.dead %}<li class="row" id="row-{{ r.id }}">#{{ r.id }} {{ r.kind }} {{ r.subject }} at {{ r.target }}: cairn wants it {{ r.wants }}{% if !r.mark.is_empty() %} · <strong class="released">{{ r.mark }}</strong>{% endif %}{% if !r.hint.is_empty() %} · <code>{{ r.hint }}</code>{% endif %}</li>
-{% endfor %}</ul></section>
+{% if view.dead.is_empty() %}<p class="empty">None.</p>{% else %}
+<ol class="item-list">{% for r in view.dead %}{% call row_card(r, "dead", "red") %}
+{% endfor %}</ol>{% endif %}</section>
 <section class="card reconcile-failed"><h2>Reconcile failed</h2>
-{% if view.reconcile_failed.is_empty() %}<p class="empty">None.</p>{% endif %}
-<ul>{% for r in view.reconcile_failed %}<li class="row" id="row-{{ r.id }}">#{{ r.id }} {{ r.kind }} {{ r.subject }} at {{ r.target }}: cairn wants it {{ r.wants }}{% if !r.mark.is_empty() %} · <strong class="released">{{ r.mark }}</strong>{% endif %}{% if !r.hint.is_empty() %} · <code>{{ r.hint }}</code>{% endif %}</li>
-{% endfor %}</ul></section>
+{% if view.reconcile_failed.is_empty() %}<p class="empty">None.</p>{% else %}
+<ol class="item-list">{% for r in view.reconcile_failed %}{% call row_card(r, "reconcile failed", "red") %}
+{% endfor %}</ol>{% endif %}</section>
 <section class="card frozen"><h2>Frozen after a restore</h2>
 {% if view.frozen.is_empty() && view.frozen_alone.is_empty() %}<p class="empty">None.</p>{% endif %}
-<ul>{% for g in view.frozen %}<li class="frozen-group" id="group-{{ g.head.id }}">#{{ g.head.id }} {{ g.head.kind }} {{ g.head.subject }} at {{ g.head.target }}{% if g.head_frozen %}: frozen · <code>{{ g.head.hint }}</code>{% else %}: not frozen{% endif %}
-{% if !g.blobs.is_empty() %}<ul>{% for b in g.blobs %}<li class="frozen-blob">#{{ b.id }} {{ b.subject }} · <code>{{ b.hint }}</code></li>{% endfor %}</ul>{% endif %}</li>
-{% endfor %}</ul>
-{% if !view.frozen_alone.is_empty() %}<h3>Frozen blob rows, alone</h3><ul>{% for b in view.frozen_alone %}<li class="frozen-alone">#{{ b.id }} {{ b.subject }} at {{ b.target }} · <code>{{ b.hint }}</code></li>{% endfor %}</ul>{% endif %}
+{% if !view.frozen.is_empty() %}<ol class="item-list">{% for g in view.frozen %}<li class="item-card list-card frozen-group" id="group-{{ g.head.id }}">
+<div class="item-head"><span class="pill info kind">{{ g.head.kind }}</span>{% if g.head_frozen %}<span class="pill info state">frozen</span>{% else %}<span class="pill state">not frozen</span>{% endif %}<span class="muted item-id">#{{ g.head.id }}</span></div>
+<p class="item-title"><code class="item-subject">{{ g.head.subject }}</code></p>
+<p class="card-facts">at <span class="fact target">{{ g.head.target }}</span></p>
+{% if g.head_frozen %}<p class="card-facts hint">Operator: <code>{{ g.head.hint }}</code></p>{% endif %}
+{% if !g.blobs.is_empty() %}<ul class="item-sub">{% for b in g.blobs %}<li class="frozen-blob"><span class="pill info">frozen blob</span> <span class="muted">#{{ b.id }}</span> <code>{{ b.subject }}</code> · <code>{{ b.hint }}</code></li>{% endfor %}</ul>{% endif %}</li>
+{% endfor %}</ol>{% endif %}
+{% if !view.frozen_alone.is_empty() %}<h3>Frozen blob rows, alone</h3><ol class="item-list">{% for b in view.frozen_alone %}<li class="item-card list-card frozen-alone">
+<div class="item-head"><span class="pill info kind">blob</span><span class="pill info state">frozen</span><span class="muted item-id">#{{ b.id }}</span></div>
+<p class="item-title"><code class="item-subject">{{ b.subject }}</code></p>
+<p class="card-facts">at <span class="fact target">{{ b.target }}</span></p>
+<p class="card-facts hint">Operator: <code>{{ b.hint }}</code></p></li>
+{% endfor %}</ol>{% endif %}
 </section>
 <section class="card cdn" id="cdn"><h2>CDN</h2>
-{% if view.cdn.is_empty() %}<p class="empty">Every invalidation was delivered.</p>{% endif %}
-<ul>{% for c in view.cdn %}<li class="cdn-row {{ c.state }}" id="cdn-{{ c.id }}">#{{ c.id }} {{ c.sender }}: blob {{ c.cid }} of {{ c.did }}, {{ c.state }} after {{ c.attempts }} attempts{% if !c.last_error.is_empty() %} · last error <code>{{ c.last_error }}</code>{% endif %}
-{% if c.retry %}<form method="post" action="/ui/cdn/retry" class="cdn-retry-form"><input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="id" value="{{ c.id }}"><button>Retry</button></form>{% else if c.state == "failed" %} · <code>cairn admin cdn retry {{ c.id }}</code>{% endif %}</li>
-{% endfor %}</ul></section>
+{% if view.cdn.is_empty() %}<p class="empty">Every invalidation was delivered.</p>{% else %}
+<ol class="item-list">{% for c in view.cdn %}<li class="item-card list-card cdn-row {{ c.state }}" id="cdn-{{ c.id }}">
+<div class="item-head"><span class="pill info kind">blob</span><span class="pill {% if c.state == "failed" %}red{% else %}amber{% endif %} state">{{ c.state }}</span><span class="chip sender">{{ c.sender }}</span><span class="muted item-id">#{{ c.id }}</span></div>
+<p class="item-title"><code class="item-subject">{{ c.did }}</code> <span class="muted">blob</span> <code>{{ c.cid }}</code></p>
+<p class="card-facts">attempts <span class="fact attempts">{{ c.attempts }}</span>{% if !c.last_error.is_empty() %} · last error <code class="fact last-error">{{ c.last_error }}</code>{% endif %}</p>
+{% if c.retry %}<div class="item-actions"><form method="post" action="/ui/cdn/retry" class="cdn-retry-form"><input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="id" value="{{ c.id }}"><button>Retry</button></form></div>{% else if c.state == "failed" %}<p class="card-facts hint">Operator: <code>cairn admin cdn retry {{ c.id }}</code></p>{% endif %}</li>
+{% endfor %}</ol>{% endif %}</section>
 <section class="card unmatched"><h2>Label-only takedowns</h2>
 <p class="unmatched-count">{{ view.unmatched_count }} takedowns had no matching PDS target (label only).</p>
-<ul>{% for u in view.unmatched %}<li>{{ u }}</li>{% endfor %}</ul></section>
+{% if !view.unmatched.is_empty() %}<ul class="item-sub">{% for u in view.unmatched %}<li>{{ u }}</li>{% endfor %}</ul>{% endif %}</section>
 <section class="card joined"><h2>Media joined to takedowns</h2>
 <p class="joined-count">{{ view.joined_count }} blobs joined a takedown from a version stored later.</p>
-<ul>{% for j in view.joined %}<li>{{ j }}</li>{% endfor %}</ul></section>
+{% if !view.joined.is_empty() %}<ul class="item-sub">{% for j in view.joined %}<li>{{ j }}</li>{% endfor %}</ul>{% endif %}</section>
 <section class="card reindex-notes"><h2>Re-index notes</h2>
-{% if view.notes.is_empty() %}<p class="empty">None.</p>{% endif %}
-<ul>{% for n in view.notes %}<li class="note" id="note-{{ n.id }}">#{{ n.id }} {{ n.subject }} ({{ n.at }}{% if !n.prism_last_answer.is_empty() %}, prism's last answer “{{ n.prism_last_answer }}”{% endif %}): {{ n.text }}
-{% if can_resolve %}<form method="post" action="/ui/reindex-note/resolve" class="resolve-form" hx-post="/ui/reindex-note/resolve"><input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="id" value="{{ n.id }}"><label>Reason <input name="reason" required></label><button>Resolve</button></form>{% endif %}</li>
-{% endfor %}</ul></section>
+{% if view.notes.is_empty() %}<p class="empty">None.</p>{% else %}
+<ol class="item-list">{% for n in view.notes %}<li class="item-card list-card note" id="note-{{ n.id }}">
+<div class="item-head"><span class="pill amber kind">re-index note</span><span class="muted">{{ n.at }}</span><span class="muted item-id">#{{ n.id }}</span></div>
+<p class="item-title"><code class="item-subject">{{ n.subject }}</code></p>
+<p class="event-comment">{{ n.text }}</p>
+{% if !n.prism_last_answer.is_empty() %}<p class="card-facts">prism's last answer “<span class="fact">{{ n.prism_last_answer }}</span>”</p>{% endif %}
+{% if can_resolve %}<div class="item-actions"><form method="post" action="/ui/reindex-note/resolve" class="resolve-form" hx-post="/ui/reindex-note/resolve"><input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="id" value="{{ n.id }}"><label>Reason <input name="reason" required></label><button>Resolve</button></form></div>{% endif %}</li>
+{% endfor %}</ol>{% endif %}</section>
 <section class="card failing"><h2>Restores failing at prism</h2>
-{% if view.failing.is_empty() %}<p class="empty">None.</p>{% endif %}
-<ul>{% for f in view.failing %}<li class="failing-subject">{{ f }}: {{ failing_text }}</li>{% endfor %}</ul></section>
+{% if view.failing.is_empty() %}<p class="empty">None.</p>{% else %}
+<ol class="item-list">{% for f in view.failing %}<li class="item-card list-card failing-subject"><p class="item-title"><code class="item-subject">{{ f }}</code></p><p class="card-facts">{{ failing_text }}</p></li>{% endfor %}</ol>{% endif %}</section>
 {% endblock %}

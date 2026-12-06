@@ -661,6 +661,8 @@ pub struct Line {
     pub badge: String,
     /// The badge's colour, `#RRGGBB` (checked), or empty.
     pub badge_color: String,
+    /// The verified account's avatar, or empty (the screen's card).
+    pub avatar: String,
 }
 
 /// One badge a grant can award.
@@ -775,6 +777,10 @@ pub struct ListTemplate<'a> {
     pub csrf: &'a str,
     /// What the screen shows.
     pub v: &'a ListView,
+    /// The filters in use (`active_filters.html`).
+    pub active: &'a [super::screens::ActiveFilter],
+    /// The list with no filter.
+    pub clear_all: &'a str,
 }
 
 /// What the Verifications screen shows.
@@ -821,6 +827,12 @@ pub struct ListView {
     pub badge_filters: Vec<BadgeOption>,
     /// The link to the badges the verifier has given, or empty.
     pub given_href: String,
+    /// The filters in use, as chips that remove them.
+    pub active: Vec<super::screens::ActiveFilter>,
+    /// The list with no filter.
+    pub clear_all: String,
+    /// "More filters" starts open (the badge or labeler filter is in use).
+    pub more_open: bool,
 }
 
 /// The screen's query.
@@ -903,6 +915,7 @@ fn line_of(
         revocable: manage && r.revoked_at.is_none() && verifier == Some(r.issuer.as_str()),
         badge,
         badge_color,
+        avatar: String::new(),
     }
 }
 
@@ -971,6 +984,37 @@ async fn list_view(st: &UiState, s: &Session, ext: &Ext, q: &ListQuery) -> Resul
             selected: via == Some(*id),
         })
         .collect();
+    // The filters in use, as chips that remove them.
+    let pairs = [
+        ("issuer", q.issuer.as_str()),
+        ("subject", q.subject.as_str()),
+        ("state", q.state.as_str()),
+        ("badge", q.badge.as_str()),
+        ("via", q.via.as_str()),
+    ];
+    let chip = |k: &str, x: &str| -> Option<(&'static str, String)> {
+        match k {
+            "issuer" => Some(("Issuer", x.to_owned())),
+            "subject" => Some(("Account", x.to_owned())),
+            "state" if x == "valid" => Some(("State", "not revoked".to_owned())),
+            "state" if x == "revoked" => Some(("State", "revoked".to_owned())),
+            "badge" => Some((
+                "Badge",
+                badges.find(x).map_or_else(|| x.to_owned(), |b| b.name.clone()),
+            )),
+            "via" => Some((
+                "Acted via",
+                names
+                    .iter()
+                    .find(|(i, _)| x.parse::<i64>().ok() == Some(*i))
+                    .map_or_else(|| x.to_owned(), |(_, n)| n.clone()),
+            )),
+            _ => None,
+        }
+    };
+    v.active = super::screens::active_filters(LIST_PATH, &pairs, &chip);
+    v.clear_all = super::screens::clear_all(LIST_PATH, &pairs, &chip);
+    v.more_open = !q.badge.is_empty() || !q.via.is_empty();
     let mut f = Filter {
         limit: PAGE,
         acted_via: via,
@@ -1010,6 +1054,20 @@ async fn list_view(st: &UiState, s: &Session, ext: &Ext, q: &ListQuery) -> Resul
                 )
             })
             .collect();
+        // Each verified account's avatar, read once for the page.
+        if !v.lines.is_empty() {
+            let mut conn = st.pool.acquire().await?;
+            let mut read: std::collections::HashMap<String, String> =
+                std::collections::HashMap::new();
+            for l in &mut v.lines {
+                if let Some(a) = read.get(&l.subject) {
+                    l.avatar.clone_from(a);
+                } else {
+                    l.avatar = super::preview::avatar(&mut conn, &l.subject).await?;
+                    read.insert(l.subject.clone(), l.avatar.clone());
+                }
+            }
+        }
         if let Some((c, u)) = next {
             let mut ser = url::form_urlencoded::Serializer::new(String::new());
             for (k, x) in [
@@ -1069,6 +1127,8 @@ async fn list_page(st: &UiState, s: &Session, v: &ListView) -> Response {
             did: &s.did,
             role: s.role.as_str(),
             csrf: &s.csrf,
+            active: &v.active,
+            clear_all: &v.clear_all,
             v,
         },
     ))

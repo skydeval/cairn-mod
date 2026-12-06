@@ -5,39 +5,41 @@
 {% block eyebrow %}Moderation · Scheduled actions{% endblock %}
 {% block content %}
 <h1>Scheduled actions</h1>
-<form method="get" action="/ui/scheduled-actions" class="filters" hx-get="/ui/scheduled-actions" hx-target="#scheduled-results">
+<form method="get" action="/ui/scheduled-actions" class="filters compact-filters" hx-get="/ui/scheduled-actions" hx-target="#scheduled-results">
 <fieldset><legend>Status</legend>
 {% for o in statuses %}<label><input type="checkbox" name="status" value="{{ o.value }}"{% if o.checked %} checked{% endif %}> {{ o.value }}</label>
 {% endfor %}</fieldset>
 <label>Subjects <input name="subjects" value="{{ subjects }}" placeholder="a handle or did:plc:…"></label>
+<button class="secondary">Filter</button>
+<details class="more-filters"{% if !starts_after.is_empty() || !ends_before.is_empty() %} open{% endif %}><summary>More filters</summary>
+<div class="more-filters-body">
 <label>Starts after <input type="datetime-local" name="starts_after" value="{{ starts_after }}"></label>
 <label>Ends before <input type="datetime-local" name="ends_before" value="{{ ends_before }}"></label>
-<button class="secondary">Filter</button>
+</div>
+</details>
 </form>
 <div id="scheduled-results" hx-target="this">
 {% if cards.is_empty() %}<p class="empty">No scheduled actions.</p>{% else %}
 <form method="post" action="{{ cancel_path }}" class="stack" hx-confirm="Cancel the selected scheduled actions?" hx-post="{{ cancel_path }}">
 <input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="back" value="/ui/scheduled-actions">
-{% for c in cards %}<article class="card scheduled">
-<h2>#{{ c.id }} <span class="pill {{ c.pill }}">{{ c.status }}</span></h2>
-{% if can_cancel && c.pending %}<label class="check"><input type="checkbox" name="did" value="{{ c.did }}"> Select to cancel</label>{% endif %}
-<div class="fact"><span class="l">Account</span><span class="v"><a href="{{ c.link }}">{{ c.did }}</a></span></div>
-<div class="fact"><span class="l">Executes</span><span class="v">{{ c.when }}{% if !c.distance.is_empty() %} ({{ c.distance }}){% endif %}</span></div>
+<ol class="item-list scheduled-list">{% for c in cards %}<li class="item-card list-card scheduled" id="scheduled-{{ c.id }}">
+<div class="item-head">{% if can_cancel && c.pending %}<label class="item-pick"><input type="checkbox" name="did" value="{{ c.did }}"> Select to cancel</label>{% endif %}<span class="member-chip">{% if !c.avatar.is_empty() %}<img class="avatar" src="{{ c.avatar }}" alt="">{% else %}<span class="avatar avatar-none" aria-hidden="true"></span>{% endif %}<a href="{{ c.link }}"><code class="did">{{ c.did }}</code></a></span>
+<p class="card-chips"><span class="pill {{ c.pill }} state">{{ c.status }}</span>{% if !c.when.is_empty() %}<span class="pill info when">{{ c.when }}{% if !c.distance.is_empty() %} ({{ c.distance }}){% endif %}</span>{% endif %}</p><span class="muted item-id">#{{ c.id }}</span></div>
 {% if !c.deferred.is_empty() %}<p class="banner">{{ c.deferred }}</p>{% endif %}
-{% if !c.policies.is_empty() %}<div class="fact"><span class="l">Policies</span><span class="v">{{ c.policies }}</span></div>{% endif %}
-{% if !c.comment.is_empty() %}<div class="fact"><span class="l">Comment</span><span class="v">{{ c.comment }}</span></div>{% endif %}
-{% if !c.email_subject.is_empty() %}<div class="fact"><span class="l">Email subject</span><span class="v">{{ c.email_subject }}</span></div>{% endif %}
-{% if !c.email.is_empty() %}<div class="fact"><span class="l">Email</span><span class="v email-content">{{ c.email }}</span></div>{% endif %}
-<div class="fact"><span class="l">Created by</span><span class="v"><code>{{ c.created_by }}</code></span></div>
-<div class="fact"><span class="l">Last update</span><span class="v">{{ c.updated_at }}</span></div>
-{% if !c.failure.is_empty() %}<div class="fact"><span class="l">Failure</span><span class="v bad">{{ c.failure }}</span></div>{% endif %}
-{% if !c.event.is_empty() %}<div class="fact"><span class="l">Takedown event</span><span class="v">{{ c.event }}</span></div>{% endif %}
-{% if !c.tool.is_empty() %}<div class="fact"><span class="l">Tool</span><span class="v">{{ c.tool }}</span></div>{% endif %}
-</article>
-{% endfor %}
-{% if can_cancel && any_pending %}<label>Comment <input name="comment"></label>
-<button class="danger">Cancel selected</button>{% endif %}
+<p class="card-facts">by <code class="fact">{{ c.created_by }}</code>{% if !c.policies.is_empty() %} · policies <span class="fact policies">{{ c.policies }}</span>{% endif %}{% if !c.failure.is_empty() %} · failed: <span class="fact bad">{{ c.failure }}</span>{% endif %}</p>
+{% if !c.comment.is_empty() %}<p class="event-comment">{{ c.comment }}</p>{% endif %}
+<details class="item-more"><summary>Details</summary><dl>
+{% if !c.email_subject.is_empty() %}<dt>Email subject</dt><dd>{{ c.email_subject }}</dd>{% endif %}
+{% if !c.email.is_empty() %}<dt>Email</dt><dd class="email-content">{{ c.email }}</dd>{% endif %}
+<dt>Last update</dt><dd>{{ c.updated_at }}</dd>
+{% if !c.event.is_empty() %}<dt>Takedown event</dt><dd>{{ c.event }}</dd>{% endif %}
+{% if !c.tool.is_empty() %}<dt>Tool</dt><dd>{{ c.tool }}</dd>{% endif %}
+</dl></details>
+</li>
+{% endfor %}</ol>
+{% if can_cancel && any_pending %}<div class="item-actions"><label>Comment <input name="comment"></label>
+<button class="danger">Cancel selected</button></div>{% endif %}
 </form>{% endif %}
-{% match next %}{% when Some with (link) %}<a class="next" href="{{ link }}">Next page</a>{% when None %}{% endmatch %}
+{% match next %}{% when Some with (link) %}<p class="activity-more"><a class="next" href="{{ link }}">Next page</a></p>{% when None %}{% endmatch %}
 </div>
 {% endblock %}

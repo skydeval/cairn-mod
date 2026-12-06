@@ -11,7 +11,9 @@
 //!   source; author; sort direction) and paging submit by `POST` to
 //!   [`RULES_PATH`], with the CSRF token, and the page is rendered from the
 //!   form, so no filter value is ever in a request line, a history entry or
-//!   an access log.
+//!   an access log. Each rule is a card: its URL or domain first, its
+//!   action and reason as pills, who and when quietly. The filters in use
+//!   show as chips, each a form that posts the filter again without it.
 //! - **Events** (`GET`/`POST` [`EVENTS_PATH`]): type (Add, Update, Remove),
 //!   URL or domain, pattern, action, reason, source, author, time and
 //!   comment; filters URLs or domains, pattern and sort direction, by `POST`.
@@ -362,6 +364,94 @@ impl EventFilter {
     }
 }
 
+impl RuleFilter {
+    /// The filter as form fields, one per action.
+    fn pairs(&self) -> Vec<(&'static str, String)> {
+        let mut p = vec![("urls", self.urls.clone()), ("pattern", self.pattern.clone())];
+        p.extend(self.actions.iter().map(|a| ("actions", a.clone())));
+        p.extend([
+            ("reason", self.reason.clone()),
+            ("source", self.source.clone()),
+            ("created_by", self.created_by.clone()),
+            ("sort", self.sort.clone()),
+        ]);
+        p
+    }
+
+    /// The filters in use, as chips.
+    fn chips(&self) -> Vec<FilterChip> {
+        chips(&self.pairs(), |k, v| match k {
+            "urls" => Some(("URLs or domains", v.to_owned())),
+            "pattern" => Some(("Pattern", pattern_label(v).to_owned())),
+            "actions" => Some(("Action", action_label(v).to_owned())),
+            "reason" => Some(("Reason", reason_label(v).to_owned())),
+            "source" => Some(("Source", v.to_owned())),
+            "created_by" => Some(("Author", v.to_owned())),
+            "sort" if v == "asc" => Some(("Order", "oldest first".to_owned())),
+            _ => None,
+        })
+    }
+}
+
+impl EventFilter {
+    /// The filter as form fields.
+    fn pairs(&self) -> Vec<(&'static str, String)> {
+        vec![
+            ("urls", self.urls.clone()),
+            ("url", self.url.clone()),
+            ("pattern", self.pattern.clone()),
+            ("sort", self.sort.clone()),
+        ]
+    }
+
+    /// The filters in use, as chips.
+    fn chips(&self) -> Vec<FilterChip> {
+        chips(&self.pairs(), |k, v| match k {
+            "urls" => Some(("URLs or domains", v.to_owned())),
+            "url" => Some(("Rule", v.to_owned())),
+            "pattern" => Some(("Pattern", pattern_label(v).to_owned())),
+            "sort" if v == "asc" => Some(("Order", "oldest first".to_owned())),
+            _ => None,
+        })
+    }
+}
+
+/// One filter in use, as a chip that removes it: its form posts the
+/// filter again without it, so no filter value is ever in a link.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FilterChip {
+    /// The filter's name.
+    pub name: &'static str,
+    /// Its value, as shown.
+    pub value: String,
+    /// The fields the chip's form posts: every other filter.
+    pub keep: Vec<(&'static str, String)>,
+}
+
+/// The filters of `pairs` in use, each a chip keeping every other pair;
+/// `label` gives a pair's name and shown value, or `None` for one that is
+/// never a chip.
+fn chips(
+    pairs: &[(&'static str, String)],
+    label: impl Fn(&str, &str) -> Option<(&'static str, String)>,
+) -> Vec<FilterChip> {
+    pairs
+        .iter()
+        .enumerate()
+        .filter(|(_, (_, v))| !v.is_empty())
+        .filter_map(|(i, (k, v))| {
+            let (name, value) = label(k, v)?;
+            let keep = pairs
+                .iter()
+                .enumerate()
+                .filter(|(j, (_, w))| *j != i && !w.is_empty())
+                .map(|(_, p)| p.clone())
+                .collect();
+            Some(FilterChip { name, value, keep })
+        })
+        .collect()
+}
+
 fn sort_of(s: &str) -> String {
     if s == "asc" { "asc" } else { "desc" }.to_owned()
 }
@@ -394,6 +484,8 @@ pub struct SafelinkTemplate<'a> {
     pub rf: &'a RuleFilter,
     /// The events filter.
     pub ef: &'a EventFilter,
+    /// The active view's filters in use, as chips.
+    pub chips: Vec<FilterChip>,
     /// Pattern choices (for the active view's filter).
     pub patterns: Vec<Choice>,
     /// Action choices.
@@ -517,6 +609,7 @@ async fn tab(
             rules_view,
             rf,
             ef,
+            chips: if rules_view { rf.chips() } else { ef.chips() },
             patterns: pattern_choices(pattern),
             actions: action_choices(&rf.actions),
             reasons: reason_choices(&rf.reason),
