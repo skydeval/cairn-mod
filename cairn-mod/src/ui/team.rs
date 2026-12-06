@@ -342,7 +342,8 @@ async fn labeler_lines(pool: &PgPool, labeler: i64) -> Result<Vec<TeamLine>, sql
          LEFT JOIN member_role mr ON mr.member_did = m.did AND mr.labeler_id = $1
          LEFT JOIN role lr ON lr.id = mr.role_id
          LEFT JOIN role ir ON ir.id = m.instance_role_id
-         WHERE mr.member_did IS NOT NULL OR m.instance_role_id IS NOT NULL
+         WHERE mr.role_id IS NOT NULL OR coalesce(mr.disabled, false)
+            OR m.instance_role_id IS NOT NULL
          ORDER BY coalesce(m.handle, m.did), m.did",
     )
     .bind(labeler)
@@ -364,6 +365,9 @@ async fn instance_lines(pool: &PgPool, did: &str) -> Result<Vec<TeamLine>, sqlx:
                 false, m.disabled
          FROM member m
          LEFT JOIN role ir ON ir.id = m.instance_role_id
+         WHERE m.instance_role_id IS NOT NULL
+            OR EXISTS (SELECT 1 FROM member_role x
+                       WHERE x.member_did = m.did AND x.role_id IS NOT NULL)
          ORDER BY coalesce(m.handle, m.did), m.did",
         umbrae_gate::sees_sql("l", "$1")
     ))

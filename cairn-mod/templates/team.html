@@ -31,7 +31,8 @@
 </td>{% else if !instance && can_assign %}<td class="actions">
 <form class="role-form" method="post" action="/ui/team/role" hx-post="/ui/team/role"><input type="hidden" name="csrf" value="{{ csrf }}">{% call scope() %}<input type="hidden" name="did" value="{{ m.did }}"><select name="role"><option value="">none</option>{% for r in roles %}<option value="{{ r }}"{% if r.as_str() == m.role.as_str() %} selected{% endif %}>{{ r }}</option>{% endfor %}</select><button class="secondary">Set role</button></form>
 <form method="post" action="/ui/team/flag" hx-post="/ui/team/flag"><input type="hidden" name="csrf" value="{{ csrf }}">{% call scope() %}<input type="hidden" name="did" value="{{ m.did }}"><input type="hidden" name="disabled" value="{% if m.flagged %}false{% else %}true{% endif %}"><button class="secondary">{% if m.flagged %}Enable here{% else %}Disable here{% endif %}</button></form>
-<form method="post" action="/ui/team/remove" hx-post="/ui/team/remove"><input type="hidden" name="csrf" value="{{ csrf }}">{% call scope() %}<input type="hidden" name="did" value="{{ m.did }}"><button class="danger">Remove from {{ labeler_name }}</button></form>
+{% if !m.role.is_empty() %}<form method="post" action="/ui/team/remove" hx-post="/ui/team/remove"><input type="hidden" name="csrf" value="{{ csrf }}">{% call scope() %}<input type="hidden" name="did" value="{{ m.did }}"><button class="danger">Remove from {{ labeler_name }}</button></form>
+{% else if can_instance %}<form method="post" action="/ui/team/remove" hx-post="/ui/team/remove"><input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="scope" value="instance"><input type="hidden" name="did" value="{{ m.did }}"><button class="danger">Remove from the team</button></form>{% endif %}
 </td>{% endif %}</tr>
 {% endfor %}</tbody>
 </table></div>
