@@ -227,7 +227,9 @@ async fn the_account_screens_pending_schedule(pool: PgPool) {
         .await;
     assert_eq!((s, loc.as_str()), (303, path.as_str()));
     let (_, body) = e.get(&path, &m).await;
-    assert!(!body.contains("Scheduled takedown"));
+    // The pending card is gone; the Events card names the cancellation.
+    assert!(!body.contains("<h2>Scheduled takedown"));
+    assert!(body.contains("Scheduled takedown cancelled"));
     let removed: i64 = sqlx::query_scalar(
         "SELECT count(*) FROM moderation_event
          WHERE action = 'modEventTag' AND 'scheduled-takedown' = ANY(removed_tags)",

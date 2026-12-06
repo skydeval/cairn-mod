@@ -1197,7 +1197,8 @@ pub(crate) async fn activity_rows(
          WHERE e.action NOT IN ('modEventReport', 'accountEvent', 'identityEvent', 'recordEvent')
            AND e.labeler_id = ANY($1) AND {}
            AND ($3::bigint IS NULL OR e.id < $3)
-           AND ($4::boolean IS NULL OR starts_with(e.subject_record_path, $5) = $4)
+           AND ($4::boolean IS NULL
+                OR (e.subject_type = 'record' AND starts_with(e.subject_record_path, $5)) = $4)
          ORDER BY e.id DESC LIMIT $6",
         event_from(),
         crate::model::labeler::umbrae_gate::sees_sql("al", "$2")
