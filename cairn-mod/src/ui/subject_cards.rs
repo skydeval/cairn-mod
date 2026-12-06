@@ -4,7 +4,7 @@
 //! screens list events ([`super::activity::Shape`]).
 //!
 //! - **Each card** shows its subject by avatar, handle and excerpt, media
-//!   veiled ([`super::case::content`], read once per subject a page), never
+//!   veiled (`case::content`, read once per subject a page), never
 //!   by a raw DID (the subject's id is under the card's IDs). The screen
 //!   gives the rest ([`Row`]): its state, layer, reason and tags as chips,
 //!   its facts (age, report count, reporter, claims) in a line, the screen
