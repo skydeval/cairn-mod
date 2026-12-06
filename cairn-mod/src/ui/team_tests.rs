@@ -283,9 +283,11 @@ async fn the_team_screen_adds_changes_disables_and_removes(pool: PgPool) {
         ]
     );
     assert!(crate::db::audit::verify(&pool).await.unwrap().is_clean());
-    // The member is shown on both views.
+    // A member with no role left is gone from both views.
     let (_, page) = e.get(&owner, "/ui/team?scope=instance").await;
-    assert!(page.contains(NEWCOMER));
+    assert!(!page.contains(NEWCOMER), "{page}");
+    let (_, page) = e.get(&owner, "/ui/team?labeler=1").await;
+    assert!(!page.contains(NEWCOMER), "{page}");
 }
 
 /// The switcher lists and selects only labelers where the member has
