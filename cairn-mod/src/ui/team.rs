@@ -346,7 +346,15 @@ pub struct TeamQuery {
     pub done: String,
 }
 
-type LineRow = (String, Option<String>, String, String, Vec<String>, bool, bool);
+type LineRow = (
+    String,
+    Option<String>,
+    String,
+    String,
+    Vec<String>,
+    bool,
+    bool,
+);
 
 /// Every member with a role on `labeler` (or "disabled here" there) or an
 /// instance role, as cards: the Team screen's labeler view and the
@@ -407,7 +415,10 @@ fn line(r: LineRow, instance: bool) -> TeamLine {
     } else if instance_role.is_empty() {
         (role.clone(), Vec::new())
     } else {
-        (role.clone(), vec![format!("{instance_role} on every labeler")])
+        (
+            role.clone(),
+            vec![format!("{instance_role} on every labeler")],
+        )
     };
     TeamLine {
         did,
