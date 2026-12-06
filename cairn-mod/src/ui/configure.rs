@@ -337,8 +337,14 @@ async fn view(
             for (k, v) in settings::severity_levels(&mut conn, lid, svc).await? {
                 let mut row = Row::new(k)
                     .field("Strike count", vec![text(v.get("strikeCount"))])
-                    .field("First occurrence", vec![text(v.get("firstOccurrenceStrikeCount"))])
-                    .field("Strike on occurrence", vec![text(v.get("strikeOnOccurrence"))])
+                    .field(
+                        "First occurrence",
+                        vec![text(v.get("firstOccurrenceStrikeCount"))],
+                    )
+                    .field(
+                        "Strike on occurrence",
+                        vec![text(v.get("strikeOnOccurrence"))],
+                    )
                     .field("Expiry (days)", vec![text(v.get("expiryInDays"))]);
                 if v.get("needsTakedown").and_then(Value::as_bool) == Some(true) {
                     row = row.pill("needs takedown", "amber");
@@ -353,7 +359,10 @@ async fn view(
                 .unwrap_or_default();
             for (k, v) in levels {
                 let mut row = Row::new(k)
-                    .field("Target (minutes)", vec![text(v.get("targetResolutionMinutes"))])
+                    .field(
+                        "Target (minutes)",
+                        vec![text(v.get("targetResolutionMinutes"))],
+                    )
                     .field("Score", vec![text(v.get("score"))]);
                 let name = text(v.get("name"));
                 if !name.is_empty() {
@@ -367,7 +376,8 @@ async fn view(
                     .and_then(|v| v.as_object().cloned())
                     .unwrap_or_default();
             for (k, v) in mapping {
-                t.rows2.push(Row::new(k).field("Level", vec![text(Some(&v))]));
+                t.rows2
+                    .push(Row::new(k).field("Level", vec![text(Some(&v))]));
             }
         }
         "sets" => {

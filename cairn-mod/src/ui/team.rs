@@ -114,16 +114,18 @@ async fn labelers(
     .await?;
     Ok(rows
         .into_iter()
-        .map(|(id, name, kind, state, umbrae_labeler, kryphocron)| LabelerOption {
-            current: id == current,
-            id,
-            name,
-            kind,
-            umbrae: None,
-            state,
-            kryphocron,
-            umbrae_labeler,
-        })
+        .map(
+            |(id, name, kind, state, umbrae_labeler, kryphocron)| LabelerOption {
+                current: id == current,
+                id,
+                name,
+                kind,
+                umbrae: None,
+                state,
+                kryphocron,
+                umbrae_labeler,
+            },
+        )
         .collect())
 }
 
@@ -152,16 +154,18 @@ async fn my_labelers(
     .await?;
     Ok(rows
         .into_iter()
-        .map(|(id, name, kind, umbrae, state, umbrae_labeler, kryphocron)| LabelerOption {
-            current: id == current || umbrae == Some(current),
-            id,
-            name,
-            kind,
-            umbrae,
-            state,
-            kryphocron,
-            umbrae_labeler,
-        })
+        .map(
+            |(id, name, kind, umbrae, state, umbrae_labeler, kryphocron)| LabelerOption {
+                current: id == current || umbrae == Some(current),
+                id,
+                name,
+                kind,
+                umbrae,
+                state,
+                kryphocron,
+                umbrae_labeler,
+            },
+        )
         .collect())
 }
 

@@ -1053,6 +1053,7 @@ form.team-add .banner { flex-basis: 100%; margin: 0; }
 /* Labeler cards: Configure → Labelers and the switcher
    (templates/labeler_card.html). The name, then its type, layers and state
    as pills; on the list its status as pills too. */
+ol.item-list.labelers, ol.item-list.labeler-switch, ol.item-list.settings { margin-bottom: 1.25rem; }
 .labeler-card .labeler-name { font-weight: 600; color: var(--fg-strong); }
 .labeler-card .item-head .card-chips { margin: 0; }
 .labeler-card p.card-chips.labeler-status { margin-top: 0.45rem; }

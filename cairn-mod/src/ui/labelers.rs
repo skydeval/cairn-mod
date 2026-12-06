@@ -400,9 +400,7 @@ pub async fn list(State(st): State<UiState>, headers: HeaderMap) -> Response {
                     Some(d) if d == "match" => {
                         StatusPill::new(format!("{} document matches", i.side.slug()), "on")
                     }
-                    Some(d) => {
-                        StatusPill::new(format!("{} document: {d}", i.side.slug()), "amber")
-                    }
+                    Some(d) => StatusPill::new(format!("{} document: {d}", i.side.slug()), "amber"),
                     None => StatusPill::new(format!("{} document not checked", i.side.slug()), ""),
                 })
                 .collect();
