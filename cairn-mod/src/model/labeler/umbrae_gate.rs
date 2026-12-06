@@ -186,6 +186,20 @@ pub fn sees_sql(alias: &str, did: &str) -> String {
     }
 }
 
+/// [`sees_sql`] pushed onto `qb`, with `did` bound.
+pub fn push_sees(qb: &mut sqlx::QueryBuilder<'_, sqlx::Postgres>, alias: &str, did: &str) {
+    // A character no SQL here holds stands for the bind.
+    let text = sees_sql(alias, "\u{1}");
+    match text.split_once('\u{1}') {
+        Some((before, after)) => {
+            qb.push(before).push_bind(did.to_owned()).push(after);
+        }
+        None => {
+            qb.push(&text);
+        }
+    }
+}
+
 /// Whether the member `did` sees labeler `labeler_id` ([`sees_sql`]): always
 /// for a public labeler, and for an id no labeler has (which every surface
 /// already answers as unknown).

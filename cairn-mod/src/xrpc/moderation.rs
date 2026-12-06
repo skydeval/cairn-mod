@@ -1175,42 +1175,93 @@ pub(crate) async fn event_rows_by_ids(
         .collect())
 }
 
+/// The hosting event types: what the account's host reports about it.
+pub const HOSTING_TYPES: [&str; 3] = ["accountEvent", "identityEvent", "recordEvent"];
+
+/// What the Activity screen lists beside the team's actions.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct ActivityShow {
+    /// The reports (`modEventReport`).
+    pub reports: bool,
+    /// The hosting changes ([`HOSTING_TYPES`]).
+    pub hosting: bool,
+}
+
+impl ActivityShow {
+    /// The actions left out.
+    fn left_out(self) -> Vec<String> {
+        let mut out = Vec::new();
+        if !self.reports {
+            out.push("modEventReport".to_owned());
+        }
+        if !self.hosting {
+            out.extend(HOSTING_TYPES.map(str::to_owned));
+        }
+        out
+    }
+}
+
+/// The Activity screen's filters (`activity_rows`).
+#[derive(Debug, Clone, Default)]
+pub struct ActivityFilters {
+    /// The reports and hosting changes listed beside the team's actions.
+    pub show: ActivityShow,
+    /// `queryEvents`' filters (no `cursor`, `limit` or `sortDirection`:
+    /// the screen pages by event id).
+    pub params: Params,
+    /// The screen-only filters.
+    pub ui: UiEventFilters,
+}
+
 /// The events the Activity screen lists ([`crate::ui::activity`]): those on
 /// labeler rows `rows` (a labeler's own and its Umbrae layer's, or the one
-/// layer it is narrowed to), every action but `modEventReport` and the
-/// hosting events (`accountEvent`, `identityEvent`, `recordEvent`), each on a
-/// row the member `did` sees ([`crate::model::labeler::umbrae_gate::sees_sql`]);
-/// newest first, older than event `before` when given, at most `limit`.
+/// layer it is narrowed to), each on a row the member `did` sees
+/// ([`crate::model::labeler::umbrae_gate::sees_sql`]); the team's actions,
+/// and the reports and hosting changes `f.show` adds (a `types` filter lists
+/// the types it names whatever `f.show` says); filtered by `f`; newest
+/// first, older than event `before` when given, at most `limit`.
 ///
 /// # Errors
 ///
-/// A database error.
+/// A bad filter (`400`) or a database error.
 pub(crate) async fn activity_rows(
     pool: &sqlx::PgPool,
     rows: &sql::Rows,
     did: &str,
+    f: &ActivityFilters,
     before: Option<i64>,
     limit: i64,
-) -> Result<Vec<EventRow>, sqlx::Error> {
-    sqlx::query_as(&format!(
-        "SELECT {EVENT_COLUMNS} FROM {} JOIN labeler al ON al.id = e.labeler_id
-         WHERE e.action NOT IN ('modEventReport', 'accountEvent', 'identityEvent', 'recordEvent')
-           AND e.labeler_id = ANY($1) AND {}
-           AND ($3::bigint IS NULL OR e.id < $3)
-           AND ($4::boolean IS NULL
-                OR (e.subject_type = 'record' AND starts_with(e.subject_record_path, $5)) = $4)
-         ORDER BY e.id DESC LIMIT $6",
-        event_from(),
-        crate::model::labeler::umbrae_gate::sees_sql("al", "$2")
-    ))
-    .bind(rows.labelers.as_slice())
-    .bind(did)
-    .bind(before)
-    .bind(rows.kryphocron)
-    .bind(crate::model::labels::identity::KRYPHOCRON_COLLECTION_PREFIX)
-    .bind(limit)
-    .fetch_all(pool)
-    .await
+) -> Result<Vec<EventRow>, Error> {
+    let mut qb: QueryBuilder<Postgres> = QueryBuilder::new(format!(
+        "SELECT {EVENT_COLUMNS} FROM {} JOIN labeler al ON al.id = e.labeler_id \
+         WHERE e.labeler_id = ANY(",
+        event_from()
+    ));
+    qb.push_bind(rows.labelers.clone()).push(") AND ");
+    crate::model::labeler::umbrae_gate::push_sees(&mut qb, "al", did);
+    if let Some(only) = rows.kryphocron {
+        qb.push(" AND (e.subject_type = 'record' AND starts_with(e.subject_record_path, ")
+            .push_bind(crate::model::labels::identity::KRYPHOCRON_COLLECTION_PREFIX)
+            .push(")) = ")
+            .push_bind(only);
+    }
+    if f.params.all("types").is_empty() {
+        let left_out = f.show.left_out();
+        if !left_out.is_empty() {
+            qb.push(" AND e.action <> ALL(")
+                .push_bind(left_out)
+                .push(")");
+        }
+    }
+    if !push_event_filters(&mut qb, &f.params, f.ui)? {
+        return Ok(Vec::new());
+    }
+    if let Some(b) = before {
+        qb.push(" AND e.id < ").push_bind(b);
+    }
+    qb.push(" ORDER BY e.id DESC LIMIT ").push_bind(limit);
+    let out: Vec<EventRow> = qb.build_query_as().fetch_all(pool).await?;
+    Ok(out)
 }
 
 /// The `queryEvents` answer for `p` in labeler `labeler_id`'s case space,
@@ -1260,6 +1311,8 @@ pub struct UiEventFilters {
     /// wire leaves out, listed too (cairn's own screens show them as
     /// purged).
     pub include_purged: bool,
+    /// The hosting event types ([`HOSTING_TYPES`]) taken as `types` too.
+    pub hosting_types: bool,
 }
 
 /// [`query_event_rows`] with cairn's screen-only filters.
@@ -1279,6 +1332,41 @@ pub async fn query_event_rows_with(
         event_from()
     ));
     qb.push_bind(labeler_id);
+    if !push_event_filters(&mut qb, p, ui)? {
+        return Ok((Vec::new(), None));
+    }
+    let asc = p.one("sortDirection") == Some("asc");
+    let (cmp, dir) = if asc { (">", "ASC") } else { ("<", "DESC") };
+    if let Some(c) = p.one("cursor") {
+        let (t, id) = parse_cursor(c)?;
+        let t = t.ok_or_else(|| XrpcError::invalid_request("Malformed cursor"))?;
+        qb.push(format!(" AND (e.created_at, e.id) {cmp} ("))
+            .push_bind(t)
+            .push(", ")
+            .push_bind(id)
+            .push(")");
+    }
+    qb.push(format!(" ORDER BY e.created_at {dir}, e.id {dir} LIMIT "))
+        .push_bind(limit);
+    let rows: Vec<EventRow> = qb.build_query_as().fetch_all(pool).await?;
+    let next = (rows.len() as i64 == limit)
+        .then(|| rows.last().map(|r| cursor(Some(r.created_at), r.id)))
+        .flatten();
+    Ok((rows, next))
+}
+
+/// `queryEvents`' filters of `p` and the screen-only filters `ui`, pushed
+/// onto `qb` (each after ` AND `); `false` when no event can match (a
+/// subject that is neither a DID nor an at-URI, as Ozone answers it).
+///
+/// # Errors
+///
+/// A bad parameter (`400`).
+fn push_event_filters(
+    qb: &mut QueryBuilder<'_, Postgres>,
+    p: &Params,
+    ui: UiEventFilters,
+) -> Result<bool, Error> {
     if ui.email_not_delivered {
         qb.push(
             " AND e.email_is_delivered = false AND e.action = 'modEventEmail' \
@@ -1299,10 +1387,10 @@ pub async fn query_event_rows_with(
         // matches it.
         Some(Ok(sub)) => {
             qb.push(" AND ");
-            sql::events_by_param_sql("e", &sub).push(&mut qb);
+            sql::events_by_param_sql("e", &sub).push(qb);
         }
         // As Ozone: a subject that is neither answers no events.
-        Some(Err(_)) => return Ok((Vec::new(), None)),
+        Some(Err(_)) => return Ok(false),
         None => match p.one("subjectType") {
             Some("account") => {
                 qb.push(" AND e.subject_type = 'account'");
@@ -1337,7 +1425,9 @@ pub async fn query_event_rows_with(
                 .strip_prefix(DEFS)
                 .and_then(|n| n.strip_prefix('#'))
                 .unwrap_or(t);
-            if !EVENT_TYPES.contains(&name) {
+            if !EVENT_TYPES.contains(&name)
+                && !(ui.hosting_types && HOSTING_TYPES.contains(&name))
+            {
                 return Err(XrpcError::invalid_request("Invalid event type").into());
             }
             short.push(name.to_owned());
@@ -1379,7 +1469,7 @@ pub async fn query_event_rows_with(
     let reasons = p.all("reportTypes");
     if !reasons.is_empty() {
         qb.push(" AND ");
-        sql::report_types_sql(&mut qb, "e", &reasons);
+        sql::report_types_sql(qb, "e", &reasons);
     }
     // `withStrike` present, whatever its value (Ozone's
     // `false` behaves as `true`), keeps strike events; `policies` keeps
@@ -1417,7 +1507,7 @@ pub async fn query_event_rows_with(
     }
     if let Some(b) = p.one("batchId") {
         qb.push(" AND ");
-        sql::batch_id_sql("e", b).push(&mut qb);
+        sql::batch_id_sql("e", b).push(qb);
     }
     // Ozone's: both age-assurance types, an attempt by the `status` of its
     // detail row (so a purged one never matches), an override by its
@@ -1432,24 +1522,7 @@ pub async fn query_event_rows_with(
         .push_bind(state.to_owned())
         .push("))");
     }
-    let asc = p.one("sortDirection") == Some("asc");
-    let (cmp, dir) = if asc { (">", "ASC") } else { ("<", "DESC") };
-    if let Some(c) = p.one("cursor") {
-        let (t, id) = parse_cursor(c)?;
-        let t = t.ok_or_else(|| XrpcError::invalid_request("Malformed cursor"))?;
-        qb.push(format!(" AND (e.created_at, e.id) {cmp} ("))
-            .push_bind(t)
-            .push(", ")
-            .push_bind(id)
-            .push(")");
-    }
-    qb.push(format!(" ORDER BY e.created_at {dir}, e.id {dir} LIMIT "))
-        .push_bind(limit);
-    let rows: Vec<EventRow> = qb.build_query_as().fetch_all(pool).await?;
-    let next = (rows.len() as i64 == limit)
-        .then(|| rows.last().map(|r| cursor(Some(r.created_at), r.id)))
-        .flatten();
-    Ok((rows, next))
+    Ok(true)
 }
 
 /// `GET /xrpc/tools.ozone.moderation.queryEvents`.

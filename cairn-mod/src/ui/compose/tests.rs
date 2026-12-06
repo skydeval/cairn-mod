@@ -370,7 +370,7 @@ async fn send_again_after_busy_carries_no_strikes(pool: PgPool) {
 /// An email event's content is shown as escaped
 /// source text, never markup; a not-delivered latest email gets the
 /// account screen's sentence; an email logged without content says so;
-/// the Events screen's "Email not delivered" filter keeps only those.
+/// the Activity screen's "Email not delivered" filter keeps only those.
 #[crate::testing::cairn_test]
 async fn email_events_show_as_text_with_their_badges(pool: PgPool) {
     let e = env(&pool, &["pds.example"]).await;
@@ -412,19 +412,19 @@ async fn email_events_show_as_text_with_their_badges(pool: PgPool) {
     assert!(text.contains(LAST_NOT_DELIVERED), "{text}");
     assert!(text.contains(crate::ui::screens::LOGGED_ONLY));
     assert!(text.contains("Not delivered"));
-    let (_, all) = e.get(&m, "/ui/events", &[]).await;
+    let (_, all) = e.get(&m, "/ui/activity", &[]).await;
     let cell = |id: i64| format!("data-event=\"{id}\"");
     for id in [logged, delivered, failed] {
         assert!(all.contains(&cell(id)), "{id}");
     }
-    let (_, only) = e.get(&m, "/ui/events", &[("undelivered", "on")]).await;
+    let (_, only) = e.get(&m, "/ui/activity", &[("undelivered", "on")]).await;
     assert!(only.contains(&cell(failed)));
     assert!(!only.contains(&cell(delivered)));
     assert!(!only.contains(&cell(logged)));
 }
 
 /// The email bodies are for `privacy.view` holders on every screen: the
-/// subject screen, the Events screen and the Scheduled actions screen show a
+/// subject screen, the Activity screen and the Scheduled actions screen show a
 /// moderator the email event's and the scheduled takedown's bodies, and show
 /// triage their lengths instead; both see the subject lines. The work
 /// layouts' case history names the email and quotes neither body, for
@@ -477,7 +477,7 @@ async fn the_email_bodies_are_shown_to_privacy_view_holders_only(pool: PgPool) {
     type Screen<'a> = (&'a str, Vec<(&'a str, &'a str)>, bool, bool);
     let screens: [Screen; 3] = [
         ("/ui/subject", vec![("subject", AUTHOR)], true, true),
-        ("/ui/events", vec![], true, false),
+        ("/ui/activity", vec![], true, false),
         ("/ui/scheduled-actions", vec![], false, true),
     ];
     for (path, query, email, scheduled) in &screens {

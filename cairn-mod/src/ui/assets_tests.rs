@@ -28,7 +28,7 @@ async fn every_ui_answer_carries_the_csp_and_the_security_headers(pool: PgPool) 
         ("/ui/queue", &t),
         ("/ui/reports", &t),
         ("/ui/queues", &a),
-        ("/ui/events", &t),
+        ("/ui/activity", &t),
         ("/ui/team", &a),
         ("/ui/outbox", &t),
         ("/ui/configure/safelink", &a),

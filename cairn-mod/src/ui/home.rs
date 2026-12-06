@@ -58,7 +58,6 @@ pub const URGENT: usize = 5;
 pub const MORE: &[(&str, &str, Section)] = &[
     ("/ui/workspace", "Workspace", Section::Workspace),
     ("/ui/scheduled-actions", "Scheduled", Section::Scheduled),
-    ("/ui/events", "Events", Section::Events),
     ("/ui/analytics", "Analytics", Section::Analytics),
 ];
 

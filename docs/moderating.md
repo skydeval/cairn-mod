@@ -66,8 +66,7 @@ The side menu has three groups.
 | **Manual labeling** | Pull up any account or post by its handle, link or address. |
 | **Reports** | Every report as a list, with filters. |
 | **Queue** | Every subject and its review state. |
-| **Activity** | What the team did on this labeler lately, newest first, including actions taken from a client. |
-| **Events** | The history of everything done, with filters. |
+| **Activity** | What the team did on this labeler, newest first, including actions taken from a client; with filters, and reports and hosting changes when you ask for them. |
 | **Scheduled** | Scheduled takedowns. |
 | **Workspace** | Act on many subjects at once. |
 | **Analytics** | Report statistics. |
@@ -130,13 +129,19 @@ link.
 
 ### Activity
 
-**Activity** lists the selected labeler's recent moderation events, newest
+**Activity** is the labeler's history: its moderation events, newest
 first, on every layer, each marked with its layer as the other lists are.
-Reports are left out, since they have their own lists, and so are hosting
-changes from the relay log; every action the team takes is there: labels,
-tags, comments, takedowns, mutes and the rest. Each card
+At first it shows what the team did: labels, tags, comments, takedowns,
+mutes and the rest. Under **Show**, tick **Reports** or **Hosting changes**
+(what an account's host reported about it) to add those too. Each card
 shows the action, who did it, when, what changed, the comment, and the
-subject, which opens its screen.
+subject, which opens its screen, with **Add to workspace** beside it.
+
+The filters: **Subject** (a handle or DID also matches its posts' events),
+**Type** and **By**, and under **More filters**: Reason, Label added, Tag
+added, Comment, Batch ID, Tool, Age assurance and Email not delivered. A
+Type filter lists that type whatever Show says. Each filter in use shows as
+a chip; click it to remove it.
 
 An action a team member takes from a client carries a **from a client**
 pill. A comment made in a client opens no review, so it never reaches the
@@ -148,6 +153,9 @@ as a grid of tiles, the Thread lens as one column of messages, the Board as
 columns by kind of action, and every other layout as a column of cards. The
 subject screen's **Events** card uses the same card look. Activity needs
 `cases.view`, which every role has.
+
+Activity took over the old **Events** screen: a link to `/ui/events` opens
+Activity with the same filters and with reports and hosting changes shown.
 
 ### Queues
 
@@ -397,8 +405,8 @@ Workspace, and list and cancel schedules on the **Scheduled** screen.
   whatever happens to the email.
 
 **Batches.** The **Workspace** acts on many subjects at once. Every event
-a batch writes carries the batch's id, and the Events screen can filter by
-it.
+a batch writes carries the batch's id; its batch chip opens the batch on the
+Activity screen, which can also filter by it.
 
 ## Email
 
@@ -478,7 +486,7 @@ gone; the history still shows that an attempt happened and when.
 keeps its own record of an account's attempts. To purge everywhere, purge
 on each labeler in turn.
 
-The Queue and Events screens can filter by age-assurance state.
+The Queue and Activity screens can filter by age-assurance state.
 
 ## The inbox and appeals
 

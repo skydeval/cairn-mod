@@ -587,8 +587,7 @@ pub async fn reports(
             Ok(q) => queue_label(&HashMap::new(), q),
             Err(_) => f.queue.clone(),
         };
-        // The same cards and layouts as the Queue, Activity and Events
-        // screens.
+        // The same cards and layouts as the Queue and Activity screens.
         let laid = Laid::of(&st.pool, &s, lines, &COLUMNS, &headers).await?;
         Ok::<_, Error>((access, laid, next, queue))
     }

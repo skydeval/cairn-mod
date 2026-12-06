@@ -305,7 +305,7 @@ async fn the_home_screen_says_what_needs_the_member(pool: PgPool) {
         "/ui/queue",
         "/ui/reports",
         "/ui/queues",
-        "/ui/events",
+        "/ui/activity",
         "/ui/scheduled-actions",
         "/ui/workspace",
         "/ui/analytics",
@@ -340,15 +340,15 @@ async fn the_home_screen_says_what_needs_the_member(pool: PgPool) {
     assert!(team.contains("<details class=\"nav-setup\" open>"));
     // The home screen's other links, before anything is hidden.
     let more = part(&html, "class=\"home-more\"", "</nav>");
-    assert!(more.contains("href=\"/ui/events\"") && more.contains("href=\"/ui/workspace\""));
+    assert!(more.contains("href=\"/ui/analytics\"") && more.contains("href=\"/ui/workspace\""));
 
-    // The team hides Events, Workspace and Outbox: gone from the menu and
+    // The team hides Analytics, Workspace and Outbox: gone from the menu and
     // from the lanes (the screen and its refresh), the screens still open.
     save_team_default(
         &pool,
         None,
         &TeamDefault {
-            hidden: vec![Section::Events, Section::Workspace, Section::Outbox],
+            hidden: vec![Section::Workspace, Section::Analytics, Section::Outbox],
             ..TeamDefault::default()
         },
         LEAD,
@@ -358,7 +358,7 @@ async fn the_home_screen_says_what_needs_the_member(pool: PgPool) {
     let (_, html) = e.get("/ui", &m).await;
     let (_, partial) = e.get(LANES_PATH, &m).await;
     for page in [&html, &partial] {
-        for path in ["/ui/events", "/ui/workspace", "/ui/outbox"] {
+        for path in ["/ui/analytics", "/ui/workspace", "/ui/outbox"] {
             assert!(
                 !page.contains(&format!("href=\"{path}\"")),
                 "{path}: {page}"
@@ -366,6 +366,6 @@ async fn the_home_screen_says_what_needs_the_member(pool: PgPool) {
         }
         assert!(page.contains("href=\"/ui/scheduled-actions\""));
     }
-    let (s, _) = e.get("/ui/events", &m).await;
+    let (s, _) = e.get("/ui/analytics", &m).await;
     assert_eq!(s, 200, "hidden is presentation only");
 }

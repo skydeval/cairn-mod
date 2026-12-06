@@ -411,7 +411,7 @@ async fn a_leads_defaults_apply_only_where_their_permission_reaches(pool: PgPool
                 ("csrf", &lead.csrf),
                 ("scope", "1"),
                 ("landing", "queue"),
-                ("hidden", "events"),
+                ("hidden", "scheduled"),
             ],
         )
         .await;
@@ -421,7 +421,7 @@ async fn a_leads_defaults_apply_only_where_their_permission_reaches(pool: PgPool
     );
     assert_eq!(
         stored(&pool, Some(1)).await,
-        Some((Some("queue".into()), vec!["events".into()], LEAD.into()))
+        Some((Some("queue".into()), vec!["scheduled".into()], LEAD.into()))
     );
     // Labeler 2 (triage there) and the instance row: refused, nothing
     // written. Nor may the member set labeler 1's.
@@ -463,7 +463,7 @@ async fn a_leads_defaults_apply_only_where_their_permission_reaches(pool: PgPool
     let (s, html) = e.get(&format!("{path}?labeler=1"), &lead).await;
     assert_eq!(s, 200, "{html}");
     assert!(html.contains("<button type=\"submit\">Save</button>"));
-    assert!(html.contains("value=\"events\" checked"));
+    assert!(html.contains("value=\"scheduled\" checked"));
     let (s, html) = e.get(&format!("{path}?scope=instance"), &lead).await;
     assert_eq!(s, 200);
     assert!(html.contains("Read only") && !html.contains("<button type=\"submit\">Save"));
@@ -490,15 +490,15 @@ async fn a_leads_defaults_apply_only_where_their_permission_reaches(pool: PgPool
     // The member on labeler 1: the lead's landing and both hidden sets.
     let p1 = Prefs::for_member(&pool, MEMBER, 1).await.unwrap();
     assert_eq!(p1.landing, Landing::Queue);
-    assert_eq!(p1.hidden, [Section::Events, Section::Outbox]);
+    assert_eq!(p1.hidden, [Section::Scheduled, Section::Outbox]);
     assert_eq!(landing_of(&e, &m).await, (303, "/ui/queue".to_owned()));
     let (s, html) = e.get("/ui/queue", &m).await;
     assert_eq!(s, 200);
-    assert!(!html.contains("<a class=\"item\" href=\"/ui/events\""));
+    assert!(!html.contains("<a class=\"item\" href=\"/ui/scheduled-actions\""));
     assert!(!html.contains("<a class=\"item\" href=\"/ui/outbox\""));
     assert!(html.contains("<a class=\"item\" href=\"/ui/workspace\""));
     // Hidden is presentation only: the screen itself still opens.
-    let (s, _) = e.get("/ui/events", &m).await;
+    let (s, _) = e.get("/ui/scheduled-actions", &m).await;
     assert_eq!(s, 200);
     // On labeler 2 the lead's row does not apply: the instance's does.
     on_labeler(&pool, MEMBER, l2).await;
@@ -507,7 +507,7 @@ async fn a_leads_defaults_apply_only_where_their_permission_reaches(pool: PgPool
     assert_eq!(p2.hidden, [Section::Outbox]);
     assert_eq!(landing_of(&e, &m).await, (303, "/ui/reports".to_owned()));
     let (_, html) = e.get("/ui/queue", &m).await;
-    assert!(html.contains("<a class=\"item\" href=\"/ui/events\""));
+    assert!(html.contains("<a class=\"item\" href=\"/ui/scheduled-actions\""));
     assert!(!html.contains("<a class=\"item\" href=\"/ui/outbox\""));
     // A member's own choice comes first on both.
     save_member(
@@ -527,7 +527,7 @@ async fn a_leads_defaults_apply_only_where_their_permission_reaches(pool: PgPool
     // The lead's later save keeps what the form does not offer, and refuses
     // what it does not know; no CSRF token is refused.
     sqlx::query(
-        "UPDATE ui_team_default SET hidden_sections = '{events,audiences}' WHERE labeler_id = 1",
+        "UPDATE ui_team_default SET hidden_sections = '{scheduled,audiences}' WHERE labeler_id = 1",
     )
     .execute(&pool)
     .await

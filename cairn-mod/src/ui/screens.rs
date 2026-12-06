@@ -1,6 +1,6 @@
-//! The Queue, Events and Team screens, over the same service
-//! layer as the XRPC reads (`queryStatuses`, `queryEvents`, the team
-//! methods).
+//! The Queue and Team screens, over the same service layer as the XRPC
+//! reads (`queryStatuses`, the team methods), and the event lines the
+//! Activity screen's cards show ([`event_line`]).
 //!
 //! - **Queue** (`GET /ui/queue`, every role): subjects whose review state is
 //!   `open` or `escalated`, last reported first; muted subjects hidden (mute
@@ -18,14 +18,6 @@
 //!   former member is marked as one), read for the whole page in one query
 //!   ([`claims_by_subject`]). The Board's columns: new, claimed, escalated
 //!   ([`QUEUE_COLUMNS`]).
-//! - **Events** (`GET /ui/events`, every role): the global event log, newest
-//!   first. Filters: `subject` (a DID also matches its records' events),
-//!   `type`, `by`, `reason`, `label` (added), `tag` (added), `comment`,
-//!   `batch`, `tool`, `age`, `undelivered`; subject, type and creator in a
-//!   row, the rest under "More filters", the ones in use as chips that
-//!   remove them. Every event is listed, reports and hosting events too,
-//!   as the Activity screen's cards in the member's layout
-//!   ([`super::activity::Laid`]).
 //! - **Team** (`GET /ui/team`, every role): the member list. Admins get a
 //!   role form per member, posted to `POST /ui/team/role` (CSRF; admin only,
 //!   anyone else `403` with nothing changed; the service DID is never
@@ -52,7 +44,7 @@ use crate::auth::privacy::Privacy;
 use crate::error::Error;
 use crate::model::subject::{StatusKey, keys, sql};
 use crate::xrpc::compat;
-use crate::xrpc::moderation::{self, EVENT_TYPES, EventRow, Params, QueueFilter};
+use crate::xrpc::moderation::{self, EventRow, Params, QueueFilter};
 
 /// Where cairn serves the vendored htmx.
 pub const HTMX_PATH: &str = "/ui/static/htmx-2.0.4.min.js";
@@ -61,7 +53,7 @@ pub const HTMX_INTEGRITY: &str =
     "sha384-HGfztofotfshcF7+8n44JQL2oJmowVChPTg48S+jvZoztPfvwD79OC/LTtG6dMp+";
 /// htmx 2.0.4, `dist/htmx.min.js`, byte for byte.
 pub static HTMX: &[u8] = include_bytes!("../../static/htmx-2.0.4.min.js");
-/// Rows per page on the Queue and Events screens.
+/// Rows per page on the Queue screen.
 pub const PAGE: i64 = 50;
 /// The review states the queue shows.
 pub const QUEUE_STATES: [&str; 2] = ["open", "escalated"];
@@ -565,7 +557,7 @@ pub async fn queue(
             )
         })
         .collect();
-    // The same cards and layouts as the Reports, Activity and Events screens.
+    // The same cards and layouts as the Reports and Activity screens.
     let laid = match Laid::of(&st.pool, &s, lines, &QUEUE_COLUMNS, &headers).await {
         Ok(l) => l,
         Err(e) => return Error::from(e).into_response(),
@@ -624,38 +616,7 @@ pub async fn queue(
     ))
 }
 
-// ---- Events ----
-
-/// The event log's filters (the query string).
-#[derive(Debug, Clone, Default, Deserialize)]
-#[serde(default)]
-pub struct EventsForm {
-    /// A DID or handle (its account and records) or an at-URI.
-    pub subject: String,
-    /// A short event type (`modEventTakedown`).
-    #[serde(rename = "type")]
-    pub kind: String,
-    /// The creator's DID or handle.
-    pub by: String,
-    /// A report reason token.
-    pub reason: String,
-    /// An added label.
-    pub label: String,
-    /// An added tag.
-    pub tag: String,
-    /// Comment text (`a||b` = either).
-    pub comment: String,
-    /// A batch id.
-    pub batch: String,
-    /// A `modTool` name.
-    pub tool: String,
-    /// "Email not delivered" (a screen filter only).
-    pub undelivered: String,
-    /// An age-assurance state (`queryEvents`' `ageAssuranceState`).
-    pub age: String,
-    /// The page cursor.
-    pub cursor: String,
-}
+// ---- Event cards ----
 
 /// The batch page of an event whose `modTool.meta.batchId`
 /// is a non-empty string (as the stock UI's `ReportBatchLink`), else empty.
@@ -666,10 +627,7 @@ pub fn batch_link(mod_tool: Option<&[u8]>) -> String {
             v.pointer("/meta/batchId")
                 .and_then(serde_json::Value::as_str)
                 .filter(|b| !b.is_empty())
-                .map(|b| {
-                    let enc: String = url::form_urlencoded::byte_serialize(b.as_bytes()).collect();
-                    format!("/ui/events/batch/{}", enc.replace('+', "%20"))
-                })
+                .map(super::activity::batch_href)
         })
         .unwrap_or_default()
 }
@@ -974,255 +932,3 @@ pub(crate) fn reason_name(reasons: &[ReasonOption], token: &str) -> String {
         .map_or_else(|| token.to_owned(), |r| r.name.clone())
 }
 
-impl EventsForm {
-    /// The filters as query pairs (the cursor left out).
-    fn pairs(&self) -> [(&'static str, &str); 11] {
-        [
-            ("subject", &self.subject),
-            ("type", &self.kind),
-            ("by", &self.by),
-            ("reason", &self.reason),
-            ("label", &self.label),
-            ("tag", &self.tag),
-            ("comment", &self.comment),
-            ("batch", &self.batch),
-            ("tool", &self.tool),
-            ("undelivered", &self.undelivered),
-            ("age", &self.age),
-        ]
-    }
-
-    /// Whether a filter folded under "More filters" is in use.
-    fn more_in_use(&self) -> bool {
-        self.pairs()
-            .iter()
-            .any(|(k, v)| !matches!(*k, "subject" | "type" | "by") && !v.is_empty())
-    }
-
-    /// The filters in use, each with the link that removes it; a reason by
-    /// its name in `reasons`.
-    fn active(&self, reasons: &[ReasonOption]) -> Vec<ActiveFilter> {
-        active_filters("/ui/events", &self.pairs(), |key, v| {
-            let name = match key {
-                "subject" => "Subject",
-                "type" => "Type",
-                "by" => "By",
-                "reason" => "Reason",
-                "label" => "Label added",
-                "tag" => "Tag added",
-                "comment" => "Comment",
-                "batch" => "Batch",
-                "tool" => "Tool",
-                "undelivered" => "Email not delivered",
-                _ => "Age assurance",
-            };
-            let value = match key {
-                "undelivered" => String::new(),
-                "reason" => reason_name(reasons, v),
-                _ => v.to_owned(),
-            };
-            Some((name, value))
-        })
-    }
-}
-
-/// The log's results section (the htmx swap target).
-#[derive(Template)]
-#[template(path = "events_rows.html")]
-pub struct EventsRowsTemplate<'a> {
-    /// The shape's name ([`super::activity::Shape::as_str`]).
-    pub shape: &'static str,
-    /// The cards, newest first.
-    pub cards: &'a [super::activity::Card],
-    /// The Board's columns (empty for another shape).
-    pub columns: &'a [super::activity::Column],
-    /// The filters in use.
-    pub active: &'a [ActiveFilter],
-    /// The next page's link.
-    pub next: Option<String>,
-    /// The Add to workspace form's return page (this page).
-    pub add: &'a str,
-    /// The CSRF token (Add to workspace).
-    pub csrf: &'a str,
-}
-
-/// The Events screen.
-#[derive(Template)]
-#[template(path = "events.html")]
-pub struct EventsTemplate<'a> {
-    /// The header.
-    pub status: &'a StatusView,
-    /// The member.
-    pub did: &'a str,
-    /// Its role.
-    pub role: &'a str,
-    /// The CSRF token (sign-out form).
-    pub csrf: &'a str,
-    /// The current filters.
-    pub filter: &'a EventsForm,
-    /// The type select.
-    pub types: Vec<TypeOption>,
-    /// The reason select.
-    pub reasons: Vec<ReasonOption>,
-    /// The age-assurance state select.
-    pub ages: Vec<TypeOption>,
-    /// "More filters" starts open (one of its filters is in use).
-    pub more_open: bool,
-    /// The filters in use.
-    pub active: &'a [ActiveFilter],
-    /// The layout stylesheet, or empty.
-    pub css: &'static str,
-    /// The shape's name ([`super::activity::Shape::as_str`]).
-    pub shape: &'static str,
-    /// The cards, newest first.
-    pub cards: &'a [super::activity::Card],
-    /// The Board's columns (empty for another shape).
-    pub columns: &'a [super::activity::Column],
-    /// The next page's link.
-    pub next: Option<String>,
-    /// The Add to workspace form's return page (this page).
-    pub add: &'a str,
-    /// The batch page's id, or empty on the Events screen.
-    pub batch_page: &'a str,
-}
-
-/// `GET /ui/events`.
-pub async fn events(
-    State(st): State<UiState>,
-    headers: HeaderMap,
-    Query(f): Query<EventsForm>,
-) -> Response {
-    events_screen(&st, &headers, f, "").await
-}
-
-/// `GET /ui/events/batch/<batchId>`: the Events screen
-/// filtered by `batchId`.
-pub async fn batch_events(
-    State(st): State<UiState>,
-    headers: HeaderMap,
-    axum::extract::Path(batch): axum::extract::Path<String>,
-    Query(mut f): Query<EventsForm>,
-) -> Response {
-    f.batch.clone_from(&batch);
-    events_screen(&st, &headers, f, &batch).await
-}
-
-async fn events_screen(
-    st: &UiState,
-    headers: &HeaderMap,
-    mut f: EventsForm,
-    batch_page: &str,
-) -> Response {
-    let s = match signed_in(&st.pool, headers).await {
-        Ok(s) => s,
-        Err(r) => return r,
-    };
-    // A handle typed as the subject or the creator: its DID.
-    for v in [&mut f.subject, &mut f.by] {
-        if let Some(did) = super::handles::account_input(&st.flows, v.as_str()).await {
-            *v = did;
-        }
-    }
-    // An Umbrae post's history is on the labeler's Umbrae layer.
-    let s = match super::subject::parse_shown(&f.subject, None) {
-        Some(subject) => match super::layer::for_subject(&st.pool, &s, &subject).await {
-            Ok(s) => s,
-            Err(e) => return Error::from(e).into_response(),
-        },
-        None => s,
-    };
-    let mut p = vec![("limit".to_owned(), PAGE.to_string())];
-    for (k, v) in [
-        ("subject", &f.subject),
-        ("types", &f.kind),
-        ("createdBy", &f.by),
-        ("reportTypes", &f.reason),
-        ("addedLabels", &f.label),
-        ("addedTags", &f.tag),
-        ("comment", &f.comment),
-        ("batchId", &f.batch),
-        ("modTool", &f.tool),
-        ("ageAssuranceState", &f.age),
-        ("cursor", &f.cursor),
-    ] {
-        if !v.is_empty() {
-            p.push((k.to_owned(), v.clone()));
-        }
-    }
-    if f.subject.starts_with("did:") {
-        p.push(("includeAllUserRecords".to_owned(), "true".to_owned()));
-    }
-    // The log lists purged age-assurance attempts too, as purged.
-    let ui = moderation::UiEventFilters {
-        email_not_delivered: !f.undelivered.is_empty(),
-        include_purged: true,
-    };
-    let (rows, next) =
-        match moderation::query_event_rows_with(&st.pool, s.labeler_id, &Params::from_pairs(p), ui)
-            .await
-        {
-            Ok(r) => r,
-            Err(e) => return failed(e),
-        };
-    // The same cards, layouts and subject reading as the Activity screen.
-    let laid = match super::activity::Laid::of(&st.pool, &s, &rows, headers).await {
-        Ok(l) => l,
-        Err(e) => return Error::from(e).into_response(),
-    };
-    let page_of = |cursor: &str| {
-        let mut pairs = f.pairs().to_vec();
-        pairs.push(("cursor", cursor));
-        href("/ui/events", &pairs)
-    };
-    let next = next.map(|c| page_of(&c));
-    let here = page_of(&f.cursor);
-    let reasons = reason_options(st, &f.reason);
-    let active = f.active(&reasons);
-    if is_swap(headers) {
-        return no_store(render(
-            StatusCode::OK,
-            &EventsRowsTemplate {
-                shape: laid.shape.as_str(),
-                cards: &laid.cards,
-                columns: &laid.columns,
-                active: &active,
-                next,
-                add: &here,
-                csrf: &s.csrf,
-            },
-        ));
-    }
-    let status = match StatusView::gather(&st.pool, &st.status).await {
-        Ok(v) => v,
-        Err(e) => return Error::from(e).into_response(),
-    };
-    let types = EVENT_TYPES
-        .iter()
-        .map(|t| TypeOption {
-            value: t,
-            selected: *t == f.kind,
-        })
-        .collect();
-    no_store(render(
-        StatusCode::OK,
-        &EventsTemplate {
-            status: &status,
-            did: &s.did,
-            role: s.role.as_str(),
-            csrf: &s.csrf,
-            filter: &f,
-            types,
-            reasons,
-            ages: age_options(&f.age),
-            more_open: f.more_in_use(),
-            active: &active,
-            css: laid.shape.css(),
-            shape: laid.shape.as_str(),
-            cards: &laid.cards,
-            columns: &laid.columns,
-            next,
-            add: &here,
-            batch_page,
-        },
-    ))
-}

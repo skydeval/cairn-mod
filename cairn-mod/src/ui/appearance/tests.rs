@@ -138,7 +138,7 @@ async fn the_choice_round_trips_through_the_cookie_onto_every_page(pool: PgPool)
     assert!(html.contains("value=\"teal\" checked"));
     assert!(html.contains("value=\"plex\" checked"));
     assert!(!html.contains("value=\"sky\" checked"));
-    for path in ["/ui", "/ui/queue", "/ui/reports", "/ui/events"] {
+    for path in ["/ui", "/ui/queue", "/ui/reports", "/ui/activity"] {
         let r = e
             .http
             .get(e.url(path))

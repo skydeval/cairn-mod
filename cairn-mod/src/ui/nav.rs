@@ -310,7 +310,7 @@ pub fn came_from(default_href: impl AsRef<str>, default_label: impl AsRef<str>) 
 #[must_use]
 pub fn label_of(to: impl AsRef<str>) -> &'static str {
     let to = to.as_ref();
-    const NAMES: [(&str, &str); 20] = [
+    const NAMES: [(&str, &str); 19] = [
         ("/ui/verifications", "Verifications"),
         ("/ui/queues", "Queues"),
         ("/ui/queue", "Queue"),
@@ -318,7 +318,6 @@ pub fn label_of(to: impl AsRef<str>) -> &'static str {
         ("/ui/manual", "Manual labeling"),
         ("/ui/reports/", "Report"),
         ("/ui/reports", "Reports"),
-        ("/ui/events", "Events"),
         ("/ui/scheduled-actions", "Scheduled actions"),
         ("/ui/workspace", "Workspace"),
         ("/ui/analytics", "Analytics"),

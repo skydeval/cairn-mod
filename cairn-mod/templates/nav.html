@@ -17,7 +17,6 @@
 {% endfor %}
 <li><a class="item" href="/ui/queue"{% if current == "queue" %} aria-current="page"{% endif %}><span>Queue</span></a></li>
 <li><a class="item" href="/ui/activity"{% if current == "activity" %} aria-current="page"{% endif %}><span>Activity</span></a></li>
-{% if !crate::ui::prefs::hidden("events") %}<li><a class="item" href="/ui/events"{% if current == "events" %} aria-current="page"{% endif %}><span>Events</span></a></li>{% endif %}
 {% if !crate::ui::prefs::hidden("scheduled") %}<li><a class="item" href="/ui/scheduled-actions"{% if current == "scheduled" %} aria-current="page"{% endif %}><span>Scheduled</span></a></li>{% endif %}
 {% if !crate::ui::prefs::hidden("workspace") %}<li><a class="item" href="/ui/workspace"{% if current == "workspace" %} aria-current="page"{% endif %}><span>Workspace</span></a></li>{% endif %}
 {% if !crate::ui::prefs::hidden("analytics") %}<li><a class="item" href="/ui/analytics"{% if current == "analytics" %} aria-current="page"{% endif %}><span>Analytics</span></a></li>{% endif %}

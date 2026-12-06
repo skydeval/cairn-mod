@@ -482,7 +482,7 @@ async fn no_other_screen_offers_a_rule_action(pool: PgPool) {
         "/ui/queue",
         "/ui/reports",
         "/ui/queues",
-        "/ui/events",
+        "/ui/activity",
     ] {
         let (s, html) = e.get(path, &m).await;
         assert_eq!(s, 200, "{path}");

@@ -1,7 +1,8 @@
-//! The Queue, Events and Team screens: each filter against rows that
-//! must and must not match, paging, the htmx swap, the vendored script and
-//! its integrity hash, role changes (admin only, nothing changed otherwise),
-//! and the queue's mute hiding on the database clock, also on a skewed host.
+//! The Queue, Team and Activity screens: each filter against rows that
+//! must and must not match, Activity's Show choice and its old Events
+//! address, paging, the htmx swap, the vendored script and its integrity
+//! hash, role changes (admin only, nothing changed otherwise), and the
+//! queue's mute hiding on the database clock, also on a skewed host.
 
 use std::net::SocketAddr;
 use std::sync::Arc;
@@ -454,46 +455,53 @@ async fn the_event_log_filters_and_pages(pool: PgPool) {
     let ids = |q: &'static str| {
         let (e, t) = (&e, &t);
         async move {
-            let (status, html) = e.get(&format!("/ui/events{q}"), t).await;
+            let path = format!("/ui/activity?show=reports,hosting{q}");
+            let (status, html) = e.get(&path, t).await;
             assert_eq!(status, 200, "{q}: {html}");
             event_ids(&html)
         }
     };
     assert_eq!(ids("").await, [e5, e4, e3, e2, e1], "newest first");
-    assert_eq!(ids("?type=modEventTakedown").await, [e2]);
+    // Without Show, the team's actions alone; a Type filter lists its type
+    // whatever Show says.
+    let (_, html) = e.get("/ui/activity", &t).await;
+    assert_eq!(event_ids(&html), [e5, e4, e3, e2]);
+    let (_, html) = e.get("/ui/activity?type=modEventReport", &t).await;
+    assert_eq!(event_ids(&html), [e1]);
+    assert_eq!(ids("&type=modEventTakedown").await, [e2]);
     assert_eq!(
-        ids("?subject=did:plc:azaaaaaaaaaaaaaaaaaaaaaa").await,
+        ids("&subject=did:plc:azaaaaaaaaaaaaaaaaaaaaaa").await,
         [e4, e2, e1],
         "a DID matches its account and its records"
     );
     assert_eq!(
-        ids("?subject=at://did:plc:azaaaaaaaaaaaaaaaaaaaaaa/app.bsky.feed.post/1").await,
+        ids("&subject=at://did:plc:azaaaaaaaaaaaaaaaaaaaaaa/app.bsky.feed.post/1").await,
         [e4, e1]
     );
-    assert_eq!(ids("?by=did:plc:moderatoronezaaaaaaaaaaa").await, [e3, e2]);
+    assert_eq!(ids("&by=did:plc:moderatoronezaaaaaaaaaaa").await, [e3, e2]);
     assert_eq!(
-        ids("?reason=tools.ozone.report.defs%23reasonMisleadingSpam").await,
+        ids("&reason=tools.ozone.report.defs%23reasonMisleadingSpam").await,
         [e1]
     );
-    assert_eq!(ids("?label=porn").await, [e3]);
-    assert_eq!(ids("?tag=lang:en").await, [e4]);
-    assert_eq!(ids("?comment=bad").await, [e2]);
-    assert_eq!(ids("?comment=bad%7C%7Cnote").await, [e5, e2]);
+    assert_eq!(ids("&label=porn").await, [e3]);
+    assert_eq!(ids("&tag=lang:en").await, [e4]);
+    assert_eq!(ids("&comment=bad").await, [e2]);
+    assert_eq!(ids("&comment=bad%7C%7Cnote").await, [e5, e2]);
     assert!(
-        ids("?type=modEventTag&by=did:plc:moderatoronezaaaaaaaaaaa")
+        ids("&type=modEventTag&by=did:plc:moderatoronezaaaaaaaaaaa")
             .await
             .is_empty()
     );
-    let (status, _) = e.get("/ui/events?type=modEventBogus", &t).await;
+    let (status, _) = e.get("/ui/activity?type=modEventBogus", &t).await;
     assert_eq!(status, 400);
     // The card: the action, the subject, what changed.
-    let (_, html) = e.get("/ui/events?type=modEventLabel", &t).await;
+    let (_, html) = e.get("/ui/activity?type=modEventLabel", &t).await;
     let html = unescape(&html);
     assert!(html.contains("chip action\">Label<"), "{html}");
     let subject = format!("name=\"subject\" value=\"{}\"", p2.uri_or_did());
     assert!(html.contains(&subject), "{html}");
     assert!(html.contains("chip label add\">+ porn<"), "{html}");
-    let (_, html) = e.get("/ui/events?type=modEventReport", &t).await;
+    let (_, html) = e.get("/ui/activity?type=modEventReport", &t).await;
     let reason = crate::ui::case::story::short_reason(SPAM);
     assert!(
         unescape(&html).contains(&format!("chip reason\">{reason}<")),
@@ -501,10 +509,26 @@ async fn the_event_log_filters_and_pages(pool: PgPool) {
     );
     // A folded filter in use: "More filters" open, the filter a chip that
     // removes it.
-    let (_, html) = e.get("/ui/events?label=porn&type=modEventLabel", &t).await;
+    let (_, html) = e
+        .get("/ui/activity?label=porn&type=modEventLabel", &t)
+        .await;
     assert!(html.contains("class=\"more-filters\" open"), "{html}");
-    let chip = "class=\"filter-chip\" href=\"/ui/events?type=modEventLabel\"";
+    let chip = "class=\"filter-chip\" href=\"/ui/activity?type=modEventLabel\"";
     assert!(html.contains(chip), "{html}");
+    // The Events screen's old address: Activity with its filters, the
+    // reports and hosting changes shown.
+    let r = e
+        .http
+        .get(e.url("/ui/events?label=porn&type=modEventLabel&cursor=1::2"))
+        .header("cookie", &t.cookie)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(r.status(), 303);
+    assert_eq!(
+        r.headers()["location"],
+        "/ui/activity?type=modEventLabel&label=porn&show=reports%2Chosting"
+    );
 
     // Paging: 50 per page, the swap answers the section alone.
     for _ in 0..50 {
@@ -513,13 +537,13 @@ async fn the_event_log_filters_and_pages(pool: PgPool) {
             .await;
     }
     let (_, page1) = e
-        .get("/ui/events?subject=did:plc:zzaaaaaaaaaaaaaaaaaaaaaa", &t)
+        .get("/ui/activity?subject=did:plc:zzaaaaaaaaaaaaaaaaaaaaaa", &t)
         .await;
     assert_eq!(event_ids(&page1).len(), 50);
     let next = next_link(&page1).expect("next link");
     assert!(next.contains("subject=did%3Aplc%3Az"), "{next}");
     let (_, page2) = e.swap(&next, &t).await;
-    assert!(page2.starts_with("<section id=\"events-results\""));
+    assert!(page2.starts_with("<section id=\"activity-results\""));
     assert_eq!(
         event_ids(&page2),
         [e5],
@@ -692,7 +716,7 @@ async fn htmx_is_served_by_cairn_with_its_integrity_hash(pool: PgPool) {
         super::prefs::SCRIPT_PATH,
         super::prefs::SCRIPT_INTEGRITY
     );
-    for path in ["/ui", "/ui/queue", "/ui/events", "/ui/team"] {
+    for path in ["/ui", "/ui/queue", "/ui/activity", "/ui/team"] {
         let (status, html) = e.get(path, &t).await;
         assert_eq!(status, 200, "{path}");
         assert!(html.contains(&tag), "{path}");

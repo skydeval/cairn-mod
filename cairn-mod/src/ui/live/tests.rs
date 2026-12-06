@@ -198,7 +198,7 @@ async fn every_change_form_carries_its_csrf_token(pool: PgPool) {
         "/ui/queue",
         "/ui/reports",
         "/ui/queues",
-        "/ui/events",
+        "/ui/activity",
         "/ui/scheduled-actions",
         "/ui/workspace",
         "/ui/analytics",

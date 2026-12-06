@@ -18,11 +18,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   scheduled takedowns and flags. A kryphocron or Umbrae post is handled by
   the right layer, as in cairn's screens. See "Moderating from a client" in
   `docs/integrations.md`.
-- An Activity screen (`/ui/activity`): the selected labeler's recent
-  moderation events on every layer, newest first, reports left out, each
-  as a card in the member's case layout, and an action taken from a client
-  marked "from a client" (migration 0041). The subject screen's Events
-  card uses the same card look.
+- An Activity screen (`/ui/activity`), which also replaces the Events
+  screen: the selected labeler's moderation events on every layer, newest
+  first, each as a card in the member's case layout, and an action taken
+  from a client marked "from a client" (migration 0041). It shows the
+  team's actions; its Show choice (`show=reports,hosting`) adds reports and
+  hosting changes. It keeps every Events filter, the batch page
+  (`/ui/activity/batch/<id>`) and Add to workspace. `/ui/events` and its
+  batch pages redirect to it, with reports and hosting changes shown. The
+  subject screen's Events card uses the same card look.
 
 ### Changed
 

@@ -1,5 +1,5 @@
 <section id="activity-results" class="activity-results">
-{% if cards.is_empty() %}<p class="empty">{% if first %}No activity yet.{% else %}Nothing older.{% endif %}</p>
+{% include "active_filters.html" %}{% if cards.is_empty() %}<p class="empty">{% if filtered %}Nothing matches these filters.{% else if first %}No activity yet.{% else %}Nothing older.{% endif %}</p>
 {% else %}{% include "event_cards.html" %}{% endif %}
 {% match next %}{% when Some with (link) %}<p class="activity-more"><a class="next" href="{{ link }}" hx-get="{{ link }}" hx-target="#activity-results" hx-swap="outerHTML" hx-push-url="true">Older activity</a></p>{% when None %}{% endmatch %}
 </section>

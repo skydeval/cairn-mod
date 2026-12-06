@@ -1,5 +1,0 @@
-<section id="events-results" class="activity-results">
-{% let clear_all = "/ui/events" %}{% include "active_filters.html" %}{% if cards.is_empty() %}<p class="empty">No events.</p>
-{% else %}{% include "event_cards.html" %}{% endif %}
-{% match next %}{% when Some with (link) %}<p class="activity-more"><a class="next" href="{{ link }}" hx-get="{{ link }}" hx-target="#events-results" hx-swap="outerHTML" hx-push-url="true">Older events</a></p>{% when None %}{% endmatch %}
-</section>

@@ -306,7 +306,8 @@ named! {
     Section {
         /// The Queues screen.
         Queues = "queues",
-        /// The Events screen.
+        /// The Events screen, now part of Activity: kept so a stored
+        /// choice still reads, never offered.
         Events = "events",
         /// The Scheduled screen.
         Scheduled = "scheduled",
@@ -331,11 +332,11 @@ named! {
 
 impl Section {
     /// Whether hiding it changes anything: the sections with a menu item
-    /// or tab (Board and Wall when their layout is built; Audiences has
-    /// none). The others are kept when stored and not offered.
+    /// or tab (Board and Wall when their layout is built; Audiences and
+    /// Events have none). The others are kept when stored and not offered.
     #[must_use]
     pub fn offered(self) -> bool {
-        !matches!(self, Self::Audiences)
+        !matches!(self, Self::Audiences | Self::Events)
             && (!matches!(self, Self::Board) || super::work::board::BUILT)
             && (!matches!(self, Self::Wall) || super::work::wall::BUILT)
     }

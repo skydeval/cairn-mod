@@ -2,7 +2,7 @@
 //!
 //! **The list.** Per team member on the server (`ui_workspace_item`, the
 //! stock UI keeps it in the browser): subjects (DIDs and at-URIs) the member
-//! adds from the queue, Events and subject screens, with `added_at` a
+//! adds from the queue, Activity and subject screens, with `added_at` a
 //! database clock read; remove one, or clear the list. The batch id
 //! (`ui_workspace.batch_id`) is generated as the stock UI's, `<epoch
 //! ms>-<uuid v4>` with the epoch from a database clock read; it is editable,

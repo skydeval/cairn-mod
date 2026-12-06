@@ -1040,7 +1040,7 @@ pub const CALL_SITES: &[CallSite] = {
         site("ui/standing.rs mute reporter", M, P::Mutes),
         site("ui/scheduled.rs cancel", M, P::Scheduled),
         held(
-            "ui/screens.rs email_line: email bodies on the Events screen, the subject history and the Communication section",
+            "ui/screens.rs email_line: email bodies on the Activity screen, the subject history and the Communication section",
             &[A, M],
             P::PrivacyView,
         ),

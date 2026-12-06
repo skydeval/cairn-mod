@@ -4,7 +4,7 @@
 //! - [`oauth`]: sign-in (atproto OAuth, confidential client);
 //! - [`session`]: sessions and CSRF;
 //! - [`status`]: the status header every signed-in screen carries;
-//! - [`screens`]: the Queue, Events and Team screens;
+//! - [`screens`]: the Queue and Team screens;
 //! - [`reports`]: the Reports screen;
 //! - [`report`]: the report detail screen;
 //! - [`report_actions`]: its action form and No-action;
@@ -69,13 +69,15 @@
 //! `GET /ui/oauth/callback`, the client metadata and JWKS documents,
 //! `POST /ui/logout`, `GET /ui` (signed in: the home screen, [`mod@home`]) with
 //! `GET /ui/home/lanes`, `GET /ui/partials/status`,
-//! `GET /ui/queue`, `GET /ui/activity` ([`activity`]), `GET /ui/reports`,
+//! `GET /ui/queue`, `GET /ui/activity` and `GET /ui/activity/batch/{batch}`
+//! ([`activity`]), `GET /ui/reports`,
 //! `GET /ui/reports/{id}` with its
 //! `claim`, `unclaim`, `view`, `viewers`, `activity`, `reassign`, `action`,
 //! `resolve` and `no-action` routes, `POST /ui/subject/resolve`, `GET /ui/queues` with its `create`, `update`,
 //! `delete`, `route`, `join` and `leave` posts, `GET /ui/analytics`,
 //! `GET /ui/analytics/detail`, `POST /ui/analytics/refresh`,
-//! `GET /ui/events`, `GET /ui/team`, `POST /ui/team/role`,
+//! `GET /ui/events` and `GET /ui/events/batch/{batch}` (redirects to
+//! Activity), `GET /ui/team`, `POST /ui/team/role`,
 //! `GET /ui/subject`, `GET /ui/subject/refresh`, `GET /ui/subject/chat`,
 //! `POST /ui/subject/action`,
 //! `GET /ui/subject/suspension-warning`, `GET /ui/subject/strike-preview`,
@@ -632,9 +634,11 @@ fn routes(state: UiState) -> Router {
             analytics::REFRESH_PATH,
             axum::routing::post(analytics::refresh),
         )
-        .route("/ui/events", get(screens::events))
-        // Batches and scheduled actions.
-        .route("/ui/events/batch/{batch}", get(screens::batch_events))
+        // The Events screen's old addresses, and batches.
+        .route("/ui/events", get(activity::events))
+        .route("/ui/events/batch/{batch}", get(activity::events_batch))
+        .route("/ui/activity/batch/{batch}", get(activity::batch))
+        // Scheduled actions.
         .route(scheduled::SCHEDULED_PATH, get(scheduled::screen))
         .route(
             scheduled::CANCEL_PATH,

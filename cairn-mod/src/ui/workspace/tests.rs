@@ -85,7 +85,7 @@ fn batch_links_only_for_a_non_empty_string() {
     let b = |v: serde_json::Value| batch_link(Some(&mod_tool::parse(&v).unwrap().into_bytes()));
     assert_eq!(
         b(serde_json::json!({"name": "t", "meta": {"batchId": "a b/c"}})),
-        "/ui/events/batch/a%20b%2Fc"
+        "/ui/activity/batch/a%20b%2Fc"
     );
     assert_eq!(
         b(serde_json::json!({"name": "t", "meta": {"batchId": 5}})),
@@ -265,15 +265,24 @@ async fn a_label_batch(pool: PgPool) {
         .await
         .unwrap();
     assert_eq!(found.len(), 3);
-    // The batch page lists them, and each event links to it.
-    let (_, page) = e.get("/ui/events/batch/batch-1", &m).await;
+    // The batch page lists them, and each event links to it; the old
+    // address leads there.
+    let (_, page) = e.get("/ui/activity/batch/batch-1", &m).await;
     assert_eq!(page.matches("data-event=\"").count(), 3, "{page}");
     assert_eq!(
-        page.matches("class=\"chip batch\" href=\"/ui/events/batch/batch-1\"")
+        page.matches("class=\"chip batch\" href=\"/ui/activity/batch/batch-1\"")
             .count(),
         3,
         "{page}"
     );
+    let r = e
+        .http
+        .get(e.url("/ui/events/batch/batch-1"))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(r.status(), 303);
+    assert_eq!(r.headers()["location"], "/ui/activity/batch/batch-1?show=reports%2Chosting");
 }
 
 /// More than one chunk is posted chunk by chunk, the next carried in

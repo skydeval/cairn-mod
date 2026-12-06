@@ -1,7 +1,7 @@
 //! Subject cards: the Reports, Queue and Workspace screens list their rows as the
 //! Work screen's case cards, in the member's case layout on this device
-//! ([`Laid`], `templates/subject_cards.html`), as the Activity and Events
-//! screens list events ([`super::activity::Shape`]).
+//! ([`Laid`], `templates/subject_cards.html`), as the Activity
+//! screen lists events ([`super::activity::Shape`]).
 //!
 //! - **Each card** shows its subject by avatar, handle and excerpt, media
 //!   veiled (`case::content`, read once per subject a page), never

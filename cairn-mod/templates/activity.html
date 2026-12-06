@@ -4,9 +4,38 @@
 {% endif %}{% endblock %}
 {% block nav %}{% let current = "activity" %}{% include "nav.html" %}{% endblock %}
 {% block banners %}{% include "status.html" %}{% endblock %}
-{% block eyebrow %}Moderation · Activity{% endblock %}
+{% block eyebrow %}{% if batch_page.is_empty() %}Moderation · Activity{% else %}<a href="/ui/activity">Activity</a> · Batch{% endif %}{% endblock %}
 {% block content %}<div class="work work-{{ shape }} activity" data-layout="{{ shape }}">
+{% if !batch_page.is_empty() %}<p class="back"><a href="/ui/activity">← All activity</a></p>{% endif %}
 <h1>Activity</h1>
-<p class="muted">What the team did on this labeler, newest first, from cairn and from a client. Reports are in their own lists.</p>
+{% if batch_page.is_empty() %}<p class="muted">What the team did on this labeler, newest first, from cairn and from a client. Reports and hosting changes are there when you ask for them.</p>
+{% else %}<p class="banner">Batch <code>{{ batch_page }}</code>: every action of this workspace batch.</p>{% endif %}
+<form method="get" action="/ui/activity" class="filters compact-filters" hx-get="/ui/activity" hx-target="#activity-results" hx-swap="outerHTML" hx-push-url="true">
+{% if !layer.is_empty() %}<input type="hidden" name="layer" value="{{ layer }}">{% endif %}
+<label>Subject <input name="subject" value="{{ filter.subject }}" placeholder="handle, DID or link"></label>
+<label>Type <select name="type"><option value="">any</option>
+{% for t in types %}<option value="{{ t.value }}"{% if t.selected %} selected{% endif %}>{{ crate::ui::case::story::action_name(t.value) }}</option>
+{% endfor %}</select></label>
+<label>By <input name="by" value="{{ filter.by }}" placeholder="handle or DID"></label>
+<fieldset class="activity-show"><legend>Show</legend>
+<label><input type="checkbox" name="show" value="reports"{% if show_reports %} checked{% endif %}> Reports</label>
+<label><input type="checkbox" name="show" value="hosting"{% if show_hosting %} checked{% endif %}> Hosting changes</label>
+</fieldset>
+<button class="secondary">Filter</button>
+<details class="more-filters"{% if more_open %} open{% endif %}><summary>More filters</summary>
+<div class="more-filters-body">
+<label>Reason <select name="reason"><option value="">any</option>
+{% for r in reasons %}<option value="{{ r.token }}"{% if r.selected %} selected{% endif %}>{{ r.name }}</option>
+{% endfor %}</select></label>
+<label>Label added <input name="label" value="{{ filter.label }}"></label>
+<label>Tag added <input name="tag" value="{{ filter.tag }}"></label>
+<label>Comment <input name="comment" value="{{ filter.comment }}"></label>
+<label>Batch ID <input name="batch" value="{{ filter.batch }}"></label>
+<label>Tool <input name="tool" value="{{ filter.tool }}" placeholder="modTool name"></label>
+<label>Age assurance <select name="age"><option value="">any</option>{% for a in ages %}<option value="{{ a.value }}"{% if a.selected %} selected{% endif %}>{{ a.value }}</option>{% endfor %}</select></label>
+<label><input type="checkbox" name="undelivered" value="on"{% if !filter.undelivered.is_empty() %} checked{% endif %}> Email not delivered</label>
+</div>
+</details>
+</form>
 {% include "activity_rows.html" %}
 </div>{% endblock %}
