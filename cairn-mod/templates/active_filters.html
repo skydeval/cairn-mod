@@ -1,0 +1,2 @@
+{% if !active.is_empty() %}<p class="active-filters"><span class="muted">Filtered by</span>{% for a in active %} <a class="filter-chip" href="{{ a.clear }}" title="Remove this filter">{{ a.name }}{% if !a.value.is_empty() %}: {{ a.value }}{% endif %} <span class="filter-x" aria-hidden="true">×</span></a>{% endfor %} <a class="filter-clear" href="{{ clear_all }}">Clear all</a></p>
+{% endif %}

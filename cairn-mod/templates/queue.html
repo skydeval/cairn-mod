@@ -1,24 +1,30 @@
 {% extends "screen.html" %}
 {% block title %}queue{% endblock %}
+{% block head %}{% call super() %}{% if !css.is_empty() %}<link rel="stylesheet" href="{{ css }}">
+{% endif %}{% endblock %}
 {% block nav %}{% let current = "queue" %}{% include "nav.html" %}{% endblock %}
 {% block banners %}{% include "status.html" %}{% endblock %}
 {% block eyebrow %}Moderation · Queue{% endblock %}
-{% block content %}
+{% block content %}<div class="work work-{{ shape }} subject-list" data-layout="{{ shape }}">
 <h1>Queue</h1>
-
-<form method="get" action="/ui/queue" class="filters" hx-get="/ui/queue" hx-target="#queue-results" hx-swap="outerHTML" hx-push-url="true">
-<label>Collection <input name="collection" value="{{ filter.collection }}"></label>
+<p class="muted">Open and escalated subjects, last reported first. Muted subjects are left out.</p>
+<form method="get" action="/ui/queue" class="filters compact-filters" hx-get="/ui/queue" hx-target="#queue-results" hx-swap="outerHTML" hx-push-url="true">
 <label>Reason <select name="reason"><option value="">any</option>
 {% for r in reasons %}<option value="{{ r.token }}"{% if r.selected %} selected{% endif %}>{{ r.name }}</option>
 {% endfor %}</select></label>
-<label>Tags (<code>a &amp;&amp; b</code> = both) <input name="tag" value="{{ filter.tag }}"></label>
-<label>Exclude tags (comma-separated) <input name="exclude" value="{{ filter.exclude }}"></label>
-<label>Min priority <input name="min_priority" inputmode="numeric" value="{{ filter.min_priority }}"></label>
-<label>Min active strikes <input name="min_strikes" inputmode="numeric" value="{{ filter.min_strikes }}"></label>
+<label>Tags <input name="tag" value="{{ filter.tag }}" placeholder="a &amp;&amp; b for both"></label>
 <label>Order <select name="sort"><option value="">last reported</option><option value="priority"{% if filter.sort == "priority" %} selected{% endif %}>priority, highest first</option></select></label>
+<button class="secondary">Filter</button>
+<details class="more-filters"{% if more_open %} open{% endif %}><summary>More filters</summary>
+<div class="more-filters-body">
+<label>Collection <input name="collection" value="{{ filter.collection }}"></label>
+<label>Without tags <input name="exclude" value="{{ filter.exclude }}" placeholder="comma-separated"></label>
+<label>Priority at least <input name="min_priority" inputmode="numeric" value="{{ filter.min_priority }}"></label>
+<label>Active strikes at least <input name="min_strikes" inputmode="numeric" value="{{ filter.min_strikes }}"></label>
 <label>Age assurance <select name="age"><option value="">any</option>{% for a in ages %}<option value="{{ a.value }}"{% if a.selected %} selected{% endif %}>{{ a.value }}</option>{% endfor %}</select></label>
 <label><input type="checkbox" name="muted"{% if filter.muted == "on" %} checked{% endif %}> Muted only (subject or reporter)</label>
-<button class="secondary">Filter</button>
+</div>
+</details>
 </form>
 {% include "queue_rows.html" %}
-{% endblock %}
+</div>{% endblock %}

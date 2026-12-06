@@ -1,13 +1,15 @@
 {% extends "screen.html" %}
 {% block title %}reports{% endblock %}
+{% block head %}{% call super() %}{% if !css.is_empty() %}<link rel="stylesheet" href="{{ css }}">
+{% endif %}{% endblock %}
 {% block nav %}{% let current = "reports" %}{% include "nav.html" %}{% endblock %}
 {% block banners %}{% include "status.html" %}{% endblock %}
 {% block eyebrow %}Moderation · Reports{% endblock %}
-{% block content %}
+{% block content %}<div class="work work-{{ shape }} subject-list" data-layout="{{ shape }}">
 <div class="page-head"><h1>Reports</h1>{% if crate::ui::work::offered() %}{% let switch_from = "classic" %}{% include "layout_switch.html" %}{% endif %}</div>
 
 <nav class="tabs" aria-label="Report status">{% for t in tabs %}<a href="{{ t.href }}"{% if t.current %} aria-current="page"{% endif %}>{{ t.status }}</a>{% endfor %}</nav>
-<form method="get" action="/ui/reports" class="filters" hx-get="/ui/reports" hx-target="#reports-results" hx-swap="outerHTML" hx-push-url="true">
+<form method="get" action="/ui/reports" class="filters compact-filters" hx-get="/ui/reports" hx-target="#reports-results" hx-swap="outerHTML" hx-push-url="true">
 <input type="hidden" name="status" value="{{ filter.status() }}">{% if !filter.layer.is_empty() %}<input type="hidden" name="layer" value="{{ filter.layer }}">{% endif %}
 <label>Queue <select name="queue"><option value="">any</option><option value="-1"{% if filter.queue == "-1" %} selected{% endif %}>Unmatched</option>
 {% for q in queues %}<option class="queue-option" value="{{ q.id }}"{% if q.selected %} selected{% endif %}>{{ q.name }}</option>
@@ -15,12 +17,16 @@
 <label>Reason <select name="reason"><option value="">any</option>
 {% for r in reasons %}<option value="{{ r.token }}"{% if r.selected %} selected{% endif %}>{{ r.name }}</option>
 {% endfor %}</select></label>
+<label><input type="checkbox" name="mine"{% if filter.mine_on() %} checked{% endif %}> Assigned to me</label>
+<button class="secondary">Filter</button>
+<details class="more-filters"{% if more_open %} open{% endif %}><summary>More filters</summary>
+<div class="more-filters-body">
 <label>Subject type <select name="subject_type"><option value="">any</option><option value="account"{% if filter.subject_type == "account" %} selected{% endif %}>account</option><option value="record"{% if filter.subject_type == "record" %} selected{% endif %}>record</option><option value="message"{% if filter.subject_type == "message" %} selected{% endif %}>message</option><option value="conversation"{% if filter.subject_type == "conversation" %} selected{% endif %}>conversation</option></select></label>
 <label>Collection <input name="collection" value="{{ filter.collection }}"></label>
-<label><input type="checkbox" name="mine"{% if filter.mine_on() %} checked{% endif %}> Assigned to me</label>
+<label>Order <select name="sort"><option value="createdAt">newest reported</option><option value="updatedAt"{% if filter.by_updated() %} selected{% endif %}>last updated</option></select></label>
 <label><input type="checkbox" name="muted"{% if filter.muted_on() %} checked{% endif %}> Show muted</label>
-<label>Sort <select name="sort"><option value="createdAt">created</option><option value="updatedAt"{% if filter.by_updated() %} selected{% endif %}>updated</option></select></label>
-<button class="secondary">Filter</button>
+</div>
+</details>
 </form>
 {% include "reports_rows.html" %}
-{% endblock %}
+</div>{% endblock %}

@@ -1,6 +1,5 @@
 <section id="events-results" class="activity-results">
-{% if !active.is_empty() %}<p class="active-filters"><span class="muted">Filtered by</span>{% for a in active %} <a class="filter-chip" href="{{ a.clear }}" title="Remove this filter">{{ a.name }}{% if !a.value.is_empty() %}: {{ a.value }}{% endif %} <span class="filter-x" aria-hidden="true">×</span></a>{% endfor %} <a class="filter-clear" href="/ui/events">Clear all</a></p>
-{% endif %}{% if cards.is_empty() %}<p class="empty">No events.</p>
+{% let clear_all = "/ui/events" %}{% include "active_filters.html" %}{% if cards.is_empty() %}<p class="empty">No events.</p>
 {% else %}{% include "event_cards.html" %}{% endif %}
 {% match next %}{% when Some with (link) %}<p class="activity-more"><a class="next" href="{{ link }}" hx-get="{{ link }}" hx-target="#events-results" hx-swap="outerHTML" hx-push-url="true">Older events</a></p>{% when None %}{% endmatch %}
 </section>

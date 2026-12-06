@@ -9,18 +9,24 @@
 //! muted reports instead of the others); sort by created or updated, newest
 //! first. 50 per page, `queryReports`' keyset cursor; the filter form, tabs
 //! and paging links swap the results section with htmx, as the Queue
-//! screen does.
+//! screen does. Queue, reason and "assigned to me" sit in the bar, the
+//! rest under "More filters"; the filters in use show as chips that remove
+//! them (the tab and the layer kept).
 //!
-//! Each row: the report id (linking to its detail, with the list's filters
-//! so the detail can step to the previous and next report), the subject
-//! (DID or at-URI and, for a record, its current version's clear fields
-//! only, through the same compat serializer as the subject header, so a
-//! kryphocron post's gated fields never reach the page; a kryphocron post is
-//! marked "kryphocron"), reason, reporter, status, queue, the permanent
-//! assignee (marked "former member" when the DID is no longer an active
-//! member) and age (the database clock, one read per request). Every
-//! per-row read (queue names, members, clear fields) is one query for the
-//! whole page.
+//! Each report is a case card in the member's layout
+//! ([`super::subject_cards`]), linking to its detail with the list's
+//! filters so the detail can step to the previous and next report: the
+//! subject by avatar, handle and excerpt; status, layer (a kryphocron post
+//! marked "kryphocron" where the labeler has one layer), reason and queue
+//! as chips; age (the database clock, one read per request), reporter and
+//! the permanent assignee (marked "former member" when the DID is no longer
+//! an active member); under its IDs the subject and, for a record, its
+//! current version's clear fields only, through the same compat serializer
+//! as the subject header, so a kryphocron post's gated fields never reach
+//! the page. The Board's columns are by what was reported ([`COLUMNS`]):
+//! the status tabs already split by status. Every per-row read (queue
+//! names, members, clear fields) is one query for the whole page, and each
+//! subject's content is read once.
 
 #![deny(clippy::wildcard_enum_match_arm)]
 
@@ -34,13 +40,18 @@ use chrono::{DateTime, Utc};
 use serde::Deserialize;
 use sqlx::PgPool;
 
-use super::screens::{ReasonOption, failed, href, is_swap, reason_options};
+use super::case::story::short_reason;
+use super::screens::{
+    ActiveFilter, ReasonOption, active_filters, clear_all, failed, href, is_swap, reason_name,
+    reason_options,
+};
 use super::status::StatusView;
+use super::subject_cards::{Card, Chip, Column, Fact, Laid, Row};
 use super::{UiState, no_store, render};
 use crate::error::Error;
 use crate::model::queues::QueueAccess;
 use crate::model::reports::ReportStatus;
-use crate::model::subject::SubjectKind;
+use crate::model::subject::{Subject, SubjectKind};
 use crate::xrpc::compat::{self, is_kryphocron_collection};
 use crate::xrpc::moderation::Params;
 use crate::xrpc::report::queues::list_queue_rows;
@@ -169,6 +180,35 @@ impl ReportsForm {
     pub fn link(&self, path: &str) -> String {
         href(path, &self.pairs())
     }
+
+    /// Whether a filter folded under "More filters" is in use.
+    fn more_in_use(&self) -> bool {
+        !self.subject_type.is_empty()
+            || !self.collection.is_empty()
+            || self.muted_on()
+            || self.by_updated()
+    }
+
+    /// A filter's chip: its name and shown value, the queue by `queue`'s
+    /// name and a reason by its name in `reasons`; `None` for the tab and
+    /// the layer, which are never chips.
+    fn chip(
+        key: &str,
+        v: &str,
+        queue: &str,
+        reasons: &[ReasonOption],
+    ) -> Option<(&'static str, String)> {
+        Some(match key {
+            "queue" => ("Queue", queue.to_owned()),
+            "reason" => ("Reason", reason_name(reasons, v)),
+            "subject_type" => ("Subject type", v.to_owned()),
+            "collection" => ("Collection", v.to_owned()),
+            "mine" => ("Assigned to me", String::new()),
+            "muted" => ("Muted", String::new()),
+            "sort" => ("Order", "updated".to_owned()),
+            _ => return None,
+        })
+    }
 }
 
 /// A queue in the selector.
@@ -193,46 +233,58 @@ pub struct Tab {
     pub current: bool,
 }
 
-/// One report row.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct ReportLine {
-    /// The report id.
-    pub id: i64,
-    /// Its detail link.
-    pub href: String,
-    /// The DID or at-URI.
-    pub subject: String,
-    /// A kryphocron post.
-    pub kryphocron: bool,
-    /// Its layer's name, where the labeler has more than one
-    /// ([`super::layer::mark`]); else empty.
-    pub layer: &'static str,
-    /// The current version's clear fields, summarized, or empty.
-    pub fields: String,
-    /// The reason token.
-    pub reason: String,
-    /// The reporter's DID.
-    pub reporter: String,
-    /// The status.
-    pub status: String,
-    /// The queue's name, "Unmatched", or `#id`.
-    pub queue: String,
-    /// The permanent assignee, or empty.
-    pub claimed_by: String,
-    /// The assignee is no longer an active member.
-    pub former: bool,
-    /// How long ago it was reported.
-    pub age: String,
+/// The Board's columns, by what was reported: accounts, posts (kryphocron
+/// and Umbrae posts too), chat (messages and conversations), other records.
+pub const COLUMNS: [&str; 4] = ["Accounts", "Posts", "Chat", "Other records"];
+
+/// Which Board column subject `s` goes in (an index into [`COLUMNS`]).
+fn column_of(s: &Subject) -> usize {
+    match s.kind() {
+        SubjectKind::Account => 0,
+        SubjectKind::Record(r) => {
+            if r.collection() == "app.bsky.feed.post" || s.is_kryphocron_post() {
+                1
+            } else {
+                3
+            }
+        }
+        SubjectKind::Umbrae(_) => 1,
+        SubjectKind::Message { .. } | SubjectKind::Convo { .. } => 2,
+    }
+}
+
+/// The chip class of report status `status`.
+fn status_class(status: &str) -> &'static str {
+    match status {
+        "escalated" => "state red",
+        "closed" => "state",
+        "assigned" => "state info",
+        _ => "state amber",
+    }
 }
 
 /// The results section (the htmx swap target).
 #[derive(Template)]
 #[template(path = "reports_rows.html")]
 pub struct ReportsRowsTemplate<'a> {
-    /// The rows.
-    pub rows: &'a [ReportLine],
+    /// The shape's name ([`super::activity::Shape::as_str`]).
+    pub shape: &'static str,
+    /// The cards, in the list's order.
+    pub cards: &'a [Card],
+    /// The Board's columns (empty for another shape).
+    pub columns: &'a [Column],
+    /// The filters in use.
+    pub active: &'a [ActiveFilter],
+    /// The tab with no filter.
+    pub clear_all: &'a str,
     /// The next page's link.
     pub next: Option<String>,
+    /// No Add to workspace form here.
+    pub add: &'static str,
+    /// The CSRF token.
+    pub csrf: &'a str,
+    /// The section a card's form swaps.
+    pub target: &'static str,
 }
 
 /// The Reports screen.
@@ -255,10 +307,26 @@ pub struct ReportsTemplate<'a> {
     pub queues: Vec<QueueOption>,
     /// The reason select.
     pub reasons: Vec<ReasonOption>,
-    /// The rows.
-    pub rows: &'a [ReportLine],
+    /// "More filters" starts open (one of its filters is in use).
+    pub more_open: bool,
+    /// The filters in use.
+    pub active: &'a [ActiveFilter],
+    /// The tab with no filter.
+    pub clear_all: &'a str,
+    /// The layout stylesheet, or empty.
+    pub css: &'static str,
+    /// The shape's name ([`super::activity::Shape::as_str`]).
+    pub shape: &'static str,
+    /// The cards, in the list's order.
+    pub cards: &'a [Card],
+    /// The Board's columns (empty for another shape).
+    pub columns: &'a [Column],
     /// The next page's link.
     pub next: Option<String>,
+    /// No Add to workspace form here.
+    pub add: &'static str,
+    /// The section a card's form swaps.
+    pub target: &'static str,
 }
 
 /// Labeler `labeler_id`'s live queues `access` lets the caller see, every
@@ -404,8 +472,8 @@ fn summarize(s: &str) -> String {
     format!("{cut}…")
 }
 
-/// The rows as the screen lists them, with `back` (the list's filters)
-/// on each detail link.
+/// The rows as the screen's cards list them, with the list's filters on
+/// each detail link.
 ///
 /// # Errors
 ///
@@ -416,7 +484,7 @@ pub async fn lines(
     rows: &[ReportRow],
     now: DateTime<Utc>,
     filter: &ReportsForm,
-) -> Result<Vec<ReportLine>, sqlx::Error> {
+) -> Result<Vec<Row>, sqlx::Error> {
     let mut qids: Vec<i32> = rows.iter().map(|r| r.queue_id).filter(|q| *q > 0).collect();
     qids.sort_unstable();
     qids.dedup();
@@ -440,21 +508,39 @@ pub async fn lines(
     Ok(rows
         .iter()
         .map(|r| {
-            let subject = r.key.to_param();
-            ReportLine {
-                id: r.id,
+            let subject = r.key.to_subject();
+            let mut chips = vec![Chip::new(status_class(&r.status), r.status.clone())];
+            let layer = super::layer::mark(&subject);
+            if !layer.is_empty() {
+                chips.push(Chip::new("layer", layer));
+            } else if record_of(r).is_some_and(|c| is_kryphocron_collection(&c)) {
+                chips.push(Chip::new("kryphocron", "kryphocron"));
+            }
+            chips.push(Chip::new("reason", short_reason(&r.report_type)));
+            chips.push(Chip::new("queue", queue_label(&names, r.queue_id)));
+            let age = age(now, r.created_at);
+            let mut facts = vec![
+                Fact::new("age", "reported", format!("{age} ago")),
+                Fact::new("reporter", "by", r.reporter_did.clone()),
+            ];
+            if let Some(d) = &r.assigned_to {
+                let claimed = if active.contains(d) {
+                    d.clone()
+                } else {
+                    format!("{d} ({FORMER_MEMBER})")
+                };
+                facts.push(Fact::new("claimed", "claimed by", claimed));
+            }
+            Row {
+                id: r.id.to_string(),
                 href: filter.link(&format!("{REPORTS_PATH}/{}", r.id)),
-                kryphocron: record_of(r).is_some_and(|c| is_kryphocron_collection(&c)),
-                layer: super::layer::mark(&r.key.to_subject()),
-                fields: fields.get(&subject).cloned().unwrap_or_default(),
+                open: format!("Open report {}", r.id),
+                age,
+                chips,
+                facts,
+                fields: fields.get(&r.key.to_param()).cloned().unwrap_or_default(),
+                column: column_of(&subject),
                 subject,
-                reason: r.report_type.clone(),
-                reporter: r.reporter_did.clone(),
-                status: r.status.clone(),
-                queue: queue_label(&names, r.queue_id),
-                former: r.assigned_to.as_ref().is_some_and(|d| !active.contains(d)),
-                claimed_by: r.assigned_to.clone().unwrap_or_default(),
-                age: age(now, r.created_at),
             }
         })
         .collect())
@@ -494,10 +580,19 @@ pub async fn reports(
         let (rows, next) = query_report_rows(&st.pool, s.rows(), &Params::from_pairs(p)).await?;
         let now = compat::db_now(&st.pool).await?;
         let lines = lines(&st.pool, s.labeler_id, &rows, now, &f).await?;
-        Ok::<_, Error>((access, lines, next))
+        // The chosen queue's name, for its filter chip.
+        let queue = match f.queue.parse::<i32>() {
+            Ok(q) if q > 0 => queue_label(&queue_names(&st.pool, &[q]).await?, q),
+            Ok(q) => queue_label(&HashMap::new(), q),
+            Err(_) => f.queue.clone(),
+        };
+        // The same cards and layouts as the Queue, Activity and Events
+        // screens.
+        let laid = Laid::of(&st.pool, &s, lines, &COLUMNS, &headers).await?;
+        Ok::<_, Error>((access, laid, next, queue))
     }
     .await;
-    let (access, lines, next) = match r {
+    let (access, laid, next, queue) = match r {
         Ok(x) => x,
         Err(e) => return failed(e),
     };
@@ -506,10 +601,25 @@ pub async fn reports(
         pairs.push(("cursor", &c));
         href(REPORTS_PATH, &pairs)
     });
+    let reasons = reason_options(&st, &f.reason);
+    let pairs = f.pairs();
+    let chip = |k: &str, v: &str| ReportsForm::chip(k, v, &queue, &reasons);
+    let active = active_filters(REPORTS_PATH, &pairs, chip);
+    let clear = clear_all(REPORTS_PATH, &pairs, chip);
     if is_swap(&headers) {
         return no_store(render(
             StatusCode::OK,
-            &ReportsRowsTemplate { rows: &lines, next },
+            &ReportsRowsTemplate {
+                shape: laid.shape.as_str(),
+                cards: &laid.cards,
+                columns: &laid.columns,
+                active: &active,
+                clear_all: &clear,
+                next,
+                add: "",
+                csrf: &s.csrf,
+                target: "reports-results",
+            },
         ));
     }
     let queues = match visible_queues(&st.pool, s.labeler_id, &access).await {
@@ -553,9 +663,17 @@ pub async fn reports(
             filter: &f,
             tabs,
             queues,
-            reasons: reason_options(&st, &f.reason),
-            rows: &lines,
+            reasons,
+            more_open: f.more_in_use(),
+            active: &active,
+            clear_all: &clear,
+            css: laid.shape.css(),
+            shape: laid.shape.as_str(),
+            cards: &laid.cards,
+            columns: &laid.columns,
             next,
+            add: "",
+            target: "reports-results",
         },
     ))
 }

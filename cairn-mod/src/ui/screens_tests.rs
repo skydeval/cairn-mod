@@ -189,6 +189,22 @@ fn column(html: &str, class: &str, col: usize) -> Vec<String> {
         .collect()
 }
 
+/// The subject of every subject card (the Queue's), in order.
+fn card_subjects(html: &str) -> Vec<String> {
+    html.split("data-subject=\"")
+        .skip(1)
+        .map(|s| unescape(s.split('"').next().unwrap()))
+        .collect()
+}
+
+/// The words of every chip of class `class` (`state amber`, `tag`).
+fn chips(html: &str, class: &str) -> Vec<String> {
+    html.split(&format!("<span class=\"chip {class}\">"))
+        .skip(1)
+        .map(|s| unescape(s.split("</span>").next().unwrap()))
+        .collect()
+}
+
 /// The event cards' ids, in order.
 fn event_ids(html: &str) -> Vec<i64> {
     html.split("data-event=\"")
@@ -269,7 +285,7 @@ async fn the_queue_filters_by_collection_reason_and_tag_and_hides_muted(pool: Pg
         async move {
             let (status, html) = e.get(&format!("/ui/queue{q}"), t).await;
             assert_eq!(status, 200, "{q}: {html}");
-            column(&html, "subject", 0)
+            card_subjects(&html)
         }
     };
     let (a, r1, r2) = (acct.uri_or_did(), p1.uri_or_did(), p2.uri_or_did());
@@ -298,10 +314,16 @@ async fn the_queue_filters_by_collection_reason_and_tag_and_hides_muted(pool: Pg
             .is_empty(),
         "filters combine"
     );
-    // The row's other columns.
+    // The card's state and tags as chips, the tag filter as a chip that
+    // removes it.
     let (_, html) = e.get("/ui/queue?tag=lang:en", &t).await;
-    assert_eq!(column(&html, "subject", 2), ["open"]);
-    assert_eq!(column(&html, "subject", 4), ["lang:en, x"]);
+    assert_eq!(chips(&html, "state amber"), ["open"]);
+    assert_eq!(chips(&html, "tag"), ["lang:en", "x"]);
+    let chip = "filter-chip\" href=\"/ui/queue\" title=\"Remove this filter\">Tags: lang:en";
+    assert!(html.contains(chip), "{html}");
+    assert!(!html.contains("<details class=\"more-filters\" open>"));
+    let (_, html) = e.get("/ui/queue?tag=lang:en&min_strikes=1", &t).await;
+    assert!(html.contains("<details class=\"more-filters\" open>"));
     // The filter form keeps the chosen reason.
     let (_, html) = e
         .get(
@@ -352,7 +374,7 @@ async fn the_queue_pages_and_swaps_its_results(pool: PgPool) {
     let (status, page1) = e.get("/ui/queue?tag=bulk", &t).await;
     assert_eq!(status, 200);
     assert!(page1.contains("<header"), "a full page carries the header");
-    let first = column(&page1, "subject", 0);
+    let first = card_subjects(&page1);
     assert_eq!(first.len(), 50);
     assert_eq!(
         first[0], "did:plc:bulkolzaaaaaaaaaaaaaaaaa",
@@ -367,11 +389,11 @@ async fn the_queue_pages_and_swaps_its_results(pool: PgPool) {
     let (status, page2) = e.swap(&next, &t).await;
     assert_eq!(status, 200);
     assert!(
-        page2.starts_with("<section id=\"queue-results\">"),
+        page2.starts_with("<section id=\"queue-results\""),
         "{page2}"
     );
     assert!(!page2.contains("<header"));
-    let second = column(&page2, "subject", 0);
+    let second = card_subjects(&page2);
     assert_eq!(second.len(), 3);
     assert_eq!(next_link(&page2), None);
     let mut all: Vec<String> = first.into_iter().chain(second).collect();
@@ -712,7 +734,7 @@ async fn check_queue_mute_on_db_clock(e: &Env, pool: &PgPool) {
     exec(pool, "UPDATE moderation_subject_status SET mute_until = clock_timestamp() - interval '2 minutes' WHERE id = $1", ids[1]).await;
     let (_, html) = e.get("/ui/queue", &t).await;
     assert_eq!(
-        column(&html, "subject", 0),
+        card_subjects(&html),
         ["did:plc:endedzaaaaaaaaaaaaaaaaaa"]
     );
 }

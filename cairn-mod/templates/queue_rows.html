@@ -1,12 +1,5 @@
-<section id="queue-results">
-<p class="muted">Open and escalated subjects, last reported first. Muted subjects are hidden.</p>
-{% if rows.is_empty() %}<p class="empty">Nothing in the queue.</p>{% else %}
-<div class="scroll"><table>
-<thead><tr><th>Subject</th><th>Account</th><th>Review</th><th>Last reported</th><th>Tags</th><th>Claimed by</th><th>Priority</th><th>Strikes</th><th>Muted</th><th class="actions"></th></tr></thead>
-<tbody>
-{% for r in rows %}<tr class="subject"><td class="text">{{ r.subject }}{% if r.chat %} <span class="pill chat">chat</span>{% endif %}{% if !r.layer.is_empty() %} <span class="badge muted layer">{{ r.layer }}</span>{% endif %}</td><td>{{ r.account }}</td><td class="state"><span class="pill{% if r.state == "escalated" %} red{% else %} amber{% endif %}">{{ r.state }}</span></td><td class="when">{{ r.last_reported }}</td><td>{{ r.tags }}</td><td>{{ r.claimed_by }}</td><td class="num">{% if r.priority > 0 %}<span class="pill">{{ r.priority }}</span>{% endif %}</td><td class="num">{{ r.strikes }}</td><td>{% if r.muted %}<span class="pill">muted</span>{% endif %}</td><td class="actions"><form method="post" action="/ui/workspace/add" class="inline" hx-target="#queue-results" hx-post="/ui/workspace/add"><input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="subject" value="{{ r.subject }}"><input type="hidden" name="back" value="{{ back }}"><button class="secondary">Add to workspace</button></form></td></tr>
-{% endfor %}</tbody>
-</table></div>
-{% endif %}
-{% match next %}{% when Some with (link) %}<a class="next" href="{{ link }}" hx-get="{{ link }}" hx-target="#queue-results" hx-swap="outerHTML" hx-push-url="true">Next page</a>{% when None %}{% endmatch %}
+<section id="queue-results" class="activity-results">
+{% include "active_filters.html" %}{% if cards.is_empty() %}<p class="empty">Nothing in the queue.</p>
+{% else %}{% include "subject_cards.html" %}{% endif %}
+{% match next %}{% when Some with (link) %}<p class="activity-more"><a class="next" href="{{ link }}" hx-get="{{ link }}" hx-target="#queue-results" hx-swap="outerHTML" hx-push-url="true">More subjects</a></p>{% when None %}{% endmatch %}
 </section>

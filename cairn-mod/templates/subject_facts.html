@@ -1,0 +1,1 @@
+{% for f in c.row.facts %}{% if !loop.first %} · {% endif %}{% if !f.label.is_empty() %}{{ f.label }} {% endif %}<span class="fact {{ f.class }}">{{ f.text }}</span>{% endfor %}

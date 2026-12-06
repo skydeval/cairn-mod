@@ -242,16 +242,28 @@ pub(super) fn cbor(v: serde_json::Value) -> Vec<u8> {
     encode_block(&value_from_json(&v).unwrap()).unwrap()
 }
 
-/// The text of cell `col` (0-based) of every `<tr class="report">` row, tags
-/// stripped.
-fn column(html: &str, col: usize) -> Vec<String> {
-    html.split("<tr class=\"report\">")
+/// Every report card's id, in order.
+fn cards(html: &str) -> Vec<String> {
+    html.split("data-card=\"")
         .skip(1)
-        .map(|row| {
-            let cell = row.split("<td").nth(col + 1).unwrap();
-            let text = cell.split_once('>').unwrap().1;
-            strip_tags(text.split("</td>").next().unwrap())
-        })
+        .map(|s| s.split('"').next().unwrap().to_owned())
+        .collect()
+}
+
+/// Every report card's subject, in order.
+fn subjects(html: &str) -> Vec<String> {
+    html.split("data-subject=\"")
+        .skip(1)
+        .map(|s| unescape(s.split('"').next().unwrap()))
+        .collect()
+}
+
+/// The words of every `<span class="{class}">` (a chip, a fact), tags
+/// stripped, in order.
+fn spans(html: &str, class: &str) -> Vec<String> {
+    html.split(&format!("<span class=\"{class}\">"))
+        .skip(1)
+        .map(|s| unescape(&strip_tags(s.split("</span>").next().unwrap())))
         .collect()
 }
 
@@ -270,7 +282,7 @@ fn strip_tags(s: &str) -> String {
 }
 
 fn ids(html: &str) -> Vec<i64> {
-    let mut v: Vec<i64> = column(html, 0).iter().map(|s| s.parse().unwrap()).collect();
+    let mut v: Vec<i64> = cards(html).iter().map(|s| s.parse().unwrap()).collect();
     v.sort_unstable();
     v
 }
@@ -409,20 +421,28 @@ async fn each_filter_and_tab_lists_what_it_should(pool: PgPool) {
     );
     // Sort: created (default) or updated, newest first.
     let (_, html) = e.get("/ui/reports", &t).await;
-    let order: Vec<String> = column(&html, 0);
+    let order: Vec<String> = cards(&html);
     assert_eq!(order, [a1, p2, p1].map(|i| i.to_string()));
     let (_, html) = e.get("/ui/reports?sort=updatedAt", &t).await;
-    assert_eq!(column(&html, 0)[0], a1.to_string(), "updated last");
-    // The row's columns.
+    assert_eq!(cards(&html)[0], a1.to_string(), "updated last");
+    // The card's chips and facts.
     let (_, html) = e.get("/ui/reports?status=queued", &t).await;
-    assert_eq!(column(&html, 1), [post.uri_or_did()]);
-    assert_eq!(column(&html, 2), [SPAM]);
-    assert_eq!(column(&html, 3), ["did:plc:reporterzaaaaaaaaaaaaaaa"]);
-    assert_eq!(column(&html, 4), ["queued"]);
-    assert_eq!(column(&html, 5), ["Spam queue"]);
-    assert_eq!(column(&html, 7), ["7h"]);
+    assert_eq!(subjects(&html), [post.uri_or_did()]);
+    assert_eq!(spans(&html, "chip reason"), ["misleading spam"]);
+    assert_eq!(spans(&html, "fact reporter"), ["did:plc:reporterzaaaaaaaaaaaaaaa"]);
+    assert_eq!(spans(&html, "chip state amber"), ["queued"]);
+    assert_eq!(spans(&html, "chip queue"), ["Spam queue"]);
+    assert_eq!(spans(&html, "fact age"), ["7h ago"]);
     let (_, html) = e.get("/ui/reports", &t).await;
-    assert_eq!(column(&html, 5), ["Unmatched"; 3]);
+    assert_eq!(spans(&html, "chip queue"), ["Unmatched"; 3]);
+    // A filter in use is a chip that removes it, the tab kept; the folded
+    // filters open when one of them is in use.
+    let (_, html) = e.get(&format!("/ui/reports?status=queued&queue={q}"), &t).await;
+    let chip = "href=\"/ui/reports?status=queued\" title=\"Remove this filter\">Queue: Spam";
+    assert!(html.contains(chip), "{html}");
+    assert!(!html.contains("<details class=\"more-filters\" open>"));
+    let (_, html) = e.get("/ui/reports?collection=app.bsky.feed.post", &t).await;
+    assert!(html.contains("<details class=\"more-filters\" open>"));
     // Each row links to its detail with the list's filters.
     let (_, html) = e.get("/ui/reports?status=assigned&mine=on", &t).await;
     assert!(
@@ -471,7 +491,7 @@ async fn the_list_pages_and_swaps_its_results(pool: PgPool) {
     let (status, page1) = e.get("/ui/reports?subject_type=record", &t).await;
     assert_eq!(status, 200);
     assert!(page1.contains("<header"));
-    let first = column(&page1, 0);
+    let first = cards(&page1);
     assert_eq!(first.len(), 50);
     let next = next_link(&page1).expect("a next link");
     assert!(
@@ -481,14 +501,14 @@ async fn the_list_pages_and_swaps_its_results(pool: PgPool) {
     let (status, page2) = e.swap(&next, &t).await;
     assert_eq!(status, 200);
     assert!(
-        page2.starts_with("<section id=\"reports-results\">"),
+        page2.starts_with("<section id=\"reports-results\""),
         "{page2}"
     );
     assert!(!page2.contains("<header"));
     assert_eq!(next_link(&page2), None);
     let mut all: Vec<i64> = first
         .into_iter()
-        .chain(column(&page2, 0))
+        .chain(cards(&page2))
         .map(|s| s.parse().unwrap())
         .collect();
     all.sort_unstable();
@@ -546,8 +566,10 @@ async fn the_list_and_detail_show_the_selected_labelers_reports(pool: PgPool) {
     assert_eq!(status, 400);
 }
 
-/// A row shows a record's clear fields only; a kryphocron post's
-/// gated fields never reach any response, and it is marked kryphocron.
+/// A card's IDs show a record's clear fields only: a kryphocron post's
+/// gated fields never reach them, and it is marked kryphocron. Its text
+/// reaches the team as the card's excerpt, as on the Work screen, and
+/// nothing else of it does.
 #[crate::testing::cairn_test]
 async fn no_gated_field_reaches_the_list(pool: PgPool) {
     let e = env(&pool, false).await;
@@ -577,14 +599,20 @@ async fn no_gated_field_reaches_the_list(pool: PgPool) {
     for path in ["/ui/reports", "/ui/reports?subject_type=record"] {
         for (status, html) in [e.get(path, &t).await, e.swap(path, &t).await] {
             assert_eq!(status, 200);
-            for secret in [SECRET_TEXT, "leak.example"] {
-                assert!(!html.contains(secret), "{path} leaks {secret}");
-            }
+            assert!(!html.contains("leak.example"), "{path} leaks the embed");
+            let fields: Vec<&str> = html
+                .split("<dd class=\"clear-fields\">")
+                .skip(1)
+                .map(|f| f.split("</dd>").next().unwrap())
+                .collect();
+            assert_eq!(fields.len(), 2, "{html}");
+            assert!(fields.iter().all(|f| !f.contains(SECRET_TEXT)), "{path}");
+            assert_eq!(html.matches(SECRET_TEXT).count(), 1, "{path}: the excerpt");
             assert!(html.contains("2026-01-02T00:00:00Z"), "the clear createdAt");
             // Its mark: the layer's, where the labeler has more than one.
             assert_eq!(
-                html.matches("class=\"kryphocron\">kryphocron<").count()
-                    + html.matches("layer\">Kryphocron<").count(),
+                html.matches("chip kryphocron\">kryphocron<").count()
+                    + html.matches("chip layer\">Kryphocron<").count(),
                 1
             );
             assert!(html.contains("text: public words"), "a public post's text");
@@ -881,7 +909,7 @@ async fn a_former_members_claim_is_marked(pool: PgPool) {
         .await
         .unwrap();
     let (_, html) = e.get("/ui/reports?status=assigned", &t).await;
-    let mut claimed = column(&html, 6);
+    let mut claimed = spans(&html, "fact claimed");
     claimed.sort();
     assert_eq!(
         claimed,
@@ -912,7 +940,7 @@ async fn the_list_shows_reporters_by_verified_handle(pool: PgPool) {
     }
     super::handles::names().note(SHOWN, Some("reporter.test".to_owned()));
     let (_, html) = e.get("/ui/reports", &t).await;
-    let mut reporters = column(&html, 3);
+    let mut reporters = spans(&html, "fact reporter");
     reporters.sort();
     assert_eq!(reporters, ["@reporter.test", UNKNOWN], "{html}");
     assert!(html.contains(&format!(

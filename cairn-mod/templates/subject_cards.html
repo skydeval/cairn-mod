@@ -1,0 +1,44 @@
+{% if shape == "wall" %}<ul class="wall-grid subject-wall">{% for c in cards %}
+<li class="wall-tile list-card" data-card="{{ c.row.id }}" data-subject="{{ c.subject }}">
+{% if !c.media.is_empty() %}<div class="wall-media n{{ c.media.len() }}">{% for m in c.media %}<figure class="wall-thumb"><div class="veil">{% include "media_veil.html" %}{% if m.video %}<video controls preload="none" src="{{ m.src }}"></video>{% else %}<img src="{{ m.src }}" alt="{{ m.alt }}" loading="lazy">{% endif %}</div></figure>{% endfor %}</div>
+{% endif %}<div class="wall-info">
+<p class="wall-who"><a href="{{ c.row.href }}">{{ c.account }}</a></p>
+<p class="wall-meta card-chips">{% include "subject_chips.html" %}</p>
+{% if !c.excerpt.is_empty() %}<p class="wall-text">{{ c.excerpt }}</p>{% endif %}
+<p class="wall-links card-facts">{% include "subject_facts.html" %}</p>
+{% include "subject_add.html" %}</div></li>
+{% endfor %}</ul>
+{% else if shape == "thread" %}<ol class="thread-msgs subject-thread">{% for c in cards %}
+<li class="thread-msg list-card" data-card="{{ c.row.id }}" data-subject="{{ c.subject }}">
+<p class="thread-meta"><span class="thread-who">{{ c.account }}</span> {% include "subject_chips.html" %}</p>
+{% if !c.excerpt.is_empty() %}<p class="thread-text">{{ c.excerpt }}</p>
+{% endif %}<p class="card-facts">{% include "subject_facts.html" %} · <a href="{{ c.row.href }}">{{ c.row.open }}</a></p>
+{% include "subject_add.html" %}</li>
+{% endfor %}</ol>
+{% else if shape == "board" %}<div class="board subject-board">{% for col in columns %}
+<section class="board-col" aria-label="{{ col.name }}"><h2 class="board-head">{{ col.name }} <span class="board-count">{{ col.cards.len() }}</span></h2>
+{% if col.cards.is_empty() %}<p class="board-empty muted">Nothing on this page.</p>
+{% else %}<ol class="board-cards">{% for c in col.cards %}<li class="board-card list-card" data-card="{{ c.row.id }}" data-subject="{{ c.subject }}">
+<div class="board-card-head"><span class="board-avatar">{% if !c.author.avatar.is_empty() %}<img class="avatar" src="{{ c.author.avatar }}" alt="">{% else %}<span class="avatar avatar-none" aria-hidden="true"></span>{% endif %}</span><span class="board-who">{{ c.account }}</span><span class="board-age">{{ c.row.age }}</span></div>
+<p class="card-chips">{% include "subject_chips.html" %}</p>
+<a class="board-text" href="{{ c.row.href }}">{% if !c.excerpt.is_empty() %}{{ c.excerpt }}{% else %}{{ c.row.open }}{% endif %}</a>
+<p class="card-facts">{% include "subject_facts.html" %}</p>
+{% include "subject_add.html" %}</li>{% endfor %}</ol>
+{% endif %}</section>{% endfor %}
+</div>
+{% else %}<ol class="event-list subject-cards">{% for c in cards %}
+<li><article class="card case list-card" data-card="{{ c.row.id }}" data-subject="{{ c.subject }}">
+<header class="case-head">
+<a class="case-avatar" href="{{ c.row.href }}" tabindex="-1">{% if !c.author.avatar.is_empty() %}<img class="avatar" src="{{ c.author.avatar }}" alt="">{% else %}<span class="avatar avatar-none" aria-hidden="true"></span>{% endif %}</a>
+<div class="case-who">{% if !c.author.name.is_empty() %}<span class="author-name">{{ c.author.name }}</span> {% endif %}<a class="author-handle" href="{{ c.row.href }}">{{ c.account }}</a></div>
+<p class="case-chips card-chips">{% include "subject_chips.html" %}</p>
+</header>
+<p class="card-facts">{% include "subject_facts.html" %} · <a href="{{ c.row.href }}">{{ c.row.open }}</a></p>
+{% if !c.excerpt.is_empty() || !c.media.is_empty() %}<div class="case-body">
+{% if !c.excerpt.is_empty() %}<p class="post-text">{{ c.excerpt }}</p>{% endif %}
+{% if !c.media.is_empty() %}<div class="post-images n{{ c.media.len() }}">{% for m in c.media %}<figure class="post-image"><div class="veil">{% include "media_veil.html" %}{% if m.video %}<video controls preload="none" src="{{ m.src }}"></video>{% else %}<img src="{{ m.src }}" alt="{{ m.alt }}" loading="lazy">{% endif %}</div></figure>{% endfor %}</div>{% endif %}
+</div>
+{% endif %}<details class="ids"><summary>IDs</summary><dl data-did-raw><dt>Subject</dt><dd><code>{{ c.subject }}</code></dd>{% if !c.row.fields.is_empty() %}<dt>Clear fields</dt><dd class="clear-fields">{{ c.row.fields }}</dd>{% endif %}</dl></details>
+{% include "subject_add.html" %}</article></li>
+{% endfor %}</ol>
+{% endif %}

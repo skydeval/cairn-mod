@@ -24,17 +24,17 @@ async fn open_status(pool: &PgPool, s: &TestSubject) {
     .unwrap();
 }
 
-/// The cells of the Queue screen's "Claimed by" column, by subject.
+/// Each Queue card's subject with its "claimed by" fact (empty when none).
 fn claimed(html: &str) -> Vec<(String, String)> {
-    html.split("<tr class=\"subject\">")
+    html.split("data-subject=\"")
         .skip(1)
-        .map(|row| {
-            let cells: Vec<&str> = row
-                .split("<td")
-                .skip(1)
-                .map(|c| c.split_once('>').unwrap().1.split("</td>").next().unwrap())
-                .collect();
-            (cells[0].to_owned(), cells[5].to_owned())
+        .map(|card| {
+            let subject = card.split('"').next().unwrap().replace("&#x2f;", "/");
+            let by = card
+                .split("<span class=\"fact claimed\">")
+                .nth(1)
+                .map_or("", |f| f.split("</span>").next().unwrap());
+            (subject, by.to_owned())
         })
         .collect()
 }
@@ -86,7 +86,6 @@ async fn the_queue_lists_who_claimed_each_subjects_open_tickets(pool: PgPool) {
     .await;
     let (s, html) = e.get("/ui/queue", &t).await;
     assert_eq!(s, 200, "{html}");
-    assert!(html.contains("<th>Claimed by</th>"));
     let mut rows = claimed(&html);
     rows.sort();
     assert_eq!(

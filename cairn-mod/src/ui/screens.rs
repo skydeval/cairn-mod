@@ -8,10 +8,16 @@
 //!   Filters: `collection`, `reason` (a report reason token: the subject
 //!   has a `modEventReport` with it, joined from the report events since
 //!   the status row carries no reason), `tag` (`&&` = and, as
-//!   `queryStatuses`). 50 per page, keyset cursor. Each row also shows
-//!   "claimed by": the permanent assignees of the subject's non-closed
-//!   report tickets (a former member is marked as one), read for the
-//!   whole page in one query ([`claims_by_subject`]).
+//!   `queryStatuses`), and the rest under "More filters"; the ones in use
+//!   show as chips that remove them. 50 per page, keyset cursor. Each
+//!   subject is a case card in the member's layout
+//!   ([`super::subject_cards`]), linking to its subject screen: its state,
+//!   layer, priority, mute and tags as chips; when last reported, its open
+//!   reports ([`open_reports_by_subject`]), active strikes and "claimed
+//!   by": the permanent assignees of its non-closed report tickets (a
+//!   former member is marked as one), read for the whole page in one query
+//!   ([`claims_by_subject`]). The Board's columns: new, claimed, escalated
+//!   ([`QUEUE_COLUMNS`]).
 //! - **Events** (`GET /ui/events`, every role): the global event log, newest
 //!   first. Filters: `subject` (a DID also matches its records' events),
 //!   `type`, `by`, `reason`, `label` (added), `tag` (added), `comment`,
@@ -40,6 +46,7 @@ use chrono::{DateTime, SecondsFormat, Utc};
 use serde::Deserialize;
 
 use super::status::StatusView;
+use super::subject_cards::{Card, Chip, Column as CardColumn, Fact, Laid, Row};
 use super::{UiState, no_store, page, render, signed_in};
 use crate::auth::privacy::Privacy;
 use crate::error::Error;
@@ -166,33 +173,96 @@ pub struct QueueForm {
     pub cursor: String,
 }
 
-/// One queue row.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct QueueLine {
-    /// The DID or at-URI.
-    pub subject: String,
-    /// The account's DID (shown by its handle, [`super::handles`]).
-    pub account: String,
-    /// `open` or `escalated`.
-    pub state: String,
-    /// When last reported.
-    pub last_reported: String,
-    /// Tags, comma-separated.
-    pub tags: String,
-    /// The permanent assignees of its non-closed report tickets,
-    /// comma-separated, a former member marked as one.
-    pub claimed_by: String,
-    /// The priority score.
-    pub priority: i32,
-    /// Muted, or its reporting muted.
-    pub muted: bool,
-    /// The DID's active strikes, when it has any recorded.
-    pub strikes: String,
-    /// A message or a conversation (the chat badge).
-    pub chat: bool,
-    /// Its layer's name, where the labeler has more than one
-    /// ([`super::layer::mark`]); else empty.
-    pub layer: &'static str,
+/// The Queue's Board columns: open with no claim on a report of it, open
+/// and claimed, escalated.
+pub const QUEUE_COLUMNS: [&str; 3] = ["New", "Claimed", "Escalated"];
+
+impl QueueForm {
+    /// The filters as query pairs (the cursor left out).
+    fn pairs(&self) -> [(&'static str, &str); 9] {
+        [
+            ("reason", &self.reason),
+            ("tag", &self.tag),
+            ("sort", &self.sort),
+            ("collection", &self.collection),
+            ("exclude", &self.exclude),
+            ("min_priority", &self.min_priority),
+            ("min_strikes", &self.min_strikes),
+            ("age", &self.age),
+            ("muted", &self.muted),
+        ]
+    }
+
+    /// Whether a filter folded under "More filters" is in use.
+    fn more_in_use(&self) -> bool {
+        self.pairs()
+            .iter()
+            .any(|(k, v)| !matches!(*k, "reason" | "tag" | "sort") && !v.is_empty())
+    }
+
+    /// The filters in use, each with the link that removes it; a reason by
+    /// its name in `reasons`.
+    fn active(&self, reasons: &[ReasonOption]) -> Vec<ActiveFilter> {
+        active_filters("/ui/queue", &self.pairs(), |key, v| {
+            Some(match key {
+                "reason" => ("Reason", reason_name(reasons, v)),
+                "tag" => ("Tags", v.to_owned()),
+                "sort" => ("Order", "priority".to_owned()),
+                "collection" => ("Collection", v.to_owned()),
+                "exclude" => ("Without tags", v.to_owned()),
+                "min_priority" => ("Priority at least", v.to_owned()),
+                "min_strikes" => ("Active strikes at least", v.to_owned()),
+                "age" => ("Age assurance", v.to_owned()),
+                _ => ("Muted only", String::new()),
+            })
+        })
+    }
+}
+
+/// The open (non-closed) report tickets of each status in `subjects`, by
+/// the report key of the status's kind, on labeler rows `labelers`, in one
+/// read.
+///
+/// # Errors
+///
+/// A database error.
+pub async fn open_reports_by_subject(
+    pool: &sqlx::PgPool,
+    labelers: &[i64],
+    subjects: &[StatusKey],
+) -> Result<HashMap<StatusKey, i64>, sqlx::Error> {
+    let mut dids = Vec::with_capacity(subjects.len());
+    let mut paths = Vec::with_capacity(subjects.len());
+    let mut convos = Vec::with_capacity(subjects.len());
+    for k in subjects {
+        let [d, p, c] = k.columns();
+        dids.push(d.to_owned());
+        paths.push(p.to_owned());
+        convos.push(c.to_owned());
+    }
+    // Each status key's place in `subjects` comes back as `n`.
+    let rows: Vec<(i64, i64)> = sqlx::query_as(&format!(
+        "SELECT k.n, count(*)
+         FROM unnest($1::text[], $2::text[], $3::text[]) WITH ORDINALITY AS k({}, n)
+         JOIN report r ON {} AND r.labeler_id = ANY($4)
+         WHERE r.status <> 'closed'
+         GROUP BY k.n",
+        keys::STATUS_KEY_COLUMNS,
+        sql::status_report_join("k", "r")
+    ))
+    .bind(dids)
+    .bind(paths)
+    .bind(convos)
+    .bind(labelers)
+    .fetch_all(pool)
+    .await?;
+    Ok(rows
+        .into_iter()
+        .filter_map(|(n, count)| {
+            let key = usize::try_from(n - 1).ok().and_then(|i| subjects.get(i))?;
+            Some((key.clone(), count))
+        })
+        .collect())
 }
 
 /// The permanent assignees of the non-closed report tickets (`open`,
@@ -271,15 +341,25 @@ fn claimed_text(claims: Option<&Vec<(String, bool)>>) -> String {
 #[derive(Template)]
 #[template(path = "queue_rows.html")]
 pub struct QueueRowsTemplate<'a> {
-    /// The rows.
-    pub rows: &'a [QueueLine],
+    /// The shape's name ([`super::activity::Shape::as_str`]).
+    pub shape: &'static str,
+    /// The cards, in the list's order.
+    pub cards: &'a [Card],
+    /// The Board's columns (empty for another shape).
+    pub columns: &'a [CardColumn],
+    /// The filters in use.
+    pub active: &'a [ActiveFilter],
+    /// The queue with no filter.
+    pub clear_all: &'a str,
     /// The next page's link.
     pub next: Option<String>,
     /// The CSRF token (Add to workspace).
     pub csrf: &'a str,
     /// This page of the queue, with its filters (where Add to workspace
     /// comes back to).
-    pub back: &'a str,
+    pub add: &'a str,
+    /// The section Add to workspace swaps.
+    pub target: &'static str,
 }
 
 /// The Queue screen.
@@ -300,12 +380,100 @@ pub struct QueueTemplate<'a> {
     pub reasons: Vec<ReasonOption>,
     /// The age-assurance state select.
     pub ages: Vec<TypeOption>,
-    /// The rows.
-    pub rows: &'a [QueueLine],
+    /// "More filters" starts open (one of its filters is in use).
+    pub more_open: bool,
+    /// The filters in use.
+    pub active: &'a [ActiveFilter],
+    /// The queue with no filter.
+    pub clear_all: &'a str,
+    /// The layout stylesheet, or empty.
+    pub css: &'static str,
+    /// The shape's name ([`super::activity::Shape::as_str`]).
+    pub shape: &'static str,
+    /// The cards, in the list's order.
+    pub cards: &'a [Card],
+    /// The Board's columns (empty for another shape).
+    pub columns: &'a [CardColumn],
     /// The next page's link.
     pub next: Option<String>,
-    /// This page, with its filters.
-    pub back: &'a str,
+    /// This page, with its filters (where Add to workspace comes back to).
+    pub add: &'a str,
+    /// The section Add to workspace swaps.
+    pub target: &'static str,
+}
+
+/// The queue's row `r` as a card's row, with its claims and open reports;
+/// mutes judged at `now`.
+fn queue_row(
+    r: &compat::StatusRow,
+    claims: Option<&Vec<(String, bool)>>,
+    open_reports: i64,
+    now: DateTime<Utc>,
+) -> Row {
+    let subject = r.key.to_subject();
+    let escalated = r.review_state == "escalated";
+    let state = if escalated {
+        "state red"
+    } else {
+        "state amber"
+    };
+    let mut chips = vec![Chip::new(state, r.review_state.clone())];
+    let layer = super::layer::mark(&subject);
+    if !layer.is_empty() {
+        chips.push(Chip::new("layer", layer));
+    }
+    if r.key.is_chat() {
+        chips.push(Chip::new("chat", "chat"));
+    }
+    if r.priority_score > 0 {
+        chips.push(Chip::new("priority", format!("priority {}", r.priority_score)));
+    }
+    if r.mute_until.is_some_and(|t| t > now) || r.mute_reporting_until.is_some_and(|t| t > now) {
+        chips.push(Chip::new("muted", "muted"));
+    }
+    chips.extend(r.tags.iter().map(|t| Chip::new("tag", t.clone())));
+    let age = r
+        .last_reported_at
+        .map(|t| super::reports::age(now, t))
+        .unwrap_or_default();
+    let mut facts = Vec::new();
+    if !age.is_empty() {
+        facts.push(Fact::new("age", "last reported", format!("{age} ago")));
+    }
+    facts.push(Fact::new(
+        "reports",
+        "",
+        if open_reports == 1 {
+            "1 open report".to_owned()
+        } else {
+            format!("{open_reports} open reports")
+        },
+    ));
+    if let Some(n) = r.active_strike_count.filter(|n| *n > 0) {
+        facts.push(Fact::new("strikes", "active strikes", n.to_string()));
+    }
+    let claimed = claimed_text(claims);
+    let column = if escalated {
+        2
+    } else if claimed.is_empty() {
+        0
+    } else {
+        1
+    };
+    if !claimed.is_empty() {
+        facts.push(Fact::new("claimed", "claimed by", claimed));
+    }
+    Row {
+        id: r.key.to_param(),
+        href: super::nav::subject_link(&subject),
+        open: format!("Open {}", super::case::what(&subject)),
+        age,
+        chips,
+        facts,
+        fields: String::new(),
+        column,
+        subject,
+    }
 }
 
 /// `GET /ui/queue`.
@@ -378,53 +546,49 @@ pub async fn queue(
         Ok(c) => c,
         Err(e) => return Error::from(e).into_response(),
     };
-    let lines: Vec<QueueLine> = rows
+    let open = match open_reports_by_subject(&st.pool, &s.row_ids(), &keys).await {
+        Ok(c) => c,
+        Err(e) => return Error::from(e).into_response(),
+    };
+    let lines: Vec<Row> = rows
         .iter()
-        .map(|r| QueueLine {
-            subject: r.key.to_param(),
-            account: r.key.did().to_owned(),
-            state: r.review_state.clone(),
-            last_reported: when(r.last_reported_at),
-            tags: r.tags.join(", "),
-            claimed_by: claimed_text(claims.get(&r.key)),
-            priority: r.priority_score,
-            muted: r.mute_until.is_some_and(|t| t > now)
-                || r.mute_reporting_until.is_some_and(|t| t > now),
-            strikes: r
-                .active_strike_count
-                .map(|n| n.to_string())
-                .unwrap_or_default(),
-            chat: r.key.is_chat(),
-            layer: super::layer::mark(&r.key.to_subject()),
+        .map(|r| {
+            queue_row(
+                r,
+                claims.get(&r.key),
+                open.get(&r.key).copied().unwrap_or(0),
+                now,
+            )
         })
         .collect();
+    // The same cards and layouts as the Reports, Activity and Events screens.
+    let laid = match Laid::of(&st.pool, &s, lines, &QUEUE_COLUMNS, &headers).await {
+        Ok(l) => l,
+        Err(e) => return Error::from(e).into_response(),
+    };
     let page_of = |cursor: &str| {
-        href(
-            "/ui/queue",
-            &[
-                ("collection", &f.collection),
-                ("reason", &f.reason),
-                ("tag", &f.tag),
-                ("exclude", &f.exclude),
-                ("min_priority", &f.min_priority),
-                ("min_strikes", &f.min_strikes),
-                ("sort", &f.sort),
-                ("muted", &f.muted),
-                ("age", &f.age),
-                ("cursor", cursor),
-            ],
-        )
+        let mut pairs = f.pairs().to_vec();
+        pairs.push(("cursor", cursor));
+        href("/ui/queue", &pairs)
     };
     let next = next.map(|c| page_of(&c));
     let back = page_of(&f.cursor);
+    let reasons = reason_options(&st, &f.reason);
+    let active = f.active(&reasons);
+    let clear = "/ui/queue";
     if is_swap(&headers) {
         return no_store(render(
             StatusCode::OK,
             &QueueRowsTemplate {
-                rows: &lines,
+                shape: laid.shape.as_str(),
+                cards: &laid.cards,
+                columns: &laid.columns,
+                active: &active,
+                clear_all: clear,
                 next,
                 csrf: &s.csrf,
-                back: &back,
+                add: &back,
+                target: "queue-results",
             },
         ));
     }
@@ -440,11 +604,18 @@ pub async fn queue(
             role: s.role.as_str(),
             csrf: &s.csrf,
             filter: &f,
-            reasons: reason_options(&st, &f.reason),
+            reasons,
             ages: age_options(&f.age),
-            rows: &lines,
+            more_open: f.more_in_use(),
+            active: &active,
+            clear_all: clear,
+            css: laid.shape.css(),
+            shape: laid.shape.as_str(),
+            cards: &laid.cards,
+            columns: &laid.columns,
             next,
-            back: &back,
+            add: &back,
+            target: "queue-results",
         },
     ))
 }
@@ -752,6 +923,53 @@ pub struct ActiveFilter {
     pub clear: String,
 }
 
+/// The filters of `pairs` in use on screen `path`, each a chip whose link
+/// keeps every other pair: `chip` gives a pair's name and shown value, or
+/// `None` for a pair that is never a chip (a tab, the layer).
+pub(crate) fn active_filters(
+    path: &str,
+    pairs: &[(&'static str, &str)],
+    chip: impl Fn(&str, &str) -> Option<(&'static str, String)>,
+) -> Vec<ActiveFilter> {
+    pairs
+        .iter()
+        .filter(|(_, v)| !v.is_empty())
+        .filter_map(|&(key, v)| {
+            let (name, value) = chip(key, v)?;
+            let rest: Vec<(&str, &str)> =
+                pairs.iter().filter(|(k, _)| *k != key).copied().collect();
+            Some(ActiveFilter {
+                name,
+                value,
+                clear: href(path, &rest),
+            })
+        })
+        .collect()
+}
+
+/// Screen `path` with every filter of `pairs` cleared: only the pairs
+/// `chip` makes no chip of (a tab, the layer) kept.
+pub(crate) fn clear_all(
+    path: &str,
+    pairs: &[(&'static str, &str)],
+    chip: impl Fn(&str, &str) -> Option<(&'static str, String)>,
+) -> String {
+    let kept: Vec<(&str, &str)> = pairs
+        .iter()
+        .filter(|(k, v)| v.is_empty() || chip(k, v).is_none())
+        .copied()
+        .collect();
+    href(path, &kept)
+}
+
+/// A reason token by its name in `reasons`.
+pub(crate) fn reason_name(reasons: &[ReasonOption], token: &str) -> String {
+    reasons
+        .iter()
+        .find(|r| r.token == token)
+        .map_or_else(|| token.to_owned(), |r| r.name.clone())
+}
+
 impl EventsForm {
     /// The filters as query pairs (the cursor left out).
     fn pairs(&self) -> [(&'static str, &str); 11] {
@@ -780,41 +998,27 @@ impl EventsForm {
     /// The filters in use, each with the link that removes it; a reason by
     /// its name in `reasons`.
     fn active(&self, reasons: &[ReasonOption]) -> Vec<ActiveFilter> {
-        let pairs = self.pairs();
-        pairs
-            .iter()
-            .filter(|(_, v)| !v.is_empty())
-            .map(|&(key, v)| {
-                let name = match key {
-                    "subject" => "Subject",
-                    "type" => "Type",
-                    "by" => "By",
-                    "reason" => "Reason",
-                    "label" => "Label added",
-                    "tag" => "Tag added",
-                    "comment" => "Comment",
-                    "batch" => "Batch",
-                    "tool" => "Tool",
-                    "undelivered" => "Email not delivered",
-                    _ => "Age assurance",
-                };
-                let value = match key {
-                    "undelivered" => String::new(),
-                    "reason" => reasons
-                        .iter()
-                        .find(|r| r.token == v)
-                        .map_or_else(|| v.to_owned(), |r| r.name.clone()),
-                    _ => v.to_owned(),
-                };
-                let rest: Vec<(&str, &str)> =
-                    pairs.iter().filter(|(k, _)| *k != key).copied().collect();
-                ActiveFilter {
-                    name,
-                    value,
-                    clear: href("/ui/events", &rest),
-                }
-            })
-            .collect()
+        active_filters("/ui/events", &self.pairs(), |key, v| {
+            let name = match key {
+                "subject" => "Subject",
+                "type" => "Type",
+                "by" => "By",
+                "reason" => "Reason",
+                "label" => "Label added",
+                "tag" => "Tag added",
+                "comment" => "Comment",
+                "batch" => "Batch",
+                "tool" => "Tool",
+                "undelivered" => "Email not delivered",
+                _ => "Age assurance",
+            };
+            let value = match key {
+                "undelivered" => String::new(),
+                "reason" => reason_name(reasons, v),
+                _ => v.to_owned(),
+            };
+            Some((name, value))
+        })
     }
 }
 
