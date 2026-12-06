@@ -51,7 +51,10 @@ async fn a_client_comment_is_listed_and_marked(pool: PgPool) {
     for id in [client, panel] {
         assert!(html.contains(&format!("data-event=\"{id}\"")), "{html}");
     }
-    assert!(!html.contains(&format!("data-event=\"{report}\"")), "{html}");
+    assert!(
+        !html.contains(&format!("data-event=\"{report}\"")),
+        "{html}"
+    );
     // Newest first; only the client's comment is marked.
     let at = |s: &str| html.find(s).unwrap();
     let (newer, older) = (at("ACTIVITY-CLIENT-NOTE"), at("ACTIVITY-PANEL-NOTE"));

@@ -146,7 +146,12 @@ pub struct Column {
 }
 
 /// The Board's columns.
-const COLUMNS: [&str; 4] = ["Labels and tags", "Enforcement", "Review and notes", "Other"];
+const COLUMNS: [&str; 4] = [
+    "Labels and tags",
+    "Enforcement",
+    "Review and notes",
+    "Other",
+];
 
 /// Which Board column action `action` goes in (an index into [`COLUMNS`]).
 fn column_of(action: &str) -> usize {
@@ -196,11 +201,7 @@ fn columns(cards: &[Card]) -> Vec<Column> {
 }
 
 /// The cards of `rows` for session `s`: each subject's content read once.
-async fn cards_of(
-    pool: &PgPool,
-    s: &Session,
-    rows: &[EventRow],
-) -> Result<Vec<Card>, sqlx::Error> {
+async fn cards_of(pool: &PgPool, s: &Session, rows: &[EventRow]) -> Result<Vec<Card>, sqlx::Error> {
     let privacy = Privacy::of(Some(s.role));
     let mut conn = pool.acquire().await?;
     let viewing = Viewing::of(&mut conn, &s.did).await?;
