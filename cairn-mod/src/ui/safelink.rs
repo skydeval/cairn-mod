@@ -367,7 +367,10 @@ impl EventFilter {
 impl RuleFilter {
     /// The filter as form fields, one per action.
     fn pairs(&self) -> Vec<(&'static str, String)> {
-        let mut p = vec![("urls", self.urls.clone()), ("pattern", self.pattern.clone())];
+        let mut p = vec![
+            ("urls", self.urls.clone()),
+            ("pattern", self.pattern.clone()),
+        ];
         p.extend(self.actions.iter().map(|a| ("actions", a.clone())));
         p.extend([
             ("reason", self.reason.clone()),

@@ -1000,7 +1000,9 @@ async fn list_view(st: &UiState, s: &Session, ext: &Ext, q: &ListQuery) -> Resul
             "state" if x == "revoked" => Some(("State", "revoked".to_owned())),
             "badge" => Some((
                 "Badge",
-                badges.find(x).map_or_else(|| x.to_owned(), |b| b.name.clone()),
+                badges
+                    .find(x)
+                    .map_or_else(|| x.to_owned(), |b| b.name.clone()),
             )),
             "via" => Some((
                 "Acted via",

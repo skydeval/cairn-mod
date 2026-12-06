@@ -58,6 +58,11 @@ async fn event_types(pool: &PgPool) -> Vec<(String, String, Option<String>)> {
         .unwrap()
 }
 
+/// One rule's card.
+const RULE_CARD: &str = "<li class=\"item-card list-card rule\">";
+/// One event's card.
+const EVENT_CARD: &str = "<li class=\"item-card list-card event\">";
+
 /// The raw (still escaped) HTML of a GET.
 async fn raw_get(e: &crate::ui::reports_tests::Env, path: &str, who: &Who) -> (u16, String) {
     let r = e
@@ -104,7 +109,7 @@ async fn every_role_sees_the_lists_and_urls_are_inert(pool: PgPool) {
     let t = signed_in_as(&pool, TRIAGE, Role::Triage).await;
     let (s, html) = raw_get(&e, SAFELINK_PATH, &t).await;
     assert_eq!(s, 200);
-    assert_eq!(html.matches("<li class=\"item-card list-card rule\">").count(), 2);
+    assert_eq!(html.matches(RULE_CARD).count(), 2);
     assert!(html.contains("javascript:alert(1)</code>"), "{html}");
     assert!(
         html.contains("data:text/html,&lt;b&gt;x&lt;/b&gt;</code>"),
@@ -143,13 +148,13 @@ async fn every_role_sees_the_lists_and_urls_are_inert(pool: PgPool) {
         )
         .await;
     assert_eq!(s, 200);
-    assert_eq!(ev.matches("<li class=\"item-card list-card event\">").count(), 1, "{ev}");
+    assert_eq!(ev.matches(EVENT_CARD).count(), 1, "{ev}");
     assert!(ev.contains("<span class=\"pill info kind\">Add</span>"));
     let (s, raw_ev) = raw_get(&e, EVENTS_PATH, &t).await;
     assert_eq!(s, 200);
     inert(&raw_ev, "javascript:");
     inert(&raw_ev, "data:");
-    assert_eq!(raw_ev.matches("<li class=\"item-card list-card event\">").count(), 2);
+    assert_eq!(raw_ev.matches(EVENT_CARD).count(), 2);
 }
 
 #[crate::testing::cairn_test]
@@ -168,7 +173,7 @@ async fn filters_and_paging_go_by_post(pool: PgPool) {
     let e = env(&pool, false).await;
     let t = signed_in_as(&pool, TRIAGE, Role::Triage).await;
     let (_, first) = e.get(SAFELINK_PATH, &t).await;
-    assert_eq!(first.matches("<li class=\"item-card list-card rule\">").count(), 25);
+    assert_eq!(first.matches(RULE_CARD).count(), 25);
     assert!(first.contains("https://u.example/</code>"), "newest first");
     assert!(first.contains("class=\"next-page\""));
     let cursor = {
@@ -191,7 +196,7 @@ async fn filters_and_paging_go_by_post(pool: PgPool) {
     assert_eq!(r.url().path(), RULES_PATH);
     assert_eq!(r.url().query(), None, "no filter value in the request line");
     let second = crate::ui::reports_tests::unescape(&r.text().await.unwrap());
-    assert_eq!(second.matches("<li class=\"item-card list-card rule\">").count(), 6);
+    assert_eq!(second.matches(RULE_CARD).count(), 6);
     assert!(!second.contains("class=\"next-page\""));
 
     let (s, _, f) = e
@@ -206,7 +211,7 @@ async fn filters_and_paging_go_by_post(pool: PgPool) {
         )
         .await;
     assert_eq!(s, 200);
-    assert_eq!(f.matches("<li class=\"item-card list-card rule\">").count(), 2);
+    assert_eq!(f.matches(RULE_CARD).count(), 2);
     assert!(
         f.contains("value=\"d01.example, d02.example\""),
         "rendered from the form"
@@ -215,7 +220,7 @@ async fn filters_and_paging_go_by_post(pool: PgPool) {
         .post(RULES_PATH, &t, &[("csrf", &t.csrf), ("source", "feedA")])
         .await;
     assert_eq!(s, 200);
-    assert_eq!(f.matches("<li class=\"item-card list-card rule\">").count(), 1);
+    assert_eq!(f.matches(RULE_CARD).count(), 1);
     // The filter in use is a chip whose form posts the rest.
     assert_eq!(f.matches("class=\"filter-chip-form\"").count(), 1, "{f}");
     assert!(f.contains("Source: feedA"), "{f}");
