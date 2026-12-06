@@ -14,7 +14,12 @@
 //!   whole page in one query ([`claims_by_subject`]).
 //! - **Events** (`GET /ui/events`, every role): the global event log, newest
 //!   first. Filters: `subject` (a DID also matches its records' events),
-//!   `type`, `by`, `reason`, `label` (added), `tag` (added), `comment`.
+//!   `type`, `by`, `reason`, `label` (added), `tag` (added), `comment`,
+//!   `batch`, `tool`, `age`, `undelivered`; subject, type and creator in a
+//!   row, the rest under "More filters", the ones in use as chips that
+//!   remove them. Every event is listed, reports and hosting events too,
+//!   as the Activity screen's cards in the member's layout
+//!   ([`super::activity::Laid`]).
 //! - **Team** (`GET /ui/team`, every role): the member list. Admins get a
 //!   role form per member, posted to `POST /ui/team/role` (CSRF; admin only,
 //!   anyone else `403` with nothing changed; the service DID is never
@@ -736,14 +741,99 @@ pub fn age_options(current: &str) -> Vec<TypeOption> {
         .collect()
 }
 
+/// One filter in use, as a chip that removes it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ActiveFilter {
+    /// The filter's name ("Subject", "Label added").
+    pub name: &'static str,
+    /// Its value, or empty for a checkbox.
+    pub value: String,
+    /// The screen without this filter.
+    pub clear: String,
+}
+
+impl EventsForm {
+    /// The filters as query pairs (the cursor left out).
+    fn pairs(&self) -> [(&'static str, &str); 11] {
+        [
+            ("subject", &self.subject),
+            ("type", &self.kind),
+            ("by", &self.by),
+            ("reason", &self.reason),
+            ("label", &self.label),
+            ("tag", &self.tag),
+            ("comment", &self.comment),
+            ("batch", &self.batch),
+            ("tool", &self.tool),
+            ("undelivered", &self.undelivered),
+            ("age", &self.age),
+        ]
+    }
+
+    /// Whether a filter folded under "More filters" is in use.
+    fn more_in_use(&self) -> bool {
+        self.pairs()
+            .iter()
+            .any(|(k, v)| !matches!(*k, "subject" | "type" | "by") && !v.is_empty())
+    }
+
+    /// The filters in use, each with the link that removes it; a reason by
+    /// its name in `reasons`.
+    fn active(&self, reasons: &[ReasonOption]) -> Vec<ActiveFilter> {
+        let pairs = self.pairs();
+        pairs
+            .iter()
+            .filter(|(_, v)| !v.is_empty())
+            .map(|&(key, v)| {
+                let name = match key {
+                    "subject" => "Subject",
+                    "type" => "Type",
+                    "by" => "By",
+                    "reason" => "Reason",
+                    "label" => "Label added",
+                    "tag" => "Tag added",
+                    "comment" => "Comment",
+                    "batch" => "Batch",
+                    "tool" => "Tool",
+                    "undelivered" => "Email not delivered",
+                    _ => "Age assurance",
+                };
+                let value = match key {
+                    "undelivered" => String::new(),
+                    "reason" => reasons
+                        .iter()
+                        .find(|r| r.token == v)
+                        .map_or_else(|| v.to_owned(), |r| r.name.clone()),
+                    _ => v.to_owned(),
+                };
+                let rest: Vec<(&str, &str)> =
+                    pairs.iter().filter(|(k, _)| *k != key).copied().collect();
+                ActiveFilter {
+                    name,
+                    value,
+                    clear: href("/ui/events", &rest),
+                }
+            })
+            .collect()
+    }
+}
+
 /// The log's results section (the htmx swap target).
 #[derive(Template)]
 #[template(path = "events_rows.html")]
 pub struct EventsRowsTemplate<'a> {
-    /// The rows.
-    pub rows: &'a [EventLine],
+    /// The shape's name ([`super::activity::Shape::as_str`]).
+    pub shape: &'static str,
+    /// The cards, newest first.
+    pub cards: &'a [super::activity::Card],
+    /// The Board's columns (empty for another shape).
+    pub columns: &'a [super::activity::Column],
+    /// The filters in use.
+    pub active: &'a [ActiveFilter],
     /// The next page's link.
     pub next: Option<String>,
+    /// The Add to workspace form's return page (this page).
+    pub add: &'a str,
     /// The CSRF token (Add to workspace).
     pub csrf: &'a str,
 }
@@ -768,10 +858,22 @@ pub struct EventsTemplate<'a> {
     pub reasons: Vec<ReasonOption>,
     /// The age-assurance state select.
     pub ages: Vec<TypeOption>,
-    /// The rows.
-    pub rows: &'a [EventLine],
+    /// "More filters" starts open (one of its filters is in use).
+    pub more_open: bool,
+    /// The filters in use.
+    pub active: &'a [ActiveFilter],
+    /// The layout stylesheet, or empty.
+    pub css: &'static str,
+    /// The shape's name ([`super::activity::Shape::as_str`]).
+    pub shape: &'static str,
+    /// The cards, newest first.
+    pub cards: &'a [super::activity::Card],
+    /// The Board's columns (empty for another shape).
+    pub columns: &'a [super::activity::Column],
     /// The next page's link.
     pub next: Option<String>,
+    /// The Add to workspace form's return page (this page).
+    pub add: &'a str,
     /// The batch page's id, or empty on the Events screen.
     pub batch_page: &'a str,
 }
@@ -854,33 +956,30 @@ async fn events_screen(
             Ok(r) => r,
             Err(e) => return failed(e),
         };
-    let privacy = Privacy::of(Some(s.role));
-    let lines: Vec<EventLine> = rows.iter().map(|r| event_line(r, privacy)).collect();
-    let next = next.map(|c| {
-        href(
-            "/ui/events",
-            &[
-                ("subject", &f.subject),
-                ("type", &f.kind),
-                ("by", &f.by),
-                ("reason", &f.reason),
-                ("label", &f.label),
-                ("tag", &f.tag),
-                ("comment", &f.comment),
-                ("batch", &f.batch),
-                ("tool", &f.tool),
-                ("undelivered", &f.undelivered),
-                ("age", &f.age),
-                ("cursor", &c),
-            ],
-        )
-    });
+    // The same cards, layouts and subject reading as the Activity screen.
+    let laid = match super::activity::Laid::of(&st.pool, &s, &rows, headers).await {
+        Ok(l) => l,
+        Err(e) => return Error::from(e).into_response(),
+    };
+    let page_of = |cursor: &str| {
+        let mut pairs = f.pairs().to_vec();
+        pairs.push(("cursor", cursor));
+        href("/ui/events", &pairs)
+    };
+    let next = next.map(|c| page_of(&c));
+    let here = page_of(&f.cursor);
+    let reasons = reason_options(st, &f.reason);
+    let active = f.active(&reasons);
     if is_swap(headers) {
         return no_store(render(
             StatusCode::OK,
             &EventsRowsTemplate {
-                rows: &lines,
+                shape: laid.shape.as_str(),
+                cards: &laid.cards,
+                columns: &laid.columns,
+                active: &active,
                 next,
+                add: &here,
                 csrf: &s.csrf,
             },
         ));
@@ -905,10 +1004,16 @@ async fn events_screen(
             csrf: &s.csrf,
             filter: &f,
             types,
-            reasons: reason_options(st, &f.reason),
+            reasons,
             ages: age_options(&f.age),
-            rows: &lines,
+            more_open: f.more_in_use(),
+            active: &active,
+            css: laid.shape.css(),
+            shape: laid.shape.as_str(),
+            cards: &laid.cards,
+            columns: &laid.columns,
             next,
+            add: &here,
             batch_page,
         },
     ))

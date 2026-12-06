@@ -938,8 +938,8 @@ html[data-density="compact"] .case-story { font-size: 0.85rem; }
 body:has(.work) .swipe-toast { position: fixed; left: 50%; bottom: max(1rem, env(safe-area-inset-bottom)); transform: translateX(-50%); z-index: 50; box-sizing: border-box; width: min(32rem, calc(100vw - 2rem)); display: flex; flex-wrap: wrap; align-items: center; gap: 0.5rem 0.75rem; padding: 0.7rem 0.9rem; border-radius: 12px; background: var(--fg); color: var(--bg); box-shadow: var(--shadow); overflow: hidden; }
 body:has(.work) .swipe-toast[hidden] { display: none; }
 
-/* Event cards: the Activity screen (templates/activity_rows.html, in the
-   member's case layout) and the subject screen's Events card. The action is
+/* Event cards: the Activity and Events screens (templates/event_cards.html,
+   in the member's case layout) and the subject screen's Events card. The action is
    a pill, then who and when, what changed as chips, and the comment. */
 ol.event-list { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 0.75rem; }
 ol.event-list > li { margin: 0; }
@@ -955,6 +955,19 @@ ol.event-list > li { margin: 0; }
 .event-card .case-body { margin-top: 0.6rem; }
 .event-card .case-chips { flex-basis: 100%; }
 .activity-more { margin: 1rem 0 0; text-align: center; }
+.event-card form.event-add { margin: 0.45rem 0 0; }
+.event-card form.event-add button { font-size: 0.8rem; padding: 0.2rem 0.65rem; }
+/* The Events screen's filter bar: subject, type and creator in a row, the
+   rest folded under "More filters", the active filters as removable chips. */
+form.events-filters { margin: 0; }
+form.events-filters label { flex: 1 1 11rem; }
+form.events-filters details.more-filters { flex-basis: 100%; }
+form.events-filters .more-filters-body { display: flex; flex-wrap: wrap; gap: 0.5rem 0.75rem; align-items: center; margin-top: 0.5rem; padding: 0.6rem 0.75rem; border: 1px solid var(--line); border-radius: var(--radius-sm); background: var(--card); }
+.active-filters { display: flex; flex-wrap: wrap; align-items: center; gap: 0.35rem; margin: 0 0 0.75rem; font-size: 0.86rem; }
+.active-filters .filter-chip { display: inline-flex; align-items: center; gap: 0.3rem; padding: 0.1rem 0.55rem; border-radius: 999px; background: var(--accent-subtle); color: var(--accent); border: 1px solid var(--accent); font-size: 0.8rem; text-decoration: none; overflow-wrap: anywhere; }
+.active-filters .filter-chip:hover { background: var(--card-hover); }
+.active-filters .filter-x { font-weight: 600; }
+.active-filters .filter-clear { margin-left: 0.25rem; }
 .card.events ol.event-list { gap: 0; }
 .card.events ol.event-list > li { padding: 0.6rem 0; border-top: 1px solid var(--line); }
 .card.events ol.event-list > li:first-child { border-top: 0; padding-top: 0; }

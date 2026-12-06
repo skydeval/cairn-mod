@@ -22,7 +22,8 @@
 //!   the Media wall as a grid of tiles, the Thread lens as one column of
 //!   messages, the Board as four columns by kind of action ([`Shape`]);
 //!   Classic, Focus, Inbox and the narrow-screen layouts as a column of
-//!   cards.
+//!   cards. The Events screen lists its events the same way ([`Laid`],
+//!   `templates/event_cards.html`).
 //! - **Paging.** [`PAGE`] events a page; `?before=<event id>` is the cursor.
 //!   The older page swaps in with htmx (`HX-Request`: the results alone).
 
@@ -103,7 +104,8 @@ impl Shape {
     }
 
     /// The layout stylesheet it uses, or empty.
-    fn css(self) -> &'static str {
+    #[must_use]
+    pub fn css(self) -> &'static str {
         match self {
             Self::Cards => "",
             Self::Wall | Self::Thread | Self::Board => {
@@ -232,12 +234,55 @@ async fn cards_of(pool: &PgPool, s: &Session, rows: &[EventRow]) -> Result<Vec<C
     Ok(out)
 }
 
+/// Event rows as cards in the member's case layout on this device, as the
+/// Activity and Events screens list them (`templates/event_cards.html`).
+#[derive(Debug, Clone)]
+pub struct Laid {
+    /// The shape.
+    pub shape: Shape,
+    /// The cards, in the rows' order.
+    pub cards: Vec<Card>,
+    /// The Board's columns (empty for another shape).
+    pub columns: Vec<Column>,
+}
+
+impl Laid {
+    /// `rows` laid out for session `s` and this request's device.
+    ///
+    /// # Errors
+    ///
+    /// Reading a subject's content failed.
+    pub async fn of(
+        pool: &PgPool,
+        s: &Session,
+        rows: &[EventRow],
+        headers: &HeaderMap,
+    ) -> Result<Self, sqlx::Error> {
+        let cards = cards_of(pool, s, rows).await?;
+        let shape = Shape::of(super::prefs::current().work_layout(Viewport::of(headers), false));
+        let columns = if shape == Shape::Board {
+            columns(&cards)
+        } else {
+            Vec::new()
+        };
+        Ok(Self {
+            shape,
+            cards,
+            columns,
+        })
+    }
+}
+
 /// The results section (the htmx swap target).
 #[derive(Template)]
 #[template(path = "activity_rows.html")]
 pub struct ActivityRowsTemplate<'a> {
     /// The shape's name ([`Shape::as_str`]).
     pub shape: &'static str,
+    /// The Add to workspace form's return page; empty: no form.
+    pub add: &'a str,
+    /// The CSRF token (Add to workspace).
+    pub csrf: &'a str,
     /// The cards, newest first.
     pub cards: &'a [Card],
     /// The Board's columns (empty for another shape).
@@ -264,6 +309,8 @@ pub struct ActivityTemplate<'a> {
     pub css: &'static str,
     /// The shape's name ([`Shape::as_str`]).
     pub shape: &'static str,
+    /// The Add to workspace form's return page; empty: no form.
+    pub add: &'a str,
     /// The cards, newest first.
     pub cards: &'a [Card],
     /// The Board's columns (empty for another shape).
@@ -300,8 +347,8 @@ pub async fn activity(
         };
     let more = rows.len() > usize::try_from(PAGE).unwrap_or(usize::MAX);
     rows.truncate(usize::try_from(PAGE).unwrap_or(usize::MAX));
-    let cards = match cards_of(&st.pool, &s, &rows).await {
-        Ok(c) => c,
+    let laid = match Laid::of(&st.pool, &s, &rows, &headers).await {
+        Ok(l) => l,
         Err(e) => return Error::from(e).into_response(),
     };
     let next = rows.last().filter(|_| more).map(|r| {
@@ -313,20 +360,16 @@ pub async fn activity(
             ],
         )
     });
-    let shape = Shape::of(super::prefs::current().work_layout(Viewport::of(&headers), false));
-    let cols = if shape == Shape::Board {
-        columns(&cards)
-    } else {
-        Vec::new()
-    };
     let first = before.is_none();
     if is_swap(&headers) {
         return no_store(render(
             StatusCode::OK,
             &ActivityRowsTemplate {
-                shape: shape.as_str(),
-                cards: &cards,
-                columns: &cols,
+                shape: laid.shape.as_str(),
+                add: "",
+                csrf: &s.csrf,
+                cards: &laid.cards,
+                columns: &laid.columns,
                 first,
                 next,
             },
@@ -343,10 +386,11 @@ pub async fn activity(
             did: &s.did,
             role: s.role.as_str(),
             csrf: &s.csrf,
-            css: shape.css(),
-            shape: shape.as_str(),
-            cards: &cards,
-            columns: &cols,
+            css: laid.shape.css(),
+            shape: laid.shape.as_str(),
+            add: "",
+            cards: &laid.cards,
+            columns: &laid.columns,
             first,
             next,
         },

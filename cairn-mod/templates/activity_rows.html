@@ -1,49 +1,5 @@
 <section id="activity-results" class="activity-results">
 {% if cards.is_empty() %}<p class="empty">{% if first %}No activity yet.{% else %}Nothing older.{% endif %}</p>
-{% else if shape == "wall" %}<ul class="wall-grid activity-wall">{% for c in cards %}
-<li class="wall-tile event-card" data-event="{{ c.line.id }}">
-{% if !c.media.is_empty() %}<div class="wall-media n{{ c.media.len() }}">{% for m in c.media %}<figure class="wall-thumb"><div class="veil">{% include "media_veil.html" %}{% if m.video %}<video controls preload="none" src="{{ m.src }}"></video>{% else %}<img src="{{ m.src }}" alt="{{ m.alt }}" loading="lazy">{% endif %}</div></figure>{% endfor %}</div>
-{% endif %}<div class="wall-info">
-<p class="wall-who"><a href="{{ c.href }}">{{ c.account }}</a></p>
-<p class="wall-meta event-chips">{% include "activity_chips.html" %}</p>
-{% if !c.line.comment.is_empty() %}<p class="wall-text event-comment">{{ c.line.comment }}</p>{% else if !c.excerpt.is_empty() %}<p class="wall-text">{{ c.excerpt }}</p>{% endif %}
-<p class="wall-links event-by"><code class="did">{{ c.line.by }}</code> · <time datetime="{{ c.line.at }}">{{ c.line.at_short }}</time></p>
-</div></li>
-{% endfor %}</ul>
-{% else if shape == "thread" %}<ol class="thread-msgs activity-thread">{% for c in cards %}
-<li class="thread-msg event-card" data-event="{{ c.line.id }}">
-<p class="thread-meta"><span class="thread-who"><code class="did">{{ c.line.by }}</code></span> {% include "activity_chips.html" %} <time class="thread-when muted" datetime="{{ c.line.at }}">{{ c.line.at_short }}</time></p>
-{% if !c.line.comment.is_empty() %}<p class="thread-text">{{ c.line.comment }}</p>
-{% endif %}<p class="event-by"><a href="{{ c.href }}">Open {{ c.what }}</a> · {{ c.account }}{% if !c.excerpt.is_empty() %} · <span class="event-excerpt">{{ c.excerpt }}</span>{% endif %}</p>
-</li>
-{% endfor %}</ol>
-{% else if shape == "board" %}<div class="board activity-board">{% for col in columns %}
-<section class="board-col" aria-label="{{ col.name }}"><h2 class="board-head">{{ col.name }} <span class="board-count">{{ col.cards.len() }}</span></h2>
-{% if col.cards.is_empty() %}<p class="board-empty muted">Nothing on this page.</p>
-{% else %}<ol class="board-cards">{% for c in col.cards %}<li class="board-card event-card" data-event="{{ c.line.id }}">
-<div class="board-card-head"><span class="board-avatar">{% if !c.author.avatar.is_empty() %}<img class="avatar" src="{{ c.author.avatar }}" alt="">{% else %}<span class="avatar avatar-none" aria-hidden="true"></span>{% endif %}</span><span class="board-who">{{ c.account }}</span><span class="board-age">{{ c.line.at_short }}</span></div>
-<p class="event-chips">{% include "activity_chips.html" %}</p>
-<a class="board-text" href="{{ c.href }}">{% if !c.line.comment.is_empty() %}{{ c.line.comment }}{% else if !c.excerpt.is_empty() %}{{ c.excerpt }}{% else %}Open {{ c.what }}{% endif %}</a>
-<p class="event-by"><code class="did">{{ c.line.by }}</code></p>
-</li>{% endfor %}</ol>
-{% endif %}</section>{% endfor %}
-</div>
-{% else %}<ol class="event-list activity-cards">{% for c in cards %}
-<li><article class="card case event-card" data-event="{{ c.line.id }}">
-<header class="case-head">
-<a class="case-avatar" href="{{ c.href }}" tabindex="-1">{% if !c.author.avatar.is_empty() %}<img class="avatar" src="{{ c.author.avatar }}" alt="">{% else %}<span class="avatar avatar-none" aria-hidden="true"></span>{% endif %}</a>
-<div class="case-who">{% if !c.author.name.is_empty() %}<span class="author-name">{{ c.author.name }}</span> {% endif %}<a class="author-handle" href="{{ c.href }}">{{ c.account }}</a></div>
-<p class="case-chips event-chips">{% include "activity_chips.html" %}</p>
-</header>
-<p class="event-by"><code class="did">{{ c.line.by }}</code> · <time datetime="{{ c.line.at }}">{{ c.line.at_short }}</time> · <a href="{{ c.href }}">Open {{ c.what }}</a></p>
-{% if !c.line.comment.is_empty() %}<p class="event-comment">{{ c.line.comment }}</p>
-{% endif %}{% match c.line.email %}{% when Some with (m) %}{% include "email_event.html" %}{% when None %}{% endmatch %}
-{% if !c.excerpt.is_empty() || !c.media.is_empty() %}<div class="case-body event-subject">
-{% if !c.excerpt.is_empty() %}<p class="post-text">{{ c.excerpt }}</p>{% endif %}
-{% if !c.media.is_empty() %}<div class="post-images n{{ c.media.len() }}">{% for m in c.media %}<figure class="post-image"><div class="veil">{% include "media_veil.html" %}{% if m.video %}<video controls preload="none" src="{{ m.src }}"></video>{% else %}<img src="{{ m.src }}" alt="{{ m.alt }}" loading="lazy">{% endif %}</div></figure>{% endfor %}</div>{% endif %}
-</div>
-{% endif %}</article></li>
-{% endfor %}</ol>
-{% endif %}
+{% else %}{% include "event_cards.html" %}{% endif %}
 {% match next %}{% when Some with (link) %}<p class="activity-more"><a class="next" href="{{ link }}" hx-get="{{ link }}" hx-target="#activity-results" hx-swap="outerHTML" hx-push-url="true">Older activity</a></p>{% when None %}{% endmatch %}
 </section>

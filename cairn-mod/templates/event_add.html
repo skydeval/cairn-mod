@@ -1,0 +1,1 @@
+{% if !add.is_empty() %}<form method="post" action="/ui/workspace/add" class="inline event-add"><input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="subject" value="{{ c.line.subject }}"><input type="hidden" name="back" value="{{ add }}"><button class="secondary">Add to workspace</button></form>{% endif %}

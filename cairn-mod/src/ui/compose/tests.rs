@@ -413,7 +413,7 @@ async fn email_events_show_as_text_with_their_badges(pool: PgPool) {
     assert!(text.contains(crate::ui::screens::LOGGED_ONLY));
     assert!(text.contains("Not delivered"));
     let (_, all) = e.get(&m, "/ui/events", &[]).await;
-    let cell = |id: i64| format!("<td class=\"num\">{id}</td>");
+    let cell = |id: i64| format!("data-event=\"{id}\"");
     for id in [logged, delivered, failed] {
         assert!(all.contains(&cell(id)), "{id}");
     }

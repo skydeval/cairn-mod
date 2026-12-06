@@ -267,8 +267,12 @@ async fn a_label_batch(pool: PgPool) {
     assert_eq!(found.len(), 3);
     // The batch page lists them, and each event links to it.
     let (_, page) = e.get("/ui/events/batch/batch-1", &m).await;
-    assert_eq!(page.matches("class=\"event\"").count(), 3, "{page}");
-    assert!(page.contains("href=\"/ui/events/batch/batch-1\""));
+    assert_eq!(page.matches("data-event=\"").count(), 3, "{page}");
+    assert_eq!(
+        page.matches("class=\"chip batch\" href=\"/ui/events/batch/batch-1\"").count(),
+        3,
+        "{page}"
+    );
 }
 
 /// More than one chunk is posted chunk by chunk, the next carried in

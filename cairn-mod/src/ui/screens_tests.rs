@@ -189,6 +189,14 @@ fn column(html: &str, class: &str, col: usize) -> Vec<String> {
         .collect()
 }
 
+/// The event cards' ids, in order.
+fn event_ids(html: &str) -> Vec<i64> {
+    html.split("data-event=\"")
+        .skip(1)
+        .map(|s| s.split('"').next().unwrap().parse().unwrap())
+        .collect()
+}
+
 /// The next-page link, if any.
 fn next_link(html: &str) -> Option<String> {
     html.split("class=\"next\" href=\"")
@@ -429,10 +437,7 @@ async fn the_event_log_filters_and_pages(pool: PgPool) {
         async move {
             let (status, html) = e.get(&format!("/ui/events{q}"), t).await;
             assert_eq!(status, 200, "{q}: {html}");
-            column(&html, "event", 0)
-                .iter()
-                .map(|s| s.parse::<i64>().unwrap())
-                .collect::<Vec<_>>()
+            event_ids(&html)
         }
     };
     assert_eq!(ids("").await, [e5, e4, e3, e2, e1], "newest first");
@@ -462,13 +467,22 @@ async fn the_event_log_filters_and_pages(pool: PgPool) {
     );
     let (status, _) = e.get("/ui/events?type=modEventBogus", &t).await;
     assert_eq!(status, 400);
-    // The row's columns.
+    // The card: the action, the subject, what changed.
     let (_, html) = e.get("/ui/events?type=modEventLabel", &t).await;
-    assert_eq!(column(&html, "event", 2), ["Label"]);
-    assert_eq!(column(&html, "event", 3), [p2.uri_or_did()]);
-    assert_eq!(column(&html, "event", 6), ["+porn"]);
+    let html = unescape(&html);
+    assert!(html.contains("chip action\">Label<"), "{html}");
+    let subject = format!("name=\"subject\" value=\"{}\"", p2.uri_or_did());
+    assert!(html.contains(&subject), "{html}");
+    assert!(html.contains("chip label add\">+ porn<"), "{html}");
     let (_, html) = e.get("/ui/events?type=modEventReport", &t).await;
-    assert_eq!(column(&html, "event", 5), [SPAM]);
+    let reason = crate::ui::case::story::short_reason(SPAM);
+    assert!(unescape(&html).contains(&format!("chip reason\">{reason}<")), "{html}");
+    // A folded filter in use: "More filters" open, the filter a chip that
+    // removes it.
+    let (_, html) = e.get("/ui/events?label=porn&type=modEventLabel", &t).await;
+    assert!(html.contains("class=\"more-filters\" open"), "{html}");
+    let chip = "class=\"filter-chip\" href=\"/ui/events?type=modEventLabel\"";
+    assert!(html.contains(chip), "{html}");
 
     // Paging: 50 per page, the swap answers the section alone.
     for _ in 0..50 {
@@ -479,16 +493,12 @@ async fn the_event_log_filters_and_pages(pool: PgPool) {
     let (_, page1) = e
         .get("/ui/events?subject=did:plc:zzaaaaaaaaaaaaaaaaaaaaaa", &t)
         .await;
-    assert_eq!(column(&page1, "event", 0).len(), 50);
+    assert_eq!(event_ids(&page1).len(), 50);
     let next = next_link(&page1).expect("next link");
     assert!(next.contains("subject=did%3Aplc%3Az"), "{next}");
     let (_, page2) = e.swap(&next, &t).await;
-    assert!(page2.starts_with("<section id=\"events-results\">"));
-    let rest: Vec<i64> = column(&page2, "event", 0)
-        .iter()
-        .map(|s| s.parse().unwrap())
-        .collect();
-    assert_eq!(rest, [e5], "the oldest of the subject's 51 events");
+    assert!(page2.starts_with("<section id=\"events-results\""));
+    assert_eq!(event_ids(&page2), [e5], "the oldest of the subject's 51 events");
 }
 
 #[crate::testing::cairn_test]

@@ -1,12 +1,6 @@
-<section id="events-results">
-{% if rows.is_empty() %}<p class="empty">No events.</p>{% else %}
-<div class="scroll"><table>
-<thead><tr><th class="num">Id</th><th>When</th><th>Type</th><th>Subject</th><th>By</th><th>Reason</th><th>Detail</th><th>Comment</th><th class="actions"></th></tr></thead>
-<tbody>
-{% for e in rows %}<tr class="event"><td class="num">{{ e.id }}</td><td class="when">{{ e.at }}</td><td class="name">{{ e.kind }}</td><td class="text">{{ e.subject }}</td><td>{{ e.by }}</td><td>{{ e.reason }}</td><td>{{ e.detail }}{% if !e.batch.is_empty() %} <a class="batch" href="{{ e.batch }}">batch</a>{% endif %}</td><td class="text">{{ e.comment }}</td><td class="actions"><form method="post" action="/ui/workspace/add" class="inline" hx-target="#events-results" hx-post="/ui/workspace/add"><input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="subject" value="{{ e.subject }}"><input type="hidden" name="back" value="/ui/events"><button class="secondary">Add to workspace</button></form></td></tr>
-{% match e.email %}{% when Some with (m) %}<tr class="email"><td colspan="9">{% include "email_event.html" %}</td></tr>{% when None %}{% endmatch %}
-{% endfor %}</tbody>
-</table></div>
-{% endif %}
-{% match next %}{% when Some with (link) %}<a class="next" href="{{ link }}" hx-get="{{ link }}" hx-target="#events-results" hx-swap="outerHTML" hx-push-url="true">Next page</a>{% when None %}{% endmatch %}
+<section id="events-results" class="activity-results">
+{% if !active.is_empty() %}<p class="active-filters"><span class="muted">Filtered by</span>{% for a in active %} <a class="filter-chip" href="{{ a.clear }}" title="Remove this filter">{{ a.name }}{% if !a.value.is_empty() %}: {{ a.value }}{% endif %} <span class="filter-x" aria-hidden="true">×</span></a>{% endfor %} <a class="filter-clear" href="/ui/events">Clear all</a></p>
+{% endif %}{% if cards.is_empty() %}<p class="empty">No events.</p>
+{% else %}{% include "event_cards.html" %}{% endif %}
+{% match next %}{% when Some with (link) %}<p class="activity-more"><a class="next" href="{{ link }}" hx-get="{{ link }}" hx-target="#events-results" hx-swap="outerHTML" hx-push-url="true">Older events</a></p>{% when None %}{% endmatch %}
 </section>
