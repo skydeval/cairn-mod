@@ -58,7 +58,7 @@ after that:
 | Subjects | accounts, public records, and kryphocron and Umbrae posts where it has that layer | accounts and public records |
 | Ozone-compatible API | its own, on its own host | no |
 | Kryphocron and Umbrae layers | optional | never |
-| prism | follows it | doesn't |
+| The horizon-prism-rs appview | follows it | doesn't |
 
 Every member of the team sees every labeler's labels on a subject's
 screen. Each moderation labeler's cases stay its own.
@@ -67,13 +67,13 @@ screen. Each moderation labeler's cases stay its own.
 
 Content sits on up to three layers, and a moderation labeler can work on
 all of them. The kryphocron and Umbrae layers need
-[prism](integrations.md#prism); the public layer doesn't.
+[the appview](integrations.md#prism); the public layer doesn't.
 
 | Layer | What is on it | How the labeler is present there |
 |---|---|---|
 | **Public** | accounts and public records (`app.bsky.*` posts, profiles, lists, feeds) | its public identity: a normal ATProto labeler anyone can follow |
-| **Kryphocron** | kryphocron posts (`tools.kryphocron.*` records): posts only their audience can read, served to members by prism | its **kryphocron twin**: a second identity whose labels are served to prism alone |
-| **Umbrae** | Umbrae posts and reposts (`tools.umbrae.*` records): posts in an Umbrae, a group with its own membership, readable by its members | its **Umbrae twin**: the labeler's presence on the Umbrae layer, whose labels reach prism directly and are never on a public label stream |
+| **Kryphocron** | kryphocron posts (`tools.kryphocron.*` records): posts only their audience can read, served to members by the appview | its **kryphocron twin**: a second identity whose labels are served to the appview alone |
+| **Umbrae** | Umbrae posts and reposts (`tools.umbrae.*` records): posts in an Umbrae, a group with its own membership, readable by its members | its **Umbrae twin**: the labeler's presence on the Umbrae layer, whose labels reach the appview directly and are never on a public label stream |
 
 A labeler always has the public layer. The other two are optional, and
 each is a tab on the labeler's page: **Kryphocron** and **Umbrae**.
@@ -135,7 +135,7 @@ A labeler's public identity and its kryphocron twin are each an
 | A host | its own, with a TLS certificate and a proxy block |
 | A signing key | its own (cairn generates it for a new labeler) |
 | An account | a repo at a PDS, for a public identity's records; a twin needs none |
-| prism | prism's operator adds each moderation labeler's public DID to `moderation.services` and each twin's to `moderation.kryphocron_services` |
+| The appview | the appview's operator adds each moderation labeler's public DID to `moderation.services` and each twin's to `moderation.kryphocron_services` |
 
 **DIDs and hosts are fixed once used.** While a labeler is a draft and
 nothing has been published or signed, its DID and host can change. After
@@ -180,9 +180,9 @@ setup resumes at the first step not done.
 10. **Activate.** Activation checks every identity's DID document again.
     From then on the DIDs and hosts are fixed.
 
-Then grant roles on the labeler's Team tab and, if you use prism, ask
-prism's operator to add the new DIDs. Until prism confirms an identity, cairn doesn't rely on
-prism for that labeler's takedowns. `cairn admin labeler probe <did>`
+Then grant roles on the labeler's Team tab and, if you use the appview, ask
+the appview's operator to add the new DIDs. Until the appview confirms an identity, cairn doesn't rely on
+the appview for that labeler's takedowns. `cairn admin labeler probe <did>`
 checks now, and `cairn serve` asks hourly.
 
 ### A labeler's page
@@ -191,7 +191,7 @@ checks now, and `cairn serve` asks hourly.
 
 | Tab | What it's for |
 |---|---|
-| Overview | each identity's DID, host, key and document check, its proxy blocks, and a warning while prism hasn't confirmed it |
+| Overview | each identity's DID, host, key and document check, its proxy blocks, and a warning while the appview hasn't confirmed it |
 | Definitions | the label values it applies (reorder by dragging) |
 | Reasons | the report reasons it offers (moderation only) |
 | Who can report | [restricting reports](#who-can-report) (moderation only) |
@@ -320,7 +320,7 @@ Its **Who can report** tab can restrict that.
   which app it came from, and that app is on the accepted list. Everything
   else is refused with `403 CommunityOnly` and nothing is stored. Accounts
   on other PDSes, and app-password sessions, can't report.
-- **Accepted apps** default to Zenith's
+- **Accepted apps** default to Zenith Social's
   (`https://atzenith.social/client-metadata.json`) and Horizon's (its web
   and native client ids). List others one per line, by OAuth client id;
   a list replaces the default.
@@ -357,13 +357,13 @@ is `cairn admin labeler delete`.
 
 ## The kryphocron layer
 
-Kryphocron posts are posts only their audience can read. prism serves
+Kryphocron posts are posts only their audience can read. The appview serves
 them to that audience, and an ordinary public label on one
 would say something, to everyone, about a post most people can't see.
 
 So a moderation labeler that moderates kryphocron posts has a
 **kryphocron twin**: a second identity that signs the labels on
-kryphocron posts and serves them only to prism, which must authenticate.
+kryphocron posts and serves them only to the appview, which must authenticate.
 Keeping them on their own stream keeps them away from every public label
 consumer.
 
@@ -371,15 +371,15 @@ consumer.
   everything else to the public identity. A report on a kryphocron post is
   still sent to the labeler's public DID; cairn routes it.
 - **A twin needs a host, a DNS record and a proxy block, and nothing
-  else.** It has no account and publishes no records, since prism checks
+  else.** It has no account and publishes no records, since the appview checks
   its labels against the key in its DID document.
 - **Its profile** (display name, description, avatar and banner) is served
-  to prism only, from the twin's own host. The shipped proxy blocks for a
+  to the appview only, from the twin's own host. The shipped proxy blocks for a
   twin pass five paths: the DID document, the two label routes and the two
   profile routes (see [Running cairn](running.md#the-reverse-proxy)).
 - **Without a twin**, a labeler doesn't moderate kryphocron posts.
-- **The author must be one of prism's members**, as prism reports it. While
-  prism's membership answer can't be had, a new kryphocron post can't be
+- **The author must be one of the appview's members**, as the appview reports it. While
+  the appview's membership answer can't be had, a new kryphocron post can't be
   admitted (`503 MembershipUnavailable`); the status header says only new
   kryphocron posts are waiting.
 
@@ -387,7 +387,7 @@ The primary labeler always has a twin. Another labeler gets one during
 setup; a twin can't be added to a labeler that is already active.
 
 How the team reads kryphocron posts is in
-[Moderating](moderating.md#kryphocron-and-umbrae-posts), and how prism
+[Moderating](moderating.md#kryphocron-and-umbrae-posts), and how the appview
 enforces the twin's labels is in [Integrations](integrations.md#prism).
 
 ## The Umbrae layer
@@ -395,8 +395,8 @@ enforces the twin's labels is in [Integrations](integrations.md#prism).
 Umbrae is a way to keep ATProto content inside a membership. A post lives
 in **an Umbrae**: a group with an owner and a set of members who can read
 it. A **community** is an Umbrae whose membership is kept by a managing
-app (such as prism) instead of by one account. Labels on Umbrae content are
-Umbrae records too: they are delivered to prism directly and shown only to
+app (such as the appview) instead of by one account. Labels on Umbrae content are
+Umbrae records too: they are delivered to the appview directly and shown only to
 people who may see the content.
 
 ### Turning it on
@@ -407,13 +407,13 @@ Umbrae needs three things:
    Docker image have none. See
    [Running cairn](running.md#umbrae-support-in-the-build).
 2. **`[umbrae] enabled = true`** in the configuration.
-3. **`[prism] umbrae_posts = "read"`**, for a prism that serves Umbrae
+3. **`[prism] umbrae_posts = "read"`**, for an appview that serves Umbrae
    posts to cairn. Without it cairn makes no request about an Umbrae post
    and refuses every report or action that names one
    (`400 UmbraePostsUnavailable`).
 
 With the first or second missing, nothing Umbrae can be created, and the
-methods prism and the client call answer as if none exists.
+methods the appview and the client call answer as if none exists.
 
 ### A labeler's Umbrae twin
 
@@ -429,13 +429,13 @@ for labels in community posts.
 - **Umbrae subjects only.** It labels Umbrae posts and reposts and takes
   reports on them, never accounts or public records.
 - **Serving apps.** The tab asks for the OAuth client ids of the apps that
-  may read the twin's records. prism's is
+  may read the twin's records. The appview's is
   `https://<prism host>/umbrae/client-metadata.json`. cairn checks the
   twin's Umbrae policy before every write.
 - **Its records follow the labeler.** Its label definitions, reasons and
   profile are built from the labeler's whenever those change. Its team is
   the labeler's: a role on the labeler is a role on its twin.
-- **Delivery.** Its labels reach prism directly (see
+- **Delivery.** Its labels reach the appview directly (see
   [Integrations](integrations.md#umbrae)). Labels on Umbrae content never
   go on a public label stream.
 - **Turning it off** retires it: it takes no new label or report, and the
@@ -449,10 +449,10 @@ For the communities listed on the tab, the twin can also write its labels
 An Umbrae labeler is a labeler that exists **only** on the Umbrae layer.
 It has no DID document, host, signing key, account or published record,
 and nobody outside the membership can tell it exists. It is a set of
-Umbrae records that prism pulls from cairn and shows to members.
+Umbrae records that the appview pulls from cairn and shows to members.
 
 Use one when the labeling itself should stay inside the membership: for
-example, labels only prism's members see, or labels only a chosen list
+example, labels only the appview's members see, or labels only a chosen list
 of them sees.
 
 ### Creating one
@@ -463,7 +463,7 @@ step. It is offered only while Umbrae is on, and needs
 
 - **Type**: moderation or labels-only.
 - **Whose labeler**: every member's (its labels can reach every member
-  prism serves), or one community's (see
+  the appview serves), or one community's (see
   [Community labelers](#community-labelers)). Fixed once created.
 - The setup has three steps: type and name, definitions (and reasons, for
   a moderation labeler), and activate. There is no identity, account, key,
@@ -471,11 +471,11 @@ step. It is offered only while Umbrae is on, and needs
 - cairn gives the labeler an **Umbrae id** of the form
   `did:web:<cairn host>:labeler:<26 random characters>`. It looks like a
   DID but never resolves: cairn serves no document for it.
-- Its **Profile** is never published. prism serves it to members only.
-- A draft reaches nobody. Activating it is what lists it to prism.
+- Its **Profile** is never published. The appview serves it to members only.
+- A draft reaches nobody. Activating it is what lists it to the appview.
 
 Then grant roles on its Team tab as for any labeler. There is nothing to
-ask prism's operator: prism learns of active Umbrae labelers from cairn.
+ask the appview's operator: the appview learns of active Umbrae labelers from cairn.
 
 ### What each kind does
 
@@ -523,7 +523,7 @@ audience. Leave it empty for every member.
   applied again.
 - An audience's name and members are never shown to anyone outside cairn,
   its members included.
-- Removing a member takes effect the next time prism pulls from cairn.
+- Removing a member takes effect the next time the appview pulls from cairn.
 
 ### Flags instead of takedowns
 
@@ -612,7 +612,7 @@ community's app still names the signed-in account as the community's
 labeler, and that the labeler's policy passes. It then writes each missing
 label and deletes each one no longer in force.
 
-**Failures never hold up a label.** Every label still reaches prism
+**Failures never hold up a label.** Every label still reaches the appview
 directly, so apps that read labels that way keep working. A label that
 couldn't be written waits with its reason and is tried again, from 30
 seconds, doubling, up to an hour. The screen shows how many are waiting
@@ -632,8 +632,8 @@ and a repost has the same with `tools.umbrae.repost`. An older spelling,
 `at://<owner>/space/tools.umbrae.space/…`, names the same post; cairn
 still reads it and never writes it.
 
-cairn reads Umbrae posts **from prism only**, never from the author's PDS
-or any other source, and their media loads only through prism.
+cairn reads Umbrae posts **from the appview only**, never from the author's PDS
+or any other source, and their media loads only through the appview.
 
 - **Who acts on one.** A moderation labeler's Umbrae twin, or an Umbrae
   moderation labeler. Either labels it. Its `!hide` hides the post from
@@ -671,8 +671,8 @@ labels, through any public API route, any label stream, any DID document
 or host cairn serves, or any notification or email. This holds mostly by
 construction: an Umbrae labeler has no identity, so it has no host or
 document, and its labels are never written where the public label routes
-can reach them. The only way out is the set of methods prism calls with
-its own token. Past that point, prism and the client are trusted to show
+can reach them. The only way out is the set of methods the appview calls with
+its own token. Past that point, the appview and the client are trusted to show
 them only to members.
 
 **From team members without a role on it.** A member sees an Umbrae
@@ -706,9 +706,9 @@ case involves it, as with kryphocron posts. Reading Umbrae posts in a
 client is a separate permission, `horizon.umbrae_posts` (see
 [Moderating](moderating.md#kryphocron-and-umbrae-posts)).
 
-A disabled Umbrae labeler stays listed to prism: its labels still show to
+A disabled Umbrae labeler stays listed to the appview: its labels still show to
 members, but it takes no more reports. Deleting it removes everything
-cairn holds about it, and prism drops it the next time it pulls.
+cairn holds about it, and the appview drops it the next time it pulls.
 
 ## Limits
 

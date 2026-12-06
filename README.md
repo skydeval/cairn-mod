@@ -37,7 +37,8 @@ front of them, and cairn-mod routes each label to the right place.
 claim, comment, escalate, label, take down, suspend and reverse; apply
 strikes and policies; schedule actions; work many subjects at once; and
 write to account holders. Nine case layouts cover wide and narrow screens,
-with keyboard shortcuts and per-member preferences. Reporters and authors
+and every list follows the one each member picks, with keyboard shortcuts
+and per-member preferences. Reporters and authors
 see outcomes and can appeal.
 
 **Evidence that holds up.** cairn-mod keeps signature-checked copies of
@@ -94,11 +95,15 @@ everything after that, and configuring by file for those who prefer it.
 
 ## Works with
 
-- **Clients.** [Zenith](https://atzenith.social) is the client cairn-mod is
-  built alongside: it shows labels on all three layers and reports to
-  cairn-mod directly. Any Bluesky-compatible client works for public
-  labels. You choose the client your team's "open in" links use.
-- **Appview.** [prism](docs/integrations.md#prism) serves kryphocron and
+- **Clients.** [Zenith Social](https://atzenith.social) is the client
+  cairn-mod is built alongside. It shows labels on all three layers and
+  reports to cairn-mod directly. Team members moderate from a post's or
+  account's menu, with whatever their cairn role allows, and with
+  **Reveal (Moderation)** they see past blocks in the client itself, so
+  moderating never needs a second account or another site. Any
+  Bluesky-compatible client works for public labels. You choose the client
+  your team's "open in" links use.
+- **Appview.** The [horizon-prism-rs appview](docs/integrations.md#prism) serves kryphocron and
   Umbrae content and enforces their labels; those two layers need it.
   Public moderation works without it.
 - **PDS.** Any PDS for public content. [Aurora Locus](docs/integrations.md)

@@ -7,35 +7,53 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## Unreleased
 
+Moderating from the client, and one calm look across every screen.
+
 ### Added
 
-- Moderating from a client: the direct moderation methods
-  (`getDirectPermissions`, `getDirectLabeler`, `getDirectSubject`,
-  `emitDirectEvent`) cover every labeler a team member holds a role on,
-  public and Umbrae, and everything cairn's own action panel offers them
-  there: labels, comments, escalations, acknowledgements, resolving
-  reports, takedowns and reversals with their strikes, mutes, tags,
-  scheduled takedowns and flags. A kryphocron or Umbrae post is handled by
-  the right layer, as in cairn's screens. See "Moderating from a client" in
+- **Moderating from a client.** A team member can act from a client such
+  as Zenith Social on any labeler they hold a role on, public or Umbrae,
+  with everything cairn's own action panel offers them there: labels,
+  comments, escalations, acknowledgements, resolving reports, takedowns and
+  reversals with their strikes, mutes, tags, scheduled takedowns and flags.
+  Kryphocron and Umbrae posts are handled by the right layer. Permissions
+  come from cairn's own team. See "Moderating from a client" in
   `docs/integrations.md`.
-- An Activity screen (`/ui/activity`), which also replaces the Events
-  screen: the selected labeler's moderation events on every layer, newest
-  first, each as a card in the member's case layout, and an action taken
-  from a client marked "from a client" (migration 0041). It shows the
-  team's actions; its Show choice (`show=reports,hosting`) adds reports and
-  hosting changes. It keeps every Events filter, the batch page
-  (`/ui/activity/batch/<id>`) and Add to workspace. `/ui/events` and its
-  batch pages redirect to it, with reports and hosting changes shown. The
-  subject screen's Events card uses the same card look.
+- **Reveal (Moderation).** Team members with the Reveal permission see
+  past blocks in the client, so they moderate where the content is,
+  without a second account or another site. cairn decides who holds it.
+- **Activity**, which replaces the Events screen. The team's actions on the
+  selected labeler, on every layer, newest first, as cards in each member's
+  case layout. Actions taken from a client are marked "from a client"
+  (migration 0041). Show adds reports and hosting changes. Every Events
+  filter, batch page and Add to workspace carry over, and old Events links
+  forward to it.
 
 ### Changed
 
-- The direct moderation methods no longer ask prism for community
-  membership: a team member is anyone holding a role on the instance.
-
+- **Every screen in the card look.** Reports, Queue, Team, Outbox, Link
+  safety, Workspace, Verifications, Scheduled actions, Configure and the
+  labeler pages show cards instead of tables. People and posts show by
+  avatar, handle and excerpt, status is pills, and the lists follow the
+  member's case layout. Every list has one compact filter bar, and the
+  filters in use show as chips you can remove.
+- **One role per member.** Adding someone asks for one role, which applies
+  on every labeler. A role on a single labeler is set from that labeler's
+  Team page. The Team link opens on the whole team.
+- **The roles page names your client.** The Reveal and Umbrae post
+  permissions say "in Zenith Social", or whichever client is set under
+  Configure → Client.
+- The direct moderation methods no longer ask the horizon-prism-rs appview
+  for community membership: a team member is anyone holding a role on the
+  instance.
 - Umbrae support comes from the Umbrae crates on crates.io (0.10.16), and
   the published image includes it; it stays off until `[umbrae] enabled`
   is set. `cargo install cairn-mod --features umbrae` builds it too.
+
+### Fixed
+
+- Removing a member from the team takes them off the list. A member whose
+  role covers every labeler can be removed from a labeler's Team page.
 
 ## 0.2.1 - 2026-12-01
 

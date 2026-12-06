@@ -77,7 +77,7 @@ The search box at the top of the menu takes a handle, a DID or a post
 link, and opens that subject's screen.
 
 The **status header** at the top of each screen tells the team when
-something is wrong with the service: prism can't be reached, a published
+something is wrong with the service: the horizon-prism-rs appview can't be reached, a published
 labeler record has drifted, a relay has gone quiet, a key can't sign,
 labels are held after a restore. On Home, when all is well, it is one
 quiet line.
@@ -334,19 +334,19 @@ team access with it in mind.
   could be written down.
 
 **Capturing.** When one of these posts is reported, and before every
-takedown, cairn captures it from prism (and, for a kryphocron post, from
-the author's PDS when prism can't serve it). An uncaptured kryphocron post
+takedown, cairn captures it from the appview (and, for a kryphocron post, from
+the author's PDS when the appview can't serve it). An uncaptured kryphocron post
 in a listing has a **Capture** button. If cairn holds no copy of an Umbrae
 post yet, its card says so.
 
 **Two permissions cover reading in a client**, which is a different thing
-from reading in cairn. prism reads who holds them and enforces them. Their
-names say "horizon", but they apply in any client that supports them:
+from reading in cairn. Both apply in any client that supports them:
 
-- `horizon.reveal`: use Reveal in the client, seeing past blocks. Only
-  `owner` holds it by default.
+- The Reveal permission: use Reveal in the client, seeing past blocks.
+  Only `owner` holds it by default.
 - `horizon.umbrae_posts`: read Umbrae posts in the client. Every built-in
-  role except `verifier` holds it by default.
+  role except `verifier` holds it by default. The appview reads who holds
+  it and enforces it.
 
 **"Open in" links.** A kryphocron post gets an "Open in" link only when
 the client set under Configure → Client is marked as showing these posts.
@@ -583,7 +583,7 @@ Per labeler:
 | `labeler.definitions` | edit the labeler's label definitions and reasons |
 | `labeler.setup` | the labeler's identity, layers, reporting settings and accounts |
 | `labeler.publish` | publish the labeler's records |
-| `horizon.reveal` | use Reveal in the client (the roles page names the client set under Configure → Client) |
+| the Reveal permission | use Reveal in the client (the roles page names the client set under Configure → Client) |
 | `horizon.umbrae_posts` | read Umbrae posts in the client |
 
 Two choices differ from Ozone on purpose. Muting needs `mutes` (Ozone lets
@@ -649,9 +649,9 @@ This needs `labeler.setup` on the primary labeler (owners and admins).
      per line indexes those issuers and your verifier.
    - **Jetstream**: a `wss` URL the index follows live. Empty, the index
      is brought up to date once a day.
-   - **Name the verifier to prism** (on by default): tells prism to trust
-     this verifier, so clients that read badges through prism, such as
-     Zenith, show them.
+   - **Name the verifier to prism** (on by default): tells the appview to trust
+     this verifier, so clients that read badges through the appview, such as
+     Zenith Social, show them.
 4. Give cairn a way to write to the verifier's repo: press **Sign in as
    the verifier** and sign in as that account. cairn asks only for the
    verification records, keeps the session, and refreshes it as it goes.
@@ -707,8 +707,8 @@ with filters.
 
 ### Badges
 
-prism defines the badges a verifier can award. cairn reads the list from
-prism and offers it in **Grant** and **Bulk grant**, the default first.
+The appview defines the badges a verifier can award. cairn reads the list from
+the appview and offers it in **Grant** and **Bulk grant**, the default first.
 
 - **The default badge, `verified`,** is the standard verification record.
 - **Any other badge** is a separate badge record in the verifier's repo,
@@ -718,7 +718,7 @@ prism and offers it in **Grant** and **Bulk grant**, the default first.
 - **Revoke** removes a badge. "What the verifier has given" on the
   Verifications screen lists every badge and verification, with a filter
   by badge.
-- While prism can't be reached, or doesn't serve badges, only the default
+- While the appview can't be reached, or doesn't serve badges, only the default
   badge is offered, so verifications keep working.
 
 Badges are given and removed in cairn's UI only; the Ozone API handles the
@@ -727,10 +727,10 @@ standard verification.
 ### Who trusts your verifier
 
 Each app decides. Bluesky's app counts verifications only from issuers on
-its own list. prism trusts the verifier cairn names to it, so clients
-that read badges through prism, such as Zenith, show your badges with no
+its own list. The horizon-prism-rs appview trusts the verifier cairn names to it, so clients
+that read badges through the appview, such as Zenith Social, show your badges with no
 further step. Configure → Verification shows
-whether prism has read the current verifier: **confirmed** once it has,
+whether the appview has read the current verifier: **confirmed** once it has,
 **pending** before then. Pending is not an error. The screen also has a
 note the team keeps on which apps trust the verifier.
 
@@ -764,7 +764,7 @@ safety**. Reading rules is open to the whole team; changing them needs the
 
 **cairn itself enforces nothing.** A rule takes effect only in a **link
 service** that follows cairn's rules and checks the links a client sends
-it (Zenith checks profile links against one). Connecting one is the
+it (Zenith Social checks profile links against one). Connecting one is the
 operator's job: see
 [Integrations](integrations.md#link-services).
 

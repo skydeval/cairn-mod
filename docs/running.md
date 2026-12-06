@@ -46,11 +46,11 @@ Contents:
   generates the keys.
 - **An OAuth client key**, which the web UI uses for sign-in. The wizard
   generates it too.
-- **A prism, for the kryphocron and Umbrae layers only.** prism is the
-  appview that serves kryphocron and Umbrae content and enforces cairn's
+- **The horizon-prism-rs appview, for the kryphocron and Umbrae layers
+  only.** It serves kryphocron and Umbrae content and enforces cairn's
   labels on it. Public moderation works without one; what depends on
-  prism waits until `[prism]` is configured. See
-  [Integrations](integrations.md#prism) for what to ask prism's operator.
+  the appview waits until `[prism]` is configured. See
+  [Integrations](integrations.md#prism) for what to ask the appview's operator.
 
 Three words come up everywhere below:
 
@@ -59,7 +59,7 @@ Three words come up everywhere below:
 - The **primary labeler** is the one named in the configuration file. Its
   public DID is also cairn's own service identity.
 - A **kryphocron twin** is a labeler's second identity, which labels
-  kryphocron posts and serves those labels to prism alone.
+  kryphocron posts and serves those labels to the appview alone.
 
 ## Install with Docker Compose
 
@@ -118,8 +118,8 @@ refuses to start setup with the placeholder domain.
 - **A name** for the service, shown when someone signs in to it.
 - **Cloudflare:** tick the box if the domain is behind Cloudflare's proxy
   (the orange cloud). See [Behind Cloudflare's proxy](#behind-cloudflares-proxy).
-- **The kryphocron twin's host**, **prism**, **the client** and **the
-  relays**: each on its own step, each with a Skip button. Skip prism if
+- **The kryphocron twin's host**, **the appview**, **the client** and **the
+  relays**: each on its own step, each with a Skip button. Skip the appview if
   you moderate public content only. Skipping the
   twin's host keeps the default, `kryphocron.` before your domain; the
   host can't change afterwards. Everything else can be set later.
@@ -163,8 +163,8 @@ Then, in the wizard:
   a host `postgres=10.0.0.5:5432`, or an address). If Ozone's database
   host is `postgres`, the name of cairn's own database too, name it by its
   container name instead (`docker ps` shows it).
-- **The owner, Cloudflare, the twin's host and prism** as for a new
-  install; prism's DID is required. The name, client and relays steps are
+- **The owner, Cloudflare, the twin's host and the appview** as for a new
+  install; the appview's DID is required. The name, client and relays steps are
   skipped: the import's configuration takes cairn's defaults for them
   (change them later), and the service DID, labeler key, team and label
   definitions come from Ozone.
@@ -230,7 +230,7 @@ needs refreshing when Cloudflare changes theirs.
 ### The kryphocron twin's host
 
 The twin serves nothing until its host reaches cairn. When you want it
-(prism's operator will ask for it), point the twin's name at the machine
+(the appview's operator will ask for it), point the twin's name at the machine
 in DNS and put it in a `.env` file beside the compose file:
 
 ```sh
@@ -330,7 +330,7 @@ described under [Configuration](#configuration).
 `[kryphocron_labeler]` and `[prism]` may be left out. Without
 `[kryphocron_labeler]` the twin's host is `kryphocron.` before the
 `[service]` host, with the key file `kryphocron-label.key` beside
-`[service] signing_key_path`. Without `[prism]` cairn runs with no prism,
+`[service] signing_key_path`. Without `[prism]` cairn runs with no appview,
 and everything that depends on one waits until it is configured.
 
 **3. Set the domain** in `docker-compose.yml` as above (the host of
@@ -372,7 +372,7 @@ Without `CAIRN_OWNER`, name the owner yourself before the first start:
 From here:
 
 - Add and publish your labelers, and, for the kryphocron and Umbrae
-  layers, ask prism's operator to follow them:
+  layers, ask the appview's operator to follow them:
   [Labelers](labelers.md#publishing).
 - Add your team: [Moderating](moderating.md#roles-and-permissions).
 - Connect your PDS and your client: [Integrations](integrations.md).
@@ -487,10 +487,10 @@ own proxy, load balancer or CDN.
 - **A kryphocron twin's host proxies only five paths:**
   `/.well-known/did.json`, `/xrpc/com.atproto.label.queryLabels`,
   `/xrpc/com.atproto.label.subscribeLabels` (a WebSocket), and the two
-  routes prism reads the twin's profile from,
+  routes the appview reads the twin's profile from,
   `/xrpc/tools.cairn.labeler.getKryphocronProfile` and
   `/xrpc/tools.cairn.labeler.getKryphocronProfileBlob`. It answers 404 to
-  everything else. Don't log its requests: prism's `Authorization` header
+  everything else. Don't log its requests: the appview's `Authorization` header
   goes to it. The shipped templates pass exactly these five.
 - **The setup wizard needs `X-Forwarded-Proto`.** cairn serves first-run
   setup only for requests the proxy marks as HTTPS
@@ -518,7 +518,7 @@ own proxy, load balancer or CDN.
   the blob, and the response size is the blob's size. The shipped
   templates exclude both.
 - **Pass `/direct/` on the primary's host through to cairn** if you use
-  Umbrae. prism and the client call it there. The shipped templates pass
+  Umbrae. The appview and the client call it there. The shipped templates pass
   every path on that host.
 - **Long requests get a 200-second read timeout:**
   `/xrpc/tools.ozone.moderation.emitEvent`,
@@ -591,7 +591,7 @@ How cairn treats a bad value depends on the key:
 | `signing_key_path` | required | Its label signing key: a secp256k1 key as 64 hex characters, mode `0600`, owned by cairn's user. |
 | `pds_url` | none | The PDS that holds its account's repo, where its records are published. |
 | `repo_key` | none | The repo's `#atproto` key, for a `did:web` document cairn serves. |
-| `mode` | follow prism | A ceiling on what cairn treats prism as indexing: `kryphocron_only`, `community` or `full`. See [Architecture](architecture.md#modes). |
+| `mode` | follow the appview | A ceiling on what cairn treats the appview as indexing: `kryphocron_only`, `community` or `full`. See [Architecture](architecture.md#modes). |
 | `profile_link` | `https://bsky.app/profile/{actor}` | Where `/` on every public labeler host redirects. An https template with `{actor}` exactly once, filled with the labeler's handle or DID. |
 | `horizon_url` | none | A fallback for the client that "Open in" links lead to: an https origin with no path. The client is normally set in the UI, and the value saved there wins. See [Integrations](integrations.md#choosing-the-client). |
 | `horizon_origins` | `[]` | Not used. A list of https origins is accepted, so older files load; any other value stops the start. |
@@ -613,20 +613,20 @@ also a startup error, because keys must be files.
 | Section | Key | Default | Meaning |
 |---|---|---|---|
 | `[database]` | `url_env` | `CAIRN_DATABASE_URL` | The environment variable that holds the database URL. Strict. |
-| `[prism]` | `did` | none | prism's DID. Strict. Without it cairn runs with no prism: every call to prism fails as it does while prism is unreachable, and no caller is taken for prism. |
-| | `url` | from prism's DID document | If set, it must equal the `#bsky_appview` endpoint in that document, or every read from prism fails. Strict. |
-| | `restore_grace_hours` | 25 | Keep it one hour above prism's `restore_wait_hours`. See [Integrations](integrations.md#prism). |
-| | `umbrae_posts` | `"off"` | `"read"` lets cairn read Umbrae posts from prism. Set it when your prism serves them to cairn. See [Integrations](integrations.md#umbrae). |
+| `[prism]` | `did` | none | The appview's DID. Strict. Without it cairn runs with no appview: every call to the appview fails as it does while the appview is unreachable, and no caller is taken for the appview. |
+| | `url` | from the appview's DID document | If set, it must equal the `#bsky_appview` endpoint in that document, or every read from the appview fails. Strict. |
+| | `restore_grace_hours` | 25 | Keep it one hour above the appview's `restore_wait_hours`. See [Integrations](integrations.md#prism). |
+| | `umbrae_posts` | `"off"` | `"read"` lets cairn read Umbrae posts from the appview. Set it when the appview serves them to cairn. See [Integrations](integrations.md#umbrae). |
 | `[umbrae]` | `enabled` | `false` | Turns Umbrae on. Needs a build with [Umbrae support](#umbrae-support-in-the-build); `true` on a build without it exits 78. |
 | `[labelers]` | `key_dir` | none | The key directory. Without it, no labeler can be added. See [Labelers](labelers.md#the-key-directory). |
 | `[relays]` | `urls` | `wss://bsky.network`, `wss://relay.fire.hose.cam` | The relays cairn follows; `[]` turns the relay log off. See [Relays](#relays). |
 | | `verify_fetches_per_minute` | 60 | DID-document fetches each relay can cause. |
 | | `hosting_events` | `true` | Whether relay changes become hosting events. Strict. |
 | `[retention]` | `deleted_account_days` | 90 | How long a deleted account's data is kept before it is purged. Cases being worked hold the purge. |
-| `[hydration]` | `appview_url` | none | The appview cairn reads profiles and context from (usually prism's). |
+| `[hydration]` | `appview_url` | none | The appview cairn reads profiles and context from (usually the horizon-prism-rs appview's). |
 | | `fallback_appview_url` | `https://api.bsky.app` | Used when the first doesn't answer. |
 | `[snapshot]` | `public_sources` | `["prism", "pds", "appview:https://api.bsky.app"]` | Where cairn reads public records from, in order: `prism`, `pds`, `record_cache:<https URL>`, `appview:<https URL>`. |
-| | `e5` | unset | Set to `"absent"` when your prism doesn't serve its record endpoint. See [Integrations](integrations.md#where-captures-come-from). |
+| | `e5` | unset | Set to `"absent"` when the horizon-prism-rs appview doesn't serve its record endpoint. See [Integrations](integrations.md#where-captures-come-from). |
 | `[media]` | `max_image_bytes` | 10485760 | The largest image cairn shows. |
 | | `max_video_bytes` | 300000000 | The largest video it streams. |
 | | `max_concurrent_streams` | 32 | Media streams at once, in all. |
@@ -662,7 +662,7 @@ also a startup error, because keys must be files.
 | | `password_file` | none | The verifier's app password, in a `0600` file. |
 | | `issuers_to_index` | every issuer | DIDs whose verifications cairn indexes, besides the verifier's. |
 | | `jetstream_url` | none | A jetstream (`wss`) the index follows. Without it only the daily reconcile runs. |
-| | `publish_to_prism` | `true` | Whether cairn names the verifier to prism. |
+| | `publish_to_prism` | `true` | Whether cairn names the verifier to the appview. |
 
 ### A fuller example
 
@@ -730,7 +730,7 @@ A build without the feature has no Umbrae support:
 - `[umbrae] enabled = true` stops the start (exit 78), naming the key;
 - an Umbrae labeler in the database is treated as absent: never shown,
   served or routed to;
-- the methods prism and the client call answer as if no Umbrae labeler
+- the methods the appview and the client call answer as if no Umbrae labeler
   exists, and an Umbrae post's address can't be parsed, so nothing can
   name one.
 
@@ -817,7 +817,7 @@ Back up all of these.
   After a restore they are the only source for when each takedown was
   meant to end.
 
-Restoring the database is not a plain restore: prism, your PDSes and your
+Restoring the database is not a plain restore: the appview, your PDSes and your
 link services have all moved on since the backup. Follow
 [Restoring the database](restoring.md) step by step.
 
@@ -853,7 +853,7 @@ and no `auto_explain` with parameter logging.
 cairn follows public relays and keeps its own log of every subject it has
 a moderation event on: edits, deletions, and account and identity changes.
 That log is how the team sees an edit made while a post is taken down,
-when neither prism nor the PDS will serve it.
+when neither the appview nor the PDS will serve it.
 
 ```toml
 [relays]
@@ -1069,7 +1069,7 @@ with these. Every DID argument also takes a handle.
 | `cairn admin member add <did> <role> [--instance \| --labeler <slug>]` | Gives a member a role, adding them to the team if needed and re-enabling them. Without a flag the role is on the primary labeler; `--labeler` names another; `--instance` makes it their instance role. `member add <did> owner --instance` names or recovers an owner. |
 | `cairn admin member remove-role <did> [--instance \| --labeler <slug>]` | Removes a member's role on the primary, on a labeler, or their instance role. |
 | `cairn admin member disable <did>` / `enable <did>` | Disables a member everywhere, or clears that. The last enabled owner can never lose `owner` or be disabled (exit 65). |
-| `cairn admin labels <did\|at-uri>` | A subject's current labels, read from the database: which labeler holds them, each value's state (`active`, `negated` or `expired`), creation time and expiry. Kryphocron labels are included; use this instead of a twin's `queryLabels`, which answers prism only. |
+| `cairn admin labels <did\|at-uri>` | A subject's current labels, read from the database: which labeler holds them, each value's state (`active`, `negated` or `expired`), creation time and expiry. Kryphocron labels are included; use this instead of a twin's `queryLabels`, which answers the appview only. |
 | `cairn admin retry <row>` / `retry --target <did>` | Retries a push to a PDS that went `dead` or `reconcile_failed`, or every failed push to one PDS. |
 | `cairn admin cdn retry <id>` / `cdn retry --failed` | Requeues a failed CDN invalidation, or all of them. |
 | `cairn admin reindex-note resolve <id> --reason "<text>"` | Resolves a re-index note by hand. See [Integrations](integrations.md#re-index-checks). |
@@ -1083,7 +1083,7 @@ Each member change is recorded in the audit chain.
 
 | Command | What it does |
 |---|---|
-| `cairn admin labeler probe <did>` | Asks prism now whether it accepts this labeler identity. `cairn serve` asks hourly. Exit 0 confirmed, 65 refused by prism, 69 prism unreachable. |
+| `cairn admin labeler probe <did>` | Asks the appview now whether it accepts this labeler identity. `cairn serve` asks hourly. Exit 0 confirmed, 65 refused by the appview, 69 appview unreachable. |
 | `cairn admin labeler delete <did\|handle\|slug> [--yes]` | Deletes a labeler for good, as the UI's Delete does. Without `--yes` it prints what it would delete and exits 65. Refused for the primary, an active labeler (disable it first), one with a record still published, or one with takedowns in force. An Umbrae labeler has no DID or handle: name it by its slug. |
 | `cairn admin labeler account <did\|handle\|slug> --pds-url <https url> --repo-key <did:key> [--handle <handle>]` | Sets a labeler's public account: the PDS its repo is on, the repo's key and, optionally, its handle. A running `cairn serve` serves the change at once. |
 

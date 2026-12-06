@@ -6,10 +6,10 @@ small community or a large network. It calls cairn-mod cairn for short, as
 its command is named. cairn has four kinds of neighbour:
 
 - **Clients**, the apps people use, which send reports and show labels:
-  Zenith, the recommended client; Horizon; and any Bluesky-compatible
+  Zenith Social, the recommended client; Horizon; and any Bluesky-compatible
   client.
-- **prism**, the appview that serves kryphocron and Umbrae content and
-  enforces cairn's labels on them. Only those two layers need it: public
+- **The horizon-prism-rs appview**, which serves kryphocron and Umbrae
+  content and enforces cairn's labels on them. Only those two layers need it: public
   moderation works without one.
 - **PDSes**, any of which can carry out cairn's takedowns once connected,
   and Aurora Locus, which can also host and manage cairn's labeler
@@ -23,7 +23,7 @@ The last two sections list every API cairn serves.
 Contents:
 
 - [Clients](#clients)
-- [prism](#prism)
+- [The horizon-prism-rs appview](#prism)
 - [Umbrae](#umbrae)
 - [PDS targets](#pds-targets)
 - [Aurora Locus](#aurora-locus)
@@ -33,13 +33,14 @@ Contents:
 
 ## Clients
 
-### Zenith
+### Zenith Social
 
-[Zenith](https://atzenith.social) is the recommended client for
+[Zenith Social](https://atzenith.social) is the recommended client for
 cairn-mod. With a cairn-mod instance it:
 
 - shows labels on all three layers: public labels through the appview,
-  kryphocron labels, and Umbrae labels through prism, including the
+  kryphocron labels, and Umbrae labels through the horizon-prism-rs
+  appview, including the
   primary labeler's Umbrae twin;
 - reports to cairn's [direct route](#for-the-client-reports-and-moderation),
   Umbrae posts included;
@@ -48,7 +49,7 @@ cairn-mod. With a cairn-mod instance it:
   [Moderating](moderating.md#verification-and-badges));
 - checks profile links against a [link service](#link-services).
 
-Zenith is configured at build time with plain environment variables.
+Zenith Social is configured at build time with plain environment variables.
 The one that names cairn is `CAIRN_URL`: cairn's base URL, the primary
 labeler's public host (`[service] public_url`).
 
@@ -56,7 +57,7 @@ Its OAuth client id is `https://atzenith.social/client-metadata.json`.
 [Community-only reporting](labelers.md#who-can-report) accepts it by
 default.
 
-To make Zenith the client "Open in" links lead to, set it as cairn's
+To make Zenith Social the client "Open in" links lead to, set it as cairn's
 client ([below](#choosing-the-client)).
 
 ### Any Bluesky-compatible client
@@ -81,7 +82,7 @@ labeler) chooses which under **Configure → Client**:
 
 - **Address**: the client's site, such as `https://atzenith.social` or
   `https://bsky.app`. https only, with no path.
-- **Name**: what the link calls it ("Open in Zenith"). Left empty, it is
+- **Name**: what the link calls it ("Open in Zenith Social"). Left empty, it is
   the address's host.
 - **This client shows kryphocron and Umbrae posts**: leave it off for a
   client that shows only public posts, such as Bluesky's. Tick it for a
@@ -135,15 +136,31 @@ Horizon also reports to Umbrae labelers and about Umbrae posts, and can
 moderate on an Umbrae labeler; those calls are under
 [Umbrae](#for-the-client-reports-and-moderation) below.
 
-## prism
+### Reveal
 
-prism is the appview for the kryphocron and Umbrae layers. It tells cairn
+**Reveal (Moderation)** is a mechanism designed to make moderating easier,
+because it ties into the client itself. Team members holding the Reveal
+permission see past blocks in the client, so they moderate where the
+content is, without a second account or another site.
+
+cairn decides who holds it: the members holding the Reveal permission on
+a labeler (only `owner` holds it by default).
+`tools.cairn.team.getRevealHolders` lists them on each moderation
+labeler, and `tools.cairn.umbrae.getRevealHolders` on an Umbrae
+moderation labeler. A member's client learns it holds Reveal from
+`getDirectPermissions` (`reveal: true`).
+
+<a id="prism"></a>
+
+## The horizon-prism-rs appview
+
+The horizon-prism-rs appview serves the kryphocron and Umbrae layers. It tells cairn
 who its members are and how much public content it indexes, serves the
 records cairn captures, and enforces cairn's labels: it hides what cairn
 takes down and restores it when the takedown ends.
 
-Only the kryphocron and Umbrae layers need prism. Without `[prism]`,
-public moderation works as normal, and what depends on prism waits until
+Only the kryphocron and Umbrae layers need the appview. Without `[prism]`,
+public moderation works as normal, and what depends on the appview waits until
 it is configured.
 
 ```toml
@@ -153,46 +170,46 @@ did = "did:web:prism.example.com"
 restore_grace_hours = 25
 ```
 
-- `did` names prism. Leave the section out for no prism.
+- `did` names the appview. Leave the section out for no appview.
 - `url` is optional. If set, it must equal the `#bsky_appview` endpoint in
-  prism's DID document, or every read from prism fails.
-- `restore_grace_hours` must stay one hour above prism's
-  `restore_wait_hours` (24 by default). **Whenever prism's operator raises
+  the appview's DID document, or every read from the appview fails.
+- `restore_grace_hours` must stay one hour above the appview's
+  `restore_wait_hours` (24 by default). **Whenever the appview's operator raises
   `restore_wait_hours`, raise this to match, plus one.** Don't set it far
   above that: it is also how long cairn waits before checking a restore
   itself.
 
-### What prism's operator configures
+### What the appview's operator configures
 
-| prism setting | Holds |
+| Appview setting | Holds |
 |---|---|
 | `moderation.services` | each moderation labeler's **public** DID |
 | `moderation.kryphocron_services` | each **kryphocron twin's** DID |
 
-Never the other way round. Labels-only labelers go in neither. Until prism
-accepts a new identity, cairn doesn't rely on prism for that labeler's
+Never the other way round. Labels-only labelers go in neither. Until the appview
+accepts a new identity, cairn doesn't rely on the appview for that labeler's
 takedowns; check with `cairn admin labeler probe <did>`.
 
-**Check prism's Labels card.** It should show every subscription,
+**Check the appview's Labels card.** It should show every subscription,
 connected, with no dropped labels. A subscription fails there if a twin's
 host isn't reachable, or if your proxy rewrites `Host`.
 
 ### What to watch
 
 - **The kryphocron label subscriptions' "behind since".** While one is
-  behind, prism applies no new label on kryphocron posts. It also opens a
+  behind, the appview applies no new label on kryphocron posts. It also opens a
   short window in which reversing an account's takedown can show that
   account's taken-down kryphocron posts to their audience again, until
-  prism reads each post's own takedown. Keep it short, and treat a
+  the appview reads each post's own takedown. Keep it short, and treat a
   kryphocron stream that stays behind as an incident.
-- **`restore_states_unavailable`** in cairn's log: a call to prism's
+- **`restore_states_unavailable`** in cairn's log: a call to the appview's
   `getRestoreStates` failed after one succeeded. For a twin, the usual
   cause is that its DID is missing from `moderation.kryphocron_services`.
   cairn keeps retrying.
-- **Rate limits.** prism allows each labeler DID 20 requests a second.
+- **Rate limits.** The appview allows each labeler DID 20 requests a second.
   cairn keeps its own calls under 15 a second, with bursts of 60.
-- **Clocks.** Keep cairn's and prism's clocks in sync: an answer about a
-  restore counts only if prism dates it at most 30 seconds before cairn's
+- **Clocks.** Keep cairn's and the appview's clocks in sync: an answer about a
+  restore counts only if the appview dates it at most 30 seconds before cairn's
   reversal.
 
 ### Where captures come from
@@ -201,64 +218,54 @@ When a subject is reported, and before every takedown, cairn captures the
 record: it fetches it, recomputes its content hash, and stores the version
 with where it came from.
 
-- **Kryphocron posts** come from prism's record endpoint, then from the
-  author's PDS when prism has no record or lacks the reported version.
+- **Kryphocron posts** come from the appview's record endpoint, then from the
+  author's PDS when the appview has no record or lacks the reported version.
 - **Public records** come from the sources in
   `[snapshot] public_sources`, in order. Keep `prism` in the list, and
   consider adding a record cache (`record_cache:<https URL>`) or another
-  appview (`appview:<https URL>`). While cairn's takedown stands, prism
-  holds nothing of the record, so an edit made under a takedown can only
+  appview (`appview:<https URL>`). While cairn's takedown stands, the
+  horizon-prism-rs appview holds nothing of the record, so an edit made under a takedown can only
   come from another source or from the [relay log](running.md#relays).
-- **Umbrae posts** come from prism only.
+- **Umbrae posts** come from the appview only.
 
-**`[snapshot] e5 = "absent"`** is for a prism that doesn't serve the
+**`[snapshot] e5 = "absent"`** is for an appview that doesn't serve the
 record endpoint. Kryphocron posts are then read from their authors' PDSes
-straight away. Leave it out for a prism that has the endpoint.
+straight away. Leave it out for an appview that has the endpoint.
 
 ### Re-index checks
 
-Reversing a permanent takedown makes prism fetch the subject again from
+Reversing a permanent takedown makes the appview fetch the subject again from
 its PDS, and that fetch can give up (for example, if the PDS still refuses
-it). After every such reversal cairn asks prism how it went. If prism gave
+it). After every such reversal cairn asks the appview how it went. If the appview gave
 up, or finished without the subject while its PDS serves it, cairn shows a
 **re-index note** on the subject and Outbox screens.
 
 The fix the note suggests: once no takedown of cairn's stands at the PDS,
 take the subject down **without a length** and reverse it again. (A
-suspension doesn't make prism fetch again.)
+suspension doesn't make the appview fetch again.)
 
-A note clears itself once prism serves the subject again. Otherwise a
+A note clears itself once the appview serves the subject again. Otherwise a
 member with `reindex.resolve` resolves it on the subject or Outbox screen,
 or the operator does with `cairn admin reindex-note resolve`.
 
-Where prism gives no answer, cairn checks kryphocron posts and accounts
-itself, through prism's record endpoint and the author's PDS. It gives up
+Where the appview gives no answer, cairn checks kryphocron posts and accounts
+itself, through the appview's record endpoint and the author's PDS. It gives up
 after 7 days of failed reads and marks the note **unverified**. Public
-records have no such fallback: if prism can't be asked at all, a public
-record whose restore prism abandoned isn't flagged.
-
-### Reveal
-
-Reveal lets a team member see past blocks in the client. Who may use it
-is decided in cairn: the members holding `horizon.reveal` on a labeler
-(only `owner` holds it by default). `tools.cairn.team.getRevealHolders`
-lists them on each moderation labeler, and
-`tools.cairn.umbrae.getRevealHolders` on an Umbrae moderation labeler. A
-member's client learns it holds Reveal from `getDirectPermissions`
-(`reveal: true`).
+records have no such fallback: if the appview can't be asked at all, a public
+record whose restore the appview abandoned isn't flagged.
 
 ### Umbrae readers and the verifier
 
-prism reads two lists from cairn, with its own token, and keeps a copy
+The appview reads two lists from cairn, with its own token, and keeps a copy
 of each so they keep working while cairn is down. There is nothing to
 configure beyond `[prism] did`.
 
-| prism reads | From | It decides |
+| The appview reads | From | It decides |
 |---|---|---|
 | `tools.cairn.team.getUmbraePostReaders` | the primary, under `/direct/` | who may read Umbrae posts in the client (the `horizon.umbrae_posts` permission) |
-| `tools.cairn.verification.getTrustedVerifier` | each moderation labeler | which verifier prism trusts, so clients such as Zenith show its badges |
+| `tools.cairn.verification.getTrustedVerifier` | each moderation labeler | which verifier the appview trusts, so clients such as Zenith Social show its badges |
 
-prism trusts the verifier named by the cairn that is its own label
+The appview trusts the verifier named by the cairn that is its own label
 service, and no other. See
 [Moderating](moderating.md#verification-and-badges).
 
@@ -276,43 +283,43 @@ can be reached through a PDS proxy. Your reverse proxy must pass
 Without Umbrae support in the build, or with `[umbrae] enabled = false`,
 every method below answers as if no Umbrae labeler exists.
 
-### For prism: pulling labelers and records
+### For the appview: pulling labelers and records
 
-prism learns of Umbrae labelers and Umbrae twins from cairn itself; there
-is no prism setting that lists them.
+The appview learns of Umbrae labelers and Umbrae twins from cairn itself;
+there is no appview setting that lists them.
 
 | Method | Answers |
 |---|---|
 | `GET tools.cairn.umbrae.listLabelers` | Every active Umbrae labeler, and every disabled one that was once active, each with `id`, `kind` and `state`. Drafts and deleted labelers are left out. A moderation labeler's Umbrae twin is listed with `id` the labeler's public DID and `public: true`. A community labeler also carries `community` (`{app, key}`), its `policy` and, once signed in, its `writer` account. |
-| `POST tools.cairn.umbrae.pullRecords` `{cursor?, limit?}` | The listed labelers' records changed after `cursor`, in order, deletions as `deleted: true`, and the next `cursor`. `limit` is 1 to 1000 (default 500). No cursor is a full pull. A cursor ahead of cairn's own is `400 CursorAhead`: cairn's database was restored, and prism starts a full pull. |
+| `POST tools.cairn.umbrae.pullRecords` `{cursor?, limit?}` | The listed labelers' records changed after `cursor`, in order, deletions as `deleted: true`, and the next `cursor`. `limit` is 1 to 1000 (default 500). No cursor is a full pull. A cursor ahead of cairn's own is `400 CursorAhead`: cairn's database was restored, and the appview starts a full pull. |
 | `POST tools.cairn.umbrae.getImage` `{labeler, cid}` | A profile image's bytes and type, or `400 ImageNotFound`. |
 | `GET tools.cairn.team.getUmbraePostReaders` | Every member holding `horizon.umbrae_posts` on any moderation labeler. |
 
-**Auth.** prism's service token: `iss` exactly `[prism] did`, `aud`
+**Auth.** The appview's service token: `iss` exactly `[prism] did`, `aud`
 exactly `[service] did` (the bare DID, no `#fragment`), `lxm` the method.
 Anything else is `401 AuthenticationRequired`. Every answer is
 `Cache-Control: no-store`.
 
-**What prism does with them:** pull on its own schedule, and show Umbrae
+**What the appview does with them:** pull on its own schedule, and show Umbrae
 labels and profiles to members only. A community labeler's labels go to
 that community's members only. A label with an audience goes to that
 audience only. A label on a repost is shown only to people who may see
 both the repost and the post it reposts.
 
-**Reading Umbrae posts.** cairn reads Umbrae posts from prism alone, over
-its usual signed calls to prism, and only with:
+**Reading Umbrae posts.** cairn reads Umbrae posts from the appview alone,
+over its usual signed calls to the appview, and only with:
 
 ```toml
 [prism]
 umbrae_posts = "read"
 ```
 
-Set it only for a prism that serves Umbrae posts to cairn. At `"off"`,
+Set it only for an appview that serves Umbrae posts to cairn. At `"off"`,
 the default, cairn makes no request about an Umbrae post, and refuses
 every report, flag or event that names one
 (`400 UmbraePostsUnavailable`).
 
-**Community membership.** For a community labeler, cairn asks prism
+**Community membership.** For a community labeler, cairn asks the appview
 `tools.cairn.appview.checkCommunityMembership` `{labeler, did}` before it
 stores a report.
 
@@ -348,11 +355,11 @@ Rules shared by all six methods:
   `com.atproto.server.getServiceAuth`, with `aud` exactly `[service] did`
   and `lxm` the method. The caller is the token's `iss`.
 - **Membership first, for reports.** For the two report methods cairn
-  checks the caller's community membership with prism before it reads the
+  checks the caller's community membership with the appview before it reads the
   request. A non-member gets the same answer as for a labeler that doesn't
   exist. When membership can't be checked, the answer is
   `503 MembershipUnavailable` (`getMyDirectReports` answers with an empty
-  list instead). The four moderation methods don't ask prism: the team is
+  list instead). The four moderation methods don't ask the appview: the team is
   cairn's own roster.
 - **One answer for an unavailable labeler.** An unknown id, a draft or
   disabled labeler, a labeler the caller can't see, and every Umbrae id
@@ -417,8 +424,8 @@ would offer that member. cairn checks everything again on every call.
   kryphocron post is handled by its kryphocron identity, and an Umbrae
   post by its Umbrae layer, as in cairn's own screens; the client always
   names the labeler itself.
-- `reveal` and `umbraePosts` say whether the member holds `horizon.reveal`
-  or `horizon.umbrae_posts` anywhere, so the client can offer Reveal and
+- `reveal` and `umbraePosts` say whether the member holds the Reveal
+  permission or `horizon.umbrae_posts` anywhere, so the client can offer Reveal and
   Umbrae-post reading.
 
 **To draw the panel**, `getDirectLabeler` `{labeler}` gives the label
@@ -594,7 +601,7 @@ labels into community posts.
 cairn keeps link-safety rules (see
 [Moderating](moderating.md#link-safety)) but enforces none of them. A
 **link service** follows the rules and checks the links a client sends
-it; Zenith checks profile links against one, and Horizon runs its own. It reads the rules by polling
+it; Zenith Social checks profile links against one, and Horizon runs its own. It reads the rules by polling
 `tools.ozone.safelink.queryEvents`, in order, from its stored position.
 cairn numbers events in the order they are committed and never changes
 one, so a link service receives every change exactly once.
@@ -718,18 +725,18 @@ cairn's own methods are under `tools.cairn.*`. Their lexicons are in
 | `tools.cairn.team.listPermissions`, `listRoles`, `createRole`, `updateRole`, `reorderRoles`, `deleteRole`, `listAssignments`, `setAssignment`, `setWireDefault`, `getViewer` | each moderation labeler's public host | cairn's roles and permissions |
 | `tools.cairn.team.getMyPermissions` | each moderation labeler's public host | the caller's permissions on that labeler |
 | `tools.cairn.team.getRevealHolders` | each moderation labeler's public host | who may use Reveal |
-| `tools.cairn.verification.getTrustedVerifier` | each moderation labeler's public host | prism |
+| `tools.cairn.verification.getTrustedVerifier` | each moderation labeler's public host | the appview |
 | `tools.cairn.instance.getPrimaryLabeler` | every host | finding the primary labeler's public DID from any of cairn's hosts |
 | `tools.cairn.labeler.notifyAccountCreated`, `notifyRecordWritten`, `notifyAccountReleased` | the primary's public host | Aurora Locus, for the trust link |
-| `tools.cairn.labeler.getKryphocronProfile`, `getKryphocronProfileBlob` | a kryphocron twin's host | prism, for the twin's profile |
-| `/direct/xrpc/tools.cairn.umbrae.*`, `tools.cairn.team.getUmbraePostReaders` | the primary's public host | prism (see [Umbrae](#for-prism-pulling-labelers-and-records)) |
+| `tools.cairn.labeler.getKryphocronProfile`, `getKryphocronProfileBlob` | a kryphocron twin's host | the appview, for the twin's profile |
+| `/direct/xrpc/tools.cairn.umbrae.*`, `tools.cairn.team.getUmbraePostReaders` | the primary's public host | the appview (see [Umbrae](#for-the-appview-pulling-labelers-and-records)) |
 | `/direct/xrpc/tools.cairn.report.*`, `tools.cairn.moderation.*` | the primary's public host | the client (see [Umbrae](#for-the-client-reports-and-moderation)) |
 
 `tools.cairn.report.reasonSet` is not a method but a record: each
 moderation labeler publishes its report reasons, with groups and
 translations, in its own repo.
 
-cairn also calls methods that prism implements, under
+cairn also calls methods that the appview implements, under
 `tools.cairn.appview.*`: `getMemberships`, `getRecordVersions`,
 `listKryphocronPosts`, `getRestoreStates`, `getUmbraeBlob` and
 `checkCommunityMembership`. Their lexicons are in the same folder.
