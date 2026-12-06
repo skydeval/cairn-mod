@@ -1425,8 +1425,7 @@ fn push_event_filters(
                 .strip_prefix(DEFS)
                 .and_then(|n| n.strip_prefix('#'))
                 .unwrap_or(t);
-            if !EVENT_TYPES.contains(&name)
-                && !(ui.hosting_types && HOSTING_TYPES.contains(&name))
+            if !EVENT_TYPES.contains(&name) && !(ui.hosting_types && HOSTING_TYPES.contains(&name))
             {
                 return Err(XrpcError::invalid_request("Invalid event type").into());
             }

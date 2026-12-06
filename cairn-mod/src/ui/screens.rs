@@ -931,4 +931,3 @@ pub(crate) fn reason_name(reasons: &[ReasonOption], token: &str) -> String {
         .find(|r| r.token == token)
         .map_or_else(|| token.to_owned(), |r| r.name.clone())
 }
-

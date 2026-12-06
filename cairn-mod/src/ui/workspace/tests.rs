@@ -282,7 +282,10 @@ async fn a_label_batch(pool: PgPool) {
         .await
         .unwrap();
     assert_eq!(r.status(), 303);
-    assert_eq!(r.headers()["location"], "/ui/activity/batch/batch-1?show=reports%2Chosting");
+    assert_eq!(
+        r.headers()["location"],
+        "/ui/activity/batch/batch-1?show=reports%2Chosting"
+    );
 }
 
 /// More than one chunk is posted chunk by chunk, the next carried in
