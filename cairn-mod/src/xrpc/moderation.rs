@@ -1177,7 +1177,8 @@ pub(crate) async fn event_rows_by_ids(
 
 /// The events the Activity screen lists ([`crate::ui::activity`]): those on
 /// labeler rows `rows` (a labeler's own and its Umbrae layer's, or the one
-/// layer it is narrowed to), every action but `modEventReport`, each on a
+/// layer it is narrowed to), every action but `modEventReport` and the
+/// hosting events (`accountEvent`, `identityEvent`, `recordEvent`), each on a
 /// row the member `did` sees ([`crate::model::labeler::umbrae_gate::sees_sql`]);
 /// newest first, older than event `before` when given, at most `limit`.
 ///
@@ -1193,7 +1194,8 @@ pub(crate) async fn activity_rows(
 ) -> Result<Vec<EventRow>, sqlx::Error> {
     sqlx::query_as(&format!(
         "SELECT {EVENT_COLUMNS} FROM {} JOIN labeler al ON al.id = e.labeler_id
-         WHERE e.action <> 'modEventReport' AND e.labeler_id = ANY($1) AND {}
+         WHERE e.action NOT IN ('modEventReport', 'accountEvent', 'identityEvent', 'recordEvent')
+           AND e.labeler_id = ANY($1) AND {}
            AND ($3::bigint IS NULL OR e.id < $3)
            AND ($4::boolean IS NULL OR starts_with(e.subject_record_path, $5) = $4)
          ORDER BY e.id DESC LIMIT $6",

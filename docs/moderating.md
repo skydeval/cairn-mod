@@ -132,8 +132,9 @@ link.
 
 **Activity** lists the selected labeler's recent moderation events, newest
 first, on every layer, each marked with its layer as the other lists are.
-Reports are left out, since they have their own lists; every other action
-is there: labels, tags, comments, takedowns, mutes and the rest. Each card
+Reports are left out, since they have their own lists, and so are hosting
+changes from the relay log; every action the team takes is there: labels,
+tags, comments, takedowns, mutes and the rest. Each card
 shows the action, who did it, when, what changed, the comment, and the
 subject, which opens its screen.
 

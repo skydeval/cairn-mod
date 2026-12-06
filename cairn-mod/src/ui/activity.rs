@@ -4,7 +4,7 @@
 //! subject up.
 //!
 //! - **What it lists.** Every action but `modEventReport` (reports have
-//!   their own lists), on every layer of the labeler: public, its
+//!   their own lists) and the hosting events, on every layer of the labeler: public, its
 //!   kryphocron identity's and its Umbrae layer's, read together as Home,
 //!   Reports and Queue read them ([`super::layer`]), each card marked with
 //!   its layer where the labeler has more than one. A row of a labeler the

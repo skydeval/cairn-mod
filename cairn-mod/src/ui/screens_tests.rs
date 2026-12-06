@@ -524,7 +524,9 @@ async fn only_an_admin_changes_roles(pool: PgPool) {
         assert_eq!(column(&html, "member", 0).len(), 4);
         assert!(!html.contains("role-form"), "no role form below admin");
     }
-    let (_, html) = e.get("/ui/team", &admin).await;
+    // An admin's Team link opens on the whole team; the role forms are on
+    // a labeler's page.
+    let (_, html) = e.get("/ui/team?labeler=1", &admin).await;
     assert_eq!(
         html.matches("class=\"role-form\"").count(),
         4,
@@ -535,7 +537,7 @@ async fn only_an_admin_changes_roles(pool: PgPool) {
         [ADMIN, MODERATOR, TRIAGE, SERVICE].map(|d| format!("<code class=\"did\">{d}</code>"))
     );
     assert_eq!(
-        column(&html, "member", 2),
+        column(&html, "member", 1),
         ["admin", "moderator", "triage", "admin"]
     );
 
