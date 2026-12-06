@@ -22,6 +22,13 @@ fn form<'a>(page: &'a str, class: &str) -> &'a str {
     &page[at..end]
 }
 
+/// A queue member's entry: its chip (no avatar captured), by DID.
+fn listed(did: &str) -> String {
+    format!(
+        "<li class=\"queue-member\"><span class=\"member-chip\"><span class=\"avatar avatar-none\" aria-hidden=\"true\"></span><code class=\"did\">{did}</code></span>"
+    )
+}
+
 /// The collection marks: every moderable collection is
 /// admitted in every mode; only a collection cairn does not moderate is
 /// marked.
@@ -107,7 +114,7 @@ async fn triage_sees_the_list_only(pool: PgPool) {
     assert!(!html.contains("Strict queue"), "hidden by strict access");
     assert!(html.contains("app.bsky.feed.post"));
     assert!(html.contains(SPAM) && html.contains("trusted"));
-    assert!(html.contains(&format!("<li class=\"queue-member\">{MODERATOR}")));
+    assert!(html.contains(&listed(MODERATOR)), "{html}");
     for f in [
         "create-form",
         "edit-form",
@@ -281,7 +288,7 @@ async fn a_moderator_manages_queues_through_the_service_layer(pool: PgPool) {
         .await;
     assert_eq!(s, 303);
     let (_, html) = e.get("/ui/queues", &m).await;
-    assert!(html.contains(&format!("<li class=\"queue-member\">{MODERATOR}")));
+    assert!(html.contains(&listed(MODERATOR)), "{html}");
     assert!(!form(&html, "leave-form").is_empty());
     let (s, _, _) = e
         .post("/ui/queues/leave", &m, &[("csrf", &m.csrf), ("queue", &qs)])

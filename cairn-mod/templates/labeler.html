@@ -134,8 +134,8 @@
 </section>{% endfor %}
 {% endif %}
 {% if tab == "team" %}
-<p class="muted">Members with a role on this labeler. <a href="/ui/team?labeler={{ id }}">Manage this labeler's team</a>.</p>
-{% if team.is_empty() %}<p class="empty">No member has a role on this labeler.</p>{% else %}<div class="scroll"><table class="team"><thead><tr><th>Member</th><th>Role</th><th>Disabled</th></tr></thead><tbody>{% for m in team %}<tr><td class="name"><code>{{ m.did }}</code></td><td class="name">{{ m.role }}</td><td class="state">{% if m.disabled %}yes{% else %}no{% endif %}</td></tr>{% endfor %}</tbody></table></div>{% endif %}
+<p class="muted">Members with a role on this labeler, or one on every labeler. <a href="/ui/team?labeler={{ id }}">Manage this labeler's team</a>.</p>
+{% if team.is_empty() %}<p class="empty">No member has a role on this labeler.</p>{% else %}<ol class="member-list">{% for m in team %}<li><article class="card list-card member-card">{% include "member_card.html" %}</article></li>{% endfor %}</ol>{% endif %}
 {% endif %}
 </div>
 {% endblock %}

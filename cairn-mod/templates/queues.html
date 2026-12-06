@@ -22,7 +22,7 @@
 <dt>Recommended labels</dt><dd>{{ q.recommended_labels }}</dd></dl>
 <h3>Members</h3>
 {% if q.members.is_empty() %}<p class="empty">No members.</p>{% endif %}
-<ul class="members">{% for m in q.members %}<li class="queue-member">{{ m.did }}{% if m.former %} (former member){% endif %}{% if admin %} <form method="post" action="/ui/queues/leave" class="remove-member" hx-confirm="Remove {{ m.did }} from this queue?" hx-post="/ui/queues/leave">{% call csrf_input() %}<input type="hidden" name="queue" value="{{ q.id }}"><input type="hidden" name="did" value="{{ m.did }}"><button class="danger">Remove</button></form>{% endif %}</li>
+<ul class="members">{% for m in q.members %}<li class="queue-member">{% include "member_chip.html" %}{% if m.former %} <span class="former">former member</span>{% endif %}{% if admin %} <form method="post" action="/ui/queues/leave" class="remove-member" hx-confirm="Remove {{ m.did }} from this queue?" hx-post="/ui/queues/leave">{% call csrf_input() %}<input type="hidden" name="queue" value="{{ q.id }}"><input type="hidden" name="did" value="{{ m.did }}"><button class="danger">Remove</button></form>{% endif %}</li>
 {% endfor %}</ul>
 {% if q.can_join %}<form method="post" action="/ui/queues/join" class="join-form" hx-post="/ui/queues/join">{% call csrf_input() %}<input type="hidden" name="queue" value="{{ q.id }}"><button>Join</button></form>{% endif %}
 {% if q.joined && edit %}<form method="post" action="/ui/queues/leave" class="leave-form" hx-post="/ui/queues/leave">{% call csrf_input() %}<input type="hidden" name="queue" value="{{ q.id }}"><button class="secondary">Leave</button></form>{% endif %}

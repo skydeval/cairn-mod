@@ -851,6 +851,16 @@ async fn author(conn: &mut PgConnection, did: &str) -> Result<Author, sqlx::Erro
     Ok(a)
 }
 
+/// The avatar's public path of account `did`, from its captured profile
+/// record, or empty: a member's card and chip.
+///
+/// # Errors
+///
+/// A database error.
+pub async fn avatar(conn: &mut PgConnection, did: &str) -> Result<String, sqlx::Error> {
+    Ok(author(conn, did).await?.avatar)
+}
+
 /// The compact post `uri` (a thread's ancestor or a context entry): its
 /// author and newest captured version, or a stub when cairn holds none.
 ///

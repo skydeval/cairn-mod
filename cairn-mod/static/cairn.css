@@ -988,6 +988,35 @@ form.events-filters .more-filters-body, form.compact-filters .more-filters-body 
 .list-card details.ids { margin-top: 0.45rem; font-size: 0.82rem; }
 .list-card form.card-add { margin: 0.45rem 0 0; }
 .list-card form.card-add button { font-size: 0.8rem; padding: 0.2rem 0.65rem; }
+/* Member cards and chips: the Team screen, a labeler's Team tab
+   (templates/member_card.html) and the Queues screen's members
+   (templates/member_chip.html). Avatar and handle, the role as a pill,
+   extra roles as chips, the state as a pill; the controls folded under
+   "Change", Remove last. */
+ol.member-list { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 0.6rem; }
+ol.member-list > li { margin: 0; }
+.card.member-card { padding: 0.8rem 1rem; margin: 0; }
+.member-head { display: flex; flex-wrap: wrap; align-items: center; gap: 0.4rem 0.75rem; }
+.member-head .card-chips { margin: 0; }
+.member-chip { display: inline-flex; align-items: center; gap: 0.45rem; min-width: 0; overflow-wrap: anywhere; }
+.member-chip .avatar { display: inline-block; flex: none; width: 1.5rem; height: 1.5rem; border-radius: 999px; object-fit: cover; background: var(--pill); border: 1px solid var(--line); }
+.member-card .member-chip .avatar { width: 2.25rem; height: 2.25rem; }
+.member-chip code.did { font-family: inherit; font-size: inherit; font-weight: 600; background: none; padding: 0; color: var(--fg-strong); }
+.pill.role { background: var(--accent-subtle); color: var(--accent); }
+details.member-change { margin-top: 0.5rem; font-size: 0.9rem; }
+details.member-change > summary { cursor: pointer; color: var(--muted); width: max-content; }
+.member-controls { display: flex; flex-wrap: wrap; align-items: center; gap: 0.5rem 0.75rem; margin-top: 0.5rem; }
+.member-controls form { display: inline-flex; flex-wrap: wrap; align-items: center; gap: 0.35rem; margin: 0; }
+.member-controls select { width: auto; }
+.member-controls button { margin: 0; padding: 0.3rem 0.7rem; font-size: 0.85rem; }
+.member-controls form.member-remove { margin-left: auto; }
+.card.team-add-card { padding: 0.9rem 1.1rem; margin-bottom: 1rem; }
+form.team-add { display: flex; flex-wrap: wrap; align-items: flex-end; gap: 0.5rem 0.75rem; margin: 0; }
+form.team-add label { flex: 1 1 12rem; }
+form.team-add button { margin: 0; }
+form.team-add p.muted { flex-basis: 100%; margin: 0; font-size: 0.85rem; }
+ul.members { list-style: none; padding: 0; display: flex; flex-wrap: wrap; gap: 0.4rem 0.75rem; }
+ul.members > li.queue-member { display: inline-flex; flex-wrap: wrap; align-items: center; gap: 0.35rem; margin: 0; }
 .card.events ol.event-list { gap: 0; }
 .card.events ol.event-list > li { padding: 0.6rem 0; border-top: 1px solid var(--line); }
 .card.events ol.event-list > li:first-child { border-top: 0; padding-top: 0; }

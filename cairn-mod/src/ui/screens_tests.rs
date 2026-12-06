@@ -168,23 +168,20 @@ fn unescape(s: &str) -> String {
         .replace("&amp;", "&")
 }
 
-/// Column `col` (0-based) of every `<tr class="{class}">` row, the pill
-/// markup around a state or role stripped.
-fn column(html: &str, class: &str, col: usize) -> Vec<String> {
-    html.split(&format!("<tr class=\"{class}\">"))
+/// Every member card of the Team screen, in order: its account as shown
+/// (a DID without a verified handle) and its role pill.
+fn member_cards(html: &str) -> Vec<(String, String)> {
+    html.split("<article class=\"card list-card member-card\">")
         .skip(1)
-        .map(|row| {
-            let cell = row.split("<td").nth(col + 1).unwrap();
-            let text = cell.split_once('>').unwrap().1;
-            let text = text.split("</td>").next().unwrap();
-            let text = match text.strip_prefix("<span class=\"pill") {
-                Some(pill) => {
-                    let inner = pill.split_once('>').unwrap().1;
-                    inner.strip_suffix("</span>").unwrap_or(inner)
-                }
-                None => text,
+        .map(|card| {
+            let between = |start: &str, end: &str| {
+                let at = card.split_once(start).unwrap().1;
+                unescape(at.split_once(end).unwrap().0)
             };
-            unescape(text)
+            (
+                between("<code class=\"did\">", "</code>"),
+                between("<span class=\"pill role\">", "</span>"),
+            )
         })
         .collect()
 }
@@ -560,7 +557,7 @@ async fn only_an_admin_changes_roles(pool: PgPool) {
     for who in [&triage, &moderator] {
         let (status, html) = e.get("/ui/team", who).await;
         assert_eq!(status, 200);
-        assert_eq!(column(&html, "member", 0).len(), 4);
+        assert_eq!(member_cards(&html).len(), 4);
         assert!(!html.contains("role-form"), "no role form below admin");
     }
     // An admin's Team link opens on the whole team; the role forms are on
@@ -572,12 +569,14 @@ async fn only_an_admin_changes_roles(pool: PgPool) {
         "a form per member (the service DID's is refused on submit)"
     );
     assert_eq!(
-        column(&html, "member", 0),
-        [ADMIN, MODERATOR, TRIAGE, SERVICE].map(|d| format!("<code class=\"did\">{d}</code>"))
-    );
-    assert_eq!(
-        column(&html, "member", 1),
-        ["admin", "moderator", "triage", "admin"]
+        member_cards(&html),
+        [
+            (ADMIN, "admin"),
+            (MODERATOR, "moderator"),
+            (TRIAGE, "triage"),
+            (SERVICE, "admin"),
+        ]
+        .map(|(d, r)| (d.to_owned(), r.to_owned()))
     );
 
     // Triage and moderator: refused with a valid CSRF token; nothing changes.

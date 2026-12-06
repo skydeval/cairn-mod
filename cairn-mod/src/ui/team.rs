@@ -19,6 +19,11 @@
 //!   instance role, disable and re-enable roster-wide, remove from the team
 //!   (every role).
 //!
+//! Each member is a card ([`TeamLine`], `templates/member_card.html`, shared
+//! with a labeler's Team tab): avatar and handle, the role as a pill, extra
+//! roles as chips, the state as a pill; the controls folded under "Change",
+//! Remove last. The owner's card has none.
+//!
 //! Every action goes through the service layer: the role hierarchy, a
 //! `config_change` row per change, nothing written on a refusal. A handle
 //! is resolved both ways; the DID is stored, the handle shown.
@@ -270,18 +275,27 @@ pub async fn switch(State(st): State<UiState>, headers: HeaderMap, body: Bytes) 
     no_store(see_other(&safe_to(f.get("to"))))
 }
 
-/// One member line of the Team screen.
+/// One member card of the Team screen and of a labeler's Team tab
+/// (`templates/member_card.html`).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TeamLine {
-    /// The DID.
+    /// The DID (shown by its handle).
     pub did: String,
     /// The handle cairn knows, or empty.
     pub handle: String,
+    /// The avatar's public path, or empty.
+    pub avatar: String,
     /// The instance role's name, or empty.
     pub instance_role: String,
-    /// The role on the labeler (labeler view), or every labeler's (instance
-    /// view, `name: role` joined).
+    /// The role on the labeler (labeler view), or empty.
     pub role: String,
+    /// The role the card's pill shows, or empty: the role on the labeler
+    /// (else the instance role) in the labeler view, the instance role in
+    /// the instance view.
+    pub pill: String,
+    /// The card's small chips: the instance role beside a labeler role, or
+    /// each labeler's role (`name: role`, instance view).
+    pub extras: Vec<String>,
     /// The labeler's `disabled` flag (labeler view).
     pub flagged: bool,
     /// The roster-wide disable.
@@ -332,12 +346,18 @@ pub struct TeamQuery {
     pub done: String,
 }
 
-type LineRow = (String, Option<String>, String, String, bool, bool);
+type LineRow = (String, Option<String>, String, String, Vec<String>, bool, bool);
 
-async fn labeler_lines(pool: &PgPool, labeler: i64) -> Result<Vec<TeamLine>, sqlx::Error> {
+/// Every member with a role on `labeler` (or "disabled here" there) or an
+/// instance role, as cards: the Team screen's labeler view and the
+/// labeler's Team tab.
+pub(crate) async fn labeler_lines(
+    pool: &PgPool,
+    labeler: i64,
+) -> Result<Vec<TeamLine>, sqlx::Error> {
     let rows: Vec<LineRow> = sqlx::query_as(
         "SELECT m.did, m.handle, coalesce(ir.name, ''), coalesce(lr.name, ''),
-                coalesce(mr.disabled, false), m.disabled
+                ARRAY[]::text[], coalesce(mr.disabled, false), m.disabled
          FROM member m
          LEFT JOIN member_role mr ON mr.member_did = m.did AND mr.labeler_id = $1
          LEFT JOIN role lr ON lr.id = mr.role_id
@@ -349,19 +369,19 @@ async fn labeler_lines(pool: &PgPool, labeler: i64) -> Result<Vec<TeamLine>, sql
     .bind(labeler)
     .fetch_all(pool)
     .await?;
-    Ok(rows.into_iter().map(line).collect())
+    with_avatars(pool, rows.into_iter().map(|r| line(r, false)).collect()).await
 }
 
 /// Every member, with their role on each labeler the viewer `did` sees.
 async fn instance_lines(pool: &PgPool, did: &str) -> Result<Vec<TeamLine>, sqlx::Error> {
     let rows: Vec<LineRow> = sqlx::query_as(&format!(
-        "SELECT m.did, m.handle, coalesce(ir.name, ''),
-                coalesce((SELECT string_agg(l.display_name || ': ' || coalesce(r.name, '-')
-                                            || CASE WHEN mr.disabled THEN ' (disabled)' ELSE '' END,
-                                            ', ' ORDER BY l.id)
+        "SELECT m.did, m.handle, coalesce(ir.name, ''), ''::text,
+                coalesce((SELECT array_agg(l.display_name || ': ' || coalesce(r.name, '-')
+                                           || CASE WHEN mr.disabled THEN ' (disabled here)' ELSE '' END
+                                           ORDER BY l.id)
                           FROM member_role mr JOIN labeler l ON l.id = mr.labeler_id
                           LEFT JOIN role r ON r.id = mr.role_id
-                          WHERE mr.member_did = m.did AND {}), ''),
+                          WHERE mr.member_did = m.did AND {}), ARRAY[]::text[]),
                 false, m.disabled
          FROM member m
          LEFT JOIN role ir ON ir.id = m.instance_role_id
@@ -374,19 +394,44 @@ async fn instance_lines(pool: &PgPool, did: &str) -> Result<Vec<TeamLine>, sqlx:
     .bind(did)
     .fetch_all(pool)
     .await?;
-    Ok(rows.into_iter().map(line).collect())
+    with_avatars(pool, rows.into_iter().map(|r| line(r, true)).collect()).await
 }
 
-fn line(r: LineRow) -> TeamLine {
-    let (did, handle, instance_role, role, flagged, disabled) = r;
+/// A card of the instance view (`instance`) or a labeler's.
+fn line(r: LineRow, instance: bool) -> TeamLine {
+    let (did, handle, instance_role, role, labeler_roles, flagged, disabled) = r;
+    let (pill, extras) = if instance {
+        (instance_role.clone(), labeler_roles)
+    } else if role.is_empty() {
+        (instance_role.clone(), vec!["every labeler".to_owned()])
+    } else if instance_role.is_empty() {
+        (role.clone(), Vec::new())
+    } else {
+        (role.clone(), vec![format!("{instance_role} on every labeler")])
+    };
     TeamLine {
         did,
         handle: handle.unwrap_or_default(),
+        avatar: String::new(),
         instance_role,
         role,
+        pill,
+        extras,
         flagged,
         disabled,
     }
+}
+
+/// `lines` with each member's avatar, from its captured profile.
+async fn with_avatars(
+    pool: &PgPool,
+    mut lines: Vec<TeamLine>,
+) -> Result<Vec<TeamLine>, sqlx::Error> {
+    let mut conn = pool.acquire().await?;
+    for l in &mut lines {
+        l.avatar = super::preview::avatar(&mut conn, &l.did).await?;
+    }
+    Ok(lines)
 }
 
 async fn powers(pool: &PgPool, did: &str, labeler: i64) -> Result<(bool, bool), sqlx::Error> {

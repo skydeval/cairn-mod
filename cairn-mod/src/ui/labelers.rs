@@ -886,17 +886,6 @@ pub struct KeysView {
     pub active: bool,
 }
 
-/// One member with a role on the labeler.
-#[derive(Debug, Clone)]
-pub struct TeamRow {
-    /// The member.
-    pub did: String,
-    /// The role's name, or empty.
-    pub role: String,
-    /// Disabled on this labeler.
-    pub disabled: bool,
-}
-
 #[derive(Template)]
 #[template(path = "labeler.html")]
 struct LabelerTemplate<'a> {
@@ -921,7 +910,8 @@ struct LabelerTemplate<'a> {
     /// The reasons shown, by group.
     reason_groups: Vec<ReasonGroupView>,
     keys: Vec<KeysView>,
-    team: Vec<TeamRow>,
+    /// The Team tab's member cards.
+    team: Vec<super::team::TeamLine>,
     has_kryphocron_twin: bool,
     /// What apps can report to it (the Overview of a moderation labeler).
     reportable: Option<super::reportable::Reportable>,
@@ -1227,22 +1217,7 @@ async fn labeler_page_with(
         }
         let mut team = Vec::new();
         if tab == "team" {
-            let rows: Vec<(String, Option<String>, bool)> = sqlx::query_as(
-                "SELECT m.member_did, r.name, m.disabled FROM member_role m
-                 LEFT JOIN role r ON r.id = m.role_id
-                 WHERE m.labeler_id = $1 ORDER BY m.member_did",
-            )
-            .bind(id)
-            .fetch_all(&st.pool)
-            .await?;
-            team = rows
-                .into_iter()
-                .map(|(did, role, disabled)| TeamRow {
-                    did,
-                    role: role.unwrap_or_default(),
-                    disabled,
-                })
-                .collect();
+            team = super::team::labeler_lines(&st.pool, id).await?;
         }
         Ok::<_, sqlx::Error>((
             status,

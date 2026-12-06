@@ -27,6 +27,8 @@
 //! the screen, a refusal answers its status with the error name and
 //! message.
 
+use std::collections::{BTreeSet, HashMap};
+
 use askama::Template;
 use axum::body::Bytes;
 use axum::extract::State;
@@ -64,8 +66,10 @@ pub struct CollectionOption {
 /// One member of a queue.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct QueueMember {
-    /// The DID.
+    /// The DID (shown by its handle).
     pub did: String,
+    /// The avatar's public path, or empty.
+    pub avatar: String,
     /// No longer an active team member.
     pub former: bool,
 }
@@ -217,6 +221,14 @@ async fn lines(
     }
     let dids: Vec<String> = members.iter().map(|(_, d)| d.clone()).collect();
     let active = active_members(pool, labeler_id, &dids).await?;
+    // Each member's avatar, read once for the page.
+    let mut avatars: HashMap<&str, String> = HashMap::new();
+    if !dids.is_empty() {
+        let mut conn = pool.acquire().await?;
+        for d in dids.iter().map(String::as_str).collect::<BTreeSet<_>>() {
+            avatars.insert(d, super::preview::avatar(&mut conn, d).await?);
+        }
+    }
     let qids: Vec<i32> = queues.iter().map(|q| q.id).collect();
     let stats = crate::stats::read::queues_today(pool, labeler_id, &qids).await?;
     let edit = role.has(Permission::ReportsManage);
@@ -229,6 +241,7 @@ async fn lines(
                 .filter(|(id, _)| *id == q.id)
                 .map(|(_, d)| QueueMember {
                     did: d.clone(),
+                    avatar: avatars.get(d.as_str()).cloned().unwrap_or_default(),
                     former: !active.contains(d),
                 })
                 .collect();
