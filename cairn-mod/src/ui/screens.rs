@@ -39,7 +39,7 @@ use serde::Deserialize;
 
 use super::status::StatusView;
 use super::subject_cards::{Card, Chip, Column as CardColumn, Fact, Laid, Row};
-use super::{UiState, no_store, page, render, signed_in};
+use super::{UiState, no_store, page, render};
 use crate::auth::privacy::Privacy;
 use crate::error::Error;
 use crate::model::subject::{StatusKey, keys, sql};
