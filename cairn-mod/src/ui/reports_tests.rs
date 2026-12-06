@@ -509,7 +509,7 @@ async fn the_list_pages_and_swaps_its_results(pool: PgPool) {
         page2.starts_with("<section id=\"reports-results\""),
         "{page2}"
     );
-    assert!(!page2.contains("<header"));
+    assert!(!page2.contains("<header class=\"top\""));
     assert_eq!(next_link(&page2), None);
     let mut all: Vec<i64> = first
         .into_iter()

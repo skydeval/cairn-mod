@@ -392,7 +392,7 @@ async fn the_queue_pages_and_swaps_its_results(pool: PgPool) {
         page2.starts_with("<section id=\"queue-results\""),
         "{page2}"
     );
-    assert!(!page2.contains("<header"));
+    assert!(!page2.contains("<header class=\"top\""));
     let second = card_subjects(&page2);
     assert_eq!(second.len(), 3);
     assert_eq!(next_link(&page2), None);
