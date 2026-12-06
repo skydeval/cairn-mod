@@ -116,7 +116,7 @@ async fn a_live_save_answers_the_card_alone(pool: PgPool) {
     assert_eq!(r.headers()["cache-control"], "no-store");
     let body = unescape(&r.text().await.unwrap());
     assert!(
-        body.starts_with("<section class=\"card\" id=\"add-policy\" hx-target=\"this\">"),
+        body.starts_with("<section class=\"card add-card\" id=\"add-policy\" hx-target=\"this\">"),
         "{body}"
     );
     assert!(!body.contains("<!doctype") && !body.contains("<nav class=\"sidebar\""));
