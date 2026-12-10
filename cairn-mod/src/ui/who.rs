@@ -8,6 +8,9 @@
 //! `alsoKnownAs`; the DID is shown until one verifies, or when none does.
 //! The check runs in the background, so no page waits for it; it runs only
 //! once [`install`] has been given the sign-in flows (`cairn serve`).
+//!
+//! The line also names the labeler the session is working on, read at each
+//! request, so every screen says which labeler an action lands on.
 
 use std::collections::HashMap;
 use std::sync::{LazyLock, Mutex, OnceLock, PoisonError};
@@ -32,6 +35,9 @@ struct Line {
     /// The instance role (its name, and whether it is the built-in owner),
     /// read at each request.
     instance: Option<(String, bool)>,
+    /// The name of the labeler the session works on (an Umbrae layer's
+    /// labeler's name for its layer), read at each request.
+    labeler: Option<String>,
     /// When the handle was last checked.
     at: Instant,
 }
@@ -72,14 +78,24 @@ fn badge_of(instance: Option<(String, bool)>, here: &str) -> String {
 ///
 /// A database error.
 pub async fn note(pool: &PgPool, s: &Session) -> Result<(), sqlx::Error> {
-    let row: Option<(Option<String>, Option<String>, Option<String>)> = sqlx::query_as(
-        "SELECT m.handle, ir.name, ir.built_in::text FROM member m
+    type Row = (
+        Option<String>,
+        Option<String>,
+        Option<String>,
+        Option<String>,
+    );
+    let row: Option<Row> = sqlx::query_as(
+        "SELECT m.handle, ir.name, ir.built_in::text,
+                (SELECT coalesce(p.display_name, l.display_name) FROM labeler l
+                 LEFT JOIN labeler p ON p.id = l.umbrae_twin_of WHERE l.id = $2)
+         FROM member m
          LEFT JOIN role ir ON ir.id = m.instance_role_id WHERE m.did = $1",
     )
     .bind(&s.did)
+    .bind(s.labeler_id)
     .fetch_optional(pool)
     .await?;
-    let (stored, instance, built_in) = row.unwrap_or_default();
+    let (stored, instance, built_in, labeler) = row.unwrap_or_default();
     let instance = instance.map(|n| (n, built_in.as_deref() == Some("owner")));
     let check = {
         let mut all = lines();
@@ -95,6 +111,7 @@ pub async fn note(pool: &PgPool, s: &Session) -> Result<(), sqlx::Error> {
                 // Until verified again, the handle verified before.
                 handle: previous.as_ref().and_then(|p| p.handle.clone()),
                 instance,
+                labeler,
                 at: match &previous {
                     Some(p) if !check => p.at,
                     _ => Instant::now(),
@@ -156,6 +173,15 @@ pub fn name(csrf: impl AsRef<str>, did: impl AsRef<str>) -> String {
 pub fn badge(csrf: impl AsRef<str>, role: impl AsRef<str>) -> String {
     let instance = lines().get(csrf.as_ref()).and_then(|l| l.instance.clone());
     badge_of(instance, role.as_ref())
+}
+
+/// The name of the labeler the session whose CSRF token is `csrf` works
+/// on; empty before its first request is noted.
+pub fn labeler(csrf: impl AsRef<str>) -> String {
+    lines()
+        .get(csrf.as_ref())
+        .and_then(|l| l.labeler.clone())
+        .unwrap_or_default()
 }
 
 #[cfg(test)]
@@ -237,11 +263,14 @@ mod tests {
                 did: did.into(),
                 handle: Some("me.test".into()),
                 instance: Some(("owner".into(), true)),
+                labeler: Some("Example moderation".into()),
                 at: Instant::now(),
             },
         );
         assert_eq!(name("a-session", did), "me.test");
         assert_eq!(badge("a-session", "admin"), "owner");
+        assert_eq!(labeler("a-session"), "Example moderation");
+        assert_eq!(labeler("no-such-session"), "");
         assert_eq!(
             name("a-session", "did:plc:someoneelsezaaaaaaaaaaaa"),
             "did:plc:someoneelsezaaaaaaaaaaaa"

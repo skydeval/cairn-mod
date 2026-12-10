@@ -665,6 +665,26 @@ async fn only_an_admin_changes_roles(pool: PgPool) {
     )));
 }
 
+/// Every screen's side menu names the labeler the member is working on,
+/// linking to the switcher.
+#[crate::testing::cairn_test]
+async fn every_screen_names_the_labeler_worked_on(pool: PgPool) {
+    let e = env(&pool).await;
+    let t = signed_in_as(&pool, TRIAGE, Role::Triage).await;
+    let name: String = sqlx::query_scalar("SELECT display_name FROM labeler WHERE is_primary")
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    let line = format!(
+        "<a class=\"working-on\" href=\"/ui/labeler\" title=\"Switch labeler\"><span class=\"working-on-label\">Working on</span> <strong>{name}</strong></a>"
+    );
+    for path in ["/ui", "/ui/reports", "/ui/activity", "/ui/team"] {
+        let (status, html) = e.get(path, &t).await;
+        assert_eq!(status, 200, "{path}");
+        assert!(html.contains(&line), "{path}");
+    }
+}
+
 #[crate::testing::cairn_test]
 async fn htmx_is_served_by_cairn_with_its_integrity_hash(pool: PgPool) {
     use sha2::Digest;

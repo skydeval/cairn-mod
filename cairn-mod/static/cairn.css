@@ -621,6 +621,10 @@ textarea { min-height: 4.5rem; resize: vertical; }
 .sidebar .brand-name { display: inline-flex; align-items: center; gap: 8px; }
 .sidebar .brand-name svg { color: var(--side-accent); flex: none; }
 .sidebar .who .pill { background: var(--side-current); color: var(--side-accent); padding: 0 8px; font-size: 11.52px; margin-left: 4px; }
+.sidebar .working-on { flex-basis: 100%; display: block; margin-top: 2px; padding: 6px 10px; border-radius: 8px; background: var(--side-current); color: var(--side-fg); font-weight: 400; font-size: 13.12px; letter-spacing: normal; text-decoration: none; overflow-wrap: anywhere; }
+.sidebar .working-on strong { color: var(--side-accent); font-weight: 600; }
+.sidebar .working-on-label { color: var(--side-muted); }
+.sidebar .working-on:hover, .sidebar .working-on:focus-visible { outline: 1px solid var(--side-accent); }
 .layout main > .eyebrow { margin-bottom: 0.25rem; }
 .eyebrow a { color: inherit; }
 .eyebrow a:hover { text-decoration: underline; }

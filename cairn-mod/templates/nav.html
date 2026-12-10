@@ -1,6 +1,7 @@
 <nav class="sidebar" aria-label="cairn menu">
 <div class="brand"><span class="brand-name">{% include "mark.html" %}<span>cairn</span></span>
 <p class="who" title="{{ did }}"><span class="who-name">{{ crate::ui::who::name(csrf, did) }}</span> <span class="pill role">{{ crate::ui::who::badge(csrf, role) }}</span></p>
+{% let working_on = crate::ui::who::labeler(csrf) %}{% if !working_on.is_empty() %}<a class="working-on" href="/ui/labeler" title="Switch labeler"><span class="working-on-label">Working on</span> <strong>{{ working_on }}</strong></a>{% endif %}
 </div>
 <form class="nav-search" role="search" method="get" action="/ui/subject"><input type="search" name="subject" aria-label="Search for an account or post" placeholder="Search: a handle, DID or post link" autocomplete="off" spellcheck="false" required></form>
 <ul class="nav-primary" aria-label="Main">
