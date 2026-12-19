@@ -280,8 +280,8 @@ impl Env {
                 ],
             )
             .await;
-        assert_eq!(r.status(), 303, "{:?}", r.text().await);
-        r.headers()["location"].to_str().unwrap().to_owned()
+        assert_eq!(r.status(), 200);
+        crate::ui::leaves_for(&r.text().await.unwrap())
     }
 
     /// The account approves at the PDS: the callback's query pairs.
@@ -1132,8 +1132,8 @@ async fn an_unpublish_deletes_both_records_revokes_and_stores_no_secret(pool: Pg
             ],
         )
         .await;
-    assert_eq!(r.status(), 303, "{:?}", r.text().await);
-    let to = r.headers()["location"].to_str().unwrap().to_owned();
+    assert_eq!(r.status(), 200);
+    let to = crate::ui::leaves_for(&r.text().await.unwrap());
     let back = e.approve(&to).await;
     let code = q(&back, "code").to_owned();
     let r = e.callback(&back).await;
@@ -2098,8 +2098,8 @@ async fn a_released_trust_link_account_signs_in_again(pool: PgPool) {
     let html = e.screen().await;
     assert!(!section(&html, "public").contains("locked to cairn"));
     let r = e.publish_with(&plan).await;
-    assert_eq!(r.status(), 303, "{:?}", r.text().await);
-    let to = r.headers()["location"].to_str().unwrap().to_owned();
+    assert_eq!(r.status(), 200);
+    let to = crate::ui::leaves_for(&r.text().await.unwrap());
     assert!(to.contains(crate::stubs::oauth::AUTHORIZE_PATH), "{to}");
     assert!(e.oauth_started());
 }

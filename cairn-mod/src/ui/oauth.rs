@@ -452,6 +452,14 @@ pub enum FlowKind {
     LabelWriter,
 }
 
+/// Log a callback that came back without a code: the flow's `kind`, whose it
+/// was (empty when unknown) and the `error` the authorization server gave,
+/// cut short and quoted, since anyone can write it.
+pub fn log_incomplete(kind: FlowKind, did: &str, error: Option<&str>) {
+    let error: String = error.unwrap_or_default().chars().take(64).collect();
+    tracing::warn!(event = "oauth_sign_in_incomplete", kind = ?kind, did = %did, error = ?error);
+}
+
 /// A started flow taken back at its callback ([`Flows::take`]): what the
 /// code exchange needs. The verifier and the DPoP key are held only here,
 /// in memory, and zeroized when it drops. Its `Debug` shows neither.
@@ -954,6 +962,7 @@ impl Flows {
                     .map(str::to_owned)
             })
             .ok_or(OAuthError::Refused)?;
+        tracing::info!(event = "oauth_sign_in_started", kind = ?kind, did = %did, issuer = %server.issuer);
         let mut to = server.authorize.clone();
         to.query_pairs_mut()
             .append_pair("client_id", &self.client.client_id())
@@ -1001,6 +1010,15 @@ impl Flows {
             return Err(OAuthError::Mismatch);
         }
         Ok(g)
+    }
+
+    /// Whose pending flow `state` is, if any; the flow stays.
+    pub fn pending_did(&self, state: &str) -> Option<String> {
+        self.pending
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .get(state)
+            .map(|g| g.did.clone())
     }
 
     /// Drop the pending flow of `state`, if any (a publish session ended

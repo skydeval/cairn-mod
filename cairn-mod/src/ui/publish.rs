@@ -1642,7 +1642,7 @@ pub async fn start(
         Ok((state, to)) => {
             session.state = state;
             p.put(session);
-            no_store(see_other(to.as_str()))
+            no_store(super::leave_for(&to))
         }
         Err(e) => {
             let refused = e == OAuthError::ScopeRefused;
@@ -1820,7 +1820,7 @@ pub async fn unpublish_start(
         Ok((state, to)) => {
             session.state = state;
             p.put(session);
-            no_store(see_other(to.as_str()))
+            no_store(super::leave_for(&to))
         }
         Err(e) => {
             let refused = e == OAuthError::ScopeRefused;
@@ -1992,6 +1992,8 @@ pub async fn callback(State(st): State<UiState>, Query(q): Query<Callback>) -> R
     };
     let (Some(code), Some(iss)) = (q.code, q.iss) else {
         // Denied, or no code: end it; nothing was issued.
+        let who = st.flows.pending_did(&state).unwrap_or_default();
+        super::oauth::log_incomplete(FlowKind::Publish, &who, q.error.as_deref());
         st.flows.forget(&state);
         if let Some(s) = p.take_state(&state) {
             let reason = if q.error.as_deref() == Some("access_denied") {

@@ -401,8 +401,12 @@ impl Env {
             .send()
             .await
             .unwrap();
-        assert_eq!(r.status(), 303);
-        let to = r.headers()["location"].to_str().unwrap().to_owned();
+        // A page that moves on, not a 303: `form-action 'self'` stops a form
+        // post's redirect to another site.
+        assert_eq!(r.status(), 200);
+        assert!(r.headers().get("location").is_none());
+        assert_eq!(r.headers()["cache-control"], "no-store");
+        let to = super::leaves_for(&r.text().await.unwrap());
         assert!(
             to.starts_with(&format!("{}/authorize?", self.stub.url())),
             "{to}"

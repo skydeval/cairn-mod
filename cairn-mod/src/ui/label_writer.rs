@@ -731,7 +731,7 @@ pub async fn sign_in(
                     parked: None,
                 },
             );
-            no_store(see_other(to.as_str()))
+            no_store(super::leave_for(&to))
         }
         Err(OAuthError::ScopeRefused) => refused(StatusCode::BAD_GATEWAY, NO_SUPPORT),
         Err(e) => refused(
@@ -747,6 +747,7 @@ pub struct Callback {
     state: Option<String>,
     code: Option<String>,
     iss: Option<String>,
+    error: Option<String>,
 }
 
 #[derive(Template)]
@@ -768,6 +769,8 @@ pub async fn callback(State(st): State<UiState>, ext: Ext, Query(q): Query<Callb
         return refused(StatusCode::BAD_REQUEST, "The sign-in was not completed.");
     };
     let (Some(code), Some(iss)) = (q.code, q.iss) else {
+        let who = st.flows.pending_did(&state).unwrap_or_default();
+        super::oauth::log_incomplete(FlowKind::LabelWriter, &who, q.error.as_deref());
         st.flows.forget(&state);
         w.drop_state(&state);
         return refused(
@@ -780,6 +783,7 @@ pub async fn callback(State(st): State<UiState>, ext: Ext, Query(q): Query<Callb
         Ok(g) => g,
         Err(e) => {
             w.drop_state(&state);
+            tracing::warn!(event = "label_writer_callback_refused", error = %e);
             return refused(StatusCode::BAD_REQUEST, &format!("{e}; nothing was kept."));
         }
     };

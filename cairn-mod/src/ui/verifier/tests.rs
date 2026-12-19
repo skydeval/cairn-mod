@@ -86,10 +86,11 @@ impl Env {
     /// Continue page from the callback (no cookie, as a browser arrives
     /// from another site): `(pid, token)`.
     async fn parked(&self, admin: &Who) -> (String, String) {
-        let (s, to, body) = self
+        let (s, _, body) = self
             .post(SIGN_IN_PATH, Some(admin), &[("csrf", admin.csrf.as_str())])
             .await;
-        assert_eq!(s, 303, "{body}");
+        assert_eq!(s, 200, "{body}");
+        let to = crate::ui::leaves_for(&body);
         let r = self.http.get(&to).send().await.unwrap();
         assert_eq!(r.status(), 303, "{:?}", r.text().await);
         let back = url::Url::parse(r.headers()["location"].to_str().unwrap()).unwrap();

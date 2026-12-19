@@ -65,7 +65,7 @@ impl Env {
     /// reach the Continue page from the callback: `(pid, token)`.
     async fn parked(&self, admin: &Who, id: i64) -> (String, String) {
         let path = SIGN_IN_PATH.replace("{id}", &id.to_string());
-        let (s, to, body) = self
+        let (s, _, body) = self
             .post(
                 &path,
                 admin,
@@ -75,7 +75,8 @@ impl Env {
                 ],
             )
             .await;
-        assert_eq!(s, 303, "{body}");
+        assert_eq!(s, 200, "{body}");
+        let to = crate::ui::leaves_for(&body);
         let r = self.http.get(&to).send().await.unwrap();
         assert_eq!(r.status(), 303, "{:?}", r.text().await);
         let back = url::Url::parse(r.headers()["location"].to_str().unwrap()).unwrap();

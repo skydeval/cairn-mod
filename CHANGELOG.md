@@ -5,6 +5,21 @@ All notable changes to this project are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## Unreleased
+
+### Fixed
+
+- **Signing in from Chrome.** Pressing Sign in did nothing in Chrome and
+  browsers built on it: the page's security policy stopped the form's
+  redirect to the account's authorization server. cairn now answers with a
+  page that moves on by itself. The publish, verifier and community labeler
+  sign-ins are fixed the same way.
+
+### Changed
+
+- Every sign-in that starts, and every one that comes back without an
+  approval, is logged (`oauth_sign_in_started`, `oauth_sign_in_incomplete`).
+
 ## 0.3.0 - 2026-12-06
 
 Moderating from the client, and one calm look across every screen.

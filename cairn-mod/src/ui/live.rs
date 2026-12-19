@@ -313,7 +313,7 @@ fn notice(from: &HeaderMap, text: &str) -> Response {
     )
 }
 
-fn escape(s: &str) -> String {
+pub(super) fn escape(s: &str) -> String {
     let mut out = String::with_capacity(s.len());
     for c in s.chars() {
         match c {

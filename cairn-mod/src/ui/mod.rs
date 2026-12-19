@@ -278,6 +278,43 @@ fn continue_to(to: &'static str) -> Response {
         .into_response()
 }
 
+/// A `200` page that leaves for the authorization server at `to` at once (a
+/// meta refresh, with a link as the fallback). It answers a form post, so it
+/// is not a `303`: the pages' `form-action 'self'` also covers where a form
+/// post is redirected, and Chrome stops such a redirect to another site
+/// without a word. A navigation that the answer page starts is not a form's.
+fn leave_for(to: &url::Url) -> Response {
+    if !matches!(to.scheme(), "https" | "http") {
+        return page(
+            StatusCode::BAD_GATEWAY,
+            "sign in",
+            "The authorization server's address is not a web address.",
+        );
+    }
+    let to = live::escape(to.as_str());
+    let body = format!(
+        "<!doctype html><html lang=\"en\"><head><meta charset=\"utf-8\">\
+         <meta http-equiv=\"refresh\" content=\"0;url={to}\">\
+         <title>cairn: sign in</title></head>\
+         <body><p><a href=\"{to}\">Continue to your account's sign-in page</a></p></body></html>"
+    );
+    (
+        StatusCode::OK,
+        [(header::CONTENT_TYPE, "text/html; charset=utf-8")],
+        body,
+    )
+        .into_response()
+}
+
+/// Where a [`leave_for`] page goes, or empty for any other page.
+#[cfg(test)]
+pub(crate) fn leaves_for(page: &str) -> String {
+    page.split_once("http-equiv=\"refresh\" content=\"0;url=")
+        .and_then(|(_, rest)| rest.split_once('"'))
+        .map(|(to, _)| to.replace("&#x27;", "'").replace("&amp;", "&"))
+        .unwrap_or_default()
+}
+
 /// A one-off message page. Its back link goes to the screen the request came
 /// from ([`nav::referer`]), else to `/ui`.
 fn page(status: StatusCode, title: &str, message: &str) -> Response {
@@ -360,7 +397,7 @@ struct LoginForm {
 
 async fn login(State(st): State<UiState>, Form(f): Form<LoginForm>) -> Response {
     match st.flows.start(&f.who).await {
-        Ok(to) => no_store(see_other(to.as_str())),
+        Ok(to) => no_store(leave_for(&to)),
         Err(e) => {
             tracing::warn!(event = "ui_sign_in_failed", stage = "start", error = %e);
             no_store(page(StatusCode::BAD_REQUEST, "sign in", &e.to_string()))
@@ -373,29 +410,41 @@ struct Callback {
     state: Option<String>,
     code: Option<String>,
     iss: Option<String>,
+    error: Option<String>,
 }
 
 async fn callback(State(st): State<UiState>, Query(q): Query<Callback>) -> Response {
-    let (Some(state), Some(code), Some(iss)) = (q.state, q.code, q.iss) else {
+    // Read before the flow is taken, so a failed sign-in is logged with
+    // whose it was.
+    let who = q
+        .state
+        .as_deref()
+        .and_then(|s| st.flows.pending_did(s))
+        .unwrap_or_default();
+    let (Some(state), Some(code), Some(iss)) = (q.state.as_deref(), q.code, q.iss) else {
+        oauth::log_incomplete(oauth::FlowKind::SignIn, &who, q.error.as_deref());
+        if let Some(s) = &q.state {
+            st.flows.forget(s);
+        }
         return no_store(page(
             StatusCode::BAD_REQUEST,
             "sign in",
             "The sign-in was not completed.",
         ));
     };
-    let did = match st.flows.finish(&state, &code, &iss).await {
+    let did = match st.flows.finish(state, &code, &iss).await {
         Ok(d) => d,
         Err(e @ oauth::OAuthError::WrongFlow) => {
             // A publish session's answer presented here:
             // refused, and that publish ended; nothing was exchanged.
             if let Some(p) = st.flows.publisher() {
-                p.abandon_state(&st.flows, &state).await;
+                p.abandon_state(&st.flows, state).await;
             }
-            tracing::warn!(event = "ui_sign_in_failed", stage = "finish", error = %e);
+            tracing::warn!(event = "ui_sign_in_failed", stage = "finish", did = %who, error = %e);
             return no_store(page(StatusCode::BAD_REQUEST, "sign in", &e.to_string()));
         }
         Err(e) => {
-            tracing::warn!(event = "ui_sign_in_failed", stage = "finish", error = %e);
+            tracing::warn!(event = "ui_sign_in_failed", stage = "finish", did = %who, error = %e);
             return no_store(page(StatusCode::BAD_REQUEST, "sign in", &e.to_string()));
         }
     };
