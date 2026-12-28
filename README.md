@@ -122,6 +122,13 @@ everything after that, and configuring by file for those who prefer it.
 
 Changes are in the [changelog](CHANGELOG.md).
 
+## How it's built
+
+cairn-mod is designed, directed and maintained by skydeval, with AI
+coding agents writing most of the code. Its tests run against a real
+Postgres, with a database for each test; see
+[Architecture](docs/architecture.md#building-and-testing).
+
 ## License
 
 MIT or Apache-2.0, at your option ([LICENSE-MIT](LICENSE-MIT),
