@@ -1,5 +1,5 @@
 //! `tools.ozone.report.queryReports`, `getReport` and `getLatestReport`,
-//! each triage+.
+//! each for a role with `cases.view`.
 //!
 //! Ported from Ozone's report service and its three endpoints:
 //!
@@ -49,7 +49,8 @@ pub const GET_LATEST_REPORT: &str = "tools.ozone.report.getLatestReport";
 /// `maxLength`).
 pub const MAX_COLLECTIONS: usize = 20;
 
-/// A verified triage+ caller of `nsid`: its DID and role.
+/// A verified caller of `nsid` whose role holds `cases.view`, which the
+/// reads need: its DID and role.
 ///
 /// # Errors
 ///
@@ -61,6 +62,22 @@ pub async fn member(
 ) -> Result<(String, Grants), XrpcError> {
     let c = caller(st, headers, nsid).await?;
     let role = require(c.role, Permission::CasesView)?;
+    Ok((c.did, role))
+}
+
+/// A verified caller of `nsid` whose role holds `cases.triage`, which every
+/// write to a report's ticket needs: its DID and role.
+///
+/// # Errors
+///
+/// `401 AuthenticationRequired`, or `500`.
+pub async fn triage_member(
+    st: &AppState,
+    headers: &HeaderMap,
+    nsid: &str,
+) -> Result<(String, Grants), XrpcError> {
+    let c = caller(st, headers, nsid).await?;
+    let role = require(c.role, Permission::CasesTriage)?;
     Ok((c.did, role))
 }
 

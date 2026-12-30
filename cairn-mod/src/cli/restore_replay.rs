@@ -100,7 +100,8 @@ pub const REPLAY_COMMENT: &str = "restore replay (runbook step 6)";
 /// The replay refused to start (no restore hold, labels still held, bad
 /// input).
 pub const REPLAY_REFUSED: u8 = 65;
-/// A step failed; what ran before it stands, and a re-run continues.
+/// A step failed, or the restore log could not be written; what ran before it
+/// stands, and a re-run continues.
 pub const REPLAY_FAILED: u8 = 1;
 
 // ---------------------------------------------------------------------------
@@ -1852,7 +1853,7 @@ async fn run_loaded(loaded: &Loaded, args: &Args<'_>) -> ExitCode {
     if args.dry_run {
         return ExitCode::SUCCESS;
     }
-    let code = match run_plan(&api, &pool, &files, &plan).await {
+    let mut code = match run_plan(&api, &pool, &files, &plan).await {
         Ok(n) => {
             println!("restore-replay: {n} steps sent");
             ExitCode::SUCCESS
@@ -1874,7 +1875,14 @@ async fn run_loaded(loaded: &Loaded, args: &Args<'_>) -> ExitCode {
                 "restore log {}: this restore's entry written",
                 log.display()
             ),
-            Err(e) => eprintln!("cairn admin restore-replay: {e}"),
+            Err(e) => {
+                eprintln!(
+                    "cairn admin restore-replay: this restore's restore log entry was not \
+                     written: {e}. Run the replay again once it can be: a later restore reads \
+                     the log."
+                );
+                code = ExitCode::from(REPLAY_FAILED);
+            }
         }
     }
     code

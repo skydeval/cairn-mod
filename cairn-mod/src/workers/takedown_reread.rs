@@ -20,6 +20,9 @@
 //!   minutes after the takedown, then daily ([`takedown_reread::step_after`]),
 //!   never in the past.
 //!
+//! A pass is bounded in time and passes over a slow account's other URIs, as
+//! the snapshot worker's is.
+//!
 //! **One clock.** Every due comparison and every time written
 //! is the database's `clock_timestamp()`; the next slot is the selected
 //! (database) time plus its step.
@@ -27,7 +30,7 @@
 use chrono::{DateTime, Utc};
 use tokio::time::Instant;
 
-use super::snapshot::{PASS_LIMIT, PassReport, READ_BUDGET, split};
+use super::snapshot::{PASS_LIMIT, Pace, PassReport, READ_BUDGET, split};
 use crate::clients::pds::RecordSource;
 use crate::config::PublicSource;
 use crate::db::{OrderedTx, TxError};
@@ -84,11 +87,20 @@ where
     ///
     /// # Errors
     ///
-    /// A database error selecting the rows; a URI's own failure is logged
-    /// and leaves it due.
+    /// A database error selecting the rows or putting one off; a URI's own
+    /// failure is logged and tried again 5 minutes later.
     pub async fn takedown_reread_pass(&self) -> Result<PassReport, sqlx::Error> {
         let mut report = PassReport::default();
+        let mut pace = Pace::start();
         for row in self.takedown_reread_rows().await? {
+            if pace.spent() {
+                break;
+            }
+            if pace.is_slow(&row.did) {
+                self.put_off_reread(&row).await?;
+                continue;
+            }
+            let began = Instant::now();
             let done = async {
                 let runs = {
                     let mut c = self.pool.acquire().await?;
@@ -109,10 +121,27 @@ where
                 Err(e) => {
                     let e: TxError = e;
                     tracing::warn!(event = "takedown_reread_failed", uri = %row.uri, error = %e);
+                    // Put off, or it would be first in every pass.
+                    self.put_off_reread(&row).await?;
                 }
             }
+            pace.note(&row.did, began);
         }
         Ok(report)
+    }
+
+    /// Put a due URI off for 5 minutes, no attempt counted.
+    async fn put_off_reread(&self, row: &FlaggedRow) -> Result<(), sqlx::Error> {
+        sqlx::query(
+            "UPDATE subject_record_state
+             SET takedown_reread_next_at = clock_timestamp() + interval '5 minutes'
+             WHERE uri = $1 AND takedown_reread_next_at = $2",
+        )
+        .bind(&row.uri)
+        .bind(row.next_at)
+        .execute(&self.pool)
+        .await?;
+        Ok(())
     }
 
     /// End `row`'s flag: nothing governs its re-reads any more.

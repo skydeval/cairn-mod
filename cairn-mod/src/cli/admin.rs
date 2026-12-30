@@ -520,12 +520,16 @@ pub(crate) async fn labeler_account_on(
             ExitCode::from(exit::DATABASE)
         }
     };
-    if let Err(e) = setup::set_account(pool, "operator", id, Side::Public, pds_url, repo_key).await
-    {
-        return report(e);
-    }
-    if let Some(h) = handle
-        && let Err(e) = setup::set_handle(pool, "operator", id, Side::Public, Some(h)).await
+    if let Err(e) = setup::set_account_and_handle(
+        pool,
+        "operator",
+        id,
+        Side::Public,
+        pds_url,
+        repo_key,
+        handle,
+    )
+    .await
     {
         return report(e);
     }
@@ -579,7 +583,7 @@ async fn labeler_named(pool: &sqlx::PgPool, input: &str) -> Result<Option<i64>, 
     };
     let db = |e: sqlx::Error| {
         eprintln!(
-            "cairn admin labeler delete: {}",
+            "cairn admin labeler: {}",
             crate::db::describe_connect_error(&e)
         );
         ExitCode::from(exit::DATABASE)
@@ -825,16 +829,20 @@ pub async fn safelink_extract(loaded: &crate::config::Loaded, out: &Path) -> Exi
     ExitCode::SUCCESS
 }
 
-/// Write `bytes` to `path`, readable by its owner only.
+/// Write `bytes` to `path`, readable by its owner only, whatever mode a file
+/// already there had.
 fn write_private(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
     use std::io::Write as _;
     #[cfg(unix)]
-    use std::os::unix::fs::OpenOptionsExt as _;
+    use std::os::unix::fs::{OpenOptionsExt as _, PermissionsExt as _};
     let mut o = std::fs::OpenOptions::new();
     o.write(true).create(true).truncate(true);
     #[cfg(unix)]
     o.mode(0o600);
-    o.open(path)?.write_all(bytes)
+    let mut file = o.open(path)?;
+    #[cfg(unix)]
+    file.set_permissions(std::fs::Permissions::from_mode(0o600))?;
+    file.write_all(bytes)
 }
 
 /// Run one restore command against the configured database.
@@ -2109,6 +2117,22 @@ mod tests {
             run(RestoreCommand::Unfreeze { row: 1 }).await,
             ExitCode::from(RESTORE_REFUSED)
         );
+    }
+
+    /// An extract written over a readable file is its owner's only.
+    #[cfg(unix)]
+    #[test]
+    fn a_private_file_is_private_over_an_existing_one() {
+        use std::os::unix::fs::PermissionsExt as _;
+
+        let path = std::env::temp_dir().join(format!("cairn-write-private-{}", std::process::id()));
+        std::fs::write(&path, "older and longer").unwrap();
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o644)).unwrap();
+        write_private(&path, b"new").unwrap();
+        let mode = std::fs::metadata(&path).unwrap().permissions().mode();
+        assert_eq!(mode & 0o777, 0o600);
+        assert_eq!(std::fs::read(&path).unwrap(), b"new");
+        std::fs::remove_file(&path).unwrap();
     }
 
     #[test]

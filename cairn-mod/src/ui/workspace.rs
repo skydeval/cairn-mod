@@ -9,7 +9,8 @@
 //! and regenerated on Clear and on demand. No cap on the list's size;
 //! the screen pages it at [`PAGE`].
 //!
-//! **The action form** offers the stock UI's event types. A submit posts
+//! **The action form** offers those of the stock UI's event types the
+//! member's role may send. A submit posts
 //! the selected subjects one chunk at a time ([`chunk_size`]: 25 for a
 //! takedown or reversal, 50 otherwise): each chunk is its
 //! own request, sized so its worst-case server time ([`chunk_bound_secs`]) stays
@@ -182,6 +183,25 @@ pub const TYPES: [(&str, &str); 10] = [
     ("modEventReverseTakedown", "Reverse takedown"),
     ("modEventResolveAppeal", "Resolve appeal"),
 ];
+
+/// The permission an event of the form's type `action` needs, as
+/// `emitEvent` checks it (a `!` system label, or a feed generator's
+/// takedown, needs more; that is each event's own check).
+fn permission_of(action: &str) -> Permission {
+    match action {
+        "modEventLabel" => Permission::LabelsApply,
+        "modEventMute" | "modEventUnmute" => Permission::Mutes,
+        "modEventTakedown" | "modEventReverseTakedown" => Permission::Takedowns,
+        _ => Permission::CasesTriage,
+    }
+}
+
+/// The [`TYPES`] a member with `role` may send: the form offers no other.
+fn types_for(role: Grants) -> impl Iterator<Item = (&'static str, &'static str)> {
+    TYPES
+        .into_iter()
+        .filter(move |(v, _)| role.has(permission_of(v)))
+}
 
 /// A new batch id: `<epoch ms of a database clock read>-<uuid v4>`.
 ///
@@ -404,14 +424,14 @@ pub struct WorkspaceTemplate<'a> {
     pub severities: Vec<String>,
     /// The member may take enforcing actions.
     pub enforce: bool,
+    /// The member may schedule a takedown, on a labeler that is not an Umbrae
+    /// labeler (it schedules none).
+    pub schedule: bool,
     /// Every listed subject is an account (Scheduled is offered).
     pub all_accounts: bool,
     /// The member may send email (moderator+), on a labeler that is not an
     /// Umbrae labeler.
     pub email: bool,
-    /// The session's labeler is an Umbrae labeler: no Scheduled mode (it
-    /// schedules no takedown).
-    pub umbrae: bool,
     /// [`EMAIL_WARNING`].
     pub email_warning: &'a str,
     /// The paths.
@@ -488,7 +508,7 @@ pub async fn screen(
     let r = async {
         let status = StatusView::gather(&st.pool, &st.status).await?;
         let batch = batch_id(&st.pool, &s.did).await?;
-        let (rows, more) = items(&st.pool, &s.did, page_no * PAGE).await?;
+        let (rows, more) = items(&st.pool, &s.did, page_no.saturating_mul(PAGE)).await?;
         let now = crate::xrpc::compat::db_now(&st.pool).await?;
         let mut list = Vec::new();
         let mut lines = Vec::new();
@@ -559,11 +579,10 @@ pub async fn screen(
                 add: "",
                 target: "workspace-list",
                 next,
-                types: TYPES
-                    .iter()
+                types: types_for(s.role)
                     .map(|(v, t)| Choice {
-                        value: (*v).to_owned(),
-                        text: (*t).to_owned(),
+                        value: v.to_owned(),
+                        text: t.to_owned(),
                     })
                     .collect(),
                 days: SCHEDULE_DAYS
@@ -580,9 +599,9 @@ pub async fn screen(
                 policies,
                 severities,
                 enforce: s.role.has(Permission::Takedowns),
+                schedule: s.role.has(Permission::Scheduled) && !umbrae,
                 all_accounts,
                 email: may_email(s.role) && !umbrae,
-                umbrae,
                 email_warning: EMAIL_WARNING,
                 paths: PATHS,
             },

@@ -35,8 +35,9 @@
 {% match s.form %}{% when Some with (form) %}{% include "appeal_form.html" %}{% when None %}{% endmatch %}
 </details>
 {% endfor %}
+{% if !v.subjects_next.is_empty() %}<p class="activity-more"><a class="next" href="{{ v.subjects_next }}">More subjects</a></p>{% endif %}
 </section>
-<section class="card inbox-reports">
+<section class="card inbox-reports" id="inbox-reports">
 <h2>Reports filed</h2>
 {% if v.filed.is_empty() %}<p class="empty">No reports filed.</p>{% endif %}
 {% for r in v.filed %}<details class="filed-report">
@@ -45,6 +46,7 @@
 {% if !r.resolution.is_empty() %}<p class="resolution">Resolution: {{ r.resolution }}</p>{% endif %}
 </details>
 {% endfor %}
+{% if !v.filed_next.is_empty() %}<p class="activity-more"><a class="next" href="{{ v.filed_next }}">More reports</a></p>{% endif %}
 </section>
 <section class="card inbox-notifications" id="inbox-notifications">
 <h2>Notifications</h2>
@@ -57,6 +59,7 @@
 {% if v.notifications.is_empty() %}<p class="empty">No notifications.</p>{% else %}<div class="scroll"><table class="notifications"><thead><tr><th>Reason</th><th>About</th><th>When</th><th>Read</th></tr></thead><tbody>
 {% for n in v.notifications %}<tr><td class="name">{{ n.reason }}</td><td class="text">{{ n.target }}</td><td class="when">{{ n.at }}</td><td class="state">{% if n.read %}read{% else %}<span class="pill info">unread</span>{% endif %}</td></tr>
 {% endfor %}</tbody></table></div>{% endif %}
+{% if !v.notifications_next.is_empty() %}<p class="activity-more"><a class="next" href="{{ v.notifications_next }}">More notifications</a></p>{% endif %}
 </section>
 <section class="card inbox-preferences">
 <h2>Preferences</h2>

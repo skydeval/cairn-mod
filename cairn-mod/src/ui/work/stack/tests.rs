@@ -240,3 +240,20 @@ async fn narrow_screens_open_the_card_stack(pool: PgPool) {
     assert!(html.contains("Nothing to work right now"), "{html}");
     assert!(html.contains("href=\"/ui/work?force=wide\""), "{html}");
 }
+
+/// A swipe's post from a signed-out browser answers a 401, which the script
+/// takes for a failure; any other post is sent to the sign-in page.
+#[crate::testing::cairn_test]
+async fn a_signed_out_swipe_is_not_taken_for_a_change(pool: PgPool) {
+    let e = env(&pool, false).await;
+    let id = report_on(&pool, FIRST, 1).await;
+    let post = || e.http.post(e.url(&format!("/ui/reports/{id}/no-action")));
+    let r = post().header("x-cairn-swipe", "1").send().await.unwrap();
+    assert_eq!(r.status(), 401);
+    let r = post().send().await.unwrap();
+    assert_eq!(r.status(), 303);
+    assert_eq!(r.headers()["location"], "/ui/login");
+    assert_eq!(status_of(&pool, id).await, "open");
+    let script = std::str::from_utf8(SCRIPT).unwrap();
+    assert!(script.contains("\"X-Cairn-Swipe\""));
+}

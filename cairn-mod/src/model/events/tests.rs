@@ -115,6 +115,39 @@ fn label_value_character_rule() {
     ok.validate().unwrap();
 }
 
+/// A duration past 1000 years is refused either side of zero, and so is a
+/// tag no column holds.
+#[test]
+fn durations_and_tags_are_bounded() {
+    for kind in [
+        EventType::Label,
+        EventType::Takedown,
+        EventType::Mute,
+        EventType::Tag,
+        EventType::MuteReporter,
+    ] {
+        for (hours, ok) in [
+            (MAX_DURATION_HOURS, true),
+            (-MAX_DURATION_HOURS, true),
+            (MAX_DURATION_HOURS + 1, false),
+            (i32::MAX, false),
+            (i32::MIN, false),
+        ] {
+            let e = with(kind, |e| e.duration_in_hours = Some(hours));
+            assert_eq!(e.validate().is_ok(), ok, "{kind:?} {hours}");
+        }
+    }
+    let end = t(0) + TimeDelta::hours(i64::from(MAX_DURATION_HOURS));
+    assert!(!crate::model::labels::store::label_time(end).starts_with('+'));
+    let tag = |t: String| with(EventType::Tag, |e| e.add_tags = vec![t]).validate();
+    tag("x".repeat(MAX_TAG_BYTES)).unwrap();
+    tag("x".repeat(MAX_TAG_BYTES + 1)).unwrap_err();
+    tag("a\0".to_owned()).unwrap_err();
+    with(EventType::Tag, |e| e.remove_tags = vec!["a\0".into()])
+        .validate()
+        .unwrap_err();
+}
+
 fn email(subject: Subject, f: impl FnOnce(&mut Event)) -> Event {
     let mut e = Event::new(EventType::Email, subject, MOD);
     e.email_subject_line = Some(String::new());
@@ -1397,7 +1430,7 @@ async fn a_conversation_tag_expires_off_the_conversation(pool: PgPool) {
         .execute(&pool)
         .await
         .unwrap();
-    let groups = crate::model::expiring_tags::due_groups(&pool)
+    let (groups, _) = crate::model::expiring_tags::due_groups(&pool, None)
         .await
         .unwrap();
     assert_eq!(groups.len(), 1);
@@ -1426,7 +1459,7 @@ async fn a_message_tag_expires_off_the_message(pool: PgPool) {
         .execute(&pool)
         .await
         .unwrap();
-    let groups = crate::model::expiring_tags::due_groups(&pool)
+    let (groups, _) = crate::model::expiring_tags::due_groups(&pool, None)
         .await
         .unwrap();
     assert_eq!(groups.len(), 1);

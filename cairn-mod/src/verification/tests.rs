@@ -1207,3 +1207,109 @@ async fn without_prism_badges_only_the_default_is_given(pool: PgPool) {
         .unwrap();
     assert_eq!(done.granted.len(), 1, "{:?}", done.failed);
 }
+
+/// A create cairn cannot store (U+0000 in a name, or a row the database
+/// refuses) is skipped, and the frames after it are applied.
+#[crate::testing::cairn_test]
+async fn a_record_that_cannot_be_stored_is_skipped(pool: PgPool) {
+    let did = crate::testing::plc("skipverifier");
+    let id = Identity::start().await;
+    let v = verifier(
+        &pool,
+        &id,
+        config(&did, "https://login.example"),
+        None,
+        None,
+        Arc::new(Fixed::default()),
+    );
+    let issuer = crate::testing::plc("skipissuer");
+    let sub = "did:plc:szaaaaaaaaaaaaaaaaaaaaaa";
+    sqlx::query(
+        "ALTER TABLE verification ADD CONSTRAINT refused_by_the_test
+             CHECK (handle <> 'refused.test') NOT VALID",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+    let mut nul = create_frame(&issuer, &record::next_tid(), 100, sub);
+    nul["commit"]["record"]["displayName"] = json!("S\0");
+    let mut refused = create_frame(&issuer, &record::next_tid(), 101, sub);
+    refused["commit"]["record"]["handle"] = json!("refused.test");
+    for bad in [nul, refused] {
+        assert_eq!(
+            listener::apply(&v, &bad.to_string()).await.unwrap(),
+            listener::Applied::Invalid
+        );
+    }
+    let good = create_frame(&issuer, &record::next_tid(), 102, sub);
+    assert_eq!(
+        listener::apply(&v, &good.to_string()).await.unwrap(),
+        listener::Applied::Applied
+    );
+    assert_eq!(rows(&pool).await.len(), 1);
+    assert_eq!(store::cursor(&pool).await.unwrap(), Some(102));
+}
+
+/// The reconcile lists an account at the PDS its document names now, not at
+/// the one in the cache, where an emptied repo would revoke its every row;
+/// and a listed record the database refuses stops neither its repo's other
+/// records nor the run.
+#[crate::testing::cairn_test]
+async fn the_reconcile_follows_a_moved_account(pool: PgPool) {
+    let did = crate::testing::plc("movedverifier");
+    let id = Identity::start().await;
+    let (_old, old_url) = pds().await;
+    let (new, new_url) = pds().await;
+    id.answer(&did, [Reply::json(200, &doc(&did, Some(&old_url)))]);
+    id.resolver
+        .resolve(&did, crate::clients::did::Freshness::Fresh)
+        .await
+        .unwrap();
+    id.answer(&did, [Reply::json(200, &doc(&did, Some(&new_url)))]);
+    let v = verifier(
+        &pool,
+        &id,
+        config(&did, &new_url),
+        None,
+        None,
+        Arc::new(Fixed::default()),
+    );
+    let rec = |handle: &str| {
+        json!({"$type": COLLECTION, "subject": "did:plc:szaaaaaaaaaaaaaaaaaaaaaa",
+               "handle": handle, "displayName": "S", "createdAt": "2026-11-23T00:00:00.000Z"})
+    };
+    let (held, refused, added) = (
+        record::uri(&did, "3kaaaaaaaaaa2"),
+        record::uri(&did, "3kaaaaaaaaab2"),
+        record::uri(&did, "3kaaaaaaaaac2"),
+    );
+    store::insert_indexed(
+        &pool,
+        &held,
+        "bafyreiheld",
+        &did,
+        &record::parse(COLLECTION, &rec("s.test")).unwrap(),
+    )
+    .await
+    .unwrap();
+    sqlx::query(
+        "ALTER TABLE verification ADD CONSTRAINT refused_by_the_test
+             CHECK (handle <> 'refused.test') NOT VALID",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+    new.update(|s| {
+        s["records"][&held] = json!({"cid": "bafyreiheld", "value": rec("s.test")});
+        s["records"][&refused] = json!({"cid": "bafyreirefused", "value": rec("refused.test")});
+        s["records"][&added] = json!({"cid": "bafyreiadded", "value": rec("s.test")});
+    });
+    let run = reconcile::run_once(&v, reconcile::Budget::default())
+        .await
+        .unwrap();
+    assert_eq!(run.listed, std::slice::from_ref(&did), "{run:?}");
+    let held = store::by_uri(&pool, &held).await.unwrap().unwrap();
+    assert!(held.revoked_at.is_none(), "still in the repo it moved to");
+    assert!(store::by_uri(&pool, &refused).await.unwrap().is_none());
+    assert!(store::by_uri(&pool, &added).await.unwrap().is_some());
+}

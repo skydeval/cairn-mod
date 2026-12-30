@@ -25,7 +25,8 @@
 //!   community's labeler, as a community labeler's do
 //!   ([`super::in_space`]); there a `!takedown` counts as the community's.
 //!   Everywhere else its labels stay in its labeler Umbrae, and reach prism
-//!   directly.
+//!   directly. A community taken off the list loses the labels written into
+//!   its posts, and one put back on it gets those that still stand again.
 
 use serde_json::Value;
 use sqlx::PgConnection;
@@ -284,11 +285,16 @@ async fn parent_did(
     Ok(did.ok_or_else(|| "This labeler has no public identity.".to_owned()))
 }
 
+/// Replace the communities listed for `twin`, and what is wanted in their
+/// posts: the in-space labels of a community taken off the list are to be
+/// deleted, and those of one put back whose last label record still applies
+/// it openly are wanted again.
 async fn put_communities(
     conn: &mut PgConnection,
     twin: i64,
     communities: &[Community],
 ) -> Result<(), sqlx::Error> {
+    let before = self::communities(&mut *conn, twin).await?;
     sqlx::query("DELETE FROM umbrae_twin_community WHERE labeler_id = $1")
         .bind(twin)
         .execute(&mut *conn)
@@ -301,7 +307,23 @@ async fn put_communities(
             .execute(&mut *conn)
             .await?;
     }
-    Ok(())
+    let same = before.len() == communities.len() && before.iter().all(|c| communities.contains(c));
+    if same {
+        return Ok(());
+    }
+    let subjects: Vec<String> =
+        sqlx::query_scalar("SELECT DISTINCT subject FROM umbrae_space_label WHERE labeler_id = $1")
+            .bind(twin)
+            .fetch_all(&mut *conn)
+            .await?;
+    let has_home = |list: &[Community], uri: &str| {
+        list.iter().any(|c| super::in_space::home(uri, c).is_some())
+    };
+    let (kept, gone): (Vec<String>, Vec<String>) =
+        subjects.into_iter().partition(|s| has_home(communities, s));
+    let back: Vec<String> = kept.into_iter().filter(|s| !has_home(&before, s)).collect();
+    super::in_space::unwant_all(&mut *conn, twin, &gone).await?;
+    super::in_space::want_again(conn, twin, &back).await
 }
 
 fn settings_body(s: &Settings, parent: i64) -> Value {

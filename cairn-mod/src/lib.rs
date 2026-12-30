@@ -12,7 +12,7 @@
 //!
 //! - process and plumbing: [`cli`], [`config`], [`db`], [`error`],
 //!   [`telemetry`], [`clock`] (the process clock), [`process`] (core-dump
-//!   hardening);
+//!   hardening), [`visitor`] (a request's address, for shared-out limits);
 //! - inbound surfaces: [`xrpc`] (atproto, `tools.ozone.*` compat and
 //!   `tools.cairn.*`), [`ui`] (the server-rendered web UI), [`auth`];
 //! - the core model: [`model`] (subjects, the event log and status fold,
@@ -60,5 +60,6 @@ pub mod ui;
 #[cfg(feature = "umbrae")]
 pub mod umbrae_labeler;
 pub mod verification;
+pub mod visitor;
 pub mod workers;
 pub mod xrpc;

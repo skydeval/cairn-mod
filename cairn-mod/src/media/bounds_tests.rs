@@ -375,6 +375,64 @@ async fn the_write_progress_bound_ends_the_client_body_at_once_while_the_drain_r
     }
 }
 
+/// A video of which nothing is sent before its end (all of it is withheld),
+/// from a source that takes 3 s for it.
+async fn withheld_video() -> (super::fetch_tests::Stub, BlobCid) {
+    let v = video(60_000);
+    assert!(v.len() < TAIL);
+    let c = cid_of(&v);
+    let s = stub(Behaviour {
+        chunk: 4096,
+        delay: Duration::from_millis(200),
+        ..Behaviour::serving(v)
+    })
+    .await;
+    (s, c)
+}
+
+/// A client that leaves before any byte was sent to it is noticed while the
+/// source is still sending: its stream slot is free at once.
+#[crate::testing::cairn_test]
+async fn a_client_that_leaves_before_the_first_byte_frees_its_stream(pool: PgPool) {
+    let (s, c) = withheld_video().await;
+    let f = fetcher(&pool, config(&[&s]), &[], Bounds::default());
+    let limits = f.limits().clone();
+    let addr = front(Arc::new(f)).await;
+    let mut url = Url::parse(&format!("http://{addr}/")).unwrap();
+    url.query_pairs_mut().append_pair("cid", &c.canonical());
+    let resp = reqwest::get(url).await.unwrap();
+    assert_eq!(resp.status(), 200);
+    assert_eq!(limits.counts().streams, 1);
+    drop(resp);
+    // The drain is still reading: both would go to 0 together at the end.
+    counts_when(&limits, "a drain holding no stream slot", |n| {
+        (n.drains, n.streams) == (1, 0)
+    })
+    .await;
+    counts_when(&limits, "the drain ended", |n| n.drains == 0).await;
+}
+
+/// A public response has its hard end from its start, so a source that is
+/// too slow for a first byte to be sent holds nothing past it.
+#[crate::testing::cairn_test]
+async fn a_public_response_ends_at_its_hard_end_with_no_byte_sent(pool: PgPool) {
+    let (s, c) = withheld_video().await;
+    let bounds = Bounds {
+        public_end: Duration::from_millis(500),
+        ..Bounds::default()
+    };
+    let f = fetcher(&pool, config(&[&s]), &[], bounds);
+    let limits = f.limits().clone();
+    let addr = front(Arc::new(f)).await;
+    let g = fetch(addr, &c, None, None).await;
+    assert_eq!(g.status, 200);
+    assert!(g.broken && g.body.is_empty(), "ended, nothing sent");
+    counts_when(&limits, "the stream slot released", |n| {
+        (n.streams, n.drains) == (0, 0)
+    })
+    .await;
+}
+
 /// Start an image request and close it mid-fetch, once it holds its grant
 /// and part of its copy.
 async fn close_mid_fetch(addr: std::net::SocketAddr, c: &BlobCid, limits: &Limits) {
@@ -652,6 +710,72 @@ async fn a_blob_check_mismatch_records_no_size_and_tries_the_next_source(pool: P
     assert!(r.last_failure.is_none());
     // A worker check never enters the view failure memory.
     assert!(f.memory().failed(&(DID.to_owned(), c, 1)).is_none());
+}
+
+/// Blobs that stay under cairn's own takedown, more than a pass takes, hold
+/// up neither a new blob nor one whose takedown was lifted.
+#[crate::testing::cairn_test]
+async fn blobs_still_taken_down_do_not_hold_up_the_others(pool: PgPool) {
+    let new = video(5000);
+    let lifted = video(6000);
+    let s_new = stub(Behaviour::serving(new.clone())).await;
+    let s_lifted = stub(Behaviour::serving(lifted.clone())).await;
+    // An account that sorts first, taken down at its PDS.
+    let held = crate::testing::plc("aheld");
+    assert!(held.as_str() < DID);
+    let pds = "https://pds.example";
+    sqlx::query(
+        "INSERT INTO stored_did_document (did, document, resolved_at)
+         VALUES ($1, $2, clock_timestamp())",
+    )
+    .bind(&held)
+    .bind(json!({"id": held, "service": [{
+        "id": "#atproto_pds", "type": "AtprotoPersonalDataServer", "serviceEndpoint": pds
+    }]}))
+    .execute(&pool)
+    .await
+    .unwrap();
+    crate::testing::OutboxFixture::account(&held)
+        .target("did:web:pds.example", pds)
+        .insert(&pool)
+        .await;
+    let insert = async |did: &str, cid: &BlobCid, failure: Option<&str>| {
+        sqlx::query(
+            "INSERT INTO subject_blob (did, cid, last_failure, last_failed_at)
+             VALUES ($1, $2, $3, CASE WHEN $3::text IS NOT NULL THEN clock_timestamp() END)",
+        )
+        .bind(did)
+        .bind(cid.canonical())
+        .bind(failure)
+        .execute(&pool)
+        .await
+        .unwrap();
+    };
+    for n in 0..=super::check::BATCH {
+        let c = cid_of(format!("held {n}").as_bytes());
+        insert(&held, &c, Some("own_takedown")).await;
+    }
+    let (c_new, c_lifted) = (cid_of(&new), cid_of(&lifted));
+    insert(DID, &c_new, None).await;
+    insert(DID, &c_lifted, Some("own_takedown")).await;
+    let f = fetcher(&pool, config(&[&s_new, &s_lifted]), &[], Bounds::default())
+        .with_own_takedown(crate::testing::own_takedown_rule());
+    let proved = async |c: &BlobCid| row(&pool, c).await.unwrap().sha256.is_some();
+    assert_eq!(f.blob_check_pass().await.unwrap(), 1, "the new one");
+    assert!(proved(&c_new).await && !proved(&c_lifted).await);
+    assert_eq!(f.blob_check_pass().await.unwrap(), 1, "the lifted one");
+    assert!(proved(&c_lifted).await);
+    // It starts over with the held ones, none of them asked for.
+    assert_eq!(f.blob_check_pass().await.unwrap(), 0);
+    let left: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM subject_blob WHERE did = $1 AND last_failure = 'own_takedown'
+             AND sha256 IS NULL",
+    )
+    .bind(&held)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(left, super::check::BATCH + 1);
 }
 
 #[test]

@@ -102,8 +102,15 @@ pub fn label_time(t: DateTime<Utc>) -> String {
     t.to_rfc3339_opts(SecondsFormat::Millis, true)
 }
 
+/// SQL: the label column `col` (`exp`) as a time. A year past 9999, which
+/// cairn once signed and an Ozone import may bring, is written `+NNNNN-…`:
+/// Postgres does not read it, and it counts as never reached.
+pub fn exp_time_sql(col: &str) -> String {
+    format!("(CASE WHEN {col} LIKE '+%' THEN 'infinity' ELSE {col} END)::timestamptz")
+}
+
 /// The one insert into `label`.
-async fn insert(
+pub(super) async fn insert(
     tx: &mut OrderedTx,
     labeler: Labeler<'_>,
     mut label: Label,
@@ -222,9 +229,10 @@ pub async fn active_rows(
                      ORDER BY cid, val, id DESC
                  ) latest
                  WHERE NOT neg
-                   AND (exp IS NULL OR exp::timestamptz > coalesce($2, clock_timestamp()))
+                   AND (exp IS NULL OR {} > coalesce($2, clock_timestamp()))
                  ORDER BY val, cid",
-                key.render(3)
+                key.render(3),
+                exp_time_sql("exp")
             ))
             .bind(&vals)
             .bind(now),
@@ -270,7 +278,7 @@ pub async fn current_labels(
     let rows: Vec<(String, String, bool, String, Option<String>, bool)> = key
         .bind(sqlx::query_as(&format!(
             "SELECT cid, val, neg, cts, exp,
-                    NOT neg AND (exp IS NULL OR exp::timestamptz > clock_timestamp())
+                    NOT neg AND (exp IS NULL OR {} > clock_timestamp())
              FROM (
                  SELECT DISTINCT ON (cid, val) cid, val, neg, cts, exp
                  FROM label
@@ -278,6 +286,7 @@ pub async fn current_labels(
                  ORDER BY cid, val, id DESC
              ) latest
              ORDER BY val, cid",
+            exp_time_sql("exp"),
             key.render(1)
         )))
         .fetch_all(conn)

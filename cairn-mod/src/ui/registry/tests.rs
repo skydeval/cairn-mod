@@ -516,6 +516,7 @@ fn run(c: &Case<'_>) -> (Vec<Offer>, Vec<ClassicForm>) {
                 csrf: CSRF.into(),
                 cid: panel.cid.clone(),
                 actionable: o.actionable,
+                can_triage: c.role.has(Permission::CasesTriage),
                 can_escalate: o.can_escalate,
                 can_reopen: o.can_reopen,
                 can_move: o.can_move,
@@ -1420,4 +1421,73 @@ fn the_revocation_is_offered_to_an_admin_on_an_account() {
     assert!(offered(Role::Moderator, &account, &with_target).is_none());
     assert!(offered(Role::Admin, &post, &with_target).is_none());
     assert!(offered(Role::Admin, &account, &PanelConfig::default()).is_none());
+}
+
+/// The forms of one action panel the server would refuse, each with why.
+fn refused_forms(what: &str, role: Grants, facts: &LabelerFacts, html: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    for f in forms(&unescape(html)) {
+        let Some(kind) = f.hidden("action").and_then(EventType::from_action) else {
+            continue;
+        };
+        let subject = match f.hidden("convo") {
+            Some(convo) => {
+                super::super::subject::parse_subject_in(f.hidden("subject").unwrap(), Some(convo))
+            }
+            None => super::super::subject::parse_subject_in(f.hidden("subject").unwrap(), None),
+        }
+        .unwrap_or_else(|| panic!("{what}: {f:?}"));
+        let mut ev = Event::new(kind, subject, ME);
+        if kind == EventType::Label {
+            ev.create_label_vals = f
+                .choices
+                .iter()
+                .filter(|(k, _)| k == "create")
+                .map(|(_, v)| v.clone())
+                .collect();
+        }
+        let refused = crate::xrpc::emit_event::authorize(Some(role), &ev)
+            .err()
+            .map(|e| e.body().error.to_string())
+            .or_else(|| {
+                (facts.umbrae_id.is_some() && umbrae_gate::admit_event(&ev).is_err())
+                    .then(|| "the Umbrae rule".to_owned())
+            });
+        if let Some(why) = refused {
+            out.push(format!("{what}: {} ({why})", kind.action()));
+        }
+    }
+    out
+}
+
+/// The action panel offers nothing the server would then refuse: for every
+/// role, labeler, subject and takedown state, on the subject's screen and on
+/// a report's.
+#[test]
+fn the_panel_offers_nothing_the_server_would_refuse() {
+    let mut refused = Vec::new();
+    for (rn, role) in &roles() {
+        for (ln, facts) in &labelers() {
+            for (sn, subject) in &subjects() {
+                for takendown in [false, true] {
+                    let panel = panel_for(*role, subject, facts, takendown);
+                    let form = ReportForm {
+                        path: format!("/ui/reports/{ID}/action"),
+                        ..ReportForm::default()
+                    };
+                    for report in [None, Some(&form)] {
+                        let what = format!("{rn} on {ln}, {sn}, report {}", report.is_some());
+                        let html = ActionPanelTemplate {
+                            panel: &panel,
+                            report,
+                        }
+                        .render()
+                        .unwrap();
+                        refused.extend(refused_forms(&what, *role, facts, &html));
+                    }
+                }
+            }
+        }
+    }
+    assert!(refused.is_empty(), "{refused:#?}");
 }

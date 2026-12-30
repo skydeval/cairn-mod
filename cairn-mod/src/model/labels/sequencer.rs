@@ -66,16 +66,18 @@ type Channel = (String, broadcast::Sender<Arc<StoredLabel>>);
 #[derive(Debug, Clone)]
 pub struct Sequencer {
     channels: Arc<std::sync::RwLock<Vec<Channel>>>,
+    /// The connections each visitor holds, over every labeler's stream.
+    pub visitors: crate::visitor::Shares,
 }
 
 /// Add a channel, starting at its head, for every identity in
-/// `labeler_identity` that has none yet.
+/// `labeler_identity` that has none yet. Returns whether every one was read.
 async fn add_identities(
     pool: &PgPool,
     channels: &std::sync::RwLock<Vec<Channel>>,
     lasts: &mut std::collections::HashMap<String, i64>,
     buffer: usize,
-) {
+) -> bool {
     let dids: Vec<String> = match sqlx::query_scalar("SELECT did FROM labeler_identity")
         .fetch_all(pool)
         .await
@@ -83,9 +85,10 @@ async fn add_identities(
         Ok(d) => d,
         Err(e) => {
             tracing::warn!(event = "label_sequencer_read_failed", error = %crate::error::Error::from(e));
-            return;
+            return false;
         }
     };
+    let mut ok = true;
     for did in dids {
         if lasts.contains_key(&did) {
             continue;
@@ -94,6 +97,7 @@ async fn add_identities(
             Ok(h) => h,
             Err(e) => {
                 tracing::warn!(event = "label_sequencer_read_failed", error = %crate::error::Error::from(e));
+                ok = false;
                 continue;
             }
         };
@@ -104,6 +108,19 @@ async fn add_identities(
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .push((did, tx));
     }
+    ok
+}
+
+/// A new identity's stream, then every labeler read again. Returns whether
+/// that is still to be done: a read failed.
+async fn reload_all(
+    pool: &PgPool,
+    channels: &std::sync::RwLock<Vec<Channel>>,
+    lasts: &mut std::collections::HashMap<String, i64>,
+    buffer: usize,
+    registry: &Registry,
+) -> bool {
+    !add_identities(pool, channels, lasts, buffer).await | !registry.on_notification("").await
 }
 
 /// `src`'s rows with `after < seq <= upto`, in `seq` order, at most
@@ -167,7 +184,8 @@ impl Sequencer {
     /// Start with the default buffer, also listening for the labeler
     /// registry's change notifications: each reloads its
     /// labeler's cache entry, and a lost connection reloads every labeler,
-    /// since a notification sent while it was down is lost. A published
+    /// since a notification sent while it was down is lost. A reload that
+    /// fails is made again, every labeler with it, at the next poll. A published
     /// record's change ([`PUBLISH_CHANNEL`]) only touches the registry.
     ///
     /// # Errors
@@ -204,12 +222,14 @@ impl Sequencer {
             lasts.insert((*src).to_owned(), head(&pool, src).await?);
         }
         let channels = Arc::new(std::sync::RwLock::new(channels));
-        if registry.is_some() {
-            add_identities(&pool, &channels, &mut lasts, buffer).await;
-        }
+        // Whether a labeler's configuration is still to be read again: a
+        // reload failed, and its notification will not come twice.
+        let mut stale =
+            registry.is_some() && !add_identities(&pool, &channels, &mut lasts, buffer).await;
         let out = channels.clone();
         tokio::spawn(async move {
             loop {
+                let retry = std::mem::take(&mut stale);
                 tokio::select! {
                     r = listener.try_recv() => match r {
                         Ok(Some(n)) => {
@@ -217,8 +237,9 @@ impl Sequencer {
                                 if let Some(registry) = &registry {
                                     // A new identity's stream first, then
                                     // the registry that serves its origin.
-                                    add_identities(&pool, &out, &mut lasts, buffer).await;
-                                    registry.on_notification(n.payload()).await;
+                                    stale = retry
+                                        | !add_identities(&pool, &out, &mut lasts, buffer).await
+                                        | !registry.on_notification(n.payload()).await;
                                 }
                                 // A configuration change commits no label.
                                 continue;
@@ -227,6 +248,7 @@ impl Sequencer {
                                 if let Some(registry) = &registry {
                                     registry.touch();
                                 }
+                                stale = retry;
                                 continue;
                             }
                         }
@@ -235,13 +257,19 @@ impl Sequencer {
                         // gone, so reload every labeler.
                         Ok(None) => {
                             if let Some(registry) = &registry {
-                                add_identities(&pool, &out, &mut lasts, buffer).await;
-                                registry.on_notification("").await;
+                                stale = reload_all(&pool, &out, &mut lasts, buffer, registry).await;
                             }
                         }
-                        Err(_) => tokio::time::sleep(Duration::from_secs(1)).await,
+                        Err(_) => {
+                            stale = retry;
+                            tokio::time::sleep(Duration::from_secs(1)).await;
+                        }
                     },
-                    () = tokio::time::sleep(POLL) => {}
+                    () = tokio::time::sleep(POLL) => {
+                        if retry && let Some(registry) = &registry {
+                            stale = reload_all(&pool, &out, &mut lasts, buffer, registry).await;
+                        }
+                    }
                 }
                 // Drain everything committed above each labeler's `last`.
                 // (The notification names the labeler; draining every one
@@ -275,7 +303,10 @@ impl Sequencer {
                 }
             }
         });
-        Ok(Self { channels })
+        Ok(Self {
+            channels,
+            visitors: crate::visitor::Shares::default(),
+        })
     }
 
     /// A receiver for the labeler `src`'s live labels (`None` for a DID that

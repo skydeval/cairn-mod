@@ -1,5 +1,5 @@
 //! The pusher and reconcile against a scripted PDS (dead after 10,
-//! `429` defers, T1/R1/T2 ordering, lease and late apply, reconcile stops,
+//! `429` defers, a silent target is waited for, T1/R1/T2 ordering, lease and late apply, reconcile stops,
 //! no stall; retrying a failed row).
 
 use std::collections::VecDeque;
@@ -324,7 +324,7 @@ async fn a_failing_push_ends_dead_after_ten_attempts(pool: PgPool) {
 #[crate::testing::cairn_test]
 async fn a_429_defers_the_whole_target_without_counting(pool: PgPool) {
     let (p, pds, _) = setup(&pool);
-    let reset = Utc::now() + TimeDelta::hours(1);
+    let reset = Utc::now() + TimeDelta::minutes(30);
     pds.pushes
         .lock()
         .unwrap()
@@ -646,19 +646,176 @@ async fn retry_refuses_frozen_rows_and_lifts_in_the_window(pool: PgPool) {
 #[crate::testing::cairn_test]
 async fn the_lease_keeps_a_row_to_one_worker(pool: PgPool) {
     let id = OutboxFixture::account(AUTHOR).insert(&pool).await;
-    let first = claim(&pool, &[]).await.unwrap().unwrap();
+    let first = claim(&pool, &[], &[]).await.unwrap().unwrap();
     assert_eq!(first.id, id);
-    assert!(claim(&pool, &[]).await.unwrap().is_none());
+    assert!(claim(&pool, &[], &[]).await.unwrap().is_none());
     sqlx::query(
         "UPDATE enforcement_outbox SET claimed_until = clock_timestamp() - interval '1 second'",
     )
     .execute(&pool)
     .await
     .unwrap();
-    let second = claim(&pool, &[]).await.unwrap().unwrap();
+    let second = claim(&pool, &[], &[]).await.unwrap().unwrap();
     assert_ne!(first.token, second.token);
     // The first worker's late completion misses: its token is gone.
     let (p, _, _) = setup(&pool);
     p.release(&first).await.unwrap();
     assert!(state(&pool, id).await.claimed, "the stale release missed");
+}
+
+/// When a row whose target does not answer is next tried, in seconds from
+/// now, and whether the row remembers that it is waiting.
+async fn wait(pool: &PgPool, id: i64) -> (f64, bool) {
+    sqlx::query_as(
+        "SELECT greatest(0, extract(epoch FROM greatest(next_attempt_at, uncertain_until, clock_timestamp())
+                                               - clock_timestamp()))::float8,
+                unanswered_since <> '-infinity'
+         FROM enforcement_outbox WHERE id = $1",
+    )
+    .bind(id)
+    .fetch_one(pool)
+    .await
+    .unwrap()
+}
+
+/// Make a silent row due, `silent_for` after its target stopped answering.
+async fn silent_for(pool: &PgPool, id: i64, silent_for: &str) {
+    sqlx::query(
+        "UPDATE enforcement_outbox SET next_attempt_at = '-infinity',
+             unanswered_since = clock_timestamp() - $2::text::interval WHERE id = $1",
+    )
+    .bind(id)
+    .bind(silent_for)
+    .execute(pool)
+    .await
+    .unwrap();
+}
+
+/// A PDS that is down has refused nothing: its row counts no attempt, is
+/// tried again after a growing wait of at most ten minutes, and is given up
+/// on only after a day; the push that is answered clears the wait.
+#[crate::testing::cairn_test]
+async fn a_push_nobody_answers_is_tried_for_a_day(pool: PgPool) {
+    let (p, pds, _) = setup(&pool);
+    *pds.push_default.lock().unwrap() = PushOutcome::Unreachable("connect".into());
+    let id = OutboxFixture::account(AUTHOR).insert(&pool).await;
+    p.pass().await.unwrap();
+    let s = state(&pool, id).await;
+    assert_eq!((s.attempts, s.dead, s.claimed), (0, false, false));
+    let (secs, waiting) = wait(&pool, id).await;
+    assert!((20.0..=31.0).contains(&secs) && waiting, "{secs}");
+    assert_eq!(p.pass().await.unwrap().pushed, 0, "not due yet");
+
+    for (since, least, most) in [("5 minutes", 290.0, 310.0), ("20 hours", 590.0, 601.0)] {
+        silent_for(&pool, id, since).await;
+        assert_eq!(p.pass().await.unwrap().pushed, 1);
+        let (secs, _) = wait(&pool, id).await;
+        assert!((least..=most).contains(&secs), "{since}: {secs}");
+        assert!(!state(&pool, id).await.dead, "{since}");
+    }
+
+    // It comes back.
+    silent_for(&pool, id, "20 hours").await;
+    *pds.push_default.lock().unwrap() = PushOutcome::Success;
+    p.pass().await.unwrap();
+    let s = state(&pool, id).await;
+    assert_eq!((s.pushed_generation, s.attempts), (1, 0));
+    assert!(!wait(&pool, id).await.1, "no longer waited for");
+
+    // Another one never does.
+    *pds.push_default.lock().unwrap() = PushOutcome::Unreachable("connect".into());
+    let gone = OutboxFixture::account("did:plc:gonezaaaaaaaaaaaaaaaaaaa")
+        .insert(&pool)
+        .await;
+    silent_for(&pool, gone, "25 hours").await;
+    p.pass().await.unwrap();
+    assert!(state(&pool, gone).await.dead, "given up on after a day");
+    assert_eq!(retry_row(&pool, gone, false).await.unwrap(), Retry::Retried);
+    assert_eq!(wait(&pool, gone).await, (0.0, false), "a retry starts over");
+}
+
+/// An answer that refuses the push ends the wait and counts as an attempt.
+#[crate::testing::cairn_test]
+async fn a_refusal_after_silence_counts_from_one(pool: PgPool) {
+    let (p, pds, _) = setup(&pool);
+    *pds.push_default.lock().unwrap() = PushOutcome::Failure("400".into());
+    let id = OutboxFixture::account(AUTHOR).insert(&pool).await;
+    silent_for(&pool, id, "20 hours").await;
+    p.pass().await.unwrap();
+    assert_eq!(state(&pool, id).await.attempts, 1);
+    assert_eq!(wait(&pool, id).await, (0.0, false));
+}
+
+/// A target that does not answer is asked once per pass, however many rows
+/// it has, and holds up no other target.
+#[crate::testing::cairn_test]
+async fn a_silent_target_is_asked_once_per_pass(pool: PgPool) {
+    let (p, pds, _) = setup(&pool);
+    let first = OutboxFixture::account(AUTHOR).insert(&pool).await;
+    let second = OutboxFixture::record(&post(), "bafyrecord")
+        .insert(&pool)
+        .await;
+    let other = OutboxFixture::account("did:plc:otherzaaaaaaaaaaaaaaaaaa")
+        .target("did:web:else.example", "https://else.example")
+        .insert(&pool)
+        .await;
+    pds.pushes
+        .lock()
+        .unwrap()
+        .push_back(PushOutcome::MayHaveApplied("timeout".into()));
+    p.pass().await.unwrap();
+    assert_eq!(pushes(&pds).len(), 2, "one call to each target");
+    assert!(wait(&pool, first).await.1);
+    let s = state(&pool, second).await;
+    assert_eq!((s.pushed_generation, s.attempts), (0, 0), "left alone");
+    assert!(!wait(&pool, second).await.1);
+    assert_eq!(state(&pool, other).await.pushed_generation, 1);
+    // The next pass goes on with the row that was left alone.
+    p.pass().await.unwrap();
+    assert_eq!(state(&pool, second).await.pushed_generation, 1);
+}
+
+/// A reconcile read nobody answers is not one of the ten, and is given up on
+/// after a day.
+#[crate::testing::cairn_test]
+async fn a_read_nobody_answers_is_repeated_for_a_day(pool: PgPool) {
+    let (p, pds, _) = setup(&pool);
+    let silent = || StatusOutcome::Failed(crate::clients::pds::ReadFailure::Status(503));
+    let id = OutboxFixture::account(AUTHOR)
+        .confirmed(1, true)
+        .insert(&pool)
+        .await;
+    make_due(&pool, id).await;
+    pds.statuses.lock().unwrap().push_back(silent());
+    p.pass().await.unwrap();
+    let s = state(&pool, id).await;
+    assert_eq!((s.reconcile_attempts, s.reconcile_failed), (0, false));
+    assert!(s.uncertain, "read again later");
+    let (secs, waiting) = wait(&pool, id).await;
+    assert!((20.0..=31.0).contains(&secs) && waiting, "{secs}");
+
+    silent_for(&pool, id, "25 hours").await;
+    make_due(&pool, id).await;
+    pds.statuses.lock().unwrap().push_back(silent());
+    p.pass().await.unwrap();
+    let s = state(&pool, id).await;
+    assert!(s.reconcile_failed && !s.uncertain);
+}
+
+/// A `429` naming a time far away defers the target an hour, no more.
+#[crate::testing::cairn_test]
+async fn a_429_defers_at_most_an_hour(pool: PgPool) {
+    let (p, _, _) = setup(&pool);
+    p.rate_limit(T_DID, Some(Utc::now() + TimeDelta::days(4000)))
+        .await
+        .unwrap();
+    let secs: f64 = sqlx::query_scalar(
+        "SELECT extract(epoch FROM rate_limited_until - clock_timestamp())::float8
+         FROM enforcement_target WHERE target_did = $1",
+    )
+    .bind(T_DID)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert!((3500.0..=3600.0).contains(&secs), "{secs}");
 }

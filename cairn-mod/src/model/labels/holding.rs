@@ -551,49 +551,65 @@ async fn write(
     }))
 }
 
+/// A due holding: its labeler, subject (DID and URI), value, expiry and id.
+type DueRow = (i64, String, Option<String>, String, DateTime<Utc>, i64);
+
 /// The timed step (the timed reverser's tick): take `manual` out of every
 /// holding whose manual expiry is due, each in its own transaction, at most
 /// [`EXPIRY_BATCH`] per tick. Returns how many were expired; one failure is
-/// logged and leaves it due.
+/// logged and leaves it due, and is read past, so it holds up no other.
 ///
 /// # Errors
 ///
 /// A database error reading the due holdings.
 pub async fn expire_due(pool: &PgPool, labelers: &Labelers) -> Result<usize, sqlx::Error> {
-    let due: Vec<(i64, String, Option<String>, String)> = sqlx::query_as(
-        "SELECT labeler_id, subject_did, subject_uri, identifier FROM label_holding
-         WHERE manual_exp <= clock_timestamp() ORDER BY manual_exp, id LIMIT $1",
-    )
-    .bind(EXPIRY_BATCH)
-    .fetch_all(pool)
-    .await?;
+    let batch = usize::try_from(EXPIRY_BATCH).unwrap_or(usize::MAX);
     let mut n = 0;
-    for (labeler_id, did, uri, value) in due {
-        let subject = HoldSubject { did, uri };
-        match write(
-            pool,
-            labelers,
-            labeler_id,
-            &subject,
-            &value,
-            Op::Expire,
-            None,
-            EXPIRY_ACTOR,
+    let mut after: (Option<DateTime<Utc>>, i64) = (None, 0);
+    while n < batch {
+        let due: Vec<DueRow> = sqlx::query_as(
+            "SELECT labeler_id, subject_did, subject_uri, identifier, manual_exp, id
+         FROM label_holding
+         WHERE manual_exp <= clock_timestamp()
+           AND (manual_exp, id) > (coalesce($2, '-infinity'::timestamptz), $3)
+         ORDER BY manual_exp, id LIMIT $1",
         )
-        .await
-        {
-            Ok(Some(_)) => n += 1,
-            Ok(None) => {}
-            Err(e) if labelers.umbrae_id(labeler_id).is_some() => {
-                tracing::debug!(event = "labels_only_expiry_failed", labeler_id, error = %e);
-            }
-            Err(e) => tracing::warn!(
-                event = "labels_only_expiry_failed",
+        .bind(EXPIRY_BATCH)
+        .bind(after.0)
+        .bind(after.1)
+        .fetch_all(pool)
+        .await?;
+        let Some(last) = due.last() else {
+            break;
+        };
+        after = (Some(last.4), last.5);
+        for (labeler_id, did, uri, value, _, _) in due {
+            let subject = HoldSubject { did, uri };
+            match write(
+                pool,
+                labelers,
                 labeler_id,
-                uri = subject.label_uri(),
-                value,
-                error = %e
-            ),
+                &subject,
+                &value,
+                Op::Expire,
+                None,
+                EXPIRY_ACTOR,
+            )
+            .await
+            {
+                Ok(Some(_)) => n += 1,
+                Ok(None) => {}
+                Err(e) if labelers.umbrae_id(labeler_id).is_some() => {
+                    tracing::debug!(event = "labels_only_expiry_failed", labeler_id, error = %e);
+                }
+                Err(e) => tracing::warn!(
+                    event = "labels_only_expiry_failed",
+                    labeler_id,
+                    uri = subject.label_uri(),
+                    value,
+                    error = %e
+                ),
+            }
         }
     }
     Ok(n)

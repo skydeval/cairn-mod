@@ -97,6 +97,19 @@ pub async fn insert(
     serve_id: &str,
     row: &NewIntent<'_>,
 ) -> Result<i64, sqlx::Error> {
+    insert_in(&mut *pool.acquire().await?, serve_id, row).await
+}
+
+/// [`insert`] in the caller's transaction, which commits before the call.
+///
+/// # Errors
+///
+/// A database error: the call is then not made.
+pub async fn insert_in(
+    conn: &mut PgConnection,
+    serve_id: &str,
+    row: &NewIntent<'_>,
+) -> Result<i64, sqlx::Error> {
     sqlx::query_scalar(
         "INSERT INTO outside_call_intent
              (kind, labeler_id, subject_did, subject_uri, host, serve_id, created_by, created_at)
@@ -110,7 +123,7 @@ pub async fn insert(
     .bind(row.host)
     .bind(serve_id)
     .bind(row.created_by)
-    .fetch_one(pool)
+    .fetch_one(conn)
     .await
 }
 

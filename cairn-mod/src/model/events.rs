@@ -552,7 +552,9 @@ impl Event {
     /// bounds: at most [`MAX_POLICIES`] policies, each policy and
     /// the severity at most [`MAX_POLICY_BYTES`] bytes with no U+0000, a
     /// strike count within ±[`MAX_STRIKE_COUNT`]; a priority score event's
-    /// `score` present and 0–100.
+    /// `score` present and 0–100; `durationInHours` within
+    /// ±[`MAX_DURATION_HOURS`]; each added tag at most [`MAX_TAG_BYTES`]
+    /// bytes, and no added or removed one holding U+0000.
     ///
     /// # Errors
     ///
@@ -567,6 +569,25 @@ impl Event {
         }
         if self.kind == EventType::Mute && self.duration_in_hours.is_none() {
             return Err(XrpcError::invalid_request("a mute needs durationInHours"));
+        }
+        if self
+            .duration_in_hours
+            .is_some_and(|h| h.unsigned_abs() > MAX_DURATION_HOURS.unsigned_abs())
+        {
+            return Err(XrpcError::invalid_request(
+                "durationInHours may be at most 8760000 (1000 years)",
+            ));
+        }
+        if self.add_tags.iter().any(|t| t.len() > MAX_TAG_BYTES)
+            || self
+                .add_tags
+                .iter()
+                .chain(&self.remove_tags)
+                .any(|t| t.contains('\0'))
+        {
+            return Err(XrpcError::invalid_request(
+                "a tag may hold at most 2000 bytes and no U+0000",
+            ));
         }
         if self.policies.len() > MAX_POLICIES {
             return Err(XrpcError::invalid_request("at most 5 policies"));
@@ -709,5 +730,12 @@ impl Event {
 pub const MAX_POLICIES: usize = 5;
 /// A policy or severity string's bound in bytes.
 pub const MAX_POLICY_BYTES: usize = 2000;
+/// An added tag's bound in bytes.
+pub const MAX_TAG_BYTES: usize = 2000;
+/// The longest `durationInHours`, 1000 years: the end it sets, a label's
+/// signed `exp` among them, keeps the four-digit year a datetime needs. The
+/// bound holds below zero too, where a tag's or a reporter mute's duration
+/// may lie.
+pub const MAX_DURATION_HOURS: i32 = 8_760_000;
 /// A strike count's bound either side of zero.
 pub const MAX_STRIKE_COUNT: i32 = 1_000_000;

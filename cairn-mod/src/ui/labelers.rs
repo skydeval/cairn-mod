@@ -2296,7 +2296,9 @@ async fn step_response(
                 } else {
                     pds.trim().to_owned()
                 };
-                if !facts.create_pds.is_empty() {
+                // The page names the PDS to call, so only a member who may
+                // do the step has cairn call it.
+                if missing.is_empty() && !facts.create_pds.is_empty() {
                     let access =
                         account::access_for(st.flows.http(), p.signer(), &facts.create_pds).await;
                     facts.checked = access.is_some();

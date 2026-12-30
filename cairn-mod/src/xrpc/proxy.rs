@@ -149,6 +149,10 @@ fn nginx(kind: HostKind, authority: &str) -> String {
     if kind == HostKind::KryphocronTwin {
         out.push_str("    access_log off;\n");
     }
+    // A link feed's `syncSource` body may be 5 MiB; nginx's default is 1.
+    if kind == HostKind::Moderation {
+        out.push_str("\n    client_max_body_size 6m;\n");
+    }
     out.push_str(
         "\n    proxy_set_header Host $host;\n\
          \x20   proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;\n\

@@ -16,7 +16,11 @@
 //!    standing at `N`, the `account_strike` recompute at `N`, standing at
 //!    `N` again, and one `standingChanged` on a change, `source_key`
 //!    `strike-expiry:<did>:<T in ms>`. No per-URI or `tracked_account` lock;
-//! 3. the cursor is set to `T`.
+//! 3. the cursor is set to `T`. A DID whose transaction failed is logged,
+//!    keeps no other from its own, and is kept in
+//!    `service_state.strike_expiry_retry` for the next run, which takes it
+//!    whatever the cursor says. Only a database that cannot be reached ends
+//!    the run, before the cursor moves.
 //!
 //! Strikes and standing are per labeler: step 1
 //! selects distinct `(labeler, DID)` pairs, and step 2 recomputes and judges
@@ -40,6 +44,10 @@ use crate::xrpc::inbox::seen::Section;
 /// The `service_state` key of the cursor (the last run's `T`).
 pub const CURSOR_KEY: &str = "strike_expiry_cursor";
 
+/// The `service_state` key of the `(labeler, DID)` pairs the last run failed
+/// for, as an array of two-element arrays.
+pub const RETRY_KEY: &str = "strike_expiry_retry";
+
 /// What one run did.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct StrikeExpiryReport {
@@ -49,6 +57,8 @@ pub struct StrikeExpiryReport {
     pub dids: usize,
     /// `standingChanged` notifications written.
     pub notified: usize,
+    /// DIDs that failed, kept for the next run.
+    pub failed: usize,
 }
 
 /// The worker.
@@ -63,8 +73,8 @@ impl StrikeExpiry {
     ///
     /// # Errors
     ///
-    /// A lock-order or database error; a DID's failure fails the run before
-    /// the cursor moves, so the next run retries it.
+    /// The due DIDs could not be read, or the database cannot be reached:
+    /// the cursor does not move, so the next run takes them again.
     pub async fn pass(&self) -> Result<StrikeExpiryReport, TxError> {
         let mut report = StrikeExpiryReport::default();
         if super::reverser::timed_hold(&self.pool).await? {
@@ -82,7 +92,12 @@ impl StrikeExpiry {
         .fetch_optional(tx.conn())
         .await?
         .flatten();
-        let dids: Vec<(i64, String)> = sqlx::query_as(
+        let retry: Option<serde_json::Value> =
+            sqlx::query_scalar("SELECT value FROM service_state WHERE key = $1")
+                .bind(RETRY_KEY)
+                .fetch_optional(tx.conn())
+                .await?;
+        let mut dids: Vec<(i64, String)> = sqlx::query_as(
             "SELECT DISTINCT labeler_id, subject_did FROM moderation_event
              WHERE strike_expires_at <= $1 AND strike_count <> 0
                AND ($2::timestamptz IS NULL OR strike_expires_at >= $2)
@@ -93,17 +108,40 @@ impl StrikeExpiry {
         .fetch_all(tx.conn())
         .await?;
         tx.commit().await?;
-        for (labeler_id, did) in &dids {
-            report.notified += usize::from(self.one(*labeler_id, did, t).await?);
-            report.dids += 1;
+        let retry: Vec<(i64, String)> = retry
+            .and_then(|v| serde_json::from_value(v).ok())
+            .unwrap_or_default();
+        dids.extend(retry);
+        dids.sort_unstable();
+        dids.dedup();
+        let mut failed: Vec<&(i64, String)> = Vec::new();
+        for pair in &dids {
+            let (labeler_id, did) = pair;
+            match self.one(*labeler_id, did, t).await {
+                Ok(notified) => {
+                    report.notified += usize::from(notified);
+                    report.dids += 1;
+                }
+                Err(TxError::Db(e)) if crate::error::unavailable_sqlstate(&e).is_some() => {
+                    return Err(e.into());
+                }
+                Err(e) => {
+                    tracing::warn!(event = "strike_expiry_failed", labeler_id, did = %did, error = %e);
+                    failed.push(pair);
+                }
+            }
         }
+        report.failed = failed.len();
+        // Together, so a failed DID is never past the cursor and forgotten.
         sqlx::query(
             "INSERT INTO service_state (key, value, updated_at)
-             VALUES ($1, to_jsonb($2::timestamptz::text), $2)
+             VALUES ($1, to_jsonb($2::timestamptz::text), $2), ($3, $4, $2)
              ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value, updated_at = EXCLUDED.updated_at",
         )
         .bind(CURSOR_KEY)
         .bind(t)
+        .bind(RETRY_KEY)
+        .bind(json!(failed))
         .execute(&self.pool)
         .await?;
         Ok(report)
@@ -155,7 +193,8 @@ impl StrikeExpiry {
                 Ok(r) if r.dids > 0 => tracing::info!(
                     event = "strike_expiry_pass",
                     dids = r.dids,
-                    notified = r.notified
+                    notified = r.notified,
+                    failed = r.failed
                 ),
                 Ok(_) => {}
                 Err(e) => tracing::warn!(event = "strike_expiry_pass_failed", error = %e),

@@ -795,6 +795,16 @@ pub const CALL_SITES: &[CallSite] = {
         ),
         site("xrpc/emit_event.rs authorize: email", T, P::EmailSend),
         site(
+            "xrpc/report createActivity, closeReports, assignModerator, unassignModerator, reassignQueue",
+            T,
+            P::CasesTriage,
+        ),
+        site(
+            "ui/report.rs claim, unclaim, view (the viewer's claim), activity, reassign; ui/report_actions.rs No-action",
+            T,
+            P::CasesTriage,
+        ),
+        site(
             "xrpc/emit_event.rs authorize: report, acknowledge, escalate, comment, tag, resolveAppeal, scheduleTakedown, cancelScheduledTakedown",
             T,
             P::CasesTriage,

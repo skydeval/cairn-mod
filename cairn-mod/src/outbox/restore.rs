@@ -155,7 +155,7 @@ pub async fn restored(
     let marked = sqlx::query(
         "UPDATE enforcement_outbox
          SET uncertain_until = clock_timestamp(), dead = false, reconcile_failed = false,
-             attempts = 0, next_attempt_at = '-infinity',
+             attempts = 0, next_attempt_at = '-infinity', unanswered_since = '-infinity',
              reconcile_attempts = 0, reconcile_next_at = '-infinity',
              updated_at = clock_timestamp()
          WHERE applied",
@@ -274,7 +274,8 @@ pub enum Unfreeze {
 
 /// The SQL clearing a row's freeze, `dead` and counters.
 const THAW: &str = "restore_frozen = false, dead = false, attempts = 0,
-     next_attempt_at = '-infinity', updated_at = clock_timestamp()";
+     next_attempt_at = '-infinity', unanswered_since = '-infinity',
+     updated_at = clock_timestamp()";
 
 /// `cairn admin unfreeze <row>`: the row and, for a record row, the frozen
 /// blob rows of the same target whose CID its URI's latest reversal named

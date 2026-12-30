@@ -515,6 +515,8 @@ pub async fn store_read(
         ReadBack::Failed(_) => (None, None, "failed"),
         ReadBack::AccountGone | ReadBack::AccountDown(_) => (None, account.as_ref(), "failed"),
     };
+    let cid = cid.map(crate::model::text::storable);
+    let value = value.cloned().map(crate::model::text::storable_json);
     sqlx::query(
         "INSERT INTO labeler_publish (identity_id, record_kind, read_cid, read_value, read_at,
                                       read_state)
@@ -525,7 +527,7 @@ pub async fn store_read(
     )
     .bind(identity_id)
     .bind(kind.as_str())
-    .bind(cid)
+    .bind(cid.as_deref())
     .bind(value)
     .bind(state)
     .execute(&mut *conn)

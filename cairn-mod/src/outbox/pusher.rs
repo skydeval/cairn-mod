@@ -18,9 +18,9 @@
 //!   now + 120 s` keyed on id and claim token alone. Then one statement
 //!   keyed on the claim token **and** the claimed generation: success
 //!   records `pushed_generation`, `pushed_applied` and `pushed_confirmed_at`
-//!   (cairn's process clock); a failure counts an attempt
+//!   (cairn's process clock); a refusal counts an attempt
 //!   and makes the row `dead` at 10. A `429` counts nothing and defers the
-//!   whole target;
+//!   whole target; no answer counts nothing either (below);
 //! - **reconcile** with `getSubjectStatus`: the PDS matching the desired
 //!   state, or differing only through a takedown whose ref is not
 //!   `CAIRN-*` (logged `pds_foreign_takedown`, never undone), clears
@@ -28,9 +28,19 @@
 //!   both unchanged); a difference that is cairn's own bumps the generation
 //!   (not a desired-state change: `reconcile_attempts` counts it, the push
 //!   attempts restart) and defers the next read `30 s × 2^attempts` (at most
-//!   1 h); a failed read counts and defers the same way. At 10 reads the row
+//!   1 h); a read answered with an error counts and defers the same way. At
+//!   10 reads the row
 //!   is `reconcile_failed`, `uncertain_until` is cleared and nothing is
 //!   bumped.
+//!
+//! **A target that does not answer** (no connection, a timeout, or `502`,
+//! `503` or `504` in its place) has refused nothing. The row keeps when that
+//! began (`unanswered_since`) and is tried again after as long as it has
+//! waited so far, at least 30 s and at most [`UNANSWERED_RETRY_MAX_SECS`],
+//! until [`UNANSWERED_LIMIT_SECS`] (a day) have passed; only then is it
+//! `dead` (a push) or `reconcile_failed` (a read). Any answer clears it. For
+//! the rest of a pass a silent target's other rows are left alone, so one
+//! that is down holds up no other target.
 //!
 //! The claim is then released (keyed on the claim token alone), so a change
 //! that arrived during the push is picked up at once.
@@ -38,7 +48,7 @@
 //! **Timing.** [`Pusher::run`] makes a pass when kicked (an event path calls
 //! [`PusherHandle::kick`] after its commit) and every 30 s. A pass works each
 //! row at most once, so a failing row is retried once per pass and reaches
-//! `dead` after 10 passes, not 10 back-to-back calls. A `429` upserts the
+//! `dead` after 10 refusals in 10 passes, not 10 back-to-back calls. A `429` upserts the
 //! target's row with `GREATEST`, so a concurrent `429` never shortens it.
 //!
 //! Every stored time here is the database clock except
@@ -61,18 +71,28 @@ use crate::outbox::own_takedown::RESTORE_AT_KEY;
 pub const LEASE_SECS: i32 = 60;
 /// How long a push that may have been applied waits for its reconcile read.
 pub const UNCERTAIN_SECS: i32 = 120;
-/// A row is `dead` after this many failed pushes of one generation.
+/// A row is `dead` after this many refused pushes of one generation.
 pub const MAX_ATTEMPTS: i32 = 10;
+/// A row whose target does not answer is given up on after this long.
+pub const UNANSWERED_LIMIT_SECS: i32 = 24 * 60 * 60;
+/// The shortest wait between two tries of a row whose target does not answer.
+pub const UNANSWERED_RETRY_MIN_SECS: i32 = 30;
+/// The longest wait between two tries of a row whose target does not answer.
+pub const UNANSWERED_RETRY_MAX_SECS: i32 = 10 * 60;
 /// A row is `reconcile_failed` after this many reconcile reads.
 pub const MAX_RECONCILE: i32 = 10;
 /// A `429` without `ratelimit-reset` defers the target this long.
 pub const RATE_LIMIT_DEFAULT_SECS: i32 = 30;
+/// A `429` defers the target at most this long, whatever it asks for.
+pub const RATE_LIMIT_MAX_SECS: i32 = 60 * 60;
 /// The pusher's poll.
 pub const POLL: Duration = Duration::from_secs(30);
 /// The `metrics` gauge of `dead` rows.
 pub const DEAD_GAUGE: &str = "cairn_outbox_dead";
 /// The `metrics` gauge of `reconcile_failed` rows.
 pub const RECONCILE_FAILED_GAUGE: &str = "cairn_outbox_reconcile_failed";
+/// The `metrics` gauge of rows whose target does not answer, still tried.
+pub const UNANSWERED_GAUGE: &str = "cairn_outbox_unanswered";
 
 /// A claimed row.
 #[derive(Debug, Clone, PartialEq, Eq, sqlx::FromRow)]
@@ -114,12 +134,17 @@ pub struct Claimed {
 }
 
 /// Claim one row with work, skipping `skip` (rows this pass already
-/// worked). `None` when no row has work.
+/// worked) and every row of a target in `silent` (one that did not answer in
+/// this pass). `None` when no row has work.
 ///
 /// # Errors
 ///
 /// A database error.
-pub async fn claim(pool: &PgPool, skip: &[i64]) -> Result<Option<Claimed>, sqlx::Error> {
+pub async fn claim(
+    pool: &PgPool,
+    skip: &[i64],
+    silent: &[String],
+) -> Result<Option<Claimed>, sqlx::Error> {
     sqlx::query_as(
         "WITH now AS (SELECT clock_timestamp() AS t),
          c AS (
@@ -128,10 +153,10 @@ pub async fn claim(pool: &PgPool, skip: &[i64]) -> Result<Option<Claimed>, sqlx:
              CROSS JOIN now
              WHERE NOT o.dead AND NOT o.restore_frozen AND o.claimed_until < now.t
                AND coalesce(et.rate_limited_until, '-infinity') < now.t
-               AND (o.pushed_generation < o.generation
+               AND ((o.pushed_generation < o.generation AND o.next_attempt_at < now.t)
                     OR (o.pushed_generation = o.generation
                         AND o.uncertain_until <> '-infinity' AND o.uncertain_until < now.t))
-               AND NOT (o.id = ANY($1))
+               AND NOT (o.id = ANY($1)) AND NOT (o.target_did = ANY($3))
              ORDER BY o.id
              LIMIT 1
              FOR UPDATE OF o SKIP LOCKED)
@@ -151,6 +176,7 @@ pub async fn claim(pool: &PgPool, skip: &[i64]) -> Result<Option<Claimed>, sqlx:
     )
     .bind(skip)
     .bind(LEASE_SECS)
+    .bind(silent)
     .fetch_optional(pool)
     .await
 }
@@ -177,6 +203,33 @@ fn ref_event(reference: &str) -> Option<i64> {
 pub fn is_cairn_ref(reference: Option<&str>) -> bool {
     reference.is_some_and(|r| r.starts_with("CAIRN-"))
 }
+
+/// What one row's work came to.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Worked {
+    /// The push or the read confirmed it.
+    Confirmed,
+    /// Its target answered, and did not confirm it.
+    Unconfirmed,
+    /// Its target did not answer.
+    Unanswered,
+}
+
+impl Worked {
+    fn confirmed(rows: u64) -> Self {
+        if rows == 1 {
+            Self::Confirmed
+        } else {
+            Self::Unconfirmed
+        }
+    }
+}
+
+/// How long a row's target has not answered, in seconds, as SQL (0 for a
+/// row whose last call was answered).
+const WAITED: &str = "extract(epoch FROM clock_timestamp()
+         - CASE WHEN isfinite(unanswered_since) THEN unanswered_since
+                ELSE clock_timestamp() END)";
 
 /// What a pass did.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -254,7 +307,8 @@ impl<P: PdsAdmin> Pusher<P> {
     pub async fn pass(&self) -> Result<PassReport, sqlx::Error> {
         let mut report = PassReport::default();
         let mut seen = Vec::new();
-        while let Some(row) = claim(&self.pool, &seen).await? {
+        let mut silent = Vec::new();
+        while let Some(row) = claim(&self.pool, &seen, &silent).await? {
             seen.push(row.id);
             // A target with no `getSubjectStatus` relies on push
             // confirmations: an uncertain push is pushed again.
@@ -266,8 +320,10 @@ impl<P: PdsAdmin> Pusher<P> {
                 self.push(&row).await
             };
             let released = self.release(&row).await;
-            if worked? {
-                report.confirmed += 1;
+            match worked? {
+                Worked::Confirmed => report.confirmed += 1,
+                Worked::Unconfirmed => {}
+                Worked::Unanswered => silent.push(row.target_did.clone()),
             }
             released?;
         }
@@ -313,8 +369,8 @@ impl<P: PdsAdmin> Pusher<P> {
         Url::parse(&row.target_url).ok()
     }
 
-    /// Push a claimed row. Returns whether the push was confirmed.
-    async fn push(&self, row: &Claimed) -> Result<bool, sqlx::Error> {
+    /// Push a claimed row.
+    async fn push(&self, row: &Claimed) -> Result<Worked, sqlx::Error> {
         let subject = self.subject(row, self.record_uri(row).await?);
         let takedown = Takedown {
             applied: row.applied,
@@ -336,6 +392,7 @@ impl<P: PdsAdmin> Pusher<P> {
                 let done = sqlx::query(
                     "UPDATE enforcement_outbox
                      SET pushed_generation = $3, pushed_applied = $4, pushed_confirmed_at = $5,
+                         unanswered_since = '-infinity', next_attempt_at = '-infinity',
                          uncertain_until = CASE WHEN $6 THEN '-infinity'::timestamptz
                                                 ELSE uncertain_until END
                      WHERE id = $1 AND claim_token = $2::uuid AND generation = $3",
@@ -348,11 +405,12 @@ impl<P: PdsAdmin> Pusher<P> {
                 .bind(row.reconcile)
                 .execute(&self.pool)
                 .await?;
-                Ok(done.rows_affected() == 1)
+                Ok(Worked::confirmed(done.rows_affected()))
             }
             PushOutcome::RateLimited { reset } => {
                 self.rate_limit(&row.target_did, reset).await?;
-                Ok(false)
+                self.answered(row).await?;
+                Ok(Worked::Unconfirmed)
             }
             PushOutcome::MayHaveApplied(why) => {
                 sqlx::query(
@@ -365,22 +423,115 @@ impl<P: PdsAdmin> Pusher<P> {
                 .bind(UNCERTAIN_SECS)
                 .execute(&self.pool)
                 .await?;
-                self.fail(row, &why).await?;
-                Ok(false)
+                self.unanswered_push(row, &why).await?;
+                Ok(Worked::Unanswered)
+            }
+            PushOutcome::Unreachable(why) => {
+                self.unanswered_push(row, &why).await?;
+                Ok(Worked::Unanswered)
             }
             PushOutcome::Failure(why) => {
                 self.fail(row, &why).await?;
-                Ok(false)
+                Ok(Worked::Unconfirmed)
             }
         }
     }
 
-    /// Count a failed push of the claimed generation (`dead` at 10). A miss
+    /// The row's target answered: it is no longer waited for.
+    async fn answered(&self, row: &Claimed) -> Result<(), sqlx::Error> {
+        sqlx::query(
+            "UPDATE enforcement_outbox
+             SET unanswered_since = '-infinity', next_attempt_at = '-infinity'
+             WHERE id = $1 AND claim_token = $2::uuid AND unanswered_since <> '-infinity'",
+        )
+        .bind(row.id)
+        .bind(&row.token)
+        .execute(&self.pool)
+        .await?;
+        Ok(())
+    }
+
+    /// A push of the claimed generation its target did not answer: tried
+    /// again later, `dead` once the target has not answered for a day
+    /// (module docs). A miss (a newer generation, or the claim lost) changes
+    /// nothing.
+    async fn unanswered_push(&self, row: &Claimed, why: &str) -> Result<(), sqlx::Error> {
+        let dead: Option<bool> = sqlx::query_scalar(&format!(
+            "UPDATE enforcement_outbox SET
+                 dead = {WAITED} >= $5,
+                 next_attempt_at = clock_timestamp()
+                     + least($4, greatest($6, {WAITED})) * interval '1 second',
+                 unanswered_since = CASE WHEN isfinite(unanswered_since) THEN unanswered_since
+                                         ELSE clock_timestamp() END
+             WHERE id = $1 AND claim_token = $2::uuid AND generation = $3
+             RETURNING dead"
+        ))
+        .bind(row.id)
+        .bind(&row.token)
+        .bind(row.generation)
+        .bind(UNANSWERED_RETRY_MAX_SECS)
+        .bind(UNANSWERED_LIMIT_SECS)
+        .bind(UNANSWERED_RETRY_MIN_SECS)
+        .fetch_optional(&self.pool)
+        .await?;
+        tracing::warn!(
+            event = "outbox_push_unanswered",
+            row = row.id,
+            target = %row.target_did,
+            error = why
+        );
+        if dead == Some(true) {
+            tracing::error!(event = "outbox_dead", row = row.id, target = %row.target_did);
+        }
+        Ok(())
+    }
+
+    /// A reconcile read its target did not answer: read again later,
+    /// `reconcile_failed` once the target has not answered for a day.
+    async fn unanswered_read(&self, row: &Claimed) -> Result<(), sqlx::Error> {
+        let failed: Option<bool> = sqlx::query_scalar(&format!(
+            "UPDATE enforcement_outbox SET
+                 reconcile_failed = {WAITED} >= $5,
+                 uncertain_until = CASE
+                     WHEN {WAITED} >= $5 THEN '-infinity'
+                     ELSE clock_timestamp()
+                          + least($4, greatest($6, {WAITED})) * interval '1 second'
+                 END,
+                 unanswered_since = CASE WHEN isfinite(unanswered_since) THEN unanswered_since
+                                         ELSE clock_timestamp() END
+             WHERE id = $1 AND claim_token = $2::uuid AND generation = $3
+             RETURNING reconcile_failed"
+        ))
+        .bind(row.id)
+        .bind(&row.token)
+        .bind(row.generation)
+        .bind(UNANSWERED_RETRY_MAX_SECS)
+        .bind(UNANSWERED_LIMIT_SECS)
+        .bind(UNANSWERED_RETRY_MIN_SECS)
+        .fetch_optional(&self.pool)
+        .await?;
+        tracing::warn!(
+            event = "outbox_reconcile_unanswered",
+            row = row.id,
+            target = %row.target_did
+        );
+        if failed == Some(true) {
+            tracing::error!(
+                event = "outbox_reconcile_failed",
+                row = row.id,
+                target = %row.target_did
+            );
+        }
+        Ok(())
+    }
+
+    /// Count a refused push of the claimed generation (`dead` at 10). A miss
     /// (a newer generation, or the claim lost) changes nothing.
     async fn fail(&self, row: &Claimed, why: &str) -> Result<(), sqlx::Error> {
         let dead: Option<bool> = sqlx::query_scalar(
             "UPDATE enforcement_outbox
-             SET attempts = attempts + 1, dead = attempts + 1 >= $4
+             SET attempts = attempts + 1, dead = attempts + 1 >= $4,
+                 unanswered_since = '-infinity', next_attempt_at = '-infinity'
              WHERE id = $1 AND claim_token = $2::uuid AND generation = $3
              RETURNING dead",
         )
@@ -398,7 +549,7 @@ impl<P: PdsAdmin> Pusher<P> {
     }
 
     /// The target's `enforcement_target` row: `rate_limited_until` raised to
-    /// `reset` (or 30 s from now), never lowered.
+    /// `reset` (or 30 s from now), at most an hour from now, never lowered.
     async fn rate_limit(
         &self,
         target_did: &str,
@@ -406,21 +557,23 @@ impl<P: PdsAdmin> Pusher<P> {
     ) -> Result<(), sqlx::Error> {
         sqlx::query(
             "INSERT INTO enforcement_target (target_did, rate_limited_until)
-             VALUES ($1, coalesce($2, clock_timestamp() + $3 * interval '1 second'))
+             VALUES ($1, least(coalesce($2, clock_timestamp() + $3 * interval '1 second'),
+                               clock_timestamp() + $4 * interval '1 second'))
              ON CONFLICT (target_did) DO UPDATE SET rate_limited_until =
                  GREATEST(enforcement_target.rate_limited_until, EXCLUDED.rate_limited_until)",
         )
         .bind(target_did)
         .bind(reset)
         .bind(RATE_LIMIT_DEFAULT_SECS)
+        .bind(RATE_LIMIT_MAX_SECS)
         .execute(&self.pool)
         .await?;
         tracing::info!(event = "outbox_rate_limited", target = target_did);
         Ok(())
     }
 
-    /// Reconcile a claimed row. Returns whether the read confirmed it.
-    async fn reconcile(&self, row: &Claimed) -> Result<bool, sqlx::Error> {
+    /// Reconcile a claimed row.
+    async fn reconcile(&self, row: &Claimed) -> Result<Worked, sqlx::Error> {
         let subject = self.subject(row, None);
         let outcome = match Self::host(row) {
             Some(host) => {
@@ -436,7 +589,11 @@ impl<P: PdsAdmin> Pusher<P> {
             StatusOutcome::RateLimited { reset } => {
                 self.rate_limit(&row.target_did, reset).await?;
                 self.reconcile_miss(row, false).await?;
-                return Ok(false);
+                return Ok(Worked::Unconfirmed);
+            }
+            StatusOutcome::Failed(f) if f.is_unanswered() => {
+                self.unanswered_read(row).await?;
+                return Ok(Worked::Unanswered);
             }
             StatusOutcome::Failed(f) => {
                 // An AppView that has no `getSubjectStatus` is marked, and its
@@ -453,7 +610,7 @@ impl<P: PdsAdmin> Pusher<P> {
                     tracing::info!(event = "outbox_reconcile_unsupported", target = %row.target_did);
                 }
                 self.reconcile_miss(row, false).await?;
-                return Ok(false);
+                return Ok(Worked::Unconfirmed);
             }
         };
         let own = found.applied && is_cairn_ref(found.r#ref.as_deref());
@@ -461,14 +618,15 @@ impl<P: PdsAdmin> Pusher<P> {
         let mismatch = (row.applied && !found.applied) || (!row.applied && own);
         if mismatch {
             self.reconcile_miss(row, true).await?;
-            return Ok(false);
+            return Ok(Worked::Unconfirmed);
         }
         if foreign && !row.applied {
             tracing::info!(event = "pds_foreign_takedown", row = row.id, target = %row.target_did);
         }
         let done = sqlx::query(
             "UPDATE enforcement_outbox
-             SET pushed_applied = $5, pushed_confirmed_at = $6, uncertain_until = '-infinity'
+             SET pushed_applied = $5, pushed_confirmed_at = $6, uncertain_until = '-infinity',
+                 unanswered_since = '-infinity', next_attempt_at = '-infinity'
              WHERE id = $1 AND claim_token = $2::uuid AND generation = $3
                AND uncertain_until = coalesce($4, '-infinity'::timestamptz)",
         )
@@ -480,10 +638,10 @@ impl<P: PdsAdmin> Pusher<P> {
         .bind(self.clock.now())
         .execute(&self.pool)
         .await?;
-        Ok(done.rows_affected() == 1)
+        Ok(Worked::confirmed(done.rows_affected()))
     }
 
-    /// A reconcile read that failed, or found cairn's own difference
+    /// A reconcile read answered with an error, or that found cairn's own difference
     /// (`bump`): one more `reconcile_attempts`, the next read deferred
     /// `30 s × 2^attempts` (at most 1 h), a mismatch re-pushed under a new
     /// generation; at 10, `reconcile_failed` with `uncertain_until` cleared
@@ -493,6 +651,7 @@ impl<P: PdsAdmin> Pusher<P> {
             "UPDATE enforcement_outbox SET
                  reconcile_attempts = reconcile_attempts + 1,
                  reconcile_failed = reconcile_attempts + 1 >= $4,
+                 unanswered_since = '-infinity', next_attempt_at = '-infinity',
                  generation = CASE WHEN $5 AND reconcile_attempts + 1 < $4
                                    THEN generation + 1 ELSE generation END,
                  attempts = CASE WHEN $5 AND reconcile_attempts + 1 < $4
@@ -535,10 +694,12 @@ impl<P: PdsAdmin> Pusher<P> {
         Ok(())
     }
 
-    /// The `dead` and `reconcile_failed` gauges.
+    /// The `dead`, `reconcile_failed` and unanswered gauges.
     async fn gauges(&self) -> Result<(), sqlx::Error> {
-        let (dead, failed): (i64, i64) = sqlx::query_as(
-            "SELECT count(*) FILTER (WHERE dead), count(*) FILTER (WHERE reconcile_failed)
+        let (dead, failed, unanswered): (i64, i64, i64) = sqlx::query_as(
+            "SELECT count(*) FILTER (WHERE dead), count(*) FILTER (WHERE reconcile_failed),
+                    count(*) FILTER (WHERE unanswered_since <> '-infinity'
+                                     AND NOT dead AND NOT reconcile_failed)
              FROM enforcement_outbox",
         )
         .fetch_one(&self.pool)
@@ -547,6 +708,7 @@ impl<P: PdsAdmin> Pusher<P> {
         {
             metrics::gauge!(DEAD_GAUGE).set(dead as f64);
             metrics::gauge!(RECONCILE_FAILED_GAUGE).set(failed as f64);
+            metrics::gauge!(UNANSWERED_GAUGE).set(unanswered as f64);
         }
         Ok(())
     }
@@ -581,6 +743,7 @@ const RETRYABLE: &str = "(dead OR reconcile_failed) AND NOT restore_frozen
 /// The retry's one statement.
 const RETRY_SET: &str = "dead = false, attempts = 0, next_attempt_at = '-infinity',
      reconcile_failed = false, reconcile_attempts = 0, reconcile_next_at = '-infinity',
+     unanswered_since = '-infinity',
      uncertain_until = CASE WHEN reconcile_failed THEN clock_timestamp()
                             ELSE uncertain_until END";
 

@@ -1,6 +1,7 @@
 //! The daily reconcile: every repo cairn knows of listed
 //! (`com.atproto.repo.listRecords` of both award collections, paged,
-//! unauthenticated, at the `#atproto_pds` of each repo's DID document), its
+//! unauthenticated, at the `#atproto_pds` of each repo's DID document, read
+//! afresh so an account that moved is not listed at its old PDS), its
 //! missing rows added and the rows whose record is gone marked revoked, by
 //! the listener's rules. It repairs a jetstream outage longer than the
 //! jetstream's retention, a cairn without a jetstream, and rows another
@@ -14,11 +15,18 @@
 //!   issuer that has no row yet (a known limit).
 //! - **A listed record** is added only when it passes the listener's checks;
 //!   one that does not is skipped with `verification_record_invalid` (the URI
-//!   only), and the rest of the listing still applies.
+//!   only), and the rest of the listing still applies. So is one the
+//!   database refuses to store.
+//! - **A row is marked revoked** only when it was held before the listing
+//!   began and the listing does not have it: a record made while the listing
+//!   ran, which it may not have, keeps its row.
 //! - **A listing that fails part way** (a DID that does not resolve, an
-//!   error page) changes nothing for that issuer this run
+//!   error page), or one larger than [`MAX_LISTED_BYTES`], changes nothing
+//!   for that issuer this run
 //!   (`verification_reconcile_failed`, the DID); the next run that reaches
-//!   it lists it again.
+//!   it lists it again. A database error on one issuer's rows is reported
+//!   the same way and the run goes on; a database that cannot be reached
+//!   ends the run, which is tried again after [`RETRY`].
 //! - **The stop rule:** a run stops at [`Budget::duration`] (counted after
 //!   the verifier's repo), checked between pages. The issuer the stop
 //!   interrupts counts as a failed listing (applying part of it would revoke
@@ -37,18 +45,24 @@ use chrono::Utc;
 use serde_json::{Value, json};
 use tokio::time::Instant;
 
-use super::record::{self, COLLECTIONS};
+use super::record::{self, COLLECTIONS, Fields};
 use super::{Verifier, session, store};
 use crate::clients::did::Freshness;
 
 /// How often a reconcile runs.
 pub const EVERY: Duration = Duration::from_secs(24 * 3600);
+/// How long after a run the database stopped the next one is tried.
+pub const RETRY: Duration = Duration::from_secs(15 * 60);
 /// A listing page's size.
 pub const PAGE: u32 = 100;
 /// Interrupted this many runs in a row, an issuer is skipped for one run.
 pub const INTERRUPTED_RUNS: u64 = 3;
 /// The most pages one repo's listing reads.
 pub const MAX_PAGES: usize = 100_000;
+/// The most one repo's listing may keep in memory, in bytes.
+pub const MAX_LISTED_BYTES: usize = 64 * 1024 * 1024;
+/// What one kept record is counted as besides its strings, in bytes.
+const RECORD_OVERHEAD: usize = 256;
 
 /// A run's bounds.
 #[derive(Debug, Clone, Copy)]
@@ -98,29 +112,43 @@ pub struct Run {
     pub skipped: Vec<String>,
 }
 
-/// List `did`'s records of `collection`, page by page; `deadline` (when
-/// set) is checked between pages.
+/// One listed record of the repo: its URI, its CID and its fields (`None`
+/// when it fails the record checks).
+struct Listed {
+    uri: String,
+    cid: String,
+    fields: Option<Fields>,
+}
+
+impl Listed {
+    /// What it is counted as against [`MAX_LISTED_BYTES`].
+    fn bytes(&self) -> usize {
+        let f = self.fields.as_ref().map_or(0, |f| {
+            f.subject.len() + f.handle.len() + f.display_name.len() + f.created_at.len()
+        });
+        RECORD_OVERHEAD + self.uri.len() + self.cid.len() + f
+    }
+}
+
+/// List `did`'s records of `collection` at `pds` into `out`, page by page;
+/// `deadline` (when set) is checked between pages, and `bytes` counts what
+/// is kept. A listed URI outside the repo's collection is not kept.
 async fn list_repo(
     v: &Verifier,
+    pds: &str,
     did: &str,
     collection: &str,
     deadline: Option<Instant>,
-) -> Result<Vec<(String, String, Value)>, Listing> {
-    let doc = v
-        .resolver()
-        .resolve(did, Freshness::Cached)
-        .await
-        .map_err(|e| Listing::Failed(format!("the DID does not resolve: {e}")))?;
-    let pds = doc
-        .pds_endpoint()
-        .ok_or_else(|| Listing::Failed("the DID document names no #atproto_pds".into()))?;
-    let mut out = Vec::new();
+    bytes: &mut usize,
+    out: &mut Vec<Listed>,
+) -> Result<(), Listing> {
+    let prefix = format!("at://{did}/{collection}/");
     let mut cursor: Option<String> = None;
     for _ in 0..MAX_PAGES {
         if deadline.is_some_and(|d| Instant::now() >= d) {
             return Err(Listing::Interrupted);
         }
-        let mut url = session::xrpc(pds.as_str(), "com.atproto.repo.listRecords")
+        let mut url = session::xrpc(pds, "com.atproto.repo.listRecords")
             .ok_or_else(|| Listing::Failed("the PDS URL is not usable".into()))?;
         {
             let mut q = url.query_pairs_mut();
@@ -148,17 +176,25 @@ async fn list_repo(
             return Err(Listing::Failed("the listing has no records".into()));
         };
         for r in records {
-            let (Some(uri), cid) = (r["uri"].as_str(), r["cid"].as_str().unwrap_or_default())
-            else {
+            let Some(uri) = r["uri"].as_str().filter(|u| u.starts_with(&prefix)) else {
                 continue;
             };
-            out.push((uri.to_owned(), cid.to_owned(), r["value"].clone()));
+            let listed = Listed {
+                uri: uri.to_owned(),
+                cid: r["cid"].as_str().unwrap_or_default().to_owned(),
+                fields: record::parse(collection, &r["value"]),
+            };
+            *bytes += listed.bytes();
+            if *bytes > MAX_LISTED_BYTES {
+                return Err(Listing::Failed("the repo's listing is too large".into()));
+            }
+            out.push(listed);
         }
         match body["cursor"].as_str() {
             Some(c) if !records.is_empty() && cursor.as_deref() != Some(c) => {
                 cursor = Some(c.to_owned());
             }
-            _ => return Ok(out),
+            _ => return Ok(()),
         }
     }
     Err(Listing::Failed("the listing did not end".into()))
@@ -175,36 +211,85 @@ pub async fn reconcile_repo(
     did: &str,
     deadline: Option<Instant>,
 ) -> Result<Listing, sqlx::Error> {
+    if deadline.is_some_and(|d| Instant::now() >= d) {
+        return Ok(Listing::Interrupted);
+    }
+    // Read before the listing: a record the listing has not is gone only if
+    // it was there before the listing began.
+    let held = store::unrevoked_of(v.pool(), did).await?;
+    let doc = match v.resolver().resolve(did, Freshness::Fresh).await {
+        Ok(d) => d,
+        Err(e) => return Ok(Listing::Failed(format!("the DID does not resolve: {e}"))),
+    };
+    let Some(pds) = doc.pds_endpoint() else {
+        return Ok(Listing::Failed(
+            "the DID document names no #atproto_pds".into(),
+        ));
+    };
     let mut listed = Vec::new();
+    let mut bytes = 0;
     for collection in COLLECTIONS {
-        match list_repo(v, did, collection, deadline).await {
-            Ok(l) => listed.extend(l.into_iter().map(|r| (collection, r))),
-            Err(end) => return Ok(end),
+        if let Err(end) = list_repo(
+            v,
+            pds.as_str(),
+            did,
+            collection,
+            deadline,
+            &mut bytes,
+            &mut listed,
+        )
+        .await
+        {
+            return Ok(end);
         }
     }
-    let mut seen = HashSet::new();
     let mut added = 0;
-    for (collection, (uri, cid, value)) in &listed {
-        if !uri.starts_with(&format!("at://{did}/{collection}/")) {
-            continue;
-        }
-        seen.insert(uri.clone());
-        let fields = record::parse(collection, value);
-        let (Some(fields), true, false) = (fields, record::strict_uri(uri), cid.is_empty()) else {
+    for l in &listed {
+        let uri = &l.uri;
+        let (Some(fields), true, true) =
+            (&l.fields, record::strict_uri(uri), record::cid_ok(&l.cid))
+        else {
             tracing::warn!(event = "verification_record_invalid", uri = %uri);
             continue;
         };
-        if store::insert_indexed(v.pool(), uri, cid, did, &fields).await? {
-            added += 1;
+        match store::insert_indexed(v.pool(), uri, &l.cid, did, fields).await {
+            Ok(true) => added += 1,
+            Ok(false) => {}
+            Err(e) if store::refused(&e) => {
+                tracing::warn!(event = "verification_record_invalid", uri = %uri,
+                    error = %crate::error::Error::from(e));
+            }
+            Err(e) => return Err(e),
         }
     }
+    let seen: HashSet<&str> = listed.iter().map(|l| l.uri.as_str()).collect();
     let mut revoked = 0;
-    for uri in store::unrevoked_of(v.pool(), did).await? {
-        if !seen.contains(&uri) && store::revoke_indexed(v.pool(), &uri, did).await? {
+    for uri in held {
+        if !seen.contains(uri.as_str()) && store::revoke_indexed(v.pool(), &uri, did).await? {
             revoked += 1;
         }
     }
     Ok(Listing::Applied { added, revoked })
+}
+
+/// [`reconcile_repo`], a database error on this repo's rows reported as a
+/// failed listing.
+///
+/// # Errors
+///
+/// The database cannot be reached.
+async fn reconcile_or_fail(
+    v: &Verifier,
+    did: &str,
+    deadline: Option<Instant>,
+) -> Result<Listing, sqlx::Error> {
+    match reconcile_repo(v, did, deadline).await {
+        Err(e) if crate::error::unavailable_sqlstate(&e).is_none() => Ok(Listing::Failed(format!(
+            "its rows could not be written: {}",
+            crate::error::Error::from(e)
+        ))),
+        r => r,
+    }
 }
 
 /// The interrupted-run counts kept with the last run.
@@ -264,7 +349,7 @@ pub async fn run_once(v: &Verifier, budget: Budget) -> Result<Run, sqlx::Error> 
         .unwrap_or(Value::Null);
     let mut counts = interrupted_counts(&state);
     // The verifier's own repo, never cut by the stop.
-    match reconcile_repo(v, v.did(), None).await? {
+    match reconcile_or_fail(v, v.did(), None).await? {
         Listing::Applied { .. } => run.listed.push(v.did().to_owned()),
         Listing::Failed(why) => {
             tracing::warn!(event = "verification_reconcile_failed", did = %v.did(), why = %why);
@@ -288,7 +373,7 @@ pub async fn run_once(v: &Verifier, budget: Budget) -> Result<Run, sqlx::Error> 
                 run.skipped.push(did);
                 continue;
             }
-            match reconcile_repo(v, &did, Some(deadline)).await? {
+            match reconcile_or_fail(v, &did, Some(deadline)).await? {
                 Listing::Applied { .. } => {
                     counts.remove(&did);
                     if first.as_deref() != Some(did.as_str()) {
@@ -318,7 +403,7 @@ pub async fn run_once(v: &Verifier, budget: Budget) -> Result<Run, sqlx::Error> 
             if d.as_str() == v.did() {
                 continue;
             }
-            match reconcile_repo(v, d.as_str(), None).await? {
+            match reconcile_or_fail(v, d.as_str(), None).await? {
                 Listing::Applied { .. } => run.listed.push(d.as_str().to_owned()),
                 Listing::Failed(why) => {
                     tracing::warn!(event = "verification_reconcile_failed", did = %d, why = %why);
@@ -367,13 +452,18 @@ async fn first_delay(v: &Verifier) -> Duration {
     EVERY.saturating_sub(since).max(Duration::from_secs(60))
 }
 
-/// Run the reconcile for good: once a day.
+/// Run the reconcile for good: once a day, sooner after a run the database
+/// stopped.
 pub async fn run(v: Arc<Verifier>) {
     tokio::time::sleep(first_delay(&v).await).await;
     loop {
-        if let Err(e) = run_once(&v, Budget::default()).await {
-            tracing::warn!(event = "verification_reconcile_stopped", error = %crate::error::Error::from(e));
-        }
-        tokio::time::sleep(EVERY).await;
+        let next = match run_once(&v, Budget::default()).await {
+            Ok(_) => EVERY,
+            Err(e) => {
+                tracing::warn!(event = "verification_reconcile_stopped", error = %crate::error::Error::from(e));
+                RETRY
+            }
+        };
+        tokio::time::sleep(next).await;
     }
 }

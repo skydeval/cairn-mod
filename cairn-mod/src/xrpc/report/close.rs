@@ -1,5 +1,4 @@
-//! `tools.ozone.report.closeReports`,
-//! triage+.
+//! `tools.ozone.report.closeReports`, for a role with `cases.triage`.
 //!
 //! `subject` is a DID (that account's account-level reports) or an AT-URI
 //! (that record's); `includeAllOwned` with a DID widens it to every report
@@ -31,7 +30,7 @@ use axum::response::{IntoResponse, Response};
 use serde::Deserialize;
 use serde_json::{Map, Value, json};
 
-use super::reads::member;
+use super::reads::triage_member;
 use crate::db::OrderedTx;
 use crate::error::{Error, XrpcError};
 use crate::intake::tx_error;
@@ -274,7 +273,7 @@ pub async fn close_reports(
     headers: HeaderMap,
     body: Bytes,
 ) -> Response {
-    let (did, _) = match member(&st, &headers, CLOSE_REPORTS).await {
+    let (did, _) = match triage_member(&st, &headers, CLOSE_REPORTS).await {
         Ok(c) => c,
         Err(e) => return e.into_response(),
     };

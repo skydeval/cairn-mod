@@ -62,13 +62,13 @@ pub const BUILT: bool = true;
 pub const PATH: &str = "/ui/work/stack";
 
 /// Where cairn serves the swipe script.
-pub const SCRIPT_PATH: &str = "/ui/static/swipe-1.js";
+pub const SCRIPT_PATH: &str = "/ui/static/swipe-2.js";
 /// Its subresource-integrity hash (`work/stack.html` carries the same
 /// string).
 pub const SCRIPT_INTEGRITY: &str =
-    "sha384-nZkV5U7Ak6CIFlSpn4PnkLR3RYCEzch0oSle6pxhSfDRNz8k2yf9bawviunVBk4A";
-/// `cairn-mod/static/swipe-1.js`.
-pub static SCRIPT: &[u8] = include_bytes!("../../../static/swipe-1.js");
+    "sha384-jjbFje1Mj/jl1tkeXmRMq28xHH8aBsVESrXMqPEGJ/kVIPSoxCfZYboC41mBvwgt";
+/// `cairn-mod/static/swipe-2.js`.
+pub static SCRIPT: &[u8] = include_bytes!("../../../static/swipe-2.js");
 
 /// The cases peeking out behind the card.
 pub const PEEK: usize = 2;
@@ -78,7 +78,7 @@ pub fn routes(r: Router<UiState>) -> Router<UiState> {
     r.route(PATH, get(stack)).route(SCRIPT_PATH, get(script))
 }
 
-/// `GET /ui/static/swipe-1.js`: versioned, so cacheable.
+/// `GET /ui/static/swipe-2.js`: versioned, so cacheable.
 pub async fn script() -> Response {
     (
         [

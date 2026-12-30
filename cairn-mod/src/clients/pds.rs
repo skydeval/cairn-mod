@@ -176,6 +176,20 @@ pub enum ReadFailure {
     AccountInactive(AccountState),
 }
 
+impl ReadFailure {
+    /// Whether the host gave no answer of its own: the request failed, or
+    /// something in front of it answered `502`, `503` or `504`.
+    pub fn is_unanswered(&self) -> bool {
+        match self {
+            Self::Fetch(_) => true,
+            Self::Status(s) | Self::Xrpc { status: s, .. } => matches!(s, 502..=504),
+            Self::Parse | Self::WrongRecord | Self::AccountStatus(_) | Self::AccountInactive(_) => {
+                false
+            }
+        }
+    }
+}
+
 impl From<FetchError> for ReadFailure {
     fn from(e: FetchError) -> Self {
         Self::Fetch(e.to_string())
@@ -425,7 +439,9 @@ pub enum PushOutcome {
         /// The `ratelimit-reset` time.
         reset: Option<DateTime<Utc>>,
     },
-    /// It failed and was not applied.
+    /// Nothing was sent: no connection to it could be made.
+    Unreachable(String),
+    /// It was refused, or failed and was not applied.
     Failure(String),
 }
 
@@ -995,6 +1011,7 @@ fn push_outcome(result: Result<Answer, FetchError>) -> PushOutcome {
         Err(e) if e.may_have_been_sent() || matches!(e, FetchError::TooLarge(_)) => {
             PushOutcome::MayHaveApplied(e.to_string())
         }
+        Err(e @ FetchError::Connect) => PushOutcome::Unreachable(e.to_string()),
         Err(e) => PushOutcome::Failure(e.to_string()),
     }
 }
@@ -1730,13 +1747,13 @@ mod tests {
         }
         assert!(matches!(&got[9], PushOutcome::MayHaveApplied(m) if m.contains("timed out")));
 
-        // A connection that never opens sent nothing: a plain failure.
+        // A connection that never opens sent nothing: unreachable, no refusal.
         let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let closed = Url::parse(&format!("http://{}", l.local_addr().unwrap())).unwrap();
         drop(l);
         let r = client.update_subject_status(&closed, TARGET, &s, &t).await;
         assert!(
-            matches!(r.outcome, PushOutcome::Failure(_)),
+            matches!(r.outcome, PushOutcome::Unreachable(_)),
             "{:?}",
             r.outcome
         );

@@ -37,6 +37,13 @@ pub const DEFAULT_BADGE: &str = "verified";
 /// The longest badge id the lexicon takes, in bytes.
 pub const BADGE_ID_MAX: usize = 64;
 
+/// The longest display name an indexed record may carry, in bytes: well
+/// over what a profile holds (640), so no record cairn writes is near it.
+pub const DISPLAY_NAME_MAX: usize = 4096;
+
+/// The longest CID an indexed record may have, in bytes.
+pub const CID_MAX: usize = 256;
+
 /// The handle an account has when its handle does not resolve: a
 /// verification naming it is refused, as Ozone refuses it.
 pub const HANDLE_INVALID: &str = "handle.invalid";
@@ -74,13 +81,20 @@ impl Fields {
 }
 
 /// Whether `id` is a badge id prism takes: not empty, at most
-/// [`BADGE_ID_MAX`] bytes, and no whitespace, `|`, `,` or `=`.
+/// [`BADGE_ID_MAX`] bytes, and no whitespace, control character, `|`, `,`
+/// or `=`.
 pub fn badge_id_ok(id: &str) -> bool {
     !id.is_empty()
         && id.len() <= BADGE_ID_MAX
         && !id
             .chars()
-            .any(|c| c.is_whitespace() || matches!(c, '|' | ',' | '='))
+            .any(|c| c.is_whitespace() || c.is_control() || matches!(c, '|' | ',' | '='))
+}
+
+/// Whether `cid` can be stored as a record's CID: printable ASCII, not
+/// empty, at most [`CID_MAX`] bytes.
+pub fn cid_ok(cid: &str) -> bool {
+    !cid.is_empty() && cid.len() <= CID_MAX && cid.bytes().all(|b| b.is_ascii_graphic())
 }
 
 /// The `badge` a grant of badge `id` writes: `None` (a stock record) for
@@ -91,8 +105,9 @@ pub fn badge_field(id: &str) -> Option<String> {
 
 /// A record value's fields when it is a record of `collection` a reader
 /// would take (the lexicon's safe parse, as Ozone's listener does):
-/// `subject` a DID, `handle` a handle, `displayName` a string, `createdAt`
-/// an atproto datetime, and for a badge record `badge` a badge id. `None`
+/// `subject` a DID, `handle` a handle, `displayName` a string of at most
+/// [`DISPLAY_NAME_MAX`] bytes without U+0000 (which the database cannot
+/// store), `createdAt` an atproto datetime, and for a badge record `badge` a badge id. `None`
 /// for anything else, one without `handle` or `displayName` included, and
 /// for a collection that is neither.
 pub fn parse(collection: &str, value: &Value) -> Option<Fields> {
@@ -111,6 +126,9 @@ pub fn parse(collection: &str, value: &Value) -> Option<Fields> {
     let handle = value.get("handle")?.as_str()?;
     let display_name = value.get("displayName")?.as_str()?;
     let created_at = value.get("createdAt")?.as_str()?;
+    if display_name.len() > DISPLAY_NAME_MAX || display_name.contains('\0') {
+        return None;
+    }
     if Did::new(subject).is_err() || Handle::new(handle).is_err() {
         return None;
     }
@@ -231,6 +249,8 @@ mod tests {
             ("subject", json!("not a did")),
             ("handle", json!("not a handle!")),
             ("createdAt", json!("yesterday")),
+            ("displayName", json!("S\0")),
+            ("displayName", json!("S".repeat(DISPLAY_NAME_MAX + 1))),
         ] {
             let mut v = record();
             if bad.is_null() {
@@ -281,7 +301,7 @@ mod tests {
         assert!(parse(BADGE_COLLECTION, &long).is_none());
         long["badge"] = json!("b".repeat(BADGE_ID_MAX));
         assert!(parse(BADGE_COLLECTION, &long).is_some());
-        for bad in ["a b", "a\tb", "a|b", "a,b", "a=b"] {
+        for bad in ["a b", "a\tb", "a|b", "a,b", "a=b", "a\0b"] {
             assert!(!badge_id_ok(bad), "{bad:?}");
         }
         assert!(badge_id_ok("early-supporter_2026.x"));
@@ -289,6 +309,15 @@ mod tests {
         none.as_object_mut().unwrap().remove("badge");
         assert!(parse(BADGE_COLLECTION, &none).is_none());
         assert_eq!(badge_field(DEFAULT_BADGE), None, "the default is stock");
+    }
+
+    #[test]
+    fn a_cid_is_bounded_and_printable() {
+        assert!(cid_ok("bafyreiverificationcid"));
+        for bad in ["", "bafy\0", "bafy rei"] {
+            assert!(!cid_ok(bad), "{bad:?}");
+        }
+        assert!(!cid_ok(&"b".repeat(CID_MAX + 1)));
     }
 
     #[test]

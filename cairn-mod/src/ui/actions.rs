@@ -444,6 +444,12 @@ pub struct ActionPanel {
     pub flags: Vec<super::flag::FlagLine>,
     /// An Umbrae labeler this build cannot load: nothing is offered on it.
     pub umbrae_unloadable: bool,
+    /// The [`PLAIN_EVENTS`] the server would take from the member on this
+    /// subject ([`Self::may`]).
+    pub plain_events: Vec<&'static str>,
+    /// "Apply to the account" is offered on a report about something else:
+    /// not on an Umbrae layer, which acts on Umbrae posts only.
+    pub account_too: bool,
     /// A message: the panel shows no takedown or reversal of it.
     pub is_message: bool,
     /// A conversation: a label on it labels the account's DID, which the
@@ -504,6 +510,20 @@ pub fn divert_confirm(origin: &str, blobs: usize) -> String {
         "{what} will be sent to {origin}, then the record is taken down. This cannot be undone."
     )
 }
+
+/// The panel's events that carry nothing but a comment, tags or a score:
+/// each form shows only when the server would take its event
+/// ([`ActionPanel::may`]).
+pub const PLAIN_EVENTS: [EventType; 8] = [
+    EventType::Acknowledge,
+    EventType::Escalate,
+    EventType::Comment,
+    EventType::Tag,
+    EventType::PriorityScore,
+    EventType::ResolveAppeal,
+    EventType::MuteReporter,
+    EventType::UnmuteReporter,
+];
 
 /// The label form's note on a conversation.
 pub const LABELS_ACCOUNT: &str = "A label on a conversation labels the account.";
@@ -665,7 +685,41 @@ impl ActionPanel {
             p.can_mute = false;
             p.can_takedown = false;
         }
+        if p.open() {
+            // Each plain form by the server's own two checks.
+            p.plain_events = PLAIN_EVENTS
+                .into_iter()
+                .filter(|k| {
+                    let ev = Event::new(*k, subject.clone(), "");
+                    crate::xrpc::emit_event::authorize(Some(role), &ev).is_ok()
+                        && Self::admits(l, *k, subject)
+                })
+                .map(EventType::action)
+                .collect();
+            p.can_label = p.can_label && Self::admits(l, EventType::Label, subject);
+            p.can_mute = p.can_mute && Self::admits(l, EventType::Mute, subject);
+            p.account_too = !(p.umbrae && p.umbrae_layer.twin);
+        }
         p
+    }
+
+    /// Whether the panel shows the form of the plain event `action`
+    /// ([`PLAIN_EVENTS`]).
+    pub fn may(&self, action: &str) -> bool {
+        self.plain_events.contains(&action)
+    }
+
+    /// Whether labeler `l`'s own rule takes an event of `kind` on `subject`:
+    /// an Umbrae labeler's ([`umbrae_gate::admit_event_as`]); any other acts
+    /// on no Umbrae post.
+    ///
+    /// [`umbrae_gate::admit_event_as`]: crate::model::labeler::umbrae_gate::admit_event_as
+    fn admits(l: &LabelerFacts, kind: EventType, subject: &Subject) -> bool {
+        if l.umbrae_id.is_none() {
+            return subject.umbrae_uri().is_none();
+        }
+        let ev = Event::new(kind, subject.clone(), "");
+        crate::model::labeler::umbrae_gate::admit_event_as(&ev, &l.layer).is_ok()
     }
 
     /// Whether the labeler's gates in [`Self::flags`] left the panel open: a
@@ -992,10 +1046,11 @@ async fn labeler_parts(
                      WHERE i.labeler_id = $1 AND {}
                      ORDER BY l.src, l.cid, l.val, l.id DESC
                  ) latest
-                 WHERE NOT neg AND (exp IS NULL OR exp::timestamptz > clock_timestamp())
+                 WHERE NOT neg AND (exp IS NULL OR {} > clock_timestamp())
                    AND val NOT IN ('!takedown', '!suspend')
                  ORDER BY val",
-                on.render(2)
+                on.render(2),
+                crate::model::labels::store::exp_time_sql("exp")
             ))
             .bind(s.labeler_id),
         )

@@ -52,6 +52,9 @@ pub const STALE_MARGIN: TimeDelta = TimeDelta::seconds(30);
 pub const FRESH_FOR: TimeDelta = TimeDelta::minutes(5);
 /// `restoring` with `lastAnswer` `failed` for this long is shown and logged.
 pub const FAILING_FOR: TimeDelta = TimeDelta::hours(1);
+/// The longest suspension the warning works with; a longer one ends no
+/// differently for it.
+const LONGEST_SUSPENSION_HOURS: i64 = 100 * 366 * 24;
 /// The most tracked records a DID's check probes beside its profile.
 pub const PROBE_RECORDS: i64 = 25;
 /// The profile collection: a DID's first probe.
@@ -722,7 +725,9 @@ pub async fn suspension_warns(
     )
     .bind(did)
     .bind(restore_grace)
-    .bind(TimeDelta::hours(duration_hours))
+    .bind(TimeDelta::hours(
+        duration_hours.min(LONGEST_SUSPENSION_HOURS),
+    ))
     .bind(SUSPENSION_MARGIN)
     .fetch_one(conn)
     .await

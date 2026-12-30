@@ -62,7 +62,7 @@ pub const DOC_LIMITS: Limits = Limits {
 
 /// The most documents the cache holds.
 pub const CACHE_MAX_DOCS: usize = 10_000;
-/// The most memory the cached documents may take, by [`DidDocument::weight`].
+/// The most memory the cached documents may take, by `DidDocument::weight`.
 pub const CACHE_MAX_BYTES: usize = 32 * 1024 * 1024;
 /// The longest `publicKeyMultibase` read as a key (one is about 50
 /// characters). Decoding base58 takes time quadratic in its length.
@@ -186,12 +186,13 @@ impl DidDocument {
             + self.service.iter().map(service).sum::<usize>()
     }
 
-    /// The handle: the first `at://` entry of `alsoKnownAs`.
+    /// The handle: the first `at://` entry of `alsoKnownAs`, unless it holds
+    /// U+0000 (no handle does, and no column stores it).
     pub fn handle(&self) -> Option<&str> {
         self.also_known_as
             .iter()
             .find_map(|a| a.strip_prefix("at://"))
-            .filter(|h| !h.is_empty())
+            .filter(|h| !h.is_empty() && !h.contains('\0'))
     }
 }
 
@@ -693,7 +694,9 @@ pub async fn load_stored(
 /// an account subject its DID document and handle), replacing an older one;
 /// `resolved_at` on the database clock. Called after the chain-tip lock, so
 /// two event transactions never wait on each other's row here while one of
-/// them waits for that lock.
+/// them waits for that lock. The account's owner writes the document, so
+/// U+0000 in it is stored as U+FFFD ([`crate::model::text`]) and never fails
+/// the event it is stored with.
 ///
 /// # Errors
 ///
@@ -703,6 +706,7 @@ pub async fn store_with_snapshot(
     doc: &DidDocument,
 ) -> Result<(), sqlx::Error> {
     let document = serde_json::to_value(doc).map_err(|e| sqlx::Error::Encode(Box::new(e)))?;
+    let document = crate::model::text::storable_json(document);
     sqlx::query(
         "INSERT INTO stored_did_document (did, document, handle, resolved_at)
          VALUES ($1, $2, $3, clock_timestamp())
@@ -1266,6 +1270,30 @@ mod tests {
             "{err}"
         );
         assert!(stub.requests_to("/elsewhere").is_empty());
+    }
+
+    /// U+0000 in a document neither stops it resolving nor being stored.
+    #[crate::testing::cairn_test]
+    async fn a_document_holding_nul_is_stored(pool: sqlx::PgPool) {
+        const DID: &str = "did:plc:abczaaaaaaaaaaaaaaaaaaaa";
+        let mut json = doc_json(DID, "https://pds.example");
+        json["alsoKnownAs"] = serde_json::json!(["at://alice\u{0}.example"]);
+        json["service"]
+            .as_array_mut()
+            .unwrap()
+            .push(serde_json::json!({"id": "#x\u{0}", "type": "T",
+                "serviceEndpoint": {"k\u{0}": "v\u{0}"}}));
+        let doc: DidDocument = serde_json::from_value(json).unwrap();
+        assert_eq!(doc.handle(), None);
+        store_with_snapshot(&mut pool.acquire().await.unwrap(), &doc)
+            .await
+            .unwrap();
+        let stored = load_stored(&pool, DID).await.unwrap().unwrap();
+        assert_eq!(stored.pds_endpoint(), doc.pds_endpoint());
+        assert_eq!(
+            stored.verification_key("atproto"),
+            doc.verification_key("atproto")
+        );
     }
 
     #[crate::testing::cairn_test]

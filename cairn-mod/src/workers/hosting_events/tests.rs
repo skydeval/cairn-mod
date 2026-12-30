@@ -46,7 +46,7 @@ async fn row(
     age_secs: f64,
 ) -> i64 {
     let record = kind == "record";
-    let rev = format!("rev{}", REV.fetch_add(1, Ordering::SeqCst));
+    let rev = format!("rev{:06}", REV.fetch_add(1, Ordering::SeqCst));
     let cid = match op {
         Some("delete") => Some(String::new()),
         Some(_) => Some(format!("bafycid{rev}")),
@@ -565,4 +565,38 @@ async fn a_pass_starts_no_row_once_stopping(pool: PgPool) {
     assert_eq!(worker(&pool).pass(&stop).await, Outcome::Stopped);
     assert_eq!(cursor(&pool).await.id, start);
     assert!(events(&pool).await.is_empty());
+}
+
+/// An `update` verified only after a newer `delete` was written does not make
+/// the record live again.
+#[crate::testing::cairn_test]
+async fn a_late_update_never_undoes_a_newer_delete(pool: PgPool) {
+    let uri = format!("at://{A}/app.bsky.feed.post/3klate");
+    status(&pool, 1, Subject::record(&uri).unwrap()).await;
+    assert!(prepare(&pool, true).await.unwrap());
+    let late = record(&pool, &uri, "update", "pending").await;
+    record(&pool, &uri, "delete", "verified").await;
+    let w = worker(&pool);
+    w.pass(&Stop::default()).await;
+    sqlx::query("UPDATE hosting_event SET verification = 'verified' WHERE id = $1")
+        .bind(late)
+        .execute(&pool)
+        .await
+        .unwrap();
+    w.pass(&Stop::default()).await;
+    assert!(cursor(&pool).await.held.is_empty());
+    let ops: Vec<String> = events(&pool)
+        .await
+        .into_iter()
+        .map(|(_, _, _, m)| m["op"].as_str().unwrap_or_default().to_owned())
+        .collect();
+    assert_eq!(ops, ["delete"]);
+    let now: String = sqlx::query_scalar(
+        "SELECT hosting_status FROM moderation_subject_status WHERE did = $1 AND record_path <> ''",
+    )
+    .bind(A)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(now, "deleted");
 }

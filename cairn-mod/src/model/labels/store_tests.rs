@@ -158,6 +158,44 @@ async fn a_label_event_duration_sets_exp(pool: PgPool) {
     assert_eq!((&labels[0].label.exp, &labels[0].label.cid), (&None, &None));
 }
 
+/// A label stored with a year past 9999 is in force, is read, and can be
+/// negated.
+#[crate::testing::cairn_test]
+async fn a_stored_five_digit_expiry_does_not_stop_the_reads(pool: PgPool) {
+    let mut tx = OrderedTx::begin(&pool).await.unwrap();
+    tx.lock_chain_tip().await.unwrap();
+    let src_key = key();
+    let now = tx.db_now().await.unwrap();
+    let label = Label {
+        ver: 1,
+        src: SRC.into(),
+        uri: DID.into(),
+        cid: None,
+        val: "spam".into(),
+        neg: false,
+        cts: label_time(now),
+        exp: Some("+013434-01-01T00:00:00.000Z".into()),
+        sig: None,
+    };
+    let labeler = Labeler {
+        src: SRC,
+        key: &src_key,
+        ring: None,
+    };
+    super::store::insert(&mut tx, labeler, label, None)
+        .await
+        .unwrap();
+    tx.commit().await.unwrap();
+    assert_eq!(active(&pool, DID).await, [(None, "spam".to_owned())]);
+    let mut c = pool.acquire().await.unwrap();
+    let current = current_labels(&mut c, SRC, DID).await.unwrap();
+    assert!(current.len() == 1 && current[0].active);
+    let mut ev = on(EventType::Label, account(), None);
+    ev.negate_label_vals = vec!["spam".into()];
+    act(&pool, &ev).await;
+    assert!(active(&pool, DID).await.is_empty());
+}
+
 #[crate::testing::cairn_test]
 async fn a_reversal_negates_the_original_cid_after_a_cid_change(pool: PgPool) {
     let uri = post().uri().unwrap();

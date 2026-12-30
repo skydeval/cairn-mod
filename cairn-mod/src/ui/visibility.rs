@@ -26,16 +26,41 @@ use crate::model::labeler::umbrae_gate;
 /// The labeler id a gated request is sent on with: no labeler has it.
 pub const UNSEEN: i64 = i64::MAX;
 
+/// `segment` with its percent escapes undone, as the routes read a path
+/// parameter; `None` when the result is not UTF-8. A `%` that starts no
+/// escape stands for itself.
+fn unescaped(segment: &str) -> Option<String> {
+    let b = segment.as_bytes();
+    let hex = |i: usize| {
+        b.get(i)
+            .and_then(|c| char::from(*c).to_digit(16))
+            .and_then(|d| u8::try_from(d).ok())
+    };
+    let mut out = Vec::with_capacity(b.len());
+    let mut i = 0;
+    while i < b.len() {
+        if b[i] == b'%'
+            && let (Some(high), Some(low)) = (hex(i + 1), hex(i + 2))
+        {
+            out.push(high * 16 + low);
+            i += 3;
+        } else {
+            out.push(b[i]);
+            i += 1;
+        }
+    }
+    String::from_utf8(out).ok()
+}
+
 /// The labeler id `/ui/labelers/{id}` or `/ui/labelers/{id}/…` names, and
-/// the rest of the path after it.
+/// the rest of the path after it. The id is read exactly as the routes read
+/// it (escapes undone, then parsed as an `i64`), so every spelling a route
+/// takes for a labeler, such as `%35`, `+5` or `05`, is gated.
 fn labeler_path(path: &str) -> Option<(i64, &str)> {
     let rest = path.strip_prefix("/ui/labelers/")?;
     let end = rest.find('/').unwrap_or(rest.len());
     let (id, tail) = rest.split_at(end);
-    if id.is_empty() || !id.bytes().all(|b| b.is_ascii_digit()) {
-        return None;
-    }
-    Some((id.parse().ok()?, tail))
+    Some((unescaped(id)?.parse().ok()?, tail))
 }
 
 /// The DID of the request's unexpired session, if any.

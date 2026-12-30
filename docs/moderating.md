@@ -168,14 +168,17 @@ stays unmatched.
 **Strict access is a filter on the lists, not a lock.** A strict-access
 queue and its reports are left out of listings for anyone who is neither a
 member of the queue nor holds `reports.admin`. Every team member can still
-reach those reports in other lists, act on them and read their subjects.
+reach those reports in other lists, read their subjects and, as their role
+allows, act on them.
 Don't use it to keep content from part of the team.
 
 ### Claims
 
 Opening a report puts a temporary claim on it, so others see you are
 looking at it. It lapses after five minutes by default. A permanent claim
-("Assign to me") lasts until someone removes it; any member can.
+("Assign to me") lasts until someone removes it; any member whose role has
+`cases.triage` can. Claiming needs `cases.triage` too: a member without it,
+such as a verifier, reads reports without claiming them.
 
 A ticket that is escalated, assigned or permanently claimed keeps its
 account's data from being purged after the account is deleted, even when
@@ -284,9 +287,10 @@ The **Actions** panel on a subject offers what your role allows.
 - **Flag to a public labeler**, on an Umbrae labeler, in place of a
   takedown (see [Labelers](labelers.md#flags-instead-of-takedowns)).
 
-The **Outbox** screen shows each push to a PDS and its state. A push that
-fails is retried; one that keeps failing is marked `dead`, and the
-operator retries it once the PDS answers again.
+The **Outbox** screen shows each push to a PDS and its state. A push the
+PDS doesn't answer is marked "not answering since …" and retried for a day.
+One it refuses is retried up to ten times. After that the push is marked
+`dead`, and the operator retries it once the cause is fixed.
 
 ## Manual labeling
 
@@ -556,7 +560,7 @@ Per labeler:
 | Permission | Allows |
 |---|---|
 | `cases.view` | read the lists, subjects, reports and events; every role has it |
-| `cases.triage` | acknowledge, escalate, comment, tag, resolve appeals, set priority |
+| `cases.triage` | acknowledge, escalate, comment, tag, resolve appeals, set priority; claim reports, add notes, close and re-open them, move one to another queue |
 | `reports.manage` | create, edit and delete queues; route reports |
 | `reports.admin` | strict-access queues; queue membership and claims for another member |
 | `labels.apply` | apply and remove the labeler's labels |

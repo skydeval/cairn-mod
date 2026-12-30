@@ -16,7 +16,9 @@
 //!   consumer to be applied; when it fails (the guard is dropped) the entries
 //!   go and the held frames no other entry matches are discarded.
 //! - A relay's stored cursor never passes the lowest `seq` it still holds
-//!   ([`TrackedSet::lowest_held`]).
+//!   ([`TrackedSet::lowest_held`]). A released frame counts as held until
+//!   the consumer says it is applied ([`TrackedSet::applied`]), so one
+//!   released just before the connection or the process ends is read again.
 
 use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Mutex, PoisonError};
@@ -51,6 +53,9 @@ struct Inner {
     pending: HashMap<u64, (Option<String>, String)>,
     next: u64,
     held: Vec<Held>,
+    /// Frames released to their relay's consumer and not yet applied: the
+    /// relay and the `seq`.
+    released: Vec<(String, i64)>,
     replay: HashMap<String, mpsc::UnboundedSender<Arc<Frame>>>,
 }
 
@@ -237,14 +242,32 @@ impl TrackedSet {
         });
     }
 
-    /// The lowest `seq` held for `relay`.
+    /// The lowest `seq` held for `relay`, or released to its consumer and
+    /// not yet applied.
     pub fn lowest_held(&self, relay: &str) -> Option<i64> {
-        self.lock()
-            .held
-            .iter()
-            .filter(|h| h.relay == relay)
-            .map(|h| h.seq)
+        let inner = self.lock();
+        let held = inner.held.iter().map(|h| (h.relay.as_str(), h.seq));
+        let released = inner.released.iter().map(|(r, seq)| (r.as_str(), *seq));
+        held.chain(released)
+            .filter(|(r, _)| *r == relay)
+            .map(|(_, seq)| seq)
             .min()
+    }
+
+    /// `relay`'s consumer is done with a released frame: it applied it,
+    /// gapped it, or holds it again.
+    pub fn applied(&self, relay: &str, frame: &Frame) {
+        let Some(seq) = frame.seq() else {
+            return;
+        };
+        let mut inner = self.lock();
+        if let Some(i) = inner
+            .released
+            .iter()
+            .position(|(r, s)| r == relay && *s == seq)
+        {
+            inner.released.swap_remove(i);
+        }
     }
 
     /// Register `relay`'s consumer: held frames released for it arrive on
@@ -266,8 +289,11 @@ impl TrackedSet {
                 continue;
             }
             let tracked = h.frame.did().is_some_and(|d| inner.dids.contains(d));
-            if tracked && let Some(tx) = inner.replay.get(&h.relay) {
-                let _ = tx.send(h.frame);
+            if tracked
+                && let Some(tx) = inner.replay.get(&h.relay)
+                && tx.send(h.frame).is_ok()
+            {
+                inner.released.push((h.relay, h.seq));
             }
         }
     }
@@ -326,8 +352,16 @@ mod tests {
         assert!(rx.try_recv().is_err());
         guard.committed();
         assert_eq!(set.uri_class(uri), Class::Tracked);
-        assert_eq!(rx.try_recv().unwrap().seq(), Some(7));
-        assert_eq!(rx.try_recv().unwrap().seq(), Some(9));
+        // Released is not applied: each holds the cursor until it is.
+        assert_eq!(set.lowest_held("wss://r"), Some(7));
+        let first = rx.try_recv().unwrap();
+        assert_eq!(first.seq(), Some(7));
+        assert_eq!(set.lowest_held("wss://r"), Some(7));
+        set.applied("wss://r", &first);
+        assert_eq!(set.lowest_held("wss://r"), Some(9));
+        let second = rx.try_recv().unwrap();
+        assert_eq!(second.seq(), Some(9));
+        set.applied("wss://r", &second);
         assert_eq!(set.lowest_held("wss://r"), None);
     }
 

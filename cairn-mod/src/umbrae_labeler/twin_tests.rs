@@ -529,3 +529,85 @@ fn the_kryphocron_twin_keeps_its_stored_names() {
     assert_eq!(Side::parse("kryphocron"), Some(Side::Kryphocron));
     assert_eq!(LabelerKind::Kryphocron.as_str(), "kryphocron");
 }
+
+/// The twin's in-space rows: each value and whether it is wanted.
+async fn wanted(pool: &PgPool, twin: i64) -> Vec<(String, bool)> {
+    sqlx::query_as(
+        "SELECT val, wanted FROM umbrae_space_label WHERE labeler_id = $1
+         ORDER BY val COLLATE \"C\"",
+    )
+    .bind(twin)
+    .fetch_all(pool)
+    .await
+    .unwrap()
+}
+
+/// A community taken off the twin's list: the labels written into its posts
+/// are to be deleted, a takedown made there can still be reversed (one never
+/// made cannot), and putting the community back wants again only what still
+/// stands.
+#[crate::testing::cairn_test]
+async fn a_community_taken_off_the_list_loses_its_in_space_labels(pool: PgPool) {
+    let c = Community {
+        app: APP.into(),
+        key: KEY.into(),
+    };
+    let (parent, id) = with_twin(&pool, vec![c.clone()]).await;
+    write(&pool, id, &community_post(), "spam-ish")
+        .await
+        .unwrap();
+    write(&pool, id, &community_post(), "!takedown")
+        .await
+        .unwrap();
+    let is = |takedown: bool, spam: bool| {
+        vec![
+            ("!takedown".to_owned(), takedown),
+            ("spam-ish".to_owned(), spam),
+        ]
+    };
+    assert_eq!(wanted(&pool, id).await, is(true, true));
+    // A save that changes no community changes nothing here.
+    twin::save(&pool, "operator", parent, &settings(vec![c.clone()]))
+        .await
+        .unwrap();
+    assert_eq!(wanted(&pool, id).await, is(true, true));
+    twin::save(&pool, "operator", parent, &settings(Vec::new()))
+        .await
+        .unwrap();
+    assert_eq!(wanted(&pool, id).await, is(false, false));
+
+    let reverse = |uri: String| {
+        let pool = pool.clone();
+        async move {
+            let mut tx = OrderedTx::begin(&pool).await.unwrap();
+            tx.lock_chain_tip().await.unwrap();
+            let r = store::write_label(
+                &mut tx,
+                id,
+                L2_DID,
+                &uri,
+                "!takedown",
+                true,
+                Utc::now(),
+                None,
+            )
+            .await;
+            if r.is_ok() {
+                tx.commit().await.unwrap();
+            }
+            r
+        }
+    };
+    let e = reverse(group_post()).await.unwrap_err();
+    assert!(matches!(e, StoreError::TakedownValue), "{e}");
+    reverse(community_post()).await.unwrap();
+
+    twin::save(&pool, "operator", parent, &settings(vec![c]))
+        .await
+        .unwrap();
+    assert_eq!(
+        wanted(&pool, id).await,
+        is(false, true),
+        "the reversal stands"
+    );
+}

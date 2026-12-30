@@ -415,6 +415,7 @@ async fn rewrite_target(
                  uncertain_until = CASE WHEN $16 THEN $17
                                         ELSE coalesce($12, '-infinity'::timestamptz) END,
                  dead = false, attempts = 0, next_attempt_at = '-infinity',
+                 unanswered_since = '-infinity',
                  reconcile_failed = $13, reconcile_attempts = $14,
                  reconcile_next_at = '-infinity', restore_frozen = $15,
                  claim_token = NULL, claimed_until = '-infinity', updated_at = $17,

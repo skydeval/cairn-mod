@@ -24,7 +24,8 @@
 //!
 //! Every call goes through the hardened client (https only, no redirects).
 //! A pending flow lives in memory for 10 minutes; anyone can start a sign-in,
-//! so past [`MAX_PENDING`] the oldest pending sign-in ends.
+//! so past [`MAX_PENDING`] the oldest pending sign-in ends, and past
+//! [`MAX_PENDING_PER_VISITOR`] from one address that address's oldest.
 //!
 //! **Flow kinds.** Each pending flow is tagged with its
 //! kind ([`FlowKind`]): a member sign-in, a publish session's sign-in as
@@ -69,6 +70,7 @@ use crate::clients::did::{DidResolver, Freshness};
 use crate::clients::handle::HandleResolver;
 use crate::clients::http::{Answer, HttpClient, Limits};
 use crate::config::Config;
+use crate::visitor::Visitor;
 use zeroize::Zeroizing;
 
 /// The client metadata path (also the `client_id`'s path).
@@ -474,6 +476,8 @@ pub struct Grant {
     started: Instant,
     kind: FlowKind,
     scope: String,
+    /// Who started a sign-in, when the proxy said.
+    from: Option<Visitor>,
 }
 
 impl std::fmt::Debug for Grant {
@@ -703,8 +707,33 @@ pub struct Flows {
 
 /// The most pending flows kept.
 pub const MAX_PENDING: usize = 1000;
+/// The most pending sign-ins kept for one visitor ([`Visitor`]).
+pub const MAX_PENDING_PER_VISITOR: usize = 20;
 /// The longest URL read from a server's metadata.
 const MAX_URL_BYTES: usize = 2048;
+
+/// Drop the oldest pending sign-in of visitor `from` when it has
+/// [`MAX_PENDING_PER_VISITOR`], and the oldest of all at [`MAX_PENDING`].
+fn make_room(pending: &mut HashMap<String, Grant>, from: Option<Visitor>) {
+    let oldest = |pending: &HashMap<String, Grant>, of: Option<Visitor>| {
+        pending
+            .iter()
+            .filter(|(_, p)| p.kind == FlowKind::SignIn && (of.is_none() || p.from == of))
+            .min_by_key(|(_, p)| p.started)
+            .map(|(s, _)| s.clone())
+    };
+    if from.is_some()
+        && pending.values().filter(|p| p.from == from).count() >= MAX_PENDING_PER_VISITOR
+        && let Some(s) = oldest(pending, from)
+    {
+        pending.remove(&s);
+    }
+    if pending.len() >= MAX_PENDING
+        && let Some(s) = oldest(pending, None)
+    {
+        pending.remove(&s);
+    }
+}
 
 fn url_field(v: &Value, k: &str) -> Option<Url> {
     v.get(k)
@@ -916,18 +945,23 @@ impl Flows {
     ///
     /// [`OAuthError`].
     pub async fn start(&self, who: &str) -> Result<Url, OAuthError> {
-        Ok(self.start_with_state(who).await?.1)
+        Ok(self.start_with_state(who, None).await?.1)
     }
 
     /// [`Self::start`], with the flow's `state`, which the browser is given
-    /// a hash of ([`super::session::set_sign_in_cookie`]).
+    /// a hash of ([`super::session::set_sign_in_cookie`]), started by the
+    /// visitor `from`.
     ///
     /// # Errors
     ///
     /// [`OAuthError`].
-    pub async fn start_with_state(&self, who: &str) -> Result<(String, Url), OAuthError> {
+    pub async fn start_with_state(
+        &self,
+        who: &str,
+        from: Option<Visitor>,
+    ) -> Result<(String, Url), OAuthError> {
         let did = self.did_of(who).await?;
-        self.begin(FlowKind::SignIn, &did, "atproto", Freshness::Cached)
+        self.begin_from(FlowKind::SignIn, &did, "atproto", Freshness::Cached, from)
             .await
     }
 
@@ -945,6 +979,17 @@ impl Flows {
         did: &str,
         scope: &str,
         freshness: Freshness,
+    ) -> Result<(String, Url), OAuthError> {
+        self.begin_from(kind, did, scope, freshness, None).await
+    }
+
+    async fn begin_from(
+        &self,
+        kind: FlowKind,
+        did: &str,
+        scope: &str,
+        freshness: Freshness,
+        from: Option<Visitor>,
     ) -> Result<(String, Url), OAuthError> {
         let (server, pds) = self.discover(did, freshness).await?;
         let (verifier, challenge) = pkce();
@@ -985,15 +1030,7 @@ impl Flows {
             .append_pair("request_uri", &request_uri);
         let mut pending = self.pending.lock().unwrap_or_else(PoisonError::into_inner);
         pending.retain(|_, p| p.started.elapsed() < FLOW_TTL);
-        if pending.len() >= MAX_PENDING
-            && let Some(oldest) = pending
-                .iter()
-                .filter(|(_, p)| p.kind == FlowKind::SignIn)
-                .min_by_key(|(_, p)| p.started)
-                .map(|(s, _)| s.clone())
-        {
-            pending.remove(&oldest);
-        }
+        make_room(&mut pending, from);
         pending.insert(
             state.clone(),
             Grant {
@@ -1006,6 +1043,7 @@ impl Flows {
                 started: Instant::now(),
                 kind,
                 scope: scope.to_owned(),
+                from,
             },
         );
         Ok((state, to))
@@ -1334,6 +1372,75 @@ impl Flows {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn visitor(ip: &str) -> Option<Visitor> {
+        let mut h = axum::http::HeaderMap::new();
+        h.insert("x-forwarded-for", ip.parse().unwrap());
+        let v = Visitor::of(&h);
+        assert!(v.is_some());
+        v
+    }
+
+    fn pending_flow(kind: FlowKind, started: Instant, from: Option<Visitor>) -> Grant {
+        let url = Url::parse("https://as.example/x").unwrap();
+        Grant {
+            did: "did:plc:szaaaaaaaaaaaaaaaaaaaaaa".into(),
+            server: Server {
+                issuer: "https://as.example".into(),
+                par: url.clone(),
+                authorize: url.clone(),
+                token: url.clone(),
+                revoke: None,
+            },
+            pds: url,
+            verifier: Zeroizing::new("v".into()),
+            dpop: EcKey::from_bytes(&[7; 32]).unwrap(),
+            nonce: None,
+            started,
+            kind,
+            scope: "atproto".into(),
+            from,
+        }
+    }
+
+    /// One address's sign-in past its share ends its own oldest, never
+    /// another's, nor a flow that is no sign-in.
+    #[test]
+    fn one_addresses_sign_ins_end_its_own_oldest_only() {
+        let (a, b) = (visitor("8.8.8.8"), visitor("9.9.9.9"));
+        let start = Instant::now();
+        let at = |n: usize| start + Duration::from_millis(n as u64);
+        let mut pending = HashMap::new();
+        // All older than any of a's.
+        for (name, kind, from) in [
+            ("b", FlowKind::SignIn, b),
+            ("unnamed", FlowKind::SignIn, None),
+            ("publish", FlowKind::Publish, None),
+        ] {
+            make_room(&mut pending, from);
+            pending.insert(name.to_owned(), pending_flow(kind, start, from));
+        }
+        for n in 1..=MAX_PENDING_PER_VISITOR {
+            make_room(&mut pending, a);
+            pending.insert(format!("a{n}"), pending_flow(FlowKind::SignIn, at(n), a));
+        }
+        assert_eq!(pending.len(), 3 + MAX_PENDING_PER_VISITOR);
+        make_room(&mut pending, a);
+        assert!(!pending.contains_key("a1"), "its oldest ended");
+        assert_eq!(pending.len(), 2 + MAX_PENDING_PER_VISITOR, "and no other");
+        for kept in ["b", "unnamed", "publish", "a2"] {
+            assert!(pending.contains_key(kept), "{kept}");
+        }
+        // Requests with no known address share no limit of their own.
+        for n in 0..=MAX_PENDING_PER_VISITOR {
+            make_room(&mut pending, None);
+            pending.insert(
+                format!("u{n}"),
+                pending_flow(FlowKind::SignIn, at(100 + n), None),
+            );
+        }
+        assert!(pending.contains_key("unnamed") && pending.contains_key("u0"));
+    }
 
     #[test]
     fn a_jws_verifies_against_its_published_jwk() {

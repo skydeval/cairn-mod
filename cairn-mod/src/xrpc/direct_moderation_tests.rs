@@ -1177,3 +1177,29 @@ async fn the_primarys_layers_act_on_their_subjects(pool: PgPool) {
         .clone();
     assert_eq!(primary["layers"], json!(["public", "kryphocron", "umbrae"]));
 }
+
+/// Of more open reports than are listed, the newest are, with how many
+/// there are in all; closed ones are not counted.
+#[crate::testing::cairn_test]
+async fn open_reports_are_counted_past_what_is_listed(pool: PgPool) {
+    use crate::testing::fixtures::{ReportFixture, TestSubject};
+    let subject = TestSubject::account(AUTHOR);
+    let mut last = 0;
+    for _ in 0..MAX_REPORTS + 2 {
+        (last, _) = ReportFixture::new(&subject).insert(&pool).await;
+    }
+    ReportFixture::new(&subject)
+        .status("closed")
+        .insert(&pool)
+        .await;
+    let key = crate::model::subject::Subject::account(AUTHOR)
+        .unwrap()
+        .status_key();
+    let mut conn = pool.acquire().await.unwrap();
+    let rows = open_reports(&mut conn, crate::model::labeler::PRIMARY, &key)
+        .await
+        .unwrap();
+    assert_eq!(rows.len(), MAX_REPORTS);
+    assert_eq!(rows[0].0, last, "newest first");
+    assert_eq!(rows[0].6, i64::try_from(MAX_REPORTS).unwrap() + 2);
+}

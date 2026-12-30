@@ -934,7 +934,8 @@ pub async fn roster_empty(pool: &PgPool) -> Result<bool, sqlx::Error> {
 /// `cairn migrate --owner <did>`: in one transaction, `did`'s
 /// roster row (`member.role` null, instance role the built-in `owner`, no
 /// `member_role` row) and one `config_change` row, `owner_named`, actor
-/// `operator`. On an existing roster row it gives the instance role only.
+/// `operator`. On an existing roster row it gives the instance role and
+/// enables the member, so the owner it names can act.
 ///
 /// # Errors
 ///
@@ -952,8 +953,8 @@ pub async fn name_owner(pool: &PgPool, did: &str) -> Result<(), TeamError> {
                                  created_at, updated_at)
              VALUES ($1, false, $2, 'operator', clock_timestamp(), clock_timestamp())
              ON CONFLICT (did) DO UPDATE
-               SET instance_role_id = EXCLUDED.instance_role_id, last_updated_by = 'operator',
-                   updated_at = EXCLUDED.updated_at",
+               SET instance_role_id = EXCLUDED.instance_role_id, disabled = false,
+                   last_updated_by = 'operator', updated_at = EXCLUDED.updated_at",
         )
         .bind(did)
         .bind(owner.id)
@@ -996,8 +997,8 @@ pub(crate) async fn name_owner_in(
                              created_at, updated_at)
          VALUES ($1, false, $2, 'operator', $3, $3)
          ON CONFLICT (did) DO UPDATE
-           SET instance_role_id = EXCLUDED.instance_role_id, last_updated_by = 'operator',
-               updated_at = EXCLUDED.updated_at",
+           SET instance_role_id = EXCLUDED.instance_role_id, disabled = false,
+               last_updated_by = 'operator', updated_at = EXCLUDED.updated_at",
     )
     .bind(did)
     .bind(owner.id)

@@ -40,7 +40,7 @@
 //! say it answered the report's appeal, which stays pending on the record.
 //!
 //! **No-action** (`POST /ui/reports/{id}/no-action`, for `open`, `assigned`
-//! and `escalated`): on an appeal report it first sends the resolveAppeal
+//! and `escalated`; needs `cases.triage`): on an appeal report it first sends the resolveAppeal
 //! (the note as its comment, or `[RESOLVING_APPEAL]`) and its acknowledge;
 //! then, by its scope, a `closeActivity` on this report, or `closeReports`
 //! on the subject (with the types for "types"), reporting "no reports were
@@ -575,6 +575,9 @@ pub async fn no_action(
         Ok(x) => x,
         Err(r) => return r,
     };
+    if let Some(r) = super::report::no_triage(&s) {
+        return r;
+    }
     let (r, subject) = match report_and_subject(&st, &s, id).await {
         Ok(x) => x,
         Err(resp) => return resp,

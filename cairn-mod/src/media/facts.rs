@@ -7,7 +7,8 @@
 //! record. A CID known only from decode output is recorded nowhere.
 //!
 //! - The declared `mimeType` and size come from the first record that named
-//!   the CID; later records never change them.
+//!   the CID; later records never change them. A declared type that is not
+//!   storable ([`MAX_MIME_BYTES`], no U+0000) is recorded as none.
 //! - A proof (a whole check that passed, by a view or the worker's blob
 //!   check) records the detected type, byte size and SHA-256 and sets
 //!   `first_fetched_at` once; a view's proof clears `last_failure`.
@@ -29,6 +30,10 @@ use crate::config::MediaConfig;
 use crate::model::cid::BlobCid;
 use crate::model::record::{Declared, blob_refs};
 use crate::model::subject::{ReadTier, read_tier};
+
+/// The longest declared `mimeType` recorded. The record's author writes it,
+/// so it has no bound of its own.
+pub const MAX_MIME_BYTES: usize = 255;
 
 /// One `subject_blob` row.
 #[derive(Debug, Clone, Default, PartialEq, Eq, sqlx::FromRow)]
@@ -101,6 +106,15 @@ pub async fn note_version(
     Ok(())
 }
 
+/// The declared type to record: the first that a `text` column can hold and
+/// is no longer than [`MAX_MIME_BYTES`].
+fn declared_type(d: &Declared) -> Option<&str> {
+    d.mime_types
+        .iter()
+        .map(String::as_str)
+        .find(|m| m.len() <= MAX_MIME_BYTES && !m.contains('\0'))
+}
+
 async fn insert_declared(
     conn: &mut PgConnection,
     did: &str,
@@ -113,7 +127,7 @@ async fn insert_declared(
     )
     .bind(did)
     .bind(cid.canonical())
-    .bind(d.mime_types.iter().next())
+    .bind(declared_type(d))
     .bind(d.size)
     .execute(conn)
     .await?;
@@ -282,4 +296,42 @@ pub fn facts_line(cid: &BlobCid, r: &Row) -> String {
         out.push_str(&format!(" · {}", words(k)));
     }
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use serde_json::json;
+
+    use super::*;
+    use crate::model::record::value_from_json;
+
+    const DID: &str = "did:plc:authorzaaaaaaaaaaaaaaaaa";
+    const BLOB: &str = "bafkreigh2akiscaildcqabsyg3dfr6chu3fgpregiymsck7e7aqa4s52zy";
+
+    /// A declared type Postgres cannot hold, or an overlong one, is recorded
+    /// as none and never fails the version's store.
+    #[crate::testing::cairn_test]
+    async fn an_unstorable_declared_type_is_recorded_as_none(pool: PgPool) {
+        let uri = format!("at://{DID}/app.bsky.feed.post/3kmime");
+        for mime in ["image/png\u{0}".to_owned(), "x".repeat(MAX_MIME_BYTES + 1)] {
+            let value = value_from_json(&json!({
+                "$type": "app.bsky.feed.post",
+                "embed": {"$type": "app.bsky.embed.images", "images": [{"alt": "", "image": {
+                    "$type": "blob", "ref": {"$link": BLOB}, "mimeType": mime, "size": 5}}]},
+            }))
+            .unwrap();
+            let mut conn = pool.acquire().await.unwrap();
+            sqlx::query("DELETE FROM subject_blob")
+                .execute(&mut *conn)
+                .await
+                .unwrap();
+            note_version(&mut conn, DID, &uri, &value).await.unwrap();
+            let r = row(&mut *conn, DID, &BlobCid::parse(BLOB).unwrap())
+                .await
+                .unwrap()
+                .expect("the blob is noted");
+            assert_eq!(r.declared_mime_type, None);
+            assert_eq!(r.declared_size, Some(5));
+        }
+    }
 }

@@ -15,8 +15,9 @@
 //!   it in cairn's database. A draft is deleted as it is; any other labeler
 //!   must be disabled first; and its records must be unpublished, so nothing
 //!   is left behind on its PDS ([`delete_plan`] says why not). Its key files
-//!   and sidecars go first ([`KeyDir::remove_identity`]), so a key file
-//!   never outlives its row. Its DIDs and hosts are free again, and its
+//!   and sidecars go last before the commit ([`KeyDir::remove_identity`]):
+//!   a refused delete leaves them, and a key file never outlives its row.
+//!   Its DIDs and hosts are free again, and its
 //!   DID document stops being served once the registry drops it (the
 //!   change notification). Its audit chain goes with it (no other
 //!   labeler's chain links to it), so the delete itself writes no audit row;
@@ -369,15 +370,17 @@ async fn run(conn: &mut PgConnection, sql: &str, id: i64) -> Result<u64, sqlx::E
 }
 
 /// Delete labeler `id` for good (module docs): every row naming
-/// it, in one transaction under the chain-tip lock, after its key files and
-/// sidecars. Its UI sessions move to the primary. The Locus accounts of
-/// [`DeletePlan::locus`] are queued for `deleteLabelerAccount`.
+/// it, in one transaction under the chain-tip lock, and its key files and
+/// sidecars once every row is deleted, before the commit. Its UI sessions
+/// move to the primary. The Locus accounts of [`DeletePlan::locus`] are
+/// queued for `deleteLabelerAccount`.
 ///
 /// # Errors
 ///
 /// [`SetupError::Refused`] with [`delete_plan`]'s reason (nothing is
 /// changed), or a key directory cairn cannot write while the labeler has
-/// identities; a key or database error (the transaction is rolled back).
+/// identities; a key or database error (the transaction is rolled back; the
+/// key files stay unless removing them or the commit is what failed).
 pub async fn delete(
     pool: &PgPool,
     dir: &KeyDir,
@@ -389,25 +392,6 @@ pub async fn delete(
     };
     if let Some(why) = plan.refusal {
         return Err(refused(why));
-    }
-    let uuids: Vec<String> =
-        sqlx::query_scalar("SELECT uuid::text FROM labeler_identity WHERE labeler_id = $1")
-            .bind(id)
-            .fetch_all(pool)
-            .await?;
-    // Key files and sidecars first: only when `key_dir` is set can
-    // there be any.
-    if dir.path().is_some() && !uuids.is_empty() {
-        if !dir.writable() {
-            return Err(SetupError::Key(KeyError::DirUnusable(
-                "the key directory is not writable, so cairn cannot remove this labeler's key \
-                 files and sidecars"
-                    .into(),
-            )));
-        }
-        for uuid in &uuids {
-            dir.remove_identity(uuid).map_err(KeyError::from)?;
-        }
     }
     let (mut tx, at) = begin(pool).await?;
     let conn = tx.after_chain_tip()?;
@@ -424,6 +408,21 @@ pub async fn delete(
             return Err(refused("No such labeler."));
         }
     };
+    let uuids: Vec<String> =
+        sqlx::query_scalar("SELECT uuid::text FROM labeler_identity WHERE labeler_id = $1")
+            .bind(id)
+            .fetch_all(&mut *conn)
+            .await?;
+    // Only when `key_dir` is set can there be key files or sidecars.
+    let has_files = dir.path().is_some() && !uuids.is_empty();
+    if has_files && !dir.writable() {
+        tx.rollback().await?;
+        return Err(SetupError::Key(KeyError::DirUnusable(
+            "the key directory is not writable, so cairn cannot remove this labeler's key \
+             files and sidecars"
+                .into(),
+        )));
+    }
     let (identities, dids): (Vec<i64>, Vec<String>) = sqlx::query_as::<_, (i64, String)>(
         "SELECT id, did FROM labeler_identity WHERE labeler_id = $1",
     )
@@ -601,6 +600,12 @@ pub async fn delete(
     // The registry drops it on commit: its hosts and DID documents stop
     // being served.
     notify(&mut *conn, id).await?;
+    // The files last: nothing before this can refuse any more.
+    if has_files {
+        for uuid in &uuids {
+            dir.remove_identity(uuid).map_err(KeyError::from)?;
+        }
+    }
     tx.commit().await?;
     if umbrae {
         // An Umbrae labeler's line: DEBUG, its numeric id only.

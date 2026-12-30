@@ -27,13 +27,13 @@
 </section>
 <section class="card run-card">
 <h2>Run on the selected subjects</h2>
-<fieldset><legend>Action</legend>
-<label>Event <select name="action">{% for t in types %}<option value="{{ t.value }}">{{ t.text }}</option>{% endfor %}</select></label>
-<label>Comment <input name="comment"></label>
-<label>Labels to add <input name="create" placeholder="comma-separated"></label>
+{% if types.is_empty() && !email %}<p class="muted">Your role runs no action on these subjects.</p>{% else %}<fieldset><legend>Action</legend>
+{% if !types.is_empty() %}<label>Event <select name="action">{% for t in types %}<option value="{{ t.value }}">{{ t.text }}</option>{% endfor %}</select></label>
+{% endif %}<label>Comment <input name="comment"></label>
+{% if !types.is_empty() %}<label>Labels to add <input name="create" placeholder="comma-separated"></label>
 <label>Labels to remove <input name="negate" placeholder="comma-separated"></label>
-</fieldset>
-<details class="run-more"><summary>More options</summary><fieldset>
+{% endif %}</fieldset>{% endif %}
+{% if !types.is_empty() %}<details class="run-more"><summary>More options</summary><fieldset>
 <label class="check"><input type="checkbox" name="sticky"> Sticky comment</label>
 <label>Tags to add <input name="add" placeholder="comma-separated"></label>
 <label>Tags to remove <input name="remove" placeholder="comma-separated"></label>
@@ -43,13 +43,13 @@
 {% if enforce %}<fieldset><legend>Takedown</legend>
 <label class="check"><input type="radio" name="mode" value="permanent" checked> Permanent</label>
 <label class="check"><input type="radio" name="mode" value="suspension"> Suspension, for the duration under More options</label>
-{% if umbrae %}{% else if all_accounts %}<label class="check"><input type="radio" name="mode" value="scheduled"> Scheduled</label>
+{% if !schedule %}{% else if all_accounts %}<label class="check"><input type="radio" name="mode" value="scheduled"> Scheduled</label>
 <label>Runs <select name="days">{% for d in days %}<option value="{{ d.value }}">{{ d.text }}</option>{% endfor %}</select></label>
 <label class="check"><input type="checkbox" name="randomize" checked> Randomize execution time by +8 hours</label>{% else %}<p class="muted">Scheduled is offered when every listed subject is an account.</p>{% endif %}
 {% if !policies.is_empty() %}<label>Policy <select name="policy"><option value="">pick one</option>{% for p in policies %}<option value="{{ p }}">{{ p }}</option>{% endfor %}</select></label>{% endif %}
 {% if !severities.is_empty() %}<label>Severity <select name="severity"><option value="">none</option>{% for v in severities %}<option value="{{ v }}">{{ v }}</option>{% endfor %}</select></label>{% endif %}
 </fieldset>{% endif %}
-<button>Run on the selected subjects</button>
+<button>Run on the selected subjects</button>{% endif %}
 {% if email %}<details class="run-more workspace-email"><summary>Email the selected accounts</summary><fieldset class="workspace-email"><legend>Email</legend>
 <p class="email-warning">{{ email_warning }}</p>
 <p class="hint">Accounts only, 25 per post. Each account's <code>&#123;&#123;handle&#125;&#125;</code> is filled with its own handle. Only the subject line, the content and the comment above are sent: no strikes, policies or reports.</p>

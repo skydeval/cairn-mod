@@ -512,3 +512,122 @@ async fn the_prism_card_is_pending_until_prism_reads_the_value(pool: PgPool) {
     assert!(page.contains("none: publish_to_prism is off"), "{page}");
     assert!(page.contains("Pending: prism has not read"), "{page}");
 }
+
+/// A verification acted via an Umbrae labeler names it only to a member who
+/// sees it, on the list, in the filter and on the subject's card; the
+/// filter by its id finds what an unused id finds.
+#[crate::testing::cairn_test]
+async fn acted_via_names_no_labeler_the_member_does_not_see(pool: PgPool) {
+    use crate::testing::labelers::{UMBRAE_NAME, umbrae_labeler};
+    let e = env(
+        &pool,
+        VerificationUi {
+            verifier: Live::none(),
+            signin: None,
+            profiles: Arc::new(Fixed::default()),
+        },
+    )
+    .await;
+    let u = umbrae_labeler(
+        &pool,
+        Kind::LabelsOnly,
+        "umbrae",
+        "did:web:mod.example:labeler:abcdefghijklmnopqrstuvwxyz",
+    )
+    .await;
+    let subject = crate::testing::plc("uiviasubject");
+    let issuer = crate::testing::plc("uiviaissuer");
+    let fields = crate::verification::record::Fields {
+        subject: subject.clone(),
+        handle: "subject.test".into(),
+        display_name: "The Subject".into(),
+        created_at: "2026-11-23T00:00:00.000Z".into(),
+        badge: None,
+    };
+    let uri = crate::verification::record::uri_in(&issuer, fields.collection(), "3kabcdefghij2");
+    store::record_grant(
+        &pool,
+        &store::Granted {
+            uri: &uri,
+            cid: "bafyreivia",
+            issuer: &issuer,
+            fields: &fields,
+            by: VERIFIER_MEMBER,
+            acted_via: u,
+        },
+    )
+    .await
+    .unwrap();
+    let outsider = signed_in_as(&pool, TRIAGE, Role::Triage).await;
+    let holder = signed_in_as(&pool, VERIFIER_MEMBER, Role::Verifier).await;
+    assign(&pool, VERIFIER_MEMBER, u, "verifier").await;
+    let card = nav::subject_href(&subject);
+    for path in [LIST_PATH, card.as_str()] {
+        let (s, page) = e.get(path, &outsider).await;
+        assert_eq!(s, 200, "{page}");
+        assert!(page.contains("subject.test"), "{path}: {page}");
+        assert!(!page.contains(UMBRAE_NAME), "{path}: {page}");
+        let (_, page) = e.get(path, &holder).await;
+        assert_eq!(
+            page.contains(UMBRAE_NAME),
+            crate::model::labeler::umbrae_gate::SUPPORTED,
+            "{path}"
+        );
+    }
+    let (_, page) = e.get(&format!("{LIST_PATH}?via={u}"), &outsider).await;
+    assert!(page.contains("No verifications."), "{page}");
+}
+
+/// A bulk grant that cannot reach the verifier's PDS says so for each
+/// account, tried or not, in place of a bare error.
+#[crate::testing::cairn_test]
+async fn a_bulk_grant_that_stops_reports_every_line(pool: PgPool) {
+    let did = crate::testing::plc("uibulkverifier");
+    let id = Identity::start().await;
+    let (_a, a_url) = pds().await;
+    id.answer(&did, [Reply::json(200, &doc(&did, Some(&a_url)))]);
+    let profiles = Arc::new(Fixed::default());
+    let (first, second) = (
+        crate::testing::plc("uibulkfirst"),
+        crate::testing::plc("uibulksecond"),
+    );
+    profiles.set(&first, "first.test", "First");
+    profiles.set(&second, "second.test", "Second");
+    // No password and no sign-in: no path to the PDS.
+    let v = crate::verification::tests::verifier(
+        &pool,
+        &id,
+        config(&did, &a_url),
+        None,
+        None,
+        profiles.clone(),
+    );
+    let e = env(
+        &pool,
+        VerificationUi {
+            verifier: Live::file(v),
+            signin: None,
+            profiles,
+        },
+    )
+    .await;
+    let admin = signed_in_as(&pool, ADMIN, Role::Admin).await;
+    let (s, _, page) = e
+        .post(
+            BULK_PATH,
+            &admin,
+            &[
+                ("csrf", admin.csrf.as_str()),
+                ("accounts", &format!("{first}\n{second}")),
+            ],
+        )
+        .await;
+    assert_eq!(s, 200, "{page}");
+    assert_eq!(page.matches("The grant failed: ").count(), 1, "{page}");
+    assert_eq!(page.matches("Not tried.").count(), 1, "{page}");
+    assert!(
+        page.contains(&format!("<code>{first}</code>"))
+            && page.contains(&format!("<code>{second}</code>")),
+        "{page}"
+    );
+}

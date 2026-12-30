@@ -1,6 +1,7 @@
 //! Report claims: `tools.ozone.report.assignModerator`, `unassignModerator`
 //! and `getAssignments` (ported from
-//! Ozone's assignment service and its endpoints), each triage+.
+//! Ozone's assignment service and its endpoints). The first two need
+//! `cases.triage`, the last `cases.view`.
 //!
 //! **`assignModerator`**: `did` defaults to the caller; another DID needs an
 //! admin (`403 Forbidden`). Then the member check (`400 InvalidAssignment`,
@@ -23,7 +24,7 @@
 //!   kept, no activity is written and the call succeeds (a deliberate
 //!   divergence from Ozone).
 //!
-//! **`unassignModerator`**: any member, any claim. A missing report is `400
+//! **`unassignModerator`**: any member with `cases.triage`, any claim. A missing report is `400
 //! InvalidAssignment`; under the report's lock, then the active claim's, no
 //! active claim (or one that expired while waiting) is `400
 //! InvalidAssignment`. The claim ends now; `assigned_to` is cleared; an
@@ -43,7 +44,7 @@ use serde::Deserialize;
 use serde_json::{Map, Value, json};
 use sqlx::{PgConnection, PgPool, Postgres, QueryBuilder};
 
-use super::reads::member;
+use super::reads::{member, triage_member};
 use super::views::{ASSIGNMENT_COLUMNS, AssignmentRow, report_assignment_view};
 #[cfg(test)]
 use crate::auth::roles::Role;
@@ -544,7 +545,7 @@ pub async fn assign_moderator(
     headers: HeaderMap,
     body: Bytes,
 ) -> Response {
-    let (caller, role) = match member(&st, &headers, ASSIGN_MODERATOR).await {
+    let (caller, role) = match triage_member(&st, &headers, ASSIGN_MODERATOR).await {
         Ok(c) => c,
         Err(e) => return e.into_response(),
     };
@@ -586,7 +587,7 @@ pub async fn unassign_moderator(
     headers: HeaderMap,
     body: Bytes,
 ) -> Response {
-    let (caller, _) = match member(&st, &headers, UNASSIGN_MODERATOR).await {
+    let (caller, _) = match triage_member(&st, &headers, UNASSIGN_MODERATOR).await {
         Ok(c) => c,
         Err(e) => return e.into_response(),
     };

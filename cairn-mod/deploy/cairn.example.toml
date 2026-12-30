@@ -9,7 +9,7 @@
 [service]
 # Yours: the labeler's DID. For did:web it is the public host below.
 did = "did:web:cairn.example.com"
-# Yours: the host set as CAIRN_DOMAIN in .env.
+# Yours: your domain, as set at the top of docker-compose.yml.
 public_url = "https://cairn.example.com"
 signing_key_path = "/etc/cairn/label.key"
 # The PDS that holds the labeler account's repo, where its records are
@@ -44,8 +44,7 @@ did = "did:web:prism.example.com"
 [ui]
 oauth_key_path = "/etc/cairn/oauth.key"
 
-# Umbrae: needs an image built with Umbrae support (the compose file's
-# commented build argument).
+# Umbrae: the published image supports it; it is off until you turn it on.
 # [umbrae]
 # enabled = true
 

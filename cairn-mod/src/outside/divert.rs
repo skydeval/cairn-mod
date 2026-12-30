@@ -146,7 +146,7 @@ pub fn upload_attempt(answer: Result<Answer, FetchError>, aborted: Option<&str>)
             may_have_applied: true,
             why,
         },
-        PushOutcome::Failure(_) => Attempt::refused(retry, why),
+        PushOutcome::Unreachable(_) | PushOutcome::Failure(_) => Attempt::refused(retry, why),
     }
 }
 

@@ -383,6 +383,47 @@ async fn a_full_stream_refuses_a_new_connection(pool: PgPool) {
     tokio_tungstenite::connect_async(url).await.unwrap();
 }
 
+/// Past [`crate::xrpc::label::MAX_PER_VISITOR`] connections one address gets
+/// no more until one of its own leaves; another address, and one the proxy
+/// did not name, still connect.
+#[crate::testing::cairn_test]
+async fn one_address_cannot_take_every_connection(pool: PgPool) {
+    use tokio_tungstenite::tungstenite::Error;
+    use tokio_tungstenite::tungstenite::client::IntoClientRequest;
+    let url = serve(&pool, start(&pool).await).await;
+    let connect = async |from: Option<&str>| {
+        let mut req = url.as_str().into_client_request().unwrap();
+        if let Some(ip) = from {
+            req.headers_mut()
+                .insert("x-forwarded-for", ip.parse().unwrap());
+        }
+        match tokio_tungstenite::connect_async(req).await {
+            Ok((ws, _)) => Ok(ws),
+            Err(Error::Http(r)) => Err(r.status().as_u16()),
+            Err(e) => panic!("{e:?}"),
+        }
+    };
+    let mut held = Vec::new();
+    for n in 0..crate::xrpc::label::MAX_PER_VISITOR {
+        match connect(Some("8.8.8.8")).await {
+            Ok(ws) => held.push(ws),
+            Err(s) => panic!("connection {n}: {s}"),
+        }
+    }
+    assert_eq!(connect(Some("8.8.8.8")).await.err(), Some(503));
+    // What the client itself wrote before the proxy's entry changes nothing.
+    assert_eq!(connect(Some("9.9.9.9, 8.8.8.8")).await.err(), Some(503));
+    let _other = connect(Some("9.9.9.9")).await.unwrap();
+    let _unnamed = connect(None).await.unwrap();
+    held.pop();
+    let until = tokio::time::Instant::now() + Duration::from_secs(10);
+    while let Err(s) = connect(Some("8.8.8.8")).await {
+        assert_eq!(s, 503);
+        assert!(tokio::time::Instant::now() < until, "its place is not free");
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+}
+
 #[crate::testing::cairn_test]
 async fn a_slow_consumer_is_dropped_with_consumer_too_slow(pool: PgPool) {
     let seq = Sequencer::start_with_buffer(pool.clone(), &[SRC, PRIV], 4)

@@ -855,10 +855,18 @@ pub struct ListQuery {
     pub badge: String,
 }
 
-async fn labeler_names(pool: &PgPool) -> Result<Vec<(i64, String)>, sqlx::Error> {
-    sqlx::query_as("SELECT id, display_name FROM labeler WHERE state <> 'deleted' ORDER BY id")
-        .fetch_all(pool)
-        .await
+/// The labelers the member `did` sees, by id: what the "acted via" filter
+/// offers and the rows name (a row acted via any other says nothing of it).
+async fn labeler_names(pool: &PgPool, did: &str) -> Result<Vec<(i64, String)>, sqlx::Error> {
+    sqlx::query_as(&format!(
+        "SELECT l.id, l.display_name FROM labeler l
+         WHERE l.state <> 'deleted' AND {}
+         ORDER BY l.id",
+        crate::model::labeler::umbrae_gate::sees_sql("l", "$1")
+    ))
+    .bind(did)
+    .fetch_all(pool)
+    .await
 }
 
 fn line_of(
@@ -935,7 +943,7 @@ async fn account(st: &UiState, typed: &str) -> Result<Option<String>, String> {
 
 async fn list_view(st: &UiState, s: &Session, ext: &Ext, q: &ListQuery) -> Result<ListView, Error> {
     let ver = verifier_of(ext);
-    let names = labeler_names(&st.pool).await?;
+    let names = labeler_names(&st.pool, &s.did).await?;
     let mut v = ListView {
         configured: ver.is_some(),
         verifier: ver.as_ref().map(|x| x.did().to_owned()).unwrap_or_default(),
@@ -975,7 +983,11 @@ async fn list_view(st: &UiState, s: &Session, ext: &Ext, q: &ListQuery) -> Resul
     if let Some(x) = &ver {
         v.given_href = nav::href(LIST_PATH, "issuer", x.did());
     }
-    let via: Option<i64> = q.via.parse().ok();
+    // A labeler the member does not see filters as an unknown id does.
+    let via = match q.via.parse().ok() {
+        Some(id) => Some(super::visibility::as_seen(&st.pool, &s.did, id).await?),
+        None => None,
+    };
     v.vias = names
         .iter()
         .map(|(id, name)| Via {
@@ -1179,15 +1191,18 @@ async fn may_change(
     Ok((s, v))
 }
 
-fn call_refused(e: &CallError) -> Response {
+/// Why a call failed, in words.
+fn call_words(e: &CallError) -> String {
     let x = e.to_xrpc();
-    let msg = x
-        .body()
+    x.body()
         .message
         .as_deref()
         .unwrap_or(x.body().error.as_ref())
-        .to_owned();
-    no_store(page(x.status(), "refused", &msg))
+        .to_owned()
+}
+
+fn call_refused(e: &CallError) -> Response {
+    no_store(page(e.to_xrpc().status(), "refused", &call_words(e)))
 }
 
 /// `POST /ui/verifications/grant` (CSRF, `verification.manage` on the
@@ -1282,7 +1297,10 @@ fn strip_grant(back: &str) -> String {
 
 /// `POST /ui/verifications/bulk` (CSRF, `verification.manage`): one account
 /// per line (a handle or DID), each granted with its current profile's
-/// handle and display name; the screen again with each line's result.
+/// handle and display name; the screen again with each line's result. When
+/// a grant cannot be made at all (no path to the verifier's PDS, or the
+/// database), the accounts after it are not tried, and every line says what
+/// happened to it.
 pub async fn bulk(
     State(st): State<UiState>,
     ext: Ext,
@@ -1311,7 +1329,16 @@ pub async fn bulk(
     // One badge for the whole batch.
     let badge = badge_choice(&f);
     let mut results = Vec::new();
+    let mut stopped = false;
     for t in typed {
+        if stopped {
+            results.push(BulkLine {
+                typed: t,
+                result: "Not tried.".into(),
+                ok: false,
+            });
+            continue;
+        }
         let did = match account(&st, &t).await {
             Ok(Some(d)) => d,
             Ok(None) => continue,
@@ -1368,7 +1395,14 @@ pub async fn bulk(
                     .map_or_else(|| "Not written.".to_owned(), |(_, w)| w.clone()),
                 ok: false,
             },
-            Err(e) => return call_refused(&e),
+            Err(e) => {
+                stopped = true;
+                BulkLine {
+                    typed: t,
+                    result: format!("The grant failed: {}", call_words(&e)),
+                    ok: false,
+                }
+            }
         };
         results.push(line);
     }
@@ -1476,7 +1510,7 @@ pub async fn card_for(st: &UiState, ext: &Ext, s: &Session, did: &str) -> Result
         (Some(e), true) => e.profiles.current(did).await,
         _ => None,
     };
-    let names = labeler_names(&st.pool).await?;
+    let names = labeler_names(&st.pool, &s.did).await?;
     let manage = ver.is_some() && s.role.has(Permission::VerificationManage);
     let verifier = ver.as_ref().map(|v| v.did().to_owned());
     let badges = listed(ver.as_deref()).await;

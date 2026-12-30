@@ -702,6 +702,76 @@ async fn a_continue_without_the_starting_session_is_refused_and_exchanges_nothin
     assert_eq!(r.status(), 403);
 }
 
+/// Post `form` to `path` as the admin's browser and go away before the
+/// answer: the post is held at its first audit row until the browser has
+/// gone, then `done` must come true.
+async fn left_midway(e: &Env, path: &str, form: &[(&str, &str)], done: impl Fn() -> bool) {
+    let mut hold = crate::db::begin(&e.pool).await.unwrap();
+    sqlx::query("LOCK TABLE config_change IN EXCLUSIVE MODE")
+        .execute(&mut *hold)
+        .await
+        .unwrap();
+    let r = e
+        .http
+        .post(e.url(path))
+        .form(form)
+        .header("cookie", &e.cookie)
+        .timeout(Duration::from_secs(2))
+        .send()
+        .await;
+    assert!(r.is_err(), "the post was not held: {r:?}");
+    assert!(!done());
+    // The server sees the connection close before the post can go on.
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    hold.rollback().await.unwrap();
+    for _ in 0..100 {
+        if done() {
+            return;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    panic!("{path} was cut short");
+}
+
+/// A browser that leaves while a publish starts, or while it writes, cuts
+/// nothing short: the session is held for its next step (and so ends in
+/// time), where a dropped one would keep the labeler open for good.
+#[crate::testing::cairn_test]
+async fn a_browser_that_leaves_cuts_no_publish_short(pool: PgPool) {
+    let e = env(&pool).await;
+    let plan = hidden(&e.screen().await, "plan");
+    left_midway(
+        &e,
+        &format!("/ui/labelers/{}/publish", e.labeler),
+        &[
+            ("csrf", e.csrf.as_str()),
+            ("identity", DID),
+            ("plan", plan.as_str()),
+        ],
+        || e.publisher.held() == 1,
+    )
+    .await;
+    assert!(e.publisher.is_open(e.labeler));
+}
+
+/// The same after Continue: the records are written and the session goes on
+/// to the PLC code.
+#[crate::testing::cairn_test]
+async fn a_browser_that_leaves_after_continue_leaves_no_write_unfinished(pool: PgPool) {
+    let e = env(&pool).await;
+    let (pid, token, _) = e.parked().await;
+    // Taken for the post, then held again for the PLC code.
+    left_midway(
+        &e,
+        CONTINUE_PATH,
+        &[("pid", pid.as_str()), ("token", token.as_str())],
+        || e.publisher.held() == 1,
+    )
+    .await;
+    assert!(e.publisher.is_open(e.labeler));
+    assert!(!e.record("app.bsky.labeler.service").is_null());
+}
+
 /// A `publish` state presented to the member sign-in route is refused
 /// (a callback takes only a flow of its own kind), and that publish is
 /// ended: its callback then finds nothing, and no token was issued.
@@ -2102,4 +2172,26 @@ async fn a_released_trust_link_account_signs_in_again(pool: PgPool) {
     let to = crate::ui::leaves_for(&r.text().await.unwrap());
     assert!(to.contains(crate::stubs::oauth::AUTHORIZE_PATH), "{to}");
     assert!(e.oauth_started());
+}
+
+/// Work a request started goes on when the request is dropped part way.
+#[tokio::test]
+async fn dropped_work_runs_to_its_end() {
+    let gate = Arc::new(tokio::sync::Notify::new());
+    let (done, end) = tokio::sync::oneshot::channel();
+    let work = {
+        let gate = gate.clone();
+        to_its_end(async move {
+            gate.notified().await;
+            let _ = done.send(());
+            StatusCode::OK.into_response()
+        })
+    };
+    let cut = tokio::time::timeout(Duration::from_millis(20), work).await;
+    assert!(cut.is_err(), "it waits for the gate");
+    gate.notify_one();
+    tokio::time::timeout(Duration::from_secs(5), end)
+        .await
+        .expect("it went on")
+        .expect("to its end");
 }

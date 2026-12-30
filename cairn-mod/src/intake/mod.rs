@@ -82,6 +82,10 @@ pub const PROFILE_COLLECTION: &str = "app.bsky.actor.profile";
 /// The profile record's key.
 pub const PROFILE_RKEY: &str = "self";
 
+/// The longest the author-feed reads of one event may take in all
+/// ([`Intake::prefetch_feed`]).
+pub const FEED_BUDGET: std::time::Duration = std::time::Duration::from_secs(6);
+
 /// The URI of `did`'s `app.bsky.actor.profile/self`.
 pub fn profile_uri(did: &str) -> String {
     format!("at://{did}/{PROFILE_COLLECTION}/{PROFILE_RKEY}")
@@ -323,7 +327,8 @@ where
     /// unlocked) has no `lang:` tag, or when the event removes one
     /// (`removes_lang`). Through the hydration appviews in order, `[hydration]
     /// appview_url` (prism) then `fallback_appview_url`, the first answer
-    /// kept; none answering, or no fetch, is `None` (no `lang:` tag).
+    /// kept; none answering within [`FEED_BUDGET`] in all, or no fetch, is
+    /// `None` (no `lang:` tag).
     ///
     /// # Errors
     ///
@@ -372,8 +377,14 @@ where
             .iter()
             .chain(std::iter::once(&h.fallback_appview_url))
             .filter_map(|u| url::Url::parse(u.as_str()).ok());
+        // A tag is not worth holding the request for: both hosts share one
+        // short budget, the first at most half of it.
+        let until = Instant::now() + FEED_BUDGET;
         for host in hosts {
-            if let Some(f) = self.appview.author_feed_langs(&host, subject.did()).await {
+            let left = until.saturating_duration_since(Instant::now());
+            let cap = left.min(FEED_BUDGET / 2);
+            let read = self.appview.author_feed_langs(&host, subject.did());
+            if let Ok(Some(f)) = tokio::time::timeout(cap, read).await {
                 return Ok(Some(f));
             }
         }

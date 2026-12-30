@@ -1156,23 +1156,34 @@ fn finish_import(setup: &Setup, a: &Answers) -> Result<(), String> {
     })
 }
 
-/// Create `path` with mode 0600 holding `text`; an existing file is kept.
+/// Create `path` with mode 0600 holding `text`; an existing file is kept,
+/// unless it is empty. The text is written beside it first and renamed, so a
+/// write cut short (a full disk) leaves no file a retry would keep.
 fn write_secret(path: &Path, text: &str) -> std::io::Result<()> {
     use std::io::Write as _;
     use std::os::unix::fs::{OpenOptionsExt as _, PermissionsExt as _};
-    let mut file = match std::fs::OpenOptions::new()
+    match std::fs::metadata(path) {
+        Ok(m) if m.len() > 0 => return Ok(()),
+        Ok(_) => {}
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+        Err(e) => return Err(e),
+    }
+    let mut part = path.as_os_str().to_owned();
+    part.push(".part");
+    let part = PathBuf::from(part);
+    match std::fs::remove_file(&part) {
+        Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(e),
+        _ => {}
+    }
+    let mut file = std::fs::OpenOptions::new()
         .write(true)
         .create_new(true)
         .mode(0o600)
-        .open(path)
-    {
-        Ok(f) => f,
-        Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => return Ok(()),
-        Err(e) => return Err(e),
-    };
+        .open(&part)?;
     file.set_permissions(std::fs::Permissions::from_mode(0o600))?;
     file.write_all(text.as_bytes())?;
-    file.sync_all()
+    file.sync_all()?;
+    std::fs::rename(&part, path)
 }
 
 /// Write the keys and the configuration, migrate with the owner, and put

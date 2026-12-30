@@ -574,33 +574,45 @@ pub async fn gap_alone(pool: &PgPool, did: &str, kind: GapKind) -> Result<bool, 
 }
 
 /// A relay gap: one `relay_gap` row per tracked DID, each in its own short
-/// transaction. Returns how many were written.
+/// transaction. Returns how many were written. One DID's failure does not
+/// keep the later ones from theirs; the gap as a whole then fails, so the
+/// caller writes it again.
 ///
 /// # Errors
 ///
-/// A database error.
+/// A database error: some DIDs have no gap row.
 pub async fn relay_gap(pool: &PgPool, relay: &str) -> Result<usize, TxError> {
     tracing::warn!(event = "relay_gap_relay_wide", relay);
     let dids: Vec<String> = sqlx::query_scalar("SELECT did FROM tracked_account ORDER BY did")
         .fetch_all(pool)
         .await?;
     let mut n = 0;
+    let mut failed = None;
     for did in dids {
-        if gap_alone(pool, &did, GapKind::Relay).await? {
-            n += 1;
+        match gap_alone(pool, &did, GapKind::Relay).await {
+            Ok(true) => n += 1,
+            Ok(false) => {}
+            Err(e) => {
+                if unavailable(&e) {
+                    return Err(e);
+                }
+                tracing::warn!(event = "relay_gap_write_failed", relay, did = %did, error = %e);
+                failed = Some(e);
+            }
         }
     }
-    Ok(n)
+    failed.map_or(Ok(n), Err)
 }
 
 /// The worker's pass over missing revs: each one past its 60 s deadline is
 /// removed from its relay's chain and raised as a DID gap, in one short
 /// transaction (`tracked_account` `FOR SHARE`, the chain row, the gap row),
-/// so it is raised once. Returns how many chains raised a gap.
+/// so it is raised once. A chain that fails is logged and left for the next
+/// pass, and the later ones go on. Returns how many chains raised a gap.
 ///
 /// # Errors
 ///
-/// A database error.
+/// The database cannot be reached, or the due chains could not be read.
 pub async fn expire_missing_once(pool: &PgPool) -> Result<usize, TxError> {
     let due: Vec<(String, String)> = sqlx::query_as(
         "SELECT relay, did FROM relay_chain c
@@ -612,40 +624,57 @@ pub async fn expire_missing_once(pool: &PgPool) -> Result<usize, TxError> {
     .await?;
     let mut raised = 0;
     for (relay, did) in due {
-        let mut tx = OrderedTx::begin(pool).await?;
-        if !tx.lock_tracked_unpurged(&did, RowLock::Share).await? {
-            tx.rollback().await?;
-            continue;
+        match expire_missing(pool, &relay, &did).await {
+            Ok(true) => raised += 1,
+            Ok(false) => {}
+            Err(e) if unavailable(&e) => return Err(e),
+            Err(e) => {
+                tracing::warn!(event = "relay_missing_rev_failed", relay = %relay, did = %did, error = %e);
+            }
         }
-        tx.lock_relay_chain(&relay, &did).await?;
-        tx.lock_relay_gap(&did).await?;
-        let now = tx.db_now().await?;
-        let v: serde_json::Value = sqlx::query_scalar(
-            "SELECT missing_revs FROM relay_chain WHERE relay = $1 AND did = $2",
-        )
-        .bind(&relay)
-        .bind(&did)
-        .fetch_one(tx.conn())
-        .await?;
-        let mut missing: Vec<Missing> = serde_json::from_value(v).unwrap_or_default();
-        let before = missing.len();
-        // An entry whose time does not parse is expired (raised, not kept).
-        missing.retain(|m| m.seen().is_some_and(|t| t + MISSING_DEADLINE > now));
-        if missing.len() == before {
-            tx.rollback().await?;
-            continue;
-        }
-        sqlx::query("UPDATE relay_chain SET missing_revs = $3 WHERE relay = $1 AND did = $2")
-            .bind(&relay)
-            .bind(&did)
-            .bind(serde_json::to_value(&missing).expect("serializable"))
-            .execute(tx.conn())
-            .await?;
-        write_gap(tx.conn(), &did, GapKind::Did).await?;
-        tx.commit().await?;
-        raised += 1;
     }
     Ok(raised)
+}
+
+/// Whether `e` means the database cannot be reached, so the rows after this
+/// one would fail too.
+fn unavailable(e: &TxError) -> bool {
+    matches!(e, TxError::Db(e) if crate::error::unavailable_sqlstate(e).is_some())
+}
+
+/// [`expire_missing_once`] for one chain. Whether it raised a gap.
+async fn expire_missing(pool: &PgPool, relay: &str, did: &str) -> Result<bool, TxError> {
+    let mut tx = OrderedTx::begin(pool).await?;
+    if !tx.lock_tracked_unpurged(did, RowLock::Share).await? {
+        tx.rollback().await?;
+        return Ok(false);
+    }
+    tx.lock_relay_chain(relay, did).await?;
+    tx.lock_relay_gap(did).await?;
+    let now = tx.db_now().await?;
+    let v: serde_json::Value =
+        sqlx::query_scalar("SELECT missing_revs FROM relay_chain WHERE relay = $1 AND did = $2")
+            .bind(relay)
+            .bind(did)
+            .fetch_one(tx.conn())
+            .await?;
+    let mut missing: Vec<Missing> = serde_json::from_value(v).unwrap_or_default();
+    let before = missing.len();
+    // An entry whose time does not parse is expired (raised, not kept).
+    missing.retain(|m| m.seen().is_some_and(|t| t + MISSING_DEADLINE > now));
+    if missing.len() == before {
+        tx.rollback().await?;
+        return Ok(false);
+    }
+    sqlx::query("UPDATE relay_chain SET missing_revs = $3 WHERE relay = $1 AND did = $2")
+        .bind(relay)
+        .bind(did)
+        .bind(serde_json::to_value(&missing).expect("serializable"))
+        .execute(tx.conn())
+        .await?;
+    write_gap(tx.conn(), did, GapKind::Did).await?;
+    tx.commit().await?;
+    Ok(true)
 }
 
 #[cfg(test)]

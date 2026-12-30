@@ -96,11 +96,14 @@
       body: body,
       credentials: "same-origin",
       redirect: "manual",
-      keepalive: !!keepalive
+      keepalive: !!keepalive,
+      headers: { "X-Cairn-Swipe": "1" }
     }).then(
       function (r) {
         // A written change answers 303 (not followed); anything else is a
-        // refusal or an error page.
+        // refusal or an error page. The header has cairn answer a signed-out
+        // post with a 401 in place of its redirect to the sign-in page, which
+        // would read as a written change here.
         return r.type === "opaqueredirect" || (r.status >= 300 && r.status < 400);
       },
       function () {

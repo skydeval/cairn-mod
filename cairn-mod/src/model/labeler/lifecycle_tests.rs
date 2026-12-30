@@ -62,7 +62,7 @@ async fn the_primary_cannot_be_disabled_or_deleted(pool: PgPool) {
 }
 
 /// A draft is deleted as it is: its key files (an orphan's included) and
-/// sidecars first, then every row; its slug, DID and host are free again;
+/// sidecars, then every row; its slug, DID and host are free again;
 /// the registry drops it; the primary's chain still verifies.
 #[crate::testing::cairn_test]
 async fn a_draft_deletes_for_good(pool: PgPool) {
@@ -109,6 +109,24 @@ async fn a_draft_deletes_for_good(pool: PgPool) {
             .collect()
     };
     assert!(files_of().len() >= 3, "{:?}", files_of());
+
+    // A delete the database refuses changes nothing: the key files stay.
+    sqlx::raw_sql(
+        "CREATE FUNCTION refuse_delete() RETURNS trigger LANGUAGE plpgsql AS
+             $$ BEGIN RAISE EXCEPTION 'refused'; END $$;
+         CREATE TRIGGER refuse_delete BEFORE DELETE ON labeler FOR EACH ROW
+             EXECUTE FUNCTION refuse_delete();",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+    let before = files_of().len();
+    delete(&pool, &dir, ADMIN, id).await.unwrap_err();
+    assert_eq!(files_of().len(), before);
+    sqlx::raw_sql("DROP TRIGGER refuse_delete ON labeler; DROP FUNCTION refuse_delete();")
+        .execute(&pool)
+        .await
+        .unwrap();
 
     delete(&pool, &dir, ADMIN, id).await.unwrap();
 

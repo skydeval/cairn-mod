@@ -45,7 +45,10 @@
 //! - **Held rows.** A record op whose class is not `verified` is held (its
 //!   id in `held`, re-checked first by each pass), written once it reads
 //!   `verified`, and dropped (`hosting_event_unverified_skipped`) when
-//!   [`HELD_MAX_AGE`] old or when the list passes [`HELD_MAX`].
+//!   [`HELD_MAX_AGE`] old or when the list passes [`HELD_MAX`]. The fold
+//!   takes events in the order they are written, so an op whose record has a
+//!   newer verified `update` or `delete` (by `rev`) already moved past writes
+//!   nothing: a late `update` never makes a deleted record live again.
 //! - **No row stalls the worker.** Every outcome moves the cursor past the
 //!   row, in order. A transaction's error other than a refusal rolls it back
 //!   and the row is tried again first, at most [`MAX_ATTEMPTS`] times in all;
@@ -237,13 +240,14 @@ struct Row {
     status: Option<String>,
     active: Option<bool>,
     cid: Option<String>,
+    rev: Option<String>,
     handle: Option<String>,
     verification: Option<String>,
     event_time: Option<DateTime<Utc>>,
     received_at: DateTime<Utc>,
 }
 
-const ROW_COLUMNS: &str = "id, did, uri, kind, op, status, active, cid, handle, verification, \
+const ROW_COLUMNS: &str = "id, did, uri, kind, op, status, active, cid, rev, handle, verification, \
      event_time, received_at";
 
 /// What the read alone decides of a row.
@@ -670,7 +674,11 @@ impl HostingWorker {
         self.inject_failure(&mut tx, row.id).await?;
         if free {
             // 2. The reads that decide, before the chain-tip lock.
-            let changed = changes(tx.conn(), row).await?;
+            let changed = if superseded(tx.conn(), row, next).await? {
+                Vec::new()
+            } else {
+                changes(tx.conn(), row).await?
+            };
             if !changed.is_empty() {
                 // 3. The chain-tip lock and the clock, before any savepoint.
                 lock_for_event(&mut tx, &row.did).await.map_err(event_tx)?;
@@ -811,6 +819,33 @@ async fn held_rows(conn: &mut PgConnection, held: &[i64]) -> Result<Vec<(Row, bo
     .into_iter()
     .map(|r| (r.row, r.flag))
     .collect())
+}
+
+/// Whether record op `row` is older than one already moved past: a verified
+/// `update` or `delete` of the same record with a higher `rev`, at or below
+/// the cursor `next` and not held there.
+async fn superseded(
+    conn: &mut PgConnection,
+    row: &Row,
+    next: &Cursor,
+) -> Result<bool, sqlx::Error> {
+    let (Some(uri), Some(rev)) = (row.uri.as_deref(), row.rev.as_deref()) else {
+        return Ok(false);
+    };
+    sqlx::query_scalar(
+        "SELECT EXISTS (SELECT 1 FROM hosting_event
+                        WHERE did = $1 AND uri = $2 AND kind = 'record'
+                          AND op IN ('update', 'delete') AND verification = 'verified'
+                          AND rev COLLATE \"C\" > $3 COLLATE \"C\"
+                          AND id <= $4 AND id <> ALL($5))",
+    )
+    .bind(&row.did)
+    .bind(uri)
+    .bind(rev)
+    .bind(next.id)
+    .bind(&next.held)
+    .fetch_one(conn)
+    .await
 }
 
 /// Step 2: each labeler holding a status for the row's subject whose event

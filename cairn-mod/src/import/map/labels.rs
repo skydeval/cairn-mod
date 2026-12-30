@@ -157,12 +157,28 @@ fn multibase(did_key: &str) -> &str {
     did_key.strip_prefix("did:key:").unwrap_or(did_key)
 }
 
+/// Whether cairn's label reads take `exp`: a time, or the `+NNNNNN-…` a
+/// JavaScript date past the year 9999 prints
+/// ([`crate::model::labels::store::exp_time_sql`]).
+fn exp_readable(exp: &str) -> bool {
+    match exp.strip_prefix('+') {
+        Some(rest) => rest
+            .split_once('-')
+            .is_some_and(|(y, _)| y.len() > 4 && y.bytes().all(|b| b.is_ascii_digit())),
+        // The signed years `ozone_time` takes, Postgres does not.
+        None => {
+            !exp.trim_start().starts_with(['+', '-'])
+                && super::super::read::ozone_time(exp).is_some()
+        }
+    }
+}
+
 /// The label pass.
 ///
 /// # Errors
 ///
 /// A current-key row whose signature is not 64 bytes, an unparseable
-/// `cts`, or a failed read or write.
+/// `cts` or `exp`, or a failed read or write.
 pub async fn run(ctx: &mut Ctx<'_>, out: &mut Out<'_>) -> Result<Found, Refusal> {
     let mut found = Found::default();
     let keys = signing_keys(ctx).await?;
@@ -203,6 +219,13 @@ pub async fn run(ctx: &mut Ctx<'_>, out: &mut Out<'_>) -> Result<Found, Refusal>
                     cts.len()
                 )));
             }
+            let exp = r.text("exp")?;
+            if exp.as_deref().is_some_and(|e| !exp_readable(e)) {
+                return Err(Refusal::SourceInvalid(format!(
+                    "label {id}: exp is not a time ({} bytes)",
+                    exp.as_deref().map_or(0, str::len)
+                )));
+            }
             let signing_key_id = r.int("signingKeyId")?;
             let old_sig: Option<Vec<u8>> = r
                 .text("sig64")?
@@ -217,7 +240,7 @@ pub async fn run(ctx: &mut Ctx<'_>, out: &mut Out<'_>) -> Result<Found, Refusal>
                 val: r.req_text("val", &id)?,
                 neg: r.boolean("neg")?.unwrap_or(false),
                 cts,
-                exp: r.text("exp")?,
+                exp,
                 sig: None,
             };
             let is_current = signing_key_id.is_some() && signing_key_id == current_source_id;
@@ -323,4 +346,23 @@ pub async fn run(ctx: &mut Ctx<'_>, out: &mut Out<'_>) -> Result<Found, Refusal>
     }
     stream.close(ctx.src).await?;
     Ok(found)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::exp_readable;
+
+    #[test]
+    fn only_an_exp_the_label_reads_take_is_imported() {
+        for ok in [
+            "2026-01-01T00:00:00.000Z",
+            "2026-01-01 00:00:00.123+00",
+            "+013434-05-01T00:00:00.000Z",
+        ] {
+            assert!(exp_readable(ok), "{ok}");
+        }
+        for bad in ["", "never", "+1-2", "+-1", "-000001-01-01T00:00:00.000Z"] {
+            assert!(!exp_readable(bad), "{bad}");
+        }
+    }
 }

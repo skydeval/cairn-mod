@@ -149,6 +149,7 @@ impl From<sqlx::Error> for ReverseError {
 /// A due status row: its labeler and full key.
 #[derive(Debug, sqlx::FromRow)]
 struct Due {
+    id: i64,
     labeler_id: i64,
     #[sqlx(flatten)]
     key: StatusKey,
@@ -183,48 +184,76 @@ impl Reverser {
         for kind in [Expiry::Suspension, Expiry::Mute] {
             // Each status row is one labeler's: its expiry is
             // reversed in that labeler's case space, by its identity.
-            let due: Vec<Due> = sqlx::query_as(&format!(
-                "SELECT labeler_id, did, record_path, convo_id FROM moderation_subject_status
-                 WHERE {} ORDER BY id LIMIT $1",
-                kind.due()
-            ))
-            .bind(BATCH)
-            .fetch_all(&self.pool)
-            .await?;
-            for Due { labeler_id, key } in due {
-                // Rebuilt from the full key, never refused: a conversation
-                // stays a conversation, and a stored subject a live bound
-                // would refuse is reversed as any other.
-                let subject = key.to_subject();
-                let param = key.to_param();
-                match self.reverse(labeler_id, &subject, kind).await {
-                    Ok(None) => {}
-                    Ok(Some(orphan)) => {
-                        report.orphans += usize::from(orphan);
-                        match kind {
-                            Expiry::Suspension => report.reversed += 1,
-                            Expiry::Mute => report.unmuted += 1,
+            // Read on past rows that fail, so they hold up no others.
+            let mut done: i64 = 0;
+            let mut after: i64 = 0;
+            while done < BATCH {
+                let due: Vec<Due> = sqlx::query_as(&format!(
+                    "SELECT id, labeler_id, did, record_path, convo_id
+                     FROM moderation_subject_status
+                     WHERE {} AND id > $2 ORDER BY id LIMIT $1",
+                    kind.due()
+                ))
+                .bind(BATCH)
+                .bind(after)
+                .fetch_all(&self.pool)
+                .await?;
+                let Some(last) = due.last() else {
+                    break;
+                };
+                after = last.id;
+                for Due {
+                    labeler_id, key, ..
+                } in due
+                {
+                    // Rebuilt from the full key, never refused: a conversation
+                    // stays a conversation, and a stored subject a live bound
+                    // would refuse is reversed as any other.
+                    let subject = key.to_subject();
+                    let param = key.to_param();
+                    match self.reverse(labeler_id, &subject, kind).await {
+                        Ok(None) => {}
+                        Ok(Some(orphan)) => {
+                            done += 1;
+                            report.orphans += usize::from(orphan);
+                            match kind {
+                                Expiry::Suspension => report.reversed += 1,
+                                Expiry::Mute => report.unmuted += 1,
+                            }
                         }
+                        Err(e) => tracing::warn!(
+                            event = "scheduled_reversal_failed",
+                            subject = %param,
+                            error = %e
+                        ),
                     }
-                    Err(e) => tracing::warn!(
-                        event = "scheduled_reversal_failed",
-                        subject = %param,
-                        error = %e
-                    ),
                 }
             }
         }
         // The tag-expiry pass, in the same held
         // minute, after the suspension and mute passes.
-        for g in crate::model::expiring_tags::due_groups(&self.pool).await? {
-            match crate::model::expiring_tags::expire_group(&self.pool, &g).await {
-                Ok(Some(_)) => report.tags_expired += 1,
-                Ok(None) => {}
-                Err(e) => tracing::warn!(
-                    event = "tag_expiry_failed",
-                    subject = %g.key.to_param(),
-                    error = %e
-                ),
+        let mut after = None;
+        loop {
+            let (groups, next) =
+                crate::model::expiring_tags::due_groups(&self.pool, after.as_ref()).await?;
+            let mut done = false;
+            for g in groups {
+                match crate::model::expiring_tags::expire_group(&self.pool, &g).await {
+                    Ok(written) => {
+                        done = true;
+                        report.tags_expired += usize::from(written.is_some());
+                    }
+                    Err(e) => tracing::warn!(
+                        event = "tag_expiry_failed",
+                        subject = %g.key.to_param(),
+                        error = %e
+                    ),
+                }
+            }
+            after = next;
+            // A page of nothing but failures holds up no later one.
+            if done || after.is_none() {
+                break;
             }
         }
         // Labels-only manual expiries leave their

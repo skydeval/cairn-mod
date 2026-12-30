@@ -451,3 +451,49 @@ async fn the_screen_offers(pool: PgPool) {
     let (_, body) = e.get(WORKSPACE_PATH, &m).await;
     assert!(body.contains("scheduled takedown at 2099-01-01"), "{body}");
 }
+
+/// The form offers a role exactly the event types the server takes from it,
+/// and a role that may send none is told so.
+#[crate::testing::cairn_test]
+async fn the_form_offers_what_the_role_may_send(pool: PgPool) {
+    for role in [Role::Verifier, Role::Triage, Role::Moderator, Role::Admin] {
+        let grants = Grants::from(role);
+        let offered: Vec<&str> = types_for(grants).map(|(v, _)| v).collect();
+        for (action, _) in TYPES {
+            let kind = EventType::from_action(action).unwrap();
+            let mut ev = Event::new(kind, Subject::account(A).unwrap(), MODERATOR);
+            if kind == EventType::Label {
+                ev.create_label_vals = vec!["spam".to_owned()];
+            }
+            assert_eq!(
+                offered.contains(&action),
+                crate::xrpc::emit_event::authorize(Some(grants), &ev).is_ok(),
+                "{role:?}: {action}"
+            );
+        }
+    }
+    let e = env(&pool, false).await;
+    let v = signed_in_as(&pool, "did:plc:workspacevzaaaaaaaaaaaaa", Role::Verifier).await;
+    let t = signed_in_as(&pool, TRIAGE, Role::Triage).await;
+    for who in [&v, &t] {
+        let (code, _, body) = e
+            .post(
+                ADD_PATH,
+                who,
+                &[("csrf", who.csrf.as_str()), ("subject", A)],
+            )
+            .await;
+        assert_eq!(code, 303, "{body}");
+    }
+    let (_, html) = e.get(WORKSPACE_PATH, &v).await;
+    assert!(html.contains("Your role runs no action"), "{html}");
+    assert!(!html.contains("name=\"action\""), "{html}");
+    let (_, html) = e.get(WORKSPACE_PATH, &t).await;
+    assert!(html.contains("value=\"modEventComment\""), "{html}");
+    assert!(!html.contains("value=\"modEventTakedown\""), "{html}");
+    // A page number past any list's end is an empty page, not an error.
+    let (code, _) = e
+        .get(&format!("{WORKSPACE_PATH}?page={}", i64::MAX), &t)
+        .await;
+    assert_eq!(code, 200);
+}

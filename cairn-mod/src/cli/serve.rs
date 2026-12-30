@@ -1736,8 +1736,10 @@ where
         });
     }
     // The blob check: a hash pass of each new clear-field blob, and
-    // of an own-takedown row once the rule lifts; one stream at a time.
-    worker.register("blob_check", move || {
+    // of an own-takedown row once the rule lifts; one stream at a time. Its
+    // own task: a slow source can hold a pass for long.
+    let mut blob_checks = Worker::new();
+    blob_checks.register("blob_check", move || {
         let f = media_fetcher.clone();
         Box::pin(async move {
             if let Err(e) = f.blob_check_pass().await {
@@ -1763,6 +1765,7 @@ where
     });
     let worker_task = tokio::spawn(worker.run(POLL_INTERVAL));
     let purge_check_task = tokio::spawn(purge_checks.run(POLL_INTERVAL));
+    let blob_check_task = tokio::spawn(blob_checks.run(POLL_INTERVAL));
     // Hosting events from the relay log: the worker, each of whose passes
     // is a tracked unit the stop waits for.
     let hosting_task = hosting_on.then(|| {
@@ -1949,6 +1952,7 @@ where
     tasks.add(&sweeper_task);
     tasks.add(&worker_task);
     tasks.add(&purge_check_task);
+    tasks.add(&blob_check_task);
     tasks.add(&pusher_task);
     tasks.add(&release_task);
     tasks.add(&reverser_task);
@@ -1987,6 +1991,7 @@ where
     sweeper_task.abort();
     worker_task.abort();
     purge_check_task.abort();
+    blob_check_task.abort();
     pusher_task.abort();
     release_task.abort();
     reverser_task.abort();

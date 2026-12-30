@@ -33,8 +33,8 @@
 //!   `online_excluded_dids` entry that is not a DID;
 //! - a malformed `[strikes] suspension`, an `[inbox] policy_default_url` that
 //!   is not https, or a `[tags] report_tags_disabled` that is not a boolean;
-//! - a `[stats]` key that is not an integer, a `reporter_window_days` below
-//!   1, or a `finalize_after_minutes` outside 0 to 1439 (an
+//! - a `[stats]` key that is not an integer, a `computer_interval_minutes`
+//!   above 2147483647, a `reporter_window_days` below 1, or a `finalize_after_minutes` outside 0 to 1439 (an
 //!   exception to setting bad optional keys aside, following Ozone's
 //!   assertion);
 //! - any bad `[verification]` key, or one of its `did` and `login_url`
@@ -360,7 +360,7 @@ pub struct PrismConfig {
     pub did: Did,
     /// Optional; must equal the DID document's `#bsky_appview` endpoint.
     pub url: Option<NormalizedUrl>,
-    /// Default 25.
+    /// Default 25; at most 87600 (10 years).
     pub restore_grace_hours: u32,
     /// `umbrae_posts`: whether cairn reads Umbrae posts from prism.
     /// Default [`UmbraePosts::Off`].
@@ -747,8 +747,8 @@ pub struct TagsConfig {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct StatsConfig {
     /// `computer_interval_minutes` (Ozone's
-    /// `OZONE_STATS_COMPUTER_INTERVAL_MINUTES`), default 15; any integer,
-    /// and below 1 disables the stats computer.
+    /// `OZONE_STATS_COMPUTER_INTERVAL_MINUTES`), default 15; any integer
+    /// up to 2147483647, and below 1 disables the stats computer.
     pub computer_interval_minutes: i64,
     /// `reporter_window_days` (Ozone's `OZONE_REPORTER_STATS_WINDOW_DAYS`),
     /// a positive integer, default 180.

@@ -113,29 +113,47 @@ struct DueRow {
     #[sqlx(flatten)]
     key: StatusKey,
     created_by: String,
+    expires_at: DateTime<Utc>,
 }
+
+/// A due row's place in the order they are taken: its expiry and id.
+pub type Cursor = (DateTime<Utc>, i64);
 
 /// Tag expiry's selection: up to [`BATCH`] rows due on the database clock, by
 /// `expires_at`, grouped by `(labeler_id, did, record_path, convo_id,
-/// created_by)`.
+/// created_by)`; with `after`, those past it. The second value is where the
+/// next rows start, or `None` when these were the last.
 ///
 /// # Errors
 ///
 /// A database error.
-pub async fn due_groups(pool: &PgPool) -> Result<Vec<Group>, sqlx::Error> {
+pub async fn due_groups(
+    pool: &PgPool,
+    after: Option<&Cursor>,
+) -> Result<(Vec<Group>, Option<Cursor>), sqlx::Error> {
     let rows: Vec<DueRow> = sqlx::query_as(
-        "SELECT id, labeler_id, did, record_path, convo_id, created_by FROM expiring_tag
-         WHERE expires_at <= clock_timestamp() ORDER BY expires_at, id LIMIT $1",
+        "SELECT id, labeler_id, did, record_path, convo_id, created_by, expires_at
+         FROM expiring_tag
+         WHERE expires_at <= clock_timestamp()
+           AND (expires_at, id) > (coalesce($2, '-infinity'::timestamptz), $3)
+         ORDER BY expires_at, id LIMIT $1",
     )
     .bind(BATCH)
+    .bind(after.map(|c| c.0))
+    .bind(after.map_or(0, |c| c.1))
     .fetch_all(pool)
     .await?;
+    let next = rows
+        .last()
+        .filter(|_| i64::try_from(rows.len()).unwrap_or(i64::MAX) >= BATCH)
+        .map(|r| (r.expires_at, r.id));
     let mut groups: Vec<Group> = Vec::new();
     for DueRow {
         id,
         labeler_id,
         key,
         created_by,
+        ..
     } in rows
     {
         match groups
@@ -151,7 +169,7 @@ pub async fn due_groups(pool: &PgPool) -> Result<Vec<Group>, sqlx::Error> {
             }),
         }
     }
-    Ok(groups)
+    Ok((groups, next))
 }
 
 /// Tag expiry for one group: in the event log's lock order (per-URI,

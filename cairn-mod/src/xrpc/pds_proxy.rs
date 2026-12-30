@@ -120,7 +120,9 @@ async fn revoke(State(st): State<AppState>, headers: HeaderMap, body: Bytes) -> 
                                host = %target.url, by = %c.did);
                 Ok(())
             }
-            PushOutcome::MayHaveApplied(why) | PushOutcome::Failure(why) => Err(upstream(format!(
+            PushOutcome::MayHaveApplied(why)
+            | PushOutcome::Unreachable(why)
+            | PushOutcome::Failure(why) => Err(upstream(format!(
                 "the PDS did not revoke the credentials: {why}"
             ))),
             PushOutcome::RateLimited { .. } => Err(upstream(

@@ -1,5 +1,5 @@
 /* The Swipe rows layout (templates/work/rows.html): the case list at phone
-   size, each row swiped sideways (static/swipe-1.js, row mode), its buttons
+   size, each row swiped sideways (static/swipe-2.js, row mode), its buttons
    folded under it. Colours and sizes are cairn.css's tokens. */
 .rows { display: flex; flex-direction: column; gap: 0.6rem; max-width: 40rem; margin: 0 auto; width: 100%; }
 .rows-tabs { margin-bottom: 0.25rem; }

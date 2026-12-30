@@ -57,6 +57,9 @@
 //!    failed revocation is logged (`oauth_revoke_failed`) and shown.
 //! 6. **Read back** every record written, and record the publish.
 //!
+//! A browser that goes away part way through a step cuts none short: the
+//! step still runs to its end.
+//!
 //! Every step is a `config_change` row (`publish_started`,
 //! `publish_record_written` with the CID before and after,
 //! `plc_operation_submitted` with the operation's CID, `publish_revoked`,
@@ -70,7 +73,9 @@
 //! **Permission.** `labeler.publish` on the labeler ([`may_publish`]).
 
 use std::collections::HashMap;
+use std::pin::Pin;
 use std::sync::{Arc, Mutex, PoisonError};
+use std::task::{Context, Poll};
 use std::time::Duration;
 
 use askama::Template;
@@ -1486,6 +1491,43 @@ pub async fn account_post(
     }
 }
 
+/// A publish or sign-in request's work, which runs to its end even when the request is
+/// dropped (the browser went away): the rest then runs as a task of its own.
+/// Dropped part way it would leave its labeler's session open for good, or a
+/// write unread and its tokens never revoked.
+pub(super) struct ToItsEnd(Option<Pin<Box<dyn Future<Output = Response> + Send>>>);
+
+pub(super) fn to_its_end(work: impl Future<Output = Response> + Send + 'static) -> ToItsEnd {
+    ToItsEnd(Some(Box::pin(work)))
+}
+
+impl Future for ToItsEnd {
+    type Output = Response;
+
+    fn poll(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Response> {
+        let Some(work) = self.0.as_mut() else {
+            return Poll::Pending;
+        };
+        let r = work.as_mut().poll(cx);
+        if r.is_ready() {
+            self.0 = None;
+        }
+        r
+    }
+}
+
+impl Drop for ToItsEnd {
+    fn drop(&mut self) {
+        if let Some(work) = self.0.take()
+            && let Ok(rt) = tokio::runtime::Handle::try_current()
+        {
+            rt.spawn(async move {
+                drop(work.await);
+            });
+        }
+    }
+}
+
 /// `POST /ui/labelers/{id}/publish`: start a publish session for one
 /// identity (form: `csrf`, `identity` its DID, `plan` the confirmed hash).
 pub async fn start(
@@ -1494,6 +1536,10 @@ pub async fn start(
     headers: HeaderMap,
     body: axum::body::Bytes,
 ) -> Response {
+    to_its_end(run_start(st, id, headers, body)).await
+}
+
+async fn run_start(st: UiState, id: i64, headers: HeaderMap, body: axum::body::Bytes) -> Response {
     let f = form(&body);
     let s = match signed_in(&st.pool, &headers).await {
         Ok(s) => s,
@@ -1679,6 +1725,15 @@ pub async fn start(
 pub async fn unpublish_start(
     State(st): State<UiState>,
     Path(id): Path<i64>,
+    headers: HeaderMap,
+    body: axum::body::Bytes,
+) -> Response {
+    to_its_end(run_unpublish_start(st, id, headers, body)).await
+}
+
+async fn run_unpublish_start(
+    st: UiState,
+    id: i64,
     headers: HeaderMap,
     body: axum::body::Bytes,
 ) -> Response {
@@ -1983,6 +2038,10 @@ pub struct Callback {
 /// `GET /ui/oauth/publish-callback`: park the code and show the Continue
 /// page. No cookie is read or needed; nothing is exchanged here.
 pub async fn callback(State(st): State<UiState>, Query(q): Query<Callback>) -> Response {
+    to_its_end(run_callback(st, q)).await
+}
+
+async fn run_callback(st: UiState, q: Callback) -> Response {
     let Some(p) = st.flows.publisher() else {
         return unavailable();
     };
@@ -2162,6 +2221,10 @@ pub async fn continue_post(
     headers: HeaderMap,
     body: axum::body::Bytes,
 ) -> Response {
+    to_its_end(run_continue(st, headers, body)).await
+}
+
+async fn run_continue(st: UiState, headers: HeaderMap, body: axum::body::Bytes) -> Response {
     let (p, mut s, _) = match admit(&st, &headers, &body).await {
         Ok(v) => v,
         Err(r) => return r,
@@ -2493,6 +2556,10 @@ pub async fn plc_post(
     headers: HeaderMap,
     body: axum::body::Bytes,
 ) -> Response {
+    to_its_end(run_plc(st, headers, body)).await
+}
+
+async fn run_plc(st: UiState, headers: HeaderMap, body: axum::body::Bytes) -> Response {
     let (p, mut s, f) = match admit(&st, &headers, &body).await {
         Ok(v) => v,
         Err(r) => return r,
@@ -2691,6 +2758,10 @@ pub async fn cancel_post(
     headers: HeaderMap,
     body: axum::body::Bytes,
 ) -> Response {
+    to_its_end(run_cancel(st, headers, body)).await
+}
+
+async fn run_cancel(st: UiState, headers: HeaderMap, body: axum::body::Bytes) -> Response {
     let (p, mut s, _) = match admit(&st, &headers, &body).await {
         Ok(v) => v,
         Err(r) => return r,

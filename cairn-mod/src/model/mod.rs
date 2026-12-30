@@ -27,3 +27,4 @@ pub mod snapshot;
 pub mod strikes;
 pub mod subject;
 pub mod team;
+pub mod text;

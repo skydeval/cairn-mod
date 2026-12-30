@@ -34,6 +34,12 @@
 //!   next fetch. Each settle is [`outcome::settle_bundle`]: its own short
 //!   transaction (the URI, the relay's chain row, the gap), `DELETE …
 //!   RETURNING`, so a bundle a purge removed settles nothing.
+//! - **A settle the database refuses** (something in the bundle it cannot
+//!   hold) would be refused at every pass, so the bundle settles
+//!   `deferred_cap` instead (nothing stored, a DID gap), and the pass goes
+//!   on with the next one. A settle that failed another way (a lock
+//!   conflict) is left for a later pass; only a database that cannot be
+//!   reached ends the pass.
 //! - **A failed fetch:** a `429` from plc.directory (a `did:plc` DID) is not
 //!   an attempt and changes nothing. Any other failure (a `did:web` host's
 //!   `429`, a `404`, a `410`, a `5xx`, a timeout, a bad document) is an
@@ -58,6 +64,7 @@ use tokio::task::JoinHandle;
 use super::outcome::{self, Bundle, SettleKey, Settled};
 use crate::clients::did::{DidResolver, ResolveError, WorkerFetchError};
 use crate::db::TxError;
+use crate::verification::store::refused;
 
 /// The most bundles parked per relay.
 pub const RELAY_MAX_BUNDLES: i64 = 2_000;
@@ -303,12 +310,47 @@ impl Verifier {
             .clone()
     }
 
+    /// Settle bundle `id` against `key` ([`outcome::settle_bundle`]), one
+    /// bundle's failure kept from the others: see the module docs.
+    ///
+    /// # Errors
+    ///
+    /// The database cannot be reached.
+    async fn settle(&self, id: i64, key: SettleKey<'_>) -> Result<Option<Settled>, TxError> {
+        let error = match outcome::settle_bundle(&self.pool, id, key).await {
+            Err(TxError::Db(e)) if crate::error::unavailable_sqlstate(&e).is_none() => e,
+            r => return r,
+        };
+        let again = !refused(&error);
+        tracing::warn!(event = "relay_settle_failed", bundle = id, again, error = %crate::error::Error::from(error));
+        if again {
+            return Ok(None);
+        }
+        if key != SettleKey::Capped {
+            match outcome::settle_bundle(&self.pool, id, SettleKey::Capped).await {
+                Err(TxError::Db(e)) if refused(&e) => {}
+                Err(TxError::Db(e)) if crate::error::unavailable_sqlstate(&e).is_none() => {
+                    return Ok(None);
+                }
+                r => return r,
+            }
+        }
+        // Not even its refusal can be written: the bundle goes, so it is not
+        // tried for good.
+        tracing::error!(event = "relay_bundle_dropped", bundle = id);
+        sqlx::query("DELETE FROM relay_pending_verification WHERE id = $1")
+            .bind(id)
+            .execute(&self.pool)
+            .await?;
+        Ok(None)
+    }
+
     /// One pass: deadline settles, then the plan, each planned fetch started
     /// in its own task (not awaited). See the module docs.
     ///
     /// # Errors
     ///
-    /// A database error.
+    /// The database cannot be reached.
     pub async fn pass(&self) -> Result<Pass, TxError> {
         let mut out = Pass::default();
         let parked: i64 = sqlx::query_scalar("SELECT count(*) FROM relay_pending_verification")
@@ -326,7 +368,7 @@ impl Verifier {
         .fetch_all(&self.pool)
         .await?;
         for id in expired {
-            if let Some(s) = outcome::settle_bundle(&self.pool, id, SettleKey::Unavailable).await? {
+            if let Some(s) = self.settle(id, SettleKey::Unavailable).await? {
                 tracing::info!(
                     event = "relay_verification_deadline",
                     relay = %s.relay,
@@ -465,9 +507,7 @@ impl Verifier {
                 .await?;
                 let mut settled = Vec::with_capacity(ids.len());
                 for id in ids {
-                    if let Some(s) =
-                        outcome::settle_bundle(&self.pool, id, SettleKey::Fetched(key)).await?
-                    {
+                    if let Some(s) = self.settle(id, SettleKey::Fetched(key)).await? {
                         settled.push(s);
                     }
                 }
@@ -514,8 +554,7 @@ impl Verifier {
         let mut unavailable = Vec::new();
         for (id, attempts) in &tried {
             if *attempts > retries
-                && let Some(s) =
-                    outcome::settle_bundle(&self.pool, *id, SettleKey::Unavailable).await?
+                && let Some(s) = self.settle(*id, SettleKey::Unavailable).await?
             {
                 unavailable.push(s);
             }
@@ -561,7 +600,7 @@ impl Verifier {
         }
         let mut evicted = Vec::with_capacity(evict.len());
         for id in evict {
-            if let Some(s) = outcome::settle_bundle(&self.pool, id, SettleKey::Capped).await? {
+            if let Some(s) = self.settle(id, SettleKey::Capped).await? {
                 tracing::warn!(
                     event = "relay_deferred_cap",
                     relay = %s.relay,

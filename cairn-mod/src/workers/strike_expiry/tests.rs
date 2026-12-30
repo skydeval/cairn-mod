@@ -164,3 +164,52 @@ async fn each_labeler_keeps_its_own_strikes(pool: PgPool) {
     assert_eq!(by(1).await, (3, 3));
     assert_eq!(by(l2).await, (0, 2));
 }
+
+/// A DID whose recompute fails keeps no other from its own; the cursor moves
+/// past it, and the next run takes it again.
+#[crate::testing::cairn_test]
+async fn a_failing_did_is_retried_and_holds_up_no_other(pool: PgPool) {
+    let l2 = crate::testing::labelers::second_moderation_labeler(&pool).await;
+    takedown_by(&pool, 1, "a", 2, Some(1)).await;
+    takedown_by(&pool, l2, "b", 2, Some(1)).await;
+    sqlx::query(
+        "UPDATE moderation_event SET strike_expires_at = clock_timestamp() - interval '1 minute'",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+    let active = |labeler: i64| {
+        let pool = pool.clone();
+        async move {
+            sqlx::query_scalar::<_, i64>(
+                "SELECT active_strike_count::bigint FROM account_strike
+                 WHERE did = $1 AND labeler_id = $2",
+            )
+            .bind(DID)
+            .bind(labeler)
+            .fetch_one(&pool)
+            .await
+            .unwrap()
+        }
+    };
+    // The first labeler's recompute is refused.
+    sqlx::query(
+        "ALTER TABLE account_strike ADD CONSTRAINT refused_by_the_test
+             CHECK (labeler_id <> 1 OR active_strike_count > 0) NOT VALID",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+    let w = StrikeExpiry { pool: pool.clone() };
+    let r = w.pass().await.unwrap();
+    assert_eq!((r.dids, r.failed), (1, 1));
+    assert_eq!((active(1).await, active(l2).await), (2, 0));
+    sqlx::query("ALTER TABLE account_strike DROP CONSTRAINT refused_by_the_test")
+        .execute(&pool)
+        .await
+        .unwrap();
+    let r = w.pass().await.unwrap();
+    assert_eq!((r.dids, r.failed), (1, 0));
+    assert_eq!(active(1).await, 0);
+    assert_eq!(w.pass().await.unwrap().dids, 0);
+}

@@ -7,7 +7,8 @@
 //!   reconciled), **`dead`** and **`reconcile_failed`**, each with its
 //!   `cairn admin retry <row>` hint; a `dead` or `reconcile_failed` row
 //!   whose desired state is `applied = false` is a reversal whose label was
-//!   released, marked [`RELEASED_UNCONFIRMED`];
+//!   released, marked [`RELEASED_UNCONFIRMED`]; a row whose PDS does not
+//!   answer is marked [`UNANSWERED`] with since when;
 //! - **`restore_frozen`**, with its `cairn admin unfreeze <row>` hint: each
 //!   frozen blob row under every record row of its target whose URI's
 //!   latest reversal named its CID, and also alone when that record row is
@@ -58,6 +59,10 @@ pub const LATEST: i64 = 10;
 
 /// A `dead` or `reconcile_failed` reversal's mark.
 pub const RELEASED_UNCONFIRMED: &str = "label released, PDS not confirmed";
+
+/// The mark of a row whose target does not answer, before when that began.
+/// cairn keeps trying it for a day.
+pub const UNANSWERED: &str = "not answering";
 
 fn when(t: DateTime<Utc>) -> String {
     t.to_rfc3339_opts(SecondsFormat::Secs, true)
@@ -184,6 +189,7 @@ struct Row {
     reconcile_failed: bool,
     restore_frozen: bool,
     target_kind: String,
+    unanswered_since: Option<DateTime<Utc>>,
 }
 
 impl Row {
@@ -195,6 +201,8 @@ impl Row {
         };
         let mark = if !self.applied && (self.dead || self.reconcile_failed) {
             RELEASED_UNCONFIRMED.to_owned()
+        } else if let Some(since) = self.unanswered_since.filter(|_| !self.restore_frozen) {
+            format!("{UNANSWERED} since {}", when(since))
         } else {
             String::new()
         };
@@ -242,7 +250,9 @@ impl OutboxView {
             "SELECT id, kind, target_did, target_url, did, uri, blob_cid, applied,
                     pushed_generation >= generation AS confirmed,
                     isfinite(uncertain_until) AS uncertain,
-                    dead, reconcile_failed, restore_frozen, target_kind
+                    dead, reconcile_failed, restore_frozen, target_kind,
+                    CASE WHEN isfinite(unanswered_since) THEN unanswered_since END
+                        AS unanswered_since
              FROM enforcement_outbox ORDER BY id",
         )
         .fetch_all(&mut *conn)

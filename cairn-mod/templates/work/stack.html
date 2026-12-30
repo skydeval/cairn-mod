@@ -1,6 +1,6 @@
 {% extends "work/frame.html" %}
 {% block title %}card stack{% endblock %}
-{% block work %}<script src="/ui/static/swipe-1.js" integrity="sha384-nZkV5U7Ak6CIFlSpn4PnkLR3RYCEzch0oSle6pxhSfDRNz8k2yf9bawviunVBk4A"></script>
+{% block work %}<script src="/ui/static/swipe-2.js" integrity="sha384-jjbFje1Mj/jl1tkeXmRMq28xHH8aBsVESrXMqPEGJ/kVIPSoxCfZYboC41mBvwgt"></script>
 {% if let Some(view) = current %}<section class="stack" data-key-scope data-swipe-scope aria-current="true" aria-label="The case">
 <div class="stack-deck">
 {% for view in peek %}<div class="stack-peek stack-peek-{{ loop.index }}" inert>{% include "work/case_head.html" %}</div>

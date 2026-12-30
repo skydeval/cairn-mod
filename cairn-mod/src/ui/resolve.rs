@@ -63,6 +63,7 @@ use super::subject::parse_subject_in;
 use super::{UiState, csrf_field, csrf_refusal, no_store, page, signed_in};
 use crate::auth::roles::{self, Grants};
 use crate::error::Error;
+use crate::model::events::EventType;
 use crate::model::queues::QueueAccess;
 use crate::model::reports::is_appeal;
 use crate::model::subject::{Pred, Subject, SubjectKind, sql};
@@ -268,12 +269,14 @@ impl ResolveTemplate<'_> {
 /// The outcomes a member holding `role` may pick on `subject`, given its
 /// panel.
 pub fn outcomes(role: Grants, subject: &Subject, panel: &ActionPanel) -> Vec<OutcomeChoice> {
-    let account_ok = Subject::account(subject.did())
-        .is_ok_and(|a| roles::authorize_takedown(Some(role), &a).is_ok());
+    // An Umbrae labeler takes no account down.
+    let account_ok = !panel.umbrae
+        && Subject::account(subject.did())
+            .is_ok_and(|a| roles::authorize_takedown(Some(role), &a).is_ok());
     Outcome::ALL
         .into_iter()
         .filter(|o| match o {
-            Outcome::NoAction => true,
+            Outcome::NoAction => panel.may(EventType::Acknowledge.action()),
             // A record's takedown, or a conversation's (the event and its
             // status only); a message is never taken down.
             Outcome::PostRemoved => {
@@ -343,7 +346,7 @@ fn base_card(
     subject: &Subject,
     panel: &ActionPanel,
 ) -> Option<ResolveCard> {
-    if !panel.moderation || !panel.no_twin.is_empty() {
+    if !panel.open() {
         return None;
     }
     Some(ResolveCard {

@@ -321,9 +321,22 @@ fn canonical(c: &Cid) -> bool {
 /// holding a rev stays within its bound.
 const MAX_REV_BYTES: usize = 13;
 
-/// A commit's `rev`, at most [`MAX_REV_BYTES`].
+/// A commit's `rev` or `since`, printable ASCII of at most
+/// [`MAX_REV_BYTES`].
 fn tid(m: &BTreeMap<String, LexValue>, k: &str) -> Option<String> {
-    string(m, k).filter(|r| !r.is_empty() && r.len() <= MAX_REV_BYTES)
+    string(m, k).filter(|r| {
+        !r.is_empty() && r.len() <= MAX_REV_BYTES && r.bytes().all(|b| b.is_ascii_graphic())
+    })
+}
+
+/// The longest account status, handle, error or info name read from a
+/// frame, in bytes (a handle is at most 253).
+const MAX_NAME_BYTES: usize = 512;
+
+/// A short text field: `None` when absent, longer than [`MAX_NAME_BYTES`]
+/// or holding U+0000 (which the database cannot store).
+fn short(m: &BTreeMap<String, LexValue>, k: &str) -> Option<String> {
+    string(m, k).filter(|s| s.len() <= MAX_NAME_BYTES && !s.contains('\0'))
 }
 
 /// A frame's header and body as data-model values (for frames other than
@@ -358,7 +371,7 @@ pub fn decode(bytes: &[u8]) -> Result<Frame, FrameError> {
         .ok_or_else(bad_here)?;
     if op == -1 {
         return Ok(Frame::Error {
-            error: string(body, "error").unwrap_or_default(),
+            error: short(body, "error").unwrap_or_default(),
         });
     }
     if op != 1 {
@@ -387,7 +400,9 @@ pub fn decode(bytes: &[u8]) -> Result<Frame, FrameError> {
                 seq: seq_req()?,
                 repo,
                 rev,
-                since: string(body, "since"),
+                // One that is no rev reads as absent: the chain step then
+                // gaps the DID.
+                since: tid(body, "since"),
                 time: time(body),
                 ops,
                 blocks,
@@ -405,13 +420,13 @@ pub fn decode(bytes: &[u8]) -> Result<Frame, FrameError> {
             active: get(body, "active")
                 .and_then(LexValue::as_bool)
                 .ok_or_else(bad_here)?,
-            status: string(body, "status"),
+            status: short(body, "status"),
         },
         "#identity" => Frame::Identity {
             seq: seq_req()?,
             did: did()?,
             time: time(body),
-            handle: string(body, "handle"),
+            handle: short(body, "handle"),
         },
         "#sync" => Frame::Sync {
             seq: seq_req()?,
@@ -424,7 +439,7 @@ pub fn decode(bytes: &[u8]) -> Result<Frame, FrameError> {
                 .unwrap_or_default(),
         },
         "#info" => Frame::Info {
-            name: string(body, "name").unwrap_or_default(),
+            name: short(body, "name").unwrap_or_default(),
         },
         _ => Frame::Other { seq },
     })
@@ -541,6 +556,24 @@ mod tests {
         ]));
         let b = lex_cbor::encode(&v).unwrap();
         (Cid::for_cbor(&b), b)
+    }
+
+    #[test]
+    fn a_rev_and_a_name_are_bounded_and_storable() {
+        let m = |v: &str| BTreeMap::from([("k".to_owned(), LexValue::String(v.to_owned()))]);
+        assert_eq!(
+            tid(&m("3kaaaaaaaaaa2"), "k").as_deref(),
+            Some("3kaaaaaaaaaa2")
+        );
+        for bad in ["", "3kaaaaaaaaaa22", "3k\0", "3k aa"] {
+            assert_eq!(tid(&m(bad), "k"), None, "{bad:?}");
+        }
+        assert_eq!(
+            short(&m("deactivated"), "k").as_deref(),
+            Some("deactivated")
+        );
+        assert_eq!(short(&m("a\0"), "k"), None);
+        assert_eq!(short(&m(&"a".repeat(MAX_NAME_BYTES + 1)), "k"), None);
     }
 
     #[test]

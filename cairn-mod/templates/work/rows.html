@@ -1,6 +1,6 @@
 {% extends "work/frame.html" %}
 {% block title %}swipe rows{% endblock %}
-{% block work %}<script src="/ui/static/swipe-1.js" integrity="sha384-nZkV5U7Ak6CIFlSpn4PnkLR3RYCEzch0oSle6pxhSfDRNz8k2yf9bawviunVBk4A"></script>
+{% block work %}<script src="/ui/static/swipe-2.js" integrity="sha384-jjbFje1Mj/jl1tkeXmRMq28xHH8aBsVESrXMqPEGJ/kVIPSoxCfZYboC41mBvwgt"></script>
 <div class="rows">
 <nav class="tabs rows-tabs" aria-label="Which cases">{% for t in tabs %}<a href="{{ t.href }}" hx-get="{{ t.href }}" hx-push-url="true"{% if t.current %} aria-current="page"{% endif %}>{{ t.name }}</a>{% endfor %}</nav>
 {% if !queue_name.is_empty() %}<p class="rows-queue muted">In {{ queue_name }} · <a href="{{ all_queues }}" hx-get="{{ all_queues }}" hx-push-url="true">every queue</a></p>

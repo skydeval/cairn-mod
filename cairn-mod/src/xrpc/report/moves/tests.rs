@@ -273,7 +273,14 @@ async fn routing(pool: PgPool) {
         .insert(&pool)
         .await;
     let (closed, _) = ReportFixture::new(&s).status("closed").insert(&pool).await;
-    for (a, b, err) in [(5, 4, "InvalidRequest"), (1, 5001, "OutOfRange")] {
+    for (a, b, err) in [
+        (5, 4, "InvalidRequest"),
+        (1, 5001, "OutOfRange"),
+        // A span past what an `i64` holds.
+        (i64::MIN, i64::MAX, "OutOfRange"),
+        (-1, i64::MAX, "OutOfRange"),
+        (i64::MIN, 0, "OutOfRange"),
+    ] {
         let e = route_reports_as(&pool, 1, a, b, Role::Moderator, "did:web:svc")
             .await
             .unwrap_err();

@@ -549,7 +549,7 @@ struct Existing {
 /// A desired-state change's resets.
 const RESETS: &str = ", generation = generation + 1, attempts = 0, next_attempt_at = '-infinity',
      reconcile_attempts = 0, reconcile_next_at = '-infinity', dead = false,
-     reconcile_failed = false, restore_frozen = false";
+     reconcile_failed = false, restore_frozen = false, unanswered_since = '-infinity'";
 
 /// One update of a locked row.
 struct Update<'a> {

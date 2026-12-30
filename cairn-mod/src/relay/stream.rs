@@ -7,10 +7,13 @@
 //!   cursor.
 //! - **Reconnect:** a relay that refuses, drops or stalls (no frame for
 //!   60 s) is reconnected with backoff, 1 s doubling to 5 minutes (reset
-//!   once a connection delivers a frame). It never stops cairn.
+//!   once a connection moves the stream forward by a frame, which an error
+//!   frame does not). It never stops cairn.
 //! - **Cursor:** written to `service_state` after the frame's rows commit,
 //!   at most once a second, and never past the lowest `seq` still held for a
-//!   pending subject ([`super::tracked`]).
+//!   pending subject or released and not yet applied ([`super::tracked`]).
+//! - **A gap that cannot be written** ends the connection with the cursor
+//!   where it was, so what it stands for is read again.
 //! - **Metrics:** `cairn_relay_connected{relay}` and
 //!   `cairn_relay_lag_seconds{relay}` (now minus the last frame's time).
 
@@ -49,6 +52,11 @@ pub const BACKOFF_MAX: Duration = Duration::from_secs(300);
 pub const CURSOR_EVERY: Duration = Duration::from_secs(1);
 /// The connect budget (DNS, TCP, TLS and the upgrade).
 pub const CONNECT_TIMEOUT: Duration = Duration::from_secs(30);
+/// How long one address of a host may take to accept the connection before
+/// the next one is tried, within [`CONNECT_TIMEOUT`].
+pub const ADDRESS_TIMEOUT: Duration = Duration::from_secs(5);
+/// The most the cursor moves past one frame over the cap.
+const MAX_CAP_STEP: i64 = 1 << 20;
 /// How many times a frame is applied before it is given up (a gap).
 pub const APPLY_ATTEMPTS: u32 = 3;
 /// The wait after a failed apply, times the attempt number.
@@ -204,12 +212,13 @@ pub async fn connect(url: &Url, policy: FetchPolicy) -> Result<RelaySocket, Conn
     let mut last = std::io::ErrorKind::NotFound;
     let mut tcp = None;
     for a in allowed {
-        match tokio::net::TcpStream::connect(a).await {
-            Ok(s) => {
+        match tokio::time::timeout(ADDRESS_TIMEOUT, tokio::net::TcpStream::connect(a)).await {
+            Ok(Ok(s)) => {
                 tcp = Some(s);
                 break;
             }
-            Err(e) => last = e.kind(),
+            Ok(Err(e)) => last = e.kind(),
+            Err(_) => last = std::io::ErrorKind::TimedOut,
         }
     }
     let tcp = tcp.ok_or(ConnectError::Io(last))?;
@@ -252,6 +261,9 @@ pub struct Consumer {
     processed: Option<i64>,
     written: Option<i64>,
     last_write: Option<Instant>,
+    /// How far the next frame over the cap moves the cursor: doubled each
+    /// time one follows another with no usable frame between.
+    cap_step: i64,
 }
 
 impl std::fmt::Debug for Consumer {
@@ -298,6 +310,7 @@ impl Consumer {
             processed: None,
             written: None,
             last_write: None,
+            cap_step: 1,
         }
     }
 
@@ -313,7 +326,8 @@ impl Consumer {
     /// # Errors
     ///
     /// The relay sent an error frame, or a frame could be neither applied
-    /// nor gapped (the connection is dropped).
+    /// nor gapped, or a gap could not be written (the connection is
+    /// dropped).
     pub async fn handle(&mut self, bytes: &[u8]) -> Result<(), Ended> {
         let frame = match frame::decode(bytes) {
             Ok(f) => f,
@@ -336,6 +350,7 @@ impl Consumer {
                 };
                 if let Err(e) = written {
                     tracing::warn!(event = "relay_gap_write_failed", relay = %self.relay, error = %e);
+                    return Err(Ended::Closed);
                 }
                 return Ok(());
             }
@@ -356,6 +371,7 @@ impl Consumer {
                 // is a relay gap.
                 if let Err(e) = chain::relay_gap(&self.pool, &self.relay).await {
                     tracing::warn!(event = "relay_gap_write_failed", relay = %self.relay, error = %e);
+                    return Err(Ended::Closed);
                 }
             }
             return Ok(());
@@ -369,6 +385,7 @@ impl Consumer {
         }
         if let Some(seq) = frame.seq() {
             self.processed = Some(self.processed.map_or(seq, |p| p.max(seq)));
+            self.cap_step = 1;
         }
         self.save_cursor(false).await;
         Ok(())
@@ -533,10 +550,12 @@ impl Consumer {
     }
 
     /// The relay rejected the cursor: a relay gap, and the stored cursor is
-    /// cleared so the next connection takes the live stream.
+    /// cleared so the next connection takes the live stream. A gap that
+    /// cannot be written keeps the cursor, so the relay rejects it again.
     async fn cursor_rejected(&mut self) {
         if let Err(e) = chain::relay_gap(&self.pool, &self.relay).await {
             tracing::warn!(event = "relay_gap_write_failed", relay = %self.relay, error = %e);
+            return;
         }
         if let Err(e) = clear_cursor(&self.pool, &self.relay).await {
             tracing::warn!(event = "relay_cursor_write_failed", relay = %self.relay, error = %crate::error::Error::from(e));
@@ -546,25 +565,31 @@ impl Consumer {
     }
 
     /// A frame over the 5 MiB cap ended the connection before cairn could
-    /// read its DID: a relay gap, and the cursor moves one past the last
-    /// processed frame so the next connection does not ask for it again.
+    /// read its DID: a relay gap, and the cursor moves past the last
+    /// processed frame so the next connection does not ask for it again. Its
+    /// `seq` is not known and need not be the next one, so the cursor moves
+    /// twice as far each time the next connection meets it again (the gap
+    /// covers what is passed over). A gap that cannot be written moves
+    /// nothing.
     async fn over_cap(&mut self) {
         tracing::warn!(event = "relay_frame_over_cap", relay = %self.relay);
         if let Err(e) = chain::relay_gap(&self.pool, &self.relay).await {
             tracing::warn!(event = "relay_gap_write_failed", relay = %self.relay, error = %e);
+            return;
         }
         let base = match self.storable_cursor() {
             Some(c) => Some(c),
             None => load_cursor(&self.pool, &self.relay).await.ok().flatten(),
         };
         if let Some(c) = base {
-            self.processed = Some(c + 1);
+            self.processed = Some(c.saturating_add(self.cap_step));
+            self.cap_step = self.cap_step.saturating_mul(2).min(MAX_CAP_STEP);
             self.save_cursor(true).await;
         }
     }
 
     /// The cursor that may be stored: the last processed `seq`, but never
-    /// past a frame still held.
+    /// past a frame still held, or released and not yet applied.
     pub fn storable_cursor(&self) -> Option<i64> {
         let p = self.processed?;
         Some(match self.tracked.lowest_held(&self.relay) {
@@ -594,23 +619,35 @@ impl Consumer {
         }
     }
 
+    /// Apply one released frame, or hold it again when neither it nor its
+    /// gap could be written. Whether it was dealt with.
+    async fn apply_one_released(&mut self, frame: &Arc<Frame>) -> bool {
+        let done = self.apply_or_gap(frame).await;
+        if !done {
+            self.tracked.hold(&self.relay, frame.clone());
+        }
+        self.tracked.applied(&self.relay, frame);
+        done
+    }
+
     /// Apply every held frame already released to this relay (their
-    /// subjects committed). Returns how many were applied.
+    /// subjects committed), up to the first that cannot be written. Returns
+    /// how many were applied.
     pub async fn apply_released(&mut self) -> usize {
         let mut n = 0;
         while let Ok(frame) = self.replay.try_recv() {
-            if self.apply_or_gap(&frame).await {
-                n += 1;
-            } else {
-                self.tracked.hold(&self.relay, frame);
+            if !self.apply_one_released(&frame).await {
+                break;
             }
+            n += 1;
         }
         self.save_cursor(false).await;
         n
     }
 
     /// Read one connection until it closes, stalls or sends an error.
-    /// Returns how it ended and whether it delivered a frame.
+    /// Returns how it ended and whether it moved the stream forward by a
+    /// frame.
     pub async fn read(&mut self, ws: &mut RelaySocket) -> (Ended, bool) {
         let mut got = false;
         // The stall deadline moves only when the relay sends something; the
@@ -627,12 +664,13 @@ impl Consumer {
                     }
                     Ok(None | Some(Err(_))) => break Ended::Closed,
                     Ok(Some(Ok(Message::Binary(b)))) => {
-                        got = true;
                         stall_at = Instant::now() + STALL;
                         self.status.update(&self.relay, |h| h.last_frame = Some(Instant::now()));
+                        let before = self.processed;
                         if let Err(e) = self.handle(&b).await {
                             break e;
                         }
+                        got |= self.processed != before;
                     }
                     Ok(Some(Ok(Message::Ping(_)))) => {
                         stall_at = Instant::now() + STALL;
@@ -648,13 +686,13 @@ impl Consumer {
                 }
                 Some(frame) = self.replay.recv() => {
                     // A held frame whose subject committed.
-                    if !self.apply_or_gap(&frame).await {
-                        self.tracked.hold(&self.relay, frame);
-                    }
+                    self.apply_one_released(&frame).await;
                     self.save_cursor(false).await;
                 }
             }
         };
+        // What was released meanwhile is applied now, not a backoff later.
+        self.apply_released().await;
         self.save_cursor(true).await;
         (ended, got)
     }

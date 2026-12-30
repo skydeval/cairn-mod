@@ -273,6 +273,7 @@ impl LabelWriters {
             .execute(&self.pool)
             .await;
         if let Err(e) = saved {
+            let _ = self.sign_out(id).await;
             return Err(Error::from(e).to_string());
         }
         let _ = store::set_state(
@@ -813,6 +814,10 @@ pub async fn continue_post(
     headers: HeaderMap,
     body: Bytes,
 ) -> Response {
+    super::publish::to_its_end(run_continue(st, ext, headers, body)).await
+}
+
+async fn run_continue(st: UiState, ext: Ext, headers: HeaderMap, body: Bytes) -> Response {
     let Some(Extension(w)) = ext else {
         return unavailable();
     };

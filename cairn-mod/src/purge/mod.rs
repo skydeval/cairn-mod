@@ -17,7 +17,10 @@
 //!   `deleted_seen_at`, the `#identity` case); a failed check changes
 //!   nothing, and an unconfirmed deletion is checked again a day later. A
 //!   repo gone at a non-tombstoned document never starts the clock on its own
-//!   (only after an `#account` `deleted` frame set `deleted_seen_at`).
+//!   (only after an `#account` `deleted` frame set `deleted_seen_at`). An
+//!   answer is written only while the check owed is the one it was made
+//!   for: a frame that came during the check owes a new one, which the older
+//!   answer must not settle.
 //! - **The purge** ([`purge_pass`]): once `deleted_confirmed_at` is older
 //!   than `[retention] deleted_account_days`, with no hold ([`held`]) and a
 //!   fresh re-confirmation, `purging_at` is committed alone, then one
@@ -26,6 +29,9 @@
 //!   row's `FOR UPDATE`. A hold, a cleared mark or a cleared confirmation
 //!   stops it, clearing `purging_at` when it is still the worker's. A held
 //!   or unconfirmed attempt is tried again a day later (`purge_next_at`).
+//! - **One DID's error** (a check's or a purge's) is logged and tried again
+//!   later, `purging_at` cleared, and the pass goes on; a database that
+//!   cannot be reached ends the pass.
 //! - **Everything else.** While `purging_at` or `purged_at` is set, every
 //!   path other than an event transaction writes nothing for the DID: each
 //!   checks [`marked`] after its per-URI lock, and the writers that take no
@@ -244,13 +250,20 @@ impl DeletionCheck for FreshCheck {
     }
 }
 
-/// Write a check's answer for `did` (never for a purged DID). Returns
-/// whether the deletion is confirmed afterwards.
+/// Write a check's answer for `did` (never for a purged DID), made while
+/// the check owed was `owed` (`purge_check_due`, read before it): nothing is
+/// written when a frame has owed a new one since. Returns whether the
+/// deletion is confirmed afterwards.
 ///
 /// # Errors
 ///
 /// A database error.
-pub async fn apply_answer(pool: &PgPool, did: &str, answer: Answer) -> Result<bool, sqlx::Error> {
+pub async fn apply_answer(
+    pool: &PgPool,
+    did: &str,
+    answer: Answer,
+    owed: Option<DateTime<Utc>>,
+) -> Result<bool, sqlx::Error> {
     let sql = match answer {
         // One statement clears the deletion fields and a running purge's
         // mark (only `purging_at`).
@@ -258,6 +271,7 @@ pub async fn apply_answer(pool: &PgPool, did: &str, answer: Answer) -> Result<bo
             "UPDATE tracked_account SET deleted_seen_at = NULL, deleted_confirmed_at = NULL,
                  purging_at = NULL, purge_check_due = NULL, purge_next_at = NULL
              WHERE did = $1 AND purged_at IS NULL
+               AND coalesce(purge_check_due, 'infinity') = coalesce($2, 'infinity'::timestamptz)
              RETURNING deleted_confirmed_at IS NOT NULL"
         }
         Answer::Tombstoned => {
@@ -266,6 +280,7 @@ pub async fn apply_answer(pool: &PgPool, did: &str, answer: Answer) -> Result<bo
                  deleted_confirmed_at = coalesce(deleted_confirmed_at, clock_timestamp()),
                  purge_check_due = NULL
              WHERE did = $1 AND purged_at IS NULL
+               AND coalesce(purge_check_due, 'infinity') = coalesce($2, 'infinity'::timestamptz)
              RETURNING deleted_confirmed_at IS NOT NULL"
         }
         Answer::RepoGone => {
@@ -275,6 +290,7 @@ pub async fn apply_answer(pool: &PgPool, did: &str, answer: Answer) -> Result<bo
                                         END,
                  purge_check_due = NULL
              WHERE did = $1 AND purged_at IS NULL
+               AND coalesce(purge_check_due, 'infinity') = coalesce($2, 'infinity'::timestamptz)
              RETURNING deleted_confirmed_at IS NOT NULL"
         }
         Answer::Failed => {
@@ -282,11 +298,13 @@ pub async fn apply_answer(pool: &PgPool, did: &str, answer: Answer) -> Result<bo
                  CASE WHEN deleted_seen_at IS NOT NULL AND deleted_confirmed_at IS NULL
                       THEN clock_timestamp() + interval '1 day' END
              WHERE did = $1 AND purged_at IS NULL
+               AND coalesce(purge_check_due, 'infinity') = coalesce($2, 'infinity'::timestamptz)
              RETURNING deleted_confirmed_at IS NOT NULL"
         }
     };
     let confirmed: Option<bool> = sqlx::query_scalar(sql)
         .bind(did)
+        .bind(owed)
         .fetch_optional(pool)
         .await?;
     tracing::info!(
@@ -298,24 +316,43 @@ pub async fn apply_answer(pool: &PgPool, did: &str, answer: Answer) -> Result<bo
     Ok(confirmed.unwrap_or(false))
 }
 
+/// Whether `e` means the database cannot be reached, so the rows after this
+/// one would fail too.
+fn unavailable(e: &TxError) -> bool {
+    matches!(e, TxError::Db(e) if crate::error::unavailable_sqlstate(e).is_some())
+}
+
 /// Run every owed confirmation check (at most [`CHECKS_PER_PASS`]). Returns
-/// how many ran.
+/// how many ran. One whose answer cannot be written is logged and checked
+/// again 5 minutes later.
 ///
 /// # Errors
 ///
-/// A database error.
+/// The owed checks could not be read, or one put off.
 pub async fn run_checks<C: DeletionCheck>(pool: &PgPool, check: &C) -> Result<usize, sqlx::Error> {
-    let due: Vec<String> = sqlx::query_scalar(
-        "SELECT did FROM tracked_account
+    let due: Vec<(String, DateTime<Utc>)> = sqlx::query_as(
+        "SELECT did, purge_check_due FROM tracked_account
          WHERE purge_check_due <= clock_timestamp() AND purged_at IS NULL
          ORDER BY purge_check_due LIMIT $1",
     )
     .bind(CHECKS_PER_PASS)
     .fetch_all(pool)
     .await?;
-    for did in &due {
+    for (did, owed) in &due {
         let answer = check.check(did).await;
-        apply_answer(pool, did, answer).await?;
+        if let Err(e) = apply_answer(pool, did, answer, Some(*owed)).await {
+            tracing::warn!(event = "purge_check_failed", did = %did, error = %crate::error::Error::from(e));
+            // Put off, or it would be first in every pass.
+            sqlx::query(
+                "UPDATE tracked_account
+                 SET purge_check_due = clock_timestamp() + interval '5 minutes'
+                 WHERE did = $1 AND purge_check_due = $2",
+            )
+            .bind(did)
+            .bind(owed)
+            .execute(pool)
+            .await?;
+        }
     }
     Ok(due.len())
 }
@@ -348,12 +385,27 @@ async fn postpone(pool: &PgPool, did: &str) -> Result<(), sqlx::Error> {
     Ok(())
 }
 
+/// Put off a purge that ended in an error, an hour, and clear the mark it may
+/// have left: the DID is not left marked as purging meanwhile.
+async fn put_off(pool: &PgPool, did: &str) -> Result<(), sqlx::Error> {
+    sqlx::query(
+        "UPDATE tracked_account
+         SET purging_at = NULL, purge_next_at = clock_timestamp() + interval '1 hour'
+         WHERE did = $1 AND purged_at IS NULL",
+    )
+    .bind(did)
+    .execute(pool)
+    .await?;
+    Ok(())
+}
+
 /// The purge's pass: every DID whose period has passed and whose next
-/// attempt is due. Returns each DID's result.
+/// attempt is due. Returns each DID's result, those that ended in an error
+/// (logged, tried again an hour later) left out.
 ///
 /// # Errors
 ///
-/// A database or lock-order error.
+/// The database cannot be reached.
 pub async fn purge_pass<C: DeletionCheck>(
     pool: &PgPool,
     check: &C,
@@ -371,8 +423,14 @@ pub async fn purge_pass<C: DeletionCheck>(
     .await?;
     let mut out = Vec::with_capacity(due.len());
     for did in due {
-        let r = purge_one(pool, check, &did).await?;
-        out.push((did, r));
+        match purge_one(pool, check, &did).await {
+            Ok(r) => out.push((did, r)),
+            Err(e) if unavailable(&e) => return Err(e),
+            Err(e) => {
+                tracing::warn!(event = "purge_failed", did = %did, error = %e);
+                put_off(pool, &did).await?;
+            }
+        }
     }
     Ok(out)
 }
@@ -398,9 +456,15 @@ pub async fn purge_one<C: DeletionCheck>(
         tracing::info!(event = "purge_held", did);
         return Ok(Purge::Held);
     }
+    let owed: Option<DateTime<Utc>> =
+        sqlx::query_scalar("SELECT purge_check_due FROM tracked_account WHERE did = $1")
+            .bind(did)
+            .fetch_optional(pool)
+            .await?
+            .flatten();
     let answer = check.check(did).await;
     if answer == Answer::Active {
-        apply_answer(pool, did, answer).await?;
+        apply_answer(pool, did, answer, owed).await?;
         tracing::info!(event = "purge_cancelled", did);
         return Ok(Purge::Cancelled);
     }

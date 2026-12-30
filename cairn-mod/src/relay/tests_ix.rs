@@ -291,6 +291,20 @@ async fn a_frame_that_cannot_be_applied_gaps_its_did_or_stops_the_cursor(pool: P
     ddl("ALTER TABLE relay_gap RENAME TO relay_gap_off").await;
     let six = f(6, &revs[1], "two");
     assert_eq!(c.handle(&six).await, Err(Ended::Closed));
+    // Nor is an unreadable frame, or a cursor the relay no longer holds,
+    // passed without its gap.
+    assert_eq!(c.handle(&[0xff]).await, Err(Ended::Closed));
+    let info = super::frame::encode_frame(
+        "#info",
+        &proto_blue::lex_data::LexValue::Map(
+            [(
+                "name".to_owned(),
+                proto_blue::lex_data::LexValue::String("OutdatedCursor".into()),
+            )]
+            .into(),
+        ),
+    );
+    assert_eq!(c.handle(&info).await, Err(Ended::Closed));
     ddl("ALTER TABLE relay_gap_off RENAME TO relay_gap").await;
     ddl("ALTER TABLE hosting_event_off RENAME TO hosting_event").await;
     assert_eq!(c.storable_cursor(), Some(5), "not past the unwritten frame");

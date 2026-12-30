@@ -230,6 +230,70 @@ async fn a_lost_scheduled_email_is_logged(pool: PgPool) {
     assert!(!log.contains("scheduled_action_email_skipped"));
 }
 
+/// Whether row `id`'s email is still due.
+async fn email_due(pool: &PgPool, id: i64) -> bool {
+    sqlx::query_scalar("SELECT email_due FROM scheduled_action WHERE id = $1")
+        .bind(id)
+        .fetch_one(pool)
+        .await
+        .unwrap()
+}
+
+/// A fired takedown whose email was never taken, as when cairn stops
+/// between the two: the intent row is refused, then no longer.
+async fn fired_without_its_email(pool: &PgPool) -> (Route, Arc<FakeMailer>, i64) {
+    let (r, mailer, id) = emailing(pool).await;
+    sqlx::raw_sql(
+        "CREATE FUNCTION refuse_intent() RETURNS trigger LANGUAGE plpgsql AS
+             $$ BEGIN RAISE EXCEPTION 'refused'; END $$;
+         CREATE TRIGGER refuse_intent BEFORE INSERT ON outside_call_intent
+             FOR EACH ROW WHEN (NEW.kind = 'email') EXECUTE FUNCTION refuse_intent();",
+    )
+    .execute(pool)
+    .await
+    .unwrap();
+    let report = scheduler(&r).pass().await.unwrap();
+    assert_eq!(report.fired.len(), 1, "{report:?}");
+    assert_eq!(row(pool, id).await.status, "executed");
+    assert!(mailer.sends().is_empty(), "nothing sent yet");
+    assert!(email_due(pool, id).await);
+    sqlx::raw_sql("DROP TRIGGER refuse_intent ON outside_call_intent")
+        .execute(pool)
+        .await
+        .unwrap();
+    (r, mailer, id)
+}
+
+/// A takedown that fired without its email being sent: the next pass sends
+/// it, once, and records it.
+#[crate::testing::cairn_test]
+async fn an_email_whose_turn_never_came_is_sent_by_the_next_pass(pool: PgPool) {
+    let (r, mailer, id) = fired_without_its_email(&pool).await;
+    scheduler(&r).pass().await.unwrap();
+    assert_eq!(mailer.sends().len(), 1);
+    assert!(!email_due(&pool, id).await);
+    let email = scheduled_email(&pool).await;
+    assert_eq!(email.0, MODERATOR);
+    assert_eq!(email.4, Some(true));
+    scheduler(&r).pass().await.unwrap();
+    assert_eq!(mailer.sends().len(), 1, "never twice");
+    assert_eq!(takedowns(&pool).await, 1);
+}
+
+/// The waiting email of a takedown that no longer stands is dropped.
+#[crate::testing::cairn_test]
+async fn a_waiting_email_of_a_reversed_takedown_is_dropped(pool: PgPool) {
+    let (r, mailer, id) = fired_without_its_email(&pool).await;
+    sqlx::query("UPDATE moderation_subject_status SET takendown = false WHERE did = $1")
+        .bind(AUTHOR)
+        .execute(&pool)
+        .await
+        .unwrap();
+    scheduler(&r).pass().await.unwrap();
+    assert!(mailer.sends().is_empty());
+    assert!(!email_due(&pool, id).await);
+}
+
 async fn takedowns(pool: &PgPool) -> i64 {
     count(
         pool,

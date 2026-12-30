@@ -1067,11 +1067,20 @@ struct SubjectInput {
     subject: Value,
 }
 
-/// `(id, status, reportType, comment, reporter, createdAt)`.
-type ReportRow = (i64, String, String, Option<String>, String, DateTime<Utc>);
+/// `(id, status, reportType, comment, reporter, createdAt, open)`, the last
+/// how many there are in all.
+type ReportRow = (
+    i64,
+    String,
+    String,
+    Option<String>,
+    String,
+    DateTime<Utc>,
+    i64,
+);
 
-/// Labeler `labeler_id`'s reports on the subject of status key `key` that
-/// are not closed, newest first.
+/// Labeler `labeler_id`'s newest [`MAX_REPORTS`] reports on the subject of
+/// status key `key` that are not closed, newest first.
 async fn open_reports(
     conn: &mut PgConnection,
     labeler_id: i64,
@@ -1079,12 +1088,13 @@ async fn open_reports(
 ) -> Result<Vec<ReportRow>, sqlx::Error> {
     let [did, path, convo] = key.columns();
     sqlx::query_as(&format!(
-        "SELECT r.id, r.status, r.report_type, e.comment, r.reporter_did, r.created_at
+        "SELECT r.id, r.status, r.report_type, e.comment, r.reporter_did, r.created_at,
+                count(*) OVER () AS open
          FROM (SELECT $2::text, $3::text, $4::text) AS k({})
          JOIN report r ON {} AND r.labeler_id = $1
          JOIN moderation_event e ON e.id = r.event_id
          WHERE r.status <> 'closed'
-         ORDER BY r.id DESC",
+         ORDER BY r.id DESC LIMIT $5",
         keys::STATUS_KEY_COLUMNS,
         sql::status_report_join("k", "r")
     ))
@@ -1092,6 +1102,7 @@ async fn open_reports(
     .bind(did)
     .bind(path)
     .bind(convo)
+    .bind(i64::try_from(MAX_REPORTS).unwrap_or(i64::MAX))
     .fetch_all(conn)
     .await
 }
@@ -1155,9 +1166,10 @@ async fn public_labels(
                  WHERE i.labeler_id = $1 AND {}
                  ORDER BY l.src, l.cid, l.val, l.id DESC
              ) latest
-             WHERE NOT neg AND (exp IS NULL OR exp::timestamptz > clock_timestamp())
+             WHERE NOT neg AND (exp IS NULL OR {} > clock_timestamp())
              ORDER BY val",
-            on.render(2)
+            on.render(2),
+            crate::model::labels::store::exp_time_sql("exp")
         ))
         .bind(labeler_id),
     )
@@ -1256,9 +1268,8 @@ async fn subject_read<M, I, R, A, D>(
             v["subject"] = subject.to_json();
             out["status"] = v;
         }
-        let mut reports = open_reports(&mut conn, acting_id, &key).await.map_err(db)?;
-        out["openReportCount"] = reports.len().into();
-        reports.truncate(MAX_REPORTS);
+        let reports = open_reports(&mut conn, acting_id, &key).await.map_err(db)?;
+        out["openReportCount"] = reports.first().map_or(0, |r| r.6).into();
         let events = recent_events(&mut conn, acting_id, &key)
             .await
             .map_err(db)?;
@@ -1277,7 +1288,7 @@ async fn subject_read<M, I, R, A, D>(
         .collect();
         out["reports"] = reports
             .iter()
-            .map(|(id, status, reason_type, comment, by, at)| {
+            .map(|(id, status, reason_type, comment, by, at, _)| {
                 let mut v = json!({
                     "id": id,
                     "status": status,

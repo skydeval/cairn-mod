@@ -395,8 +395,13 @@ struct LoginForm {
     who: String,
 }
 
-async fn login(State(st): State<UiState>, Form(f): Form<LoginForm>) -> Response {
-    match st.flows.start_with_state(&f.who).await {
+async fn login(
+    State(st): State<UiState>,
+    headers: HeaderMap,
+    Form(f): Form<LoginForm>,
+) -> Response {
+    let from = crate::visitor::Visitor::of(&headers);
+    match st.flows.start_with_state(&f.who, from).await {
         Ok((state, to)) => {
             let mut r = leave_for(&to);
             r.headers_mut().insert(
@@ -502,7 +507,11 @@ async fn callback(
     }
 }
 
-/// The signed-in session, or the redirect to the sign-in page.
+/// The header the swipe script's posts carry (`static/swipe-2.js`).
+const SWIPE_HEADER: &str = "x-cairn-swipe";
+
+/// The signed-in session, or the redirect to the sign-in page (a `401` for
+/// a post of the swipe script, which `x-cairn-swipe` marks).
 ///
 /// # Errors
 ///
@@ -520,6 +529,12 @@ pub async fn signed_in(pool: &PgPool, headers: &HeaderMap) -> Result<Session, Re
             }
             Ok(s)
         }
+        // The swipe script cannot tell this redirect from a written change's.
+        Ok(session::Standing::None) if headers.contains_key(SWIPE_HEADER) => Err(no_store(page(
+            StatusCode::UNAUTHORIZED,
+            "signed out",
+            "You are signed out. Nothing was changed.",
+        ))),
         Ok(session::Standing::None) => Err(no_store(see_other("/ui/login"))),
         Ok(session::Standing::NoRoleHere) => Err(no_store(page(
             StatusCode::FORBIDDEN,

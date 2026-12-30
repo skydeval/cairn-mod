@@ -44,7 +44,7 @@ pub fn is_blocked_ip(ip: IpAddr) -> bool {
 }
 
 fn is_blocked_ipv4(v4: Ipv4Addr) -> bool {
-    let [a, b, _, _] = v4.octets();
+    let [a, b, c, _] = v4.octets();
     v4.is_loopback()
         || v4.is_private()
         || v4.is_link_local()
@@ -53,6 +53,9 @@ fn is_blocked_ipv4(v4: Ipv4Addr) -> bool {
         || v4.is_unspecified()
         || v4.is_multicast()
         || (a == 100 && (64..=127).contains(&b))
+        || (a == 192 && b == 0 && c == 0)
+        || (a == 198 && (18..=19).contains(&b))
+        || a >= 240
         || a == 0
 }
 
@@ -63,6 +66,22 @@ fn is_blocked_ipv6(v6: Ipv6Addr) -> bool {
         || v6.is_unspecified()
         || (first & 0xffc0) == 0xfe80
         || (first & 0xfe00) == 0xfc00
+        || (first & 0xffc0) == 0xfec0
+        || embedded_ipv4(v6).is_some_and(|v4| v4.is_none_or(is_blocked_ipv4))
+}
+
+/// The IPv4 address an IPv6 one stands for on a network that translates
+/// between them (NAT64, 6to4, the old IPv4-compatible form): `Some(None)`
+/// for a form whose address cannot be told.
+fn embedded_ipv4(v6: Ipv6Addr) -> Option<Option<Ipv4Addr>> {
+    let s = v6.segments();
+    let v4 = |hi: u16, lo: u16| Ipv4Addr::from_bits(u32::from(hi) << 16 | u32::from(lo));
+    match s {
+        [0x64, 0xff9b, 0, 0, 0, 0, hi, lo] | [0, 0, 0, 0, 0, 0, hi, lo] => Some(Some(v4(hi, lo))),
+        [0x64, 0xff9b, 1, ..] => Some(None),
+        [0x2002, hi, lo, ..] => Some(Some(v4(hi, lo))),
+        _ => None,
+    }
 }
 
 /// The DNS step's refusal: every address of a host was blocked.
@@ -664,6 +683,20 @@ mod tests {
             v6("::ffff:10.0.0.1"),
             v6("::ffff:169.254.169.254"),
             v6("::ffff:127.0.0.1"),
+            v4("192.0.0.1"),
+            v4("198.18.0.1"),
+            v4("198.19.255.255"),
+            v4("240.0.0.1"),
+            v6("fec0::1"),
+            // A blocked IPv4 address inside an IPv6 one.
+            v6("64:ff9b::a9fe:a9fe"),
+            v6("64:ff9b::10.0.0.1"),
+            v6("2002:a9fe:a9fe::1"),
+            v6("2002:7f00:1::"),
+            v6("::127.0.0.1"),
+            v6("::169.254.169.254"),
+            // A network's own NAT64 prefix: what it stands for is unknown.
+            v6("64:ff9b:1::8.8.8.8"),
         ] {
             assert!(is_blocked_ip(ip), "{ip} must be blocked");
         }
@@ -674,6 +707,13 @@ mod tests {
             v4("172.32.0.1"),
             v6("2606:4700:4700::1111"),
             v6("2001:4860:4860::8888"),
+            v4("192.0.1.1"),
+            v4("198.17.255.255"),
+            v4("198.20.0.1"),
+            v4("223.255.255.255"),
+            // How a NAT64 network reaches a public IPv4 host.
+            v6("64:ff9b::8.8.8.8"),
+            v6("2002:808:808::1"),
         ] {
             assert!(!is_blocked_ip(ip), "{ip} must be allowed");
         }

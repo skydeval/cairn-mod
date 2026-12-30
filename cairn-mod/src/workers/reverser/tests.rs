@@ -488,3 +488,35 @@ async fn skewed_child() {
     );
     skew::ok();
 }
+
+/// More rows than one page that always fail do not keep a later one from
+/// being reversed in the same pass.
+#[crate::testing::cairn_test]
+async fn rows_that_fail_hold_up_no_later_one(pool: PgPool) {
+    sqlx::raw_sql(
+        "CREATE FUNCTION refuse_stuck() RETURNS trigger LANGUAGE plpgsql AS
+             $$ BEGIN RAISE EXCEPTION 'refused'; END $$;
+         CREATE TRIGGER refuse_stuck BEFORE INSERT ON moderation_event
+             FOR EACH ROW WHEN (NEW.subject_did LIKE 'did:plc:stuck%')
+             EXECUTE FUNCTION refuse_stuck();",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+    sqlx::query(
+        "INSERT INTO moderation_subject_status
+             (did, review_state, takendown, suspend_until, created_at, updated_at)
+         SELECT 'did:plc:stuck' || lpad(translate(n::text, '0189', 'abcd'), 19, 'z'), 'closed',
+                true, clock_timestamp(), clock_timestamp(), clock_timestamp()
+         FROM generate_series(1, $1) n",
+    )
+    .bind(BATCH + 5)
+    .execute(&pool)
+    .await
+    .unwrap();
+    event(&pool, EventType::Takedown, MOD, Some(1), None).await;
+    expire(&pool).await;
+    let report = reverser(&pool).pass().await.unwrap();
+    assert_eq!(report.reversed, 1);
+    assert!(!status(&pool).await.takendown);
+}

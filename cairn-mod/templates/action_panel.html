@@ -15,19 +15,19 @@
 <label>Types <input name="types" value="{{ rp.types }}"></label>
 <label>Note to the reporter <textarea name="reporter_note"></textarea></label>
 {% if !rp.reporter_warning.is_empty() %}<p class="reporter-note-warning">{{ rp.reporter_warning }}</p>{% endif %}{% endif %}
-{% if rp.not_account %}<label><input type="checkbox" name="apply_account"> Apply to the account</label>{% endif %}
+{% if rp.not_account && panel.account_too %}<label><input type="checkbox" name="apply_account"> Apply to the account</label>{% endif %}
 {% when None %}{% endmatch %}{% endmacro %}
 {% macro duration_pick(id, none) %}<label>Duration <select name="duration"{% if !id.is_empty() %} id="{{ id }}"{% endif %}>{% if !none.is_empty() %}<option value="">{{ none }}</option>{% endif %}<option value="24">1 day</option><option value="72">3 days</option><option value="168">7 days</option><option value="336">14 days</option><option value="720">30 days</option><option value="2160">90 days</option></select></label>
 <label>or hours <input name="duration_custom"{% if !id.is_empty() %} id="{{ id }}-custom"{% endif %} inputmode="numeric" placeholder="custom"></label>{% endmacro %}
 {% macro target() %}{% match report %}{% when Some with (rp) %}{{ rp.path }}{% when None %}/ui/subject/action{% endmatch %}{% endmacro %}
 {% if !panel.moderation %}<p class="muted not-moderation">This labeler is labels-only: select a moderation labeler to act on a subject.</p>{% else if !panel.no_twin.is_empty() %}<p class="no-twin">{{ panel.no_twin }}</p>{% else %}
 <div class="drawers">
-{% call drawer("acknowledge", "Acknowledge", "Mark the subject reviewed, changing nothing else.") %}<form method="post" action="{% call target() %}" class="action-acknowledge" hx-post="{% call target() %}">{% call hidden("modEventAcknowledge") %}
+{% if panel.may("modEventAcknowledge") %}{% call drawer("acknowledge", "Acknowledge", "Mark the subject reviewed, changing nothing else.") %}<form method="post" action="{% call target() %}" class="action-acknowledge" hx-post="{% call target() %}">{% call hidden("modEventAcknowledge") %}
 {% call comment_input() %}
 {% if !panel.is_record %}<label><input type="checkbox" name="cascade"> Also acknowledge the account's records</label>{% endif %}
-{% call report_fields(true, "this") %}<button>Acknowledge</button></form></details>
-{% call drawer("escalate", "Escalate", "Flag the subject for a closer look by the team.") %}<form method="post" action="{% call target() %}" class="action-escalate" hx-post="{% call target() %}">{% call hidden("modEventEscalate") %}
-{% call comment_input() %}{% call report_fields(true, "this") %}<button>Escalate</button></form></details>
+{% call report_fields(true, "this") %}<button>Acknowledge</button></form></details>{% endif %}
+{% if panel.may("modEventEscalate") %}{% call drawer("escalate", "Escalate", "Flag the subject for a closer look by the team.") %}<form method="post" action="{% call target() %}" class="action-escalate" hx-post="{% call target() %}">{% call hidden("modEventEscalate") %}
+{% call comment_input() %}{% call report_fields(true, "this") %}<button>Escalate</button></form></details>{% endif %}
 {% if !panel.flag_targets.is_empty() %}{% call drawer("flag", "Flag to a public labeler", "Report the subject to a public moderation labeler's moderators, who may take it down.") %}<form method="post" action="/ui/subject/flag" class="action-flag" hx-post="/ui/subject/flag"><input type="hidden" name="csrf" value="{{ panel.csrf }}">
 <input type="hidden" name="subject" value="{{ panel.subject }}"><input type="hidden" name="cid" value="{{ panel.cid }}">
 <label>Labeler <select name="target" required><option value="">pick one</option>{% for t in panel.flag_targets %}<option value="{{ t.id }}">{{ t.name }}</option>{% endfor %}</select></label>
@@ -36,24 +36,24 @@
 <p class="muted flag-note">The comment must not name an Umbrae post. Its moderators see a report from you, and nothing of this labeler.</p>
 {% if panel.flag_escalate %}<label><input type="checkbox" name="escalate"> Also escalate its case (where you hold cases.triage)</label>{% endif %}
 <button>Flag</button></form></details>{% endif %}
-{% call drawer("comment", "Comment", "Add a comment to the subject's history; a sticky one stays on it.") %}<form method="post" action="{% call target() %}" class="action-comment" hx-post="{% call target() %}">{% call hidden("modEventComment") %}
+{% if panel.may("modEventComment") %}{% call drawer("comment", "Comment", "Add a comment to the subject's history; a sticky one stays on it.") %}<form method="post" action="{% call target() %}" class="action-comment" hx-post="{% call target() %}">{% call hidden("modEventComment") %}
 {% call comment_input() %}
 <label><input type="checkbox" name="sticky"> Sticky</label>
-{% call report_fields(true, "this") %}<button>Comment</button></form></details>
-{% call drawer("tag", "Tag", "Add or remove tags on the subject, for a while or for good.") %}<form method="post" action="{% call target() %}" class="action-tag" hx-post="{% call target() %}">{% call hidden("modEventTag") %}
+{% call report_fields(true, "this") %}<button>Comment</button></form></details>{% endif %}
+{% if panel.may("modEventTag") %}{% call drawer("tag", "Tag", "Add or remove tags on the subject, for a while or for good.") %}<form method="post" action="{% call target() %}" class="action-tag" hx-post="{% call target() %}">{% call hidden("modEventTag") %}
 <label>Add tags <input name="add"></label> <label>Remove tags <input name="remove"></label>
 <label>Duration <select name="duration"><option value="">none</option><option value="24">1 day</option><option value="72">3 days</option><option value="168">7 days</option><option value="720">30 days</option><option value="2160">90 days</option></select></label>
-{% call comment_input() %}{% call report_fields(false, "this") %}<button>Tag</button></form></details>
-{% if report.is_none() %}{% call drawer("priority", "Set priority", "Set the subject's priority score, 0 to 100.") %}<form method="post" action="{% call target() %}" class="action-priority" hx-post="{% call target() %}">{% call hidden("modEventPriorityScore") %}
+{% call comment_input() %}{% call report_fields(false, "this") %}<button>Tag</button></form></details>{% endif %}
+{% if report.is_none() %}{% if panel.may("modEventPriorityScore") %}{% call drawer("priority", "Set priority", "Set the subject's priority score, 0 to 100.") %}<form method="post" action="{% call target() %}" class="action-priority" hx-post="{% call target() %}">{% call hidden("modEventPriorityScore") %}
 <label>Priority score (0–100) <input name="score" inputmode="numeric" required></label>
-{% call comment_input() %}<button class="secondary">Set priority</button></form></details>
-{% if panel.can_mute && panel.account %}{% call drawer("mute-reporter", "Mute reporter", "Keep the account's reports out of the queues for a while.") %}<form method="post" action="{% call target() %}" class="action-mute-reporter" hx-post="{% call target() %}">{% call hidden("modEventMuteReporter") %}
+{% call comment_input() %}<button class="secondary">Set priority</button></form></details>{% endif %}
+{% if panel.may("modEventMuteReporter") && panel.account %}{% call drawer("mute-reporter", "Mute reporter", "Keep the account's reports out of the queues for a while.") %}<form method="post" action="{% call target() %}" class="action-mute-reporter" hx-post="{% call target() %}">{% call hidden("modEventMuteReporter") %}
 <label>Duration <select name="duration"><option value="0">Permanent (24 hours)</option><option value="1">1 hour</option><option value="24">1 day</option><option value="168">7 days</option><option value="720">30 days</option></select></label>
 {% call comment_input() %}<button>Mute reporter</button></form></details>
 {% call drawer("unmute-reporter", "Unmute reporter", "Let the account's reports reach the queues again.") %}<form method="post" action="{% call target() %}" class="action-unmute-reporter" hx-post="{% call target() %}">{% call hidden("modEventUnmuteReporter") %}
 {% call comment_input() %}<button class="secondary">Unmute reporter</button></form></details>{% endif %}{% endif %}
-{% call drawer("resolve-appeal", "Resolve appeal", "Answer the author's appeal on this subject.") %}<form method="post" action="{% call target() %}" class="action-resolve-appeal" hx-post="{% call target() %}">{% call hidden("modEventResolveAppeal") %}
-{% call comment_input() %}{% call report_fields(true, "this") %}<button>Resolve appeal</button></form></details>
+{% if panel.may("modEventResolveAppeal") %}{% call drawer("resolve-appeal", "Resolve appeal", "Answer the author's appeal on this subject.") %}<form method="post" action="{% call target() %}" class="action-resolve-appeal" hx-post="{% call target() %}">{% call hidden("modEventResolveAppeal") %}
+{% call comment_input() %}{% call report_fields(true, "this") %}<button>Resolve appeal</button></form></details>{% endif %}
 {% if panel.can_label %}
 {% call drawer("label", "Label", "Apply labels to the subject or remove those in force.") %}<form method="post" action="{% call target() %}" class="action-label" hx-post="{% call target() %}">{% call hidden("modEventLabel") %}
 {% if panel.labels_account %}<p class="muted labels-account">{{ crate::ui::actions::LABELS_ACCOUNT }}</p>{% endif %}

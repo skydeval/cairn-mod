@@ -7,7 +7,8 @@
 //! 2. `iss` is a bare DID whose document (5-minute cache) has an `#atproto`
 //!    key of the same algorithm, and the signature verifies against it
 //!    (low-S only). A failure against a cached document re-resolves once,
-//!    fresh, so a rotated key is picked up;
+//!    fresh, so a rotated key is picked up (at most [`REFRESHES`] times in
+//!    [`REFRESH_EVERY`] for one issuer);
 //! 3. `exp` is in the future, with at most [`SKEW`] of tolerance, and at
 //!    most [`MAX_LIFETIME`] ahead, and `iat` is not more than [`SKEW`] ahead;
 //! 4. `lxm` equals the method's NSID (a missing `lxm` fails step 1);
@@ -55,6 +56,17 @@ pub const MAX_JTI_BYTES: usize = 256;
 
 /// The most `(iss, jti)` pairs remembered at once.
 pub const REPLAY_CAPACITY: usize = 100_000;
+
+/// One issuer's document is resolved again, for signatures that do not match
+/// the cached one, at most [`REFRESHES`] times in this long.
+pub const REFRESH_EVERY: TimeDelta = TimeDelta::seconds(30);
+
+/// More than one, so that a bad token sent just before an issuer's key
+/// rotates does not have its good ones refused for the rest of the interval.
+pub const REFRESHES: u32 = 3;
+
+/// The most issuers whose last such resolution is remembered.
+const REFRESHED_KEPT: usize = 10_000;
 
 /// The verification-method id of a user's signing key.
 const REPO_KEY: &str = "atproto";
@@ -156,18 +168,66 @@ impl AuthFailure {
 }
 
 /// The `(iss, jti)` replay cache: each pair until its expiry.
+///
+/// Memory is bounded, so pairs may lose their protection early; whose is
+/// decided so that one issuer cannot push out another's. An issuer over its
+/// own share loses its pairs closest to expiry, and a full cache takes them
+/// from the issuer that holds the most.
 #[derive(Debug)]
 pub struct ReplayCache {
-    seen: Mutex<HashMap<(String, String), DateTime<Utc>>>,
+    seen: Mutex<Seen>,
     capacity: usize,
+    per_issuer: usize,
+}
+
+#[derive(Debug, Default)]
+struct Seen {
+    by_iss: HashMap<String, HashMap<String, DateTime<Utc>>>,
+    total: usize,
+}
+
+impl Seen {
+    /// Drop `iss`'s expired pairs and, when at least `most` are left, those
+    /// closest to expiry: a tenth of them, so that this is not done for every
+    /// token.
+    fn thin(&mut self, iss: &str, most: usize, now: DateTime<Utc>) {
+        let Some(jtis) = self.by_iss.get_mut(iss) else {
+            return;
+        };
+        let before = jtis.len();
+        jtis.retain(|_, exp| *exp > now);
+        if jtis.len() >= most {
+            let mut by_exp: Vec<(DateTime<Utc>, String)> =
+                jtis.iter().map(|(j, e)| (*e, j.clone())).collect();
+            by_exp.sort_unstable();
+            for (_, j) in by_exp.iter().take((by_exp.len() / 10).max(1)) {
+                jtis.remove(j);
+            }
+        }
+        self.total -= before - jtis.len();
+        if jtis.is_empty() {
+            self.by_iss.remove(iss);
+        }
+    }
 }
 
 impl ReplayCache {
-    /// An empty cache holding at most `capacity` live pairs.
+    /// An empty cache holding at most `capacity` live pairs, a tenth of them
+    /// (at least 16) one issuer's.
     pub fn new(capacity: usize) -> Self {
         Self {
-            seen: Mutex::new(HashMap::new()),
+            seen: Mutex::default(),
             capacity,
+            per_issuer: (capacity / 10).max(16),
+        }
+    }
+
+    /// An empty cache for a verifier that takes one issuer's tokens only: all
+    /// `capacity` pairs are that issuer's.
+    fn for_one_issuer(capacity: usize) -> Self {
+        Self {
+            per_issuer: capacity,
+            ..Self::new(capacity)
         }
     }
 
@@ -182,24 +242,71 @@ impl ReplayCache {
         now: DateTime<Utc>,
     ) -> bool {
         let mut seen = self.seen.lock().unwrap_or_else(PoisonError::into_inner);
-        let key = (iss.to_owned(), jti.to_owned());
-        if seen.get(&key).is_some_and(|&exp| exp > now) {
+        let own = seen.by_iss.get(iss);
+        if own
+            .and_then(|jtis| jtis.get(jti))
+            .is_some_and(|&exp| exp > now)
+        {
             return false;
         }
-        if seen.len() >= self.capacity {
-            seen.retain(|_, exp| *exp > now);
-            if seen.len() >= self.capacity
-                && let Some(soonest) = seen
+        if own.is_some_and(|jtis| jtis.len() >= self.per_issuer) {
+            seen.thin(iss, self.per_issuer, now);
+        }
+        if seen.total >= self.capacity {
+            let mut live = 0;
+            seen.by_iss.retain(|_, jtis| {
+                jtis.retain(|_, exp| *exp > now);
+                live += jtis.len();
+                !jtis.is_empty()
+            });
+            seen.total = live;
+            if live >= self.capacity
+                && let Some(most) = seen
+                    .by_iss
                     .iter()
-                    .min_by_key(|(_, exp)| **exp)
-                    .map(|(k, _)| k.clone())
+                    .max_by_key(|(_, jtis)| {
+                        (jtis.len(), jtis.values().min().map(std::cmp::Reverse))
+                    })
+                    .map(|(iss, _)| iss.clone())
             {
-                // Bounded memory: the pair closest to expiry loses its
-                // protection first.
-                seen.remove(&soonest);
+                seen.thin(&most, 1, now);
             }
         }
-        seen.insert(key, until);
+        let new = seen
+            .by_iss
+            .entry(iss.to_owned())
+            .or_default()
+            .insert(jti.to_owned(), until)
+            .is_none();
+        seen.total += usize::from(new);
+        true
+    }
+}
+
+/// Since when, and how often, each issuer's document was resolved again for a
+/// signature that did not match, so that bad tokens cannot have cairn ask for
+/// it every time.
+#[derive(Debug, Default)]
+struct Refreshed(Mutex<HashMap<String, (DateTime<Utc>, u32)>>);
+
+impl Refreshed {
+    /// Whether `iss`'s document may be resolved again at `now`, noting it.
+    fn may(&self, iss: &str, now: DateTime<Utc>) -> bool {
+        let mut at = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        let recent = |t: DateTime<Utc>| (now - t).abs() < REFRESH_EVERY;
+        if let Some((since, times)) = at.get_mut(iss)
+            && recent(*since)
+        {
+            *times = times.saturating_add(1);
+            return *times <= REFRESHES;
+        }
+        if at.len() >= REFRESHED_KEPT {
+            at.retain(|_, (since, _)| recent(*since));
+            if at.len() >= REFRESHED_KEPT {
+                return false;
+            }
+        }
+        at.insert(iss.to_owned(), (now, 1));
         true
     }
 }
@@ -224,6 +331,7 @@ pub struct ServiceAuth {
     required_iss: Option<String>,
     resolver: DidResolver,
     replay: ReplayCache,
+    refreshed: Refreshed,
     clock: Arc<dyn Clock>,
 }
 
@@ -235,6 +343,7 @@ impl ServiceAuth {
             required_iss: None,
             resolver,
             replay: ReplayCache::new(REPLAY_CAPACITY),
+            refreshed: Refreshed::default(),
             clock,
         }
     }
@@ -252,7 +361,8 @@ impl ServiceAuth {
             aud_did: kryphocron_did.to_owned(),
             required_iss: Some(prism_did.to_owned()),
             resolver,
-            replay: ReplayCache::new(REPLAY_CAPACITY),
+            replay: ReplayCache::for_one_issuer(REPLAY_CAPACITY),
+            refreshed: Refreshed::default(),
             clock,
         }
     }
@@ -389,6 +499,9 @@ impl ServiceAuth {
             .map_err(|_| AuthFailure::Resolve)?;
         if let Err(first) = check_signature(&doc, &parsed) {
             // A rotated key: try once more against a fresh document.
+            if !self.refreshed.may(&iss, self.clock.now()) {
+                return Err(first);
+            }
             let fresh = self
                 .resolver
                 .resolve(&iss, Freshness::Fresh)
@@ -818,6 +931,31 @@ pub(crate) mod tests {
         assert_eq!(stub.requests().len(), 2);
     }
 
+    /// Tokens whose signature does not match have the issuer's document
+    /// resolved again at most [`REFRESHES`] times in [`REFRESH_EVERY`]; its
+    /// good tokens pass all the while.
+    #[tokio::test]
+    async fn bad_signatures_refresh_a_document_once_per_interval() {
+        let (stub, auth, alice, clock) = setup().await;
+        let (forger, _) = Issuer::k256("did:plc:alicezaaaaaaaaaaaaaaaaaa");
+        let forged = async || {
+            for _ in 0..5 {
+                let e = auth.verify(&forger.token(|_, _| {}), NSID).await;
+                assert!(matches!(e, Err(AuthFailure::Signature)), "{e:?}");
+            }
+        };
+        forged().await;
+        assert_eq!(stub.requests().len(), 4, "the first read and three more");
+        auth.verify(&alice.token(|_, _| {}), NSID).await.unwrap();
+        clock.advance(REFRESH_EVERY - TimeDelta::seconds(1));
+        forged().await;
+        assert_eq!(stub.requests().len(), 4, "still inside the interval");
+        clock.advance(TimeDelta::seconds(1));
+        forged().await;
+        assert_eq!(stub.requests().len(), 7);
+        auth.verify(&alice.token(|_, _| {}), NSID).await.unwrap();
+    }
+
     // -----------------------------------------------------------------------
     // The kryphocron label endpoints
     // -----------------------------------------------------------------------
@@ -1039,7 +1177,59 @@ pub(crate) mod tests {
         assert!(cache.check_and_record("b", "j", later, now), "per issuer");
         assert!(!cache.check_and_record("a", "j", later, now));
         assert!(cache.check_and_record("c", "j", later + TimeDelta::seconds(1), now));
-        let len = cache.seen.lock().unwrap().len();
-        assert_eq!(len, 2, "never above capacity");
+        let total = cache.seen.lock().unwrap().total;
+        assert_eq!(total, 2, "never above capacity");
+    }
+
+    /// However many tokens other issuers send, and however late theirs
+    /// expire, an issuer keeps the protection of its own.
+    #[test]
+    fn one_issuer_cannot_push_out_anothers_jti() {
+        let cache = ReplayCache::new(32);
+        let now = Utc::now();
+        let soon = now + TimeDelta::seconds(60);
+        let late = now + TimeDelta::hours(24);
+        assert!(cache.check_and_record("honest", "j", soon, now));
+        for iss in ["b", "c", "d"] {
+            for n in 0..100 {
+                assert!(cache.check_and_record(iss, &n.to_string(), late, now));
+                assert!(
+                    !cache.check_and_record("honest", "j", soon, now),
+                    "{iss} {n}"
+                );
+                let seen = cache.seen.lock().unwrap();
+                let counted: usize = seen.by_iss.values().map(HashMap::len).sum();
+                assert_eq!(seen.total, counted, "{iss} {n}");
+                assert!(counted <= 32, "{iss} {n}: {counted}");
+                assert!(seen.by_iss[iss].len() <= 16, "{iss} {n}");
+            }
+            // Its newest is protected too.
+            assert!(!cache.check_and_record(iss, "99", late, now), "{iss}");
+        }
+        // Expired pairs are gone once room is needed, and may be used again.
+        let after = late + TimeDelta::seconds(1);
+        let end = after + TimeDelta::seconds(60);
+        for n in 0..40 {
+            assert!(cache.check_and_record("e", &n.to_string(), end, after));
+        }
+        assert!(cache.seen.lock().unwrap().total <= 32);
+        assert!(cache.check_and_record("honest", "j", end, after));
+    }
+
+    /// The verifier of one issuer keeps that issuer's pairs up to the whole
+    /// capacity.
+    #[test]
+    fn a_single_issuers_cache_is_all_its_own() {
+        let cache = ReplayCache::for_one_issuer(40);
+        let now = Utc::now();
+        let later = now + TimeDelta::seconds(60);
+        for n in 0..40 {
+            assert!(cache.check_and_record("p", &n.to_string(), later, now));
+        }
+        for n in 0..40 {
+            assert!(!cache.check_and_record("p", &n.to_string(), later, now));
+        }
+        assert!(cache.check_and_record("p", "40", later, now));
+        assert!(cache.seen.lock().unwrap().total <= 40);
     }
 }

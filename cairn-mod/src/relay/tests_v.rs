@@ -1232,3 +1232,63 @@ fn the_bound_constants_are_the_documented_ones() {
         &crate::clients::did::ResolveError::Status(410)
     ));
 }
+
+/// A bundle the database refuses to settle is refused itself (a DID gap,
+/// nothing stored), and the bundles after it settle in the same pass.
+#[crate::testing::cairn_test]
+async fn a_bundle_that_cannot_be_stored_holds_up_no_other(pool: PgPool) {
+    let env = Env::start().await;
+    let (bad, good) = (
+        "did:plc:unstorablezaaaaaaaaaaaaa",
+        "did:plc:storablezaaaaaaaaaaaaaaa",
+    );
+    track_did(&pool, bad, &["a"]).await;
+    track_did(&pool, good, &["a"]).await;
+    let set = tracked_set(&pool).await;
+    let mut revs = Vec::new();
+    for (did, seq) in [(bad, 1), (good, 2)] {
+        let rev = next_rev();
+        let (f, _) = create(&Repo::for_did(did), &rev, "a", "held a day", seq);
+        assert_eq!(env.apply(&pool, R1, &set, &f).await.parked, 1);
+        revs.push(rev);
+    }
+    // Both are past the deadline, the bad one first.
+    sqlx::query(
+        "UPDATE relay_pending_verification
+         SET created_at = clock_timestamp() - make_interval(hours => CASE WHEN did = $1 THEN 26
+                                                                          ELSE 25 END)",
+    )
+    .bind(bad)
+    .execute(&pool)
+    .await
+    .unwrap();
+    sqlx::query(&format!(
+        "ALTER TABLE subject_snapshot ADD CONSTRAINT refused_by_the_test
+             CHECK (did <> '{bad}') NOT VALID"
+    ))
+    .execute(&pool)
+    .await
+    .unwrap();
+    let report = env.verifier(&pool, 60).run_once().await.unwrap();
+    let classes: Vec<(&str, Class)> = report
+        .deadline
+        .iter()
+        .map(|s| (s.did.as_str(), s.class))
+        .collect();
+    assert_eq!(
+        classes,
+        [
+            (bad, Class::DeferredCap),
+            (good, Class::IdentityUnavailable)
+        ]
+    );
+    assert_eq!(versions(&pool, &uri_of(bad, "a")).await, 0);
+    assert_eq!(versions(&pool, &uri_of(good, "a")).await, 1);
+    assert!(gapped(&pool, bad).await, "read again at its PDS");
+    assert_eq!(
+        class_at(&pool, &uri_of(good, "a"), &revs[1]).await,
+        "identity_unavailable"
+    );
+    assert_eq!(bundles_of(&pool, bad).await, 0);
+    assert_eq!(bundles_of(&pool, good).await, 0);
+}

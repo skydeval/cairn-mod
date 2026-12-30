@@ -103,6 +103,16 @@ fn tx_error(e: TxError) -> Error {
     }
 }
 
+/// Whether the database refused what the statement would store (SQLSTATE
+/// class `22`, a value it cannot hold; `23`, a constraint; `54`, a limit),
+/// and not because it is down, busy or in conflict: the same statement
+/// would be refused again.
+pub(crate) fn refused(e: &sqlx::Error) -> bool {
+    e.as_database_error()
+        .and_then(|d| d.code())
+        .is_some_and(|c| ["22", "23", "54"].iter().any(|class| c.starts_with(class)))
+}
+
 /// Whether `issuer` already validly holds `badge` (`None`: the stock
 /// verification) of `subject` in cairn's table: an unrevoked row of that
 /// badge whose handle and display name are the subject's current ones.

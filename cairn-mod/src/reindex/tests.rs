@@ -1200,6 +1200,9 @@ async fn the_suspension_warning_reads_open_checks_within_the_grace(pool: PgPool)
     let id = check(&pool, AUTHOR, TimeDelta::minutes(1)).await;
     assert!(warns(168, true).await, "no answer from prism");
     assert!(warns(24, true).await, "24 h right after the release");
+    for huge in [9_999_999_999_999_999, i64::MAX] {
+        assert!(warns(huge, true).await, "a duration past every date");
+    }
     assert!(!warns(12, true).await, "ends before prism's retry");
     assert!(!warns(168, false).await, "no account row at a target");
     for state in ["restoring", "active"] {

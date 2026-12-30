@@ -20,6 +20,11 @@
 //!   retried on 5/5/15/60/240 minutes (the 1-minute step is 5: no read of a
 //!   URI within 5 minutes of the last), then dropped; a success or the drop
 //!   resets the attempts.
+//!   One read takes at most [`READ_BUDGET`]. A pass starts none once
+//!   [`PASS_BUDGET`](crate::workers::snapshot::PASS_BUDGET) is spent (what it does not reach stays due), and after
+//!   a slow read of an account it puts the account's other due
+//!   URIs off for 5 minutes, no attempt counted, so one account whose host
+//!   hangs does not hold up the others.
 //! - **Gap serving** ([`serve_gaps_once`]): each `relay_gap` row queues a
 //!   follow-up of every tracked record of its DID (a relay gap also the
 //!   account's profile), each under the per-URI bound and in its own
@@ -33,6 +38,7 @@ use std::collections::HashMap;
 
 use chrono::{DateTime, TimeDelta, Utc};
 use sqlx::PgPool;
+use tokio::time::Instant;
 use url::Url;
 
 use super::apply::queue_followup;
@@ -40,9 +46,10 @@ use crate::clients::did::{DidResolver, Freshness};
 use crate::clients::pds::{AccountRead, Read, ReadFailure, RecordAnswer, RecordRef, RecordSource};
 use crate::db::{OrderedTx, TxError};
 use crate::model::snapshot::chain::{
-    Answer, ChainInput, PdsReason, ReadOutcome, account_check, apply_read, read_after_check,
+    Answer, ChainInput, PdsReason, ReadOutcome, account_check, apply_read, read_after_check, within,
 };
 use crate::model::subject::Subject;
+use crate::workers::snapshot::{Pace, READ_BUDGET};
 
 /// The retry steps after a failed follow-up read (the first, 1 minute,
 /// raised to the 5-minute bound).
@@ -103,27 +110,28 @@ pub async fn followup<R: RecordSource, O: OwnTakedownCheck>(
     attempts: i32,
 ) -> Result<FollowupOutcome, TxError> {
     let subject = Subject::record(uri).ok();
+    let deadline = Some(Instant::now() + READ_BUDGET);
     let (host, read, account) = match &subject {
         None => (None, failed_read(None, "not a moderable record URI"), None),
         Some(s) => {
             let crate::model::subject::SubjectKind::Record(rp) = s.kind() else {
                 unreachable!("Subject::record gives a record")
             };
-            let host = resolver
-                .resolve(s.did(), Freshness::Cached)
+            let resolve = async { resolver.resolve(s.did(), Freshness::Cached).await.ok() };
+            let host = within(deadline, None, resolve, || None)
                 .await
-                .ok()
                 .and_then(|d| d.pds_endpoint());
             match &host {
                 Some(h) => {
-                    let account = account_check(pds, h, s.did(), accounts.get(s.did()), None).await;
+                    let account =
+                        account_check(pds, h, s.did(), accounts.get(s.did()), deadline).await;
                     accounts.insert(s.did().to_owned(), account.clone());
                     let record = RecordRef {
                         did: s.did(),
                         collection: rp.collection(),
                         rkey: rp.rkey(),
                     };
-                    let read = read_after_check(pds, h, &record, &account, None).await;
+                    let read = read_after_check(pds, h, &record, &account, deadline).await;
                     (host, read, Some(account))
                 }
                 None => (
@@ -225,12 +233,13 @@ pub async fn followup<R: RecordSource, O: OwnTakedownCheck>(
     Ok(result)
 }
 
-/// Every follow-up read due now, at most `limit`. Returns how many were
-/// made.
+/// Every follow-up read due now, at most `limit` and within the pass's time
+/// (module docs). Returns how many were made. One that ends in an error is
+/// logged and tried again later.
 ///
 /// # Errors
 ///
-/// A database error.
+/// A database error reading the queue or putting one off.
 pub async fn followup_once<R: RecordSource, O: OwnTakedownCheck>(
     pool: &PgPool,
     resolver: &DidResolver,
@@ -246,12 +255,68 @@ pub async fn followup_once<R: RecordSource, O: OwnTakedownCheck>(
     .bind(limit)
     .fetch_all(pool)
     .await?;
-    let n = due.len();
+    let mut n = 0;
+    let mut pace = Pace::start();
     let mut accounts = AccountChecks::new();
     for (uri, at, attempts) in due {
-        followup(pool, resolver, pds, own, &mut accounts, &uri, at, attempts).await?;
+        if pace.spent() {
+            break;
+        }
+        let did = uri
+            .strip_prefix("at://")
+            .and_then(|r| r.split('/').next())
+            .unwrap_or_default();
+        if pace.is_slow(did) {
+            // Not reached, so no attempt.
+            sqlx::query(
+                "UPDATE subject_record_state
+                 SET relay_followup_due = clock_timestamp() + interval '5 minutes'
+                 WHERE uri = $1 AND relay_followup_due = $2 AND relay_followup_attempts = $3",
+            )
+            .bind(&uri)
+            .bind(at)
+            .bind(attempts)
+            .execute(pool)
+            .await?;
+            continue;
+        }
+        let began = Instant::now();
+        n += 1;
+        if let Err(e) = followup(pool, resolver, pds, own, &mut accounts, &uri, at, attempts).await
+        {
+            tracing::warn!(event = "relay_followup_failed", uri = %uri, error = %e);
+            postpone(pool, &uri, at, attempts).await?;
+        }
+        pace.note(did, began);
     }
     Ok(n)
+}
+
+/// Put off a follow-up that ended in a database error of its own, so it holds
+/// up no other: the retry steps, never dropped. The same condition on the
+/// queue entry as [`followup`]'s.
+async fn postpone(
+    pool: &PgPool,
+    uri: &str,
+    due: DateTime<Utc>,
+    attempts: i32,
+) -> Result<(), sqlx::Error> {
+    let last = RETRY_STEPS.len() - 1;
+    let step = usize::try_from(attempts).unwrap_or(0).min(last);
+    sqlx::query(
+        "UPDATE subject_record_state
+         SET relay_followup_due = clock_timestamp() + $4 * interval '1 second',
+             relay_followup_attempts = least(relay_followup_attempts + 1, $5)
+         WHERE uri = $1 AND relay_followup_due = $2 AND relay_followup_attempts = $3",
+    )
+    .bind(uri)
+    .bind(due)
+    .bind(attempts)
+    .bind(i32::try_from(RETRY_STEPS[step].num_seconds()).unwrap_or(i32::MAX))
+    .bind(i32::try_from(last).unwrap_or(i32::MAX))
+    .execute(pool)
+    .await?;
+    Ok(())
 }
 
 /// The tracked record URIs of `did`. Never an Umbrae post's: no relay
@@ -288,41 +353,59 @@ async fn queue_alone(pool: &PgPool, uri: &str, did: &str) -> Result<(), TxError>
     Ok(())
 }
 
-/// Serve every `relay_gap` row. Returns how many were served.
+/// Serve every `relay_gap` row. Returns how many were served; one that
+/// fails is logged and served by a later pass.
 ///
 /// # Errors
 ///
-/// A database error.
+/// A database error reading them, or on three in a row.
 pub async fn serve_gaps_once(pool: &PgPool) -> Result<usize, TxError> {
     let gaps: Vec<(String, String, i64)> =
         sqlx::query_as("SELECT did, kind, version FROM relay_gap ORDER BY did")
             .fetch_all(pool)
             .await?;
-    let n = gaps.len();
+    let mut served = 0;
+    // The database itself is down after this many failures in a row.
+    let mut failed_in_a_row = 0;
     for (did, kind, version) in gaps {
-        // A gap of a DID being purged or purged is deleted unserved.
-        if crate::purge::marked(pool, &did).await? {
-            sqlx::query("DELETE FROM relay_gap WHERE did = $1 AND version = $2")
-                .bind(&did)
-                .bind(version)
-                .execute(pool)
-                .await?;
-            tracing::info!(event = "relay_gap_dropped_purge", did = %did);
-            continue;
+        match serve_gap(pool, &did, &kind, version).await {
+            Ok(()) => {
+                served += 1;
+                failed_in_a_row = 0;
+            }
+            Err(e) if failed_in_a_row < 2 => {
+                failed_in_a_row += 1;
+                tracing::warn!(event = "relay_gap_failed", did = %did, error = %e);
+            }
+            Err(e) => return Err(e),
         }
-        let mut uris = tracked_uris_of(pool, &did).await?;
+    }
+    Ok(served)
+}
+
+/// Serve one `relay_gap` row (deleted unserved for a DID being purged or
+/// purged).
+async fn serve_gap(pool: &PgPool, did: &str, kind: &str, version: i64) -> Result<(), TxError> {
+    let queued = if crate::purge::marked(pool, did).await? {
+        None
+    } else {
+        let mut uris = tracked_uris_of(pool, did).await?;
         if kind == "relay" {
             uris.push(format!("at://{did}/app.bsky.actor.profile/self"));
         }
         for uri in &uris {
-            queue_alone(pool, uri, &did).await?;
+            queue_alone(pool, uri, did).await?;
         }
-        sqlx::query("DELETE FROM relay_gap WHERE did = $1 AND version = $2")
-            .bind(&did)
-            .bind(version)
-            .execute(pool)
-            .await?;
-        tracing::warn!(event = "relay_gap", did = %did, kind = %kind, queued = uris.len());
+        Some(uris.len())
+    };
+    sqlx::query("DELETE FROM relay_gap WHERE did = $1 AND version = $2")
+        .bind(did)
+        .bind(version)
+        .execute(pool)
+        .await?;
+    match queued {
+        None => tracing::info!(event = "relay_gap_dropped_purge", did = %did),
+        Some(queued) => tracing::warn!(event = "relay_gap", did = %did, kind = %kind, queued),
     }
-    Ok(n)
+    Ok(())
 }

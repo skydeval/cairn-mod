@@ -28,6 +28,7 @@ use crate::error::XrpcError;
 use crate::model::labels::LabelerKind;
 use crate::model::labels::sequencer::{self, ClientEvent, Conn, Sequencer, StreamOf};
 use crate::model::labels::{QueryLabels, query_labels as query, query_labels_json};
+use crate::visitor::Visitor;
 
 /// `com.atproto.label.subscribeLabels`.
 pub const SUBSCRIBE_LABELS: &str = "com.atproto.label.subscribeLabels";
@@ -38,6 +39,9 @@ pub const QUERY_LABELS: &str = "com.atproto.label.queryLabels";
 pub const MAX_CLIENT_MESSAGE: usize = 4096;
 /// The most connections one labeler's stream serves at once.
 pub const MAX_SUBSCRIBERS: usize = 1000;
+/// The most connections one visitor ([`Visitor`]) holds at once to the
+/// public labelers' streams, all together.
+pub const MAX_PER_VISITOR: usize = 50;
 /// How long a subscriber may take to read one message.
 pub const SEND_TIMEOUT: Duration = Duration::from_secs(30);
 /// How often a quiet connection is pinged, so one whose client is gone ends.
@@ -160,6 +164,21 @@ pub async fn subscribe_labels(
         return XrpcError::unavailable("Unavailable", "too many connections to this stream")
             .into_response();
     }
+    // Prism alone reads a kryphocron twin's.
+    let mut share = None;
+    if st.auth.is_none()
+        && let Some(v) = Visitor::of(&headers)
+    {
+        share = st.sequencer.visitors.take(v, MAX_PER_VISITOR);
+        if share.is_none() {
+            tracing::warn!(
+                event = "subscribe_labels_visitor_full",
+                labeler = st.kind.as_str()
+            );
+            return XrpcError::unavailable("Unavailable", "too many connections from this address")
+                .into_response();
+        }
+    }
     let Ok(head) = sequencer::head(&st.pool, &st.src).await else {
         return XrpcError::internal().into_response();
     };
@@ -167,6 +186,7 @@ pub async fn subscribe_labels(
         .max_message_size(MAX_CLIENT_MESSAGE)
         .max_frame_size(MAX_CLIENT_MESSAGE);
     ws.on_upgrade(move |socket| async move {
+        let _share = share;
         let mut conn = Ws(socket);
         let of = StreamOf {
             src: &st.src,

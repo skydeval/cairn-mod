@@ -34,6 +34,8 @@
 //!   next one 1, 5, 15, 60, 240 minutes, then a day after it ([`backoff`]).
 //!   Other paths that see a held disagreement bring it to at most 5
 //!   minutes from now; the re-read's own do not.
+//! - **A pass** starts no attempt once [`PASS_BUDGET`](super::snapshot::PASS_BUDGET)
+//!   is spent; the URIs it does not reach stay due, uncounted.
 //! - **The stop.** At `reread_since` + 30 days + the episode's paused time
 //!   (computed at each attempt from cairn's label rows,
 //!   [`crate::outbox::own_takedown::OwnTakedownRule::paused_time`]) a URI
@@ -54,7 +56,7 @@ use sqlx::PgConnection;
 use tokio::time::Instant;
 use url::Url;
 
-use super::snapshot::{PASS_LIMIT, PassReport, READ_BUDGET, split};
+use super::snapshot::{PASS_LIMIT, Pace, PassReport, READ_BUDGET, split};
 use crate::clients::pds::{
     AccountRead, AccountState, AccountStep, Read, ReadFailure, RecordAnswer, RecordRef,
     RecordSource,
@@ -169,19 +171,25 @@ where
     A: AppviewSource,
     D: AuthorResolver,
 {
-    /// The URIs due for an E5 re-read now (module docs), earliest first, no
+    /// The URIs due for an E5 re-read now (module docs), earliest first,
+    /// those past `after` when it is given, no
     /// lock taken. The active-label rule is applied per URI by the pass.
     ///
     /// # Errors
     ///
     /// A database error.
-    pub async fn e5_reread_rows(&self) -> Result<Vec<RereadRow>, sqlx::Error> {
+    pub async fn e5_reread_rows(
+        &self,
+        after: Option<&RereadRow>,
+    ) -> Result<Vec<RereadRow>, sqlx::Error> {
         sqlx::query_as(
             "SELECT s.uri, s.did,
                     nullif(s.e5_reread_next_at, '-infinity') AS next_at,
                     nullif(s.e5_reread_last_attempt_at, '-infinity') AS last_attempt_at
              FROM subject_record_state s
              WHERE s.e5_reread_due
+               AND (s.e5_reread_next_at, s.uri)
+                   > (coalesce($4, '-infinity'::timestamptz), $5)
                AND (s.e5_reread_next_at <= clock_timestamp()
                     OR EXISTS (
                         SELECT 1 FROM label l
@@ -201,6 +209,8 @@ where
         .bind(TAKEDOWN)
         .bind(NEGATION_SETTLE_SECS)
         .bind(PASS_LIMIT)
+        .bind(after.and_then(|r| r.next_at))
+        .bind(after.map_or("", |r| r.uri.as_str()))
         .fetch_all(&self.pool)
         .await
     }
@@ -211,18 +221,33 @@ where
     ///
     /// # Errors
     ///
-    /// A database error selecting the rows; a URI's own failure is logged
-    /// and leaves it due.
+    /// A database error selecting or booking the rows; a URI's own failure is
+    /// logged and tried again after its backoff.
     pub async fn e5_reread_pass(&self, index: &I) -> Result<PassReport, sqlx::Error> {
         let mut report = PassReport::default();
         if self.config.snapshot.e5_absent || self.e5_clock.since().is_some() {
             return Ok(report);
         }
-        for row in self.e5_reread_rows().await? {
+        // A row passed over (its takedown is active) stays due and first in
+        // the order: read on past such rows, so they hold up no others.
+        let limit = usize::try_from(PASS_LIMIT).unwrap_or(usize::MAX);
+        let mut rows = self.e5_reread_rows(None).await?.into_iter();
+        let mut last: Option<RereadRow> = None;
+        let pace = Pace::start();
+        while report.attempted < limit && !pace.spent() {
+            let row = match rows.next() {
+                Some(r) => r,
+                None if last.is_some() => {
+                    rows = self.e5_reread_rows(last.take().as_ref()).await?.into_iter();
+                    continue;
+                }
+                None => break,
+            };
             // E5 may go down during the pass: stop there.
             if self.e5_clock.since().is_some() {
                 break;
             }
+            last = Some(row.clone());
             let active = {
                 let mut c = self.pool.acquire().await?;
                 self.own
@@ -230,6 +255,11 @@ where
                     .await?
             };
             if active {
+                continue;
+            }
+            // Nor is an Umbrae post read while Umbrae-post reads are off: it
+            // waits, and holds up no other.
+            if read_tier(&row.uri) == ReadTier::Umbrae && !index.umbrae_reads() {
                 continue;
             }
             // A public record prism does not index (a
@@ -243,7 +273,12 @@ where
             match self.e5_reread_one(&row, index).await {
                 Ok(true) => report.booked += 1,
                 Ok(false) => {}
-                Err(e) => tracing::warn!(event = "e5_reread_failed", uri = %row.uri, error = %e),
+                Err(e) => {
+                    tracing::warn!(event = "e5_reread_failed", uri = %row.uri, error = %e);
+                    // Booked too, or it would be first in every pass.
+                    let mut c = self.pool.acquire().await?;
+                    book(&mut c, &row).await?;
+                }
             }
         }
         Ok(report)

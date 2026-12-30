@@ -669,6 +669,11 @@ async fn a_commit_between_the_intake_read_and_the_commit_is_kept(pool: PgPool) {
     // The event commits (its rows exist), then the held frame applies.
     track(&pool, "new").await;
     guard.committed();
+    assert_eq!(
+        c1.storable_cursor(),
+        Some(39),
+        "released is not applied: a crash now reads the frame again"
+    );
     assert_eq!(c1.apply_released().await, 1);
     assert_eq!(count(&pool, "SELECT count(*) FROM hosting_event").await, 1);
     assert_eq!(c1.storable_cursor(), Some(40));

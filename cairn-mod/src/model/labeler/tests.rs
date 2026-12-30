@@ -625,6 +625,46 @@ async fn the_cache_reloads_on_notify_without_a_restart(pool: PgPool) {
     assert!(refused, "the removed reason is no longer accepted");
 }
 
+/// A change whose reload fails is not lost with its notification: the next
+/// poll reads the labelers again.
+#[crate::testing::cairn_test]
+async fn a_reload_that_fails_is_made_again(pool: PgPool) {
+    import_defaults(&pool).await;
+    let registry = Registry::load(&pool).await.unwrap();
+    let reasons = registry.primary().unwrap().reasons.clone();
+    let _sequencer =
+        Sequencer::start_with_registry(pool.clone(), &[PUBLIC, KRYPHOCRON], registry.clone())
+            .await
+            .unwrap();
+    let spam = "tools.ozone.report.defs#reasonMisleadingSpam";
+    assert!(reasons.get().accepts(spam));
+    let rename = |sql: &'static str| sqlx::query(sql).execute(&pool);
+    let mut tx = crate::db::begin(&pool).await.unwrap();
+    sqlx::query("UPDATE report_reason SET state = 'removed' WHERE token = $1")
+        .bind(spam)
+        .execute(&mut *tx)
+        .await
+        .unwrap();
+    sqlx::query("ALTER TABLE report_reason RENAME TO report_reason_away")
+        .execute(&mut *tx)
+        .await
+        .unwrap();
+    notify(&mut tx, PRIMARY).await.unwrap();
+    tx.commit().await.unwrap();
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    assert!(reasons.get().accepts(spam), "the reload failed");
+    rename("ALTER TABLE report_reason_away RENAME TO report_reason")
+        .await
+        .unwrap();
+    for _ in 0..150 {
+        if !reasons.get().accepts(spam) {
+            return;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    panic!("the change was never read");
+}
+
 /// The roles and wire defaults the expand migration creates: fixed rows, the same on
 /// every database.
 #[crate::testing::cairn_test]

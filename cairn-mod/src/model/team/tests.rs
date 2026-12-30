@@ -659,6 +659,26 @@ async fn the_permission_comes_before_the_target(pool: PgPool) {
     assert_eq!(snapshot(&pool).await, before);
 }
 
+/// Naming a disabled member the owner enables them: the owner can act.
+#[crate::testing::cairn_test]
+async fn naming_a_disabled_member_the_owner_enables_them(pool: PgPool) {
+    name_owner(&pool, TRIAGE).await.unwrap();
+    sqlx::query("UPDATE member SET disabled = true, instance_role_id = NULL WHERE did = $1")
+        .bind(TRIAGE)
+        .execute(&pool)
+        .await
+        .unwrap();
+    name_owner(&pool, TRIAGE).await.unwrap();
+    let (disabled, role): (bool, Option<i64>) =
+        sqlx::query_as("SELECT disabled, instance_role_id FROM member WHERE did = $1")
+            .bind(TRIAGE)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    assert!(!disabled);
+    assert_eq!(role, Some(id_of(&pool, "owner").await));
+}
+
 /// A twin's or a labels-only labeler's DID is never a member.
 #[crate::testing::cairn_test]
 async fn identity_dids_are_refused_as_members(pool: PgPool) {

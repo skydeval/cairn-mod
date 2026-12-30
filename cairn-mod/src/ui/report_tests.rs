@@ -520,3 +520,127 @@ async fn the_report_screen_shows_kryphocron_posts_decoded_with_the_note_warnings
     assert!(section.contains(MARK_TEXT), "{section}");
     assert!(views(&pool).await.is_empty());
 }
+
+/// A role of the operator's holding `cases.view` alone, given to `did`.
+async fn view_only(pool: &PgPool, did: &str) {
+    let role: i64 = sqlx::query_scalar(
+        "INSERT INTO role (name, rank, permissions, ozone_token, built_in, created_at, updated_at,
+                           updated_by)
+         VALUES ('Readers', (SELECT max(rank) + 1 FROM role), '{cases.view}',
+                 'tools.ozone.team.defs#roleTriage', NULL, clock_timestamp(), clock_timestamp(),
+                 'operator')
+         RETURNING id",
+    )
+    .fetch_one(pool)
+    .await
+    .unwrap();
+    sqlx::query("UPDATE member_role SET role_id = $1 WHERE member_did = $2")
+        .bind(role)
+        .bind(did)
+        .execute(pool)
+        .await
+        .unwrap();
+}
+
+/// A member without `cases.triage` (a verifier; a role with `cases.view`
+/// alone) reads a report, is offered none of the forms that write to its
+/// ticket, and every one posted anyway is refused with nothing written.
+#[crate::testing::cairn_test]
+async fn a_member_without_triage_reads_a_report_and_changes_nothing(pool: PgPool) {
+    let e = env(&pool, false).await;
+    let q = queue(&pool, "Spam queue", false).await;
+    let post = TestSubject::public_post("did:plc:azaaaaaaaaaaaaaaaaaaaaaa", "1");
+    let (open, _) = ReportFixture::new(&post).insert(&pool).await;
+    let (closed, _) = ReportFixture::new(&post)
+        .status("closed")
+        .insert(&pool)
+        .await;
+    let verifier = signed_in_as(&pool, "did:plc:reportsverifierzaaaaaaaa", Role::Verifier).await;
+    let viewer = "did:plc:reportsreaderzaaaaaaaaaa";
+    let reader = signed_in_as(&pool, viewer, Role::Triage).await;
+    view_only(&pool, viewer).await;
+    let to = q.to_string();
+    for who in [&verifier, &reader] {
+        for id in [open, closed] {
+            let (s, html) = e.get(&path(id, ""), who).await;
+            assert_eq!(s, 200, "{html}");
+            assert!(html.contains("Not claimed."));
+            for class in [
+                "claim-form",
+                "unclaim-form",
+                "viewer-claim",
+                "note-form",
+                "public-note-form",
+                "escalate-form",
+                "reopen-form",
+                "no-action-form",
+                "reassign-form",
+            ] {
+                assert!(form(&html, class).is_empty(), "{class} is offered");
+            }
+        }
+        type Post<'a> = (i64, &'a str, &'a [(&'a str, &'a str)]);
+        let posts: [Post<'_>; 8] = [
+            (open, "/claim", &[]),
+            (open, "/unclaim", &[]),
+            (
+                open,
+                "/activity",
+                &[("kind", "note"), ("internal_note", "x")],
+            ),
+            (open, "/activity", &[("kind", "note"), ("public_note", "x")]),
+            (open, "/activity", &[("kind", "escalate")]),
+            (closed, "/activity", &[("kind", "reopen")]),
+            (open, "/no-action", &[("scope", "this")]),
+            (open, "/reassign", &[("queue", &to)]),
+        ];
+        for (id, rest, fields) in posts {
+            let mut f = vec![("csrf", who.csrf.as_str())];
+            f.extend_from_slice(fields);
+            let (s, _, body) = e.post(&path(id, rest), who, &f).await;
+            assert_eq!(s, 403, "{rest} {fields:?}: {body}");
+            assert!(body.contains("cases.triage"), "{rest}: {body}");
+        }
+        // The viewer's own claim is not made, and shows nothing.
+        let (s, _, body) = e
+            .post(&path(open, "/view"), who, &[("csrf", &who.csrf)])
+            .await;
+        assert_eq!((s, body.as_str()), (204, ""));
+    }
+    for table in ["report_activity", "moderator_assignment"] {
+        assert_eq!(
+            count(&pool, &format!("SELECT count(*) FROM {table}")).await,
+            0,
+            "{table}"
+        );
+    }
+    assert_eq!(status_of(&pool, open).await, "open");
+    assert_eq!(status_of(&pool, closed).await, "closed");
+}
+
+/// The viewers line of a report in a strict queue is refused to a member
+/// the queue is hidden from, as the report itself is.
+#[crate::testing::cairn_test]
+async fn the_viewers_of_a_hidden_queues_report_are_not_shown(pool: PgPool) {
+    let e = env(&pool, false).await;
+    let strict = queue(&pool, "Strict queue", true).await;
+    let (id, _) = ReportFixture::new(&TestSubject::account("did:plc:azaaaaaaaaaaaaaaaaaaaaaa"))
+        .status("queued")
+        .queue(strict)
+        .insert(&pool)
+        .await;
+    let a = signed_in_as(&pool, ADMIN, Role::Admin).await;
+    let (s, _, _) = e.post(&path(id, "/view"), &a, &[("csrf", &a.csrf)]).await;
+    assert_eq!(s, 204);
+    let t = signed_in_as(&pool, TRIAGE, Role::Triage).await;
+    let (s, body) = e.get(&path(id, "/viewers"), &t).await;
+    assert_eq!(s, 400);
+    assert!(
+        body.contains("Report not found") && !body.contains(ADMIN),
+        "{body}"
+    );
+    let m = signed_in_as(&pool, "did:plc:otheradminzaaaaaaaaaaaaa", Role::Admin).await;
+    let (s, body) = e.get(&path(id, "/viewers"), &m).await;
+    assert_eq!(s, 200);
+    assert!(body.contains(ADMIN), "{body}");
+}

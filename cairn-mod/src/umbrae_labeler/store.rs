@@ -232,7 +232,15 @@ async fn label(
     }
     let homes = super::community::homes(&mut *conn, labeler_id).await?;
     if (l.val == TAKEDOWN || l.val == SUSPEND) && !takes_down(&homes, l) {
-        return Err(StoreError::TakedownValue);
+        // A takedown made while its community was listed can still be
+        // reversed once it is not.
+        let reverses = l.neg
+            && l.val == TAKEDOWN
+            && l.audience.is_none()
+            && super::in_space::known(&mut *conn, labeler_id, l.uri, l.val).await?;
+        if !reverses {
+            return Err(StoreError::TakedownValue);
+        }
     }
     if !l.neg
         && super::subject::umbrae_kind(l.uri) == Some(UmbraeKind::Repost)
@@ -261,6 +269,10 @@ async fn label(
             conn, labeler_id, c, l.uri, l.val, l.neg, l.audience, l.cts, l.exp, &rkey,
         )
         .await?;
+    }
+    // Nor does a copy outlive its label in a community no longer listed.
+    if l.neg || l.audience.is_some() {
+        super::in_space::unwant(conn, labeler_id, l.uri, l.val, l.cts, &rkey).await?;
     }
     Ok(seq)
 }

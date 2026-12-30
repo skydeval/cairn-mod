@@ -548,7 +548,7 @@ async fn lasting_disagreement(pool: PgPool) {
         Some(cid_of(&v1).as_str()),
         "still disagrees"
     );
-    assert_eq!(h.e5_reread_rows().await.unwrap(), vec![]);
+    assert_eq!(h.e5_reread_rows(None).await.unwrap(), vec![]);
 
     // A disagreeing refresh on the same state does not restart it.
     *h.index.answer.lock().unwrap() = Some(e5_at(&v1, Utc::now() + TimeDelta::minutes(2)));
@@ -632,12 +632,12 @@ async fn the_pause_comes_from_label_rows(pool: PgPool) {
     };
     neg(Utc::now() - TimeDelta::minutes(4)).await;
     assert!(
-        h.e5_reread_rows().await.unwrap().is_empty(),
+        h.e5_reread_rows(None).await.unwrap().is_empty(),
         "under 5 minutes old"
     );
     exec(&pool, "DELETE FROM label WHERE neg").await;
     neg(Utc::now() - TimeDelta::minutes(6)).await;
-    assert_eq!(h.e5_reread_rows().await.unwrap().len(), 1);
+    assert_eq!(h.e5_reread_rows(None).await.unwrap().len(), 1);
     assert_eq!(h.e5_reread_pass(&bg).await.unwrap().attempted, 1);
     let s = st(&pool).await;
     assert!(s.due && !s.stopped, "41 paused days: {s:?}");

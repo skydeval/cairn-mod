@@ -3,9 +3,11 @@
 //! After a snapshot stores a version, its clear-field blobs have a
 //! `subject_blob` row with declared facts only
 //! ([`super::facts::note_version`]); each pass checks up to [`BATCH`] such
-//! rows that were never fetched and never failed, and every
-//! `own_takedown` row with no proof once the own-takedown rule no longer holds for it
-//! (a confirmed reversal, or the restore window's end).
+//! rows that were never fetched and never failed, and up to [`BATCH`]
+//! `own_takedown` rows with no proof, each once the own-takedown rule no longer holds for it
+//! (a confirmed reversal, or the restore window's end). A pass goes on from
+//! where the last one ended, so rows that stay as they are hold up no
+//! others.
 //!
 //! The check is a **hash pass**: a whole request (no `Range`), every byte
 //! hashed as it arrives, only the head and one read chunk held, nothing
@@ -34,8 +36,14 @@ use crate::model::record::Declared;
 pub const MAX_BYTES: u64 = 2_000_000_000;
 /// The longest a hash pass runs.
 pub const MAX_TIME: Duration = Duration::from_secs(300);
-/// Rows checked per pass.
+/// Rows of each kind checked per pass.
 pub const BATCH: i64 = 20;
+/// The two kinds of row to check, as SQL: never tried, and taken down by
+/// cairn when last tried.
+const KINDS: [&str; 2] = [
+    "first_fetched_at IS NULL AND last_failed_at IS NULL",
+    "last_failure = 'own_takedown' AND sha256 IS NULL",
+];
 
 /// A proved blob: its detected type, size and the kind it proves (`type`,
 /// `cap`, or none).
@@ -51,16 +59,52 @@ impl Fetcher {
     ///
     /// A database error.
     pub async fn blob_check_pass(&self) -> Result<usize, sqlx::Error> {
-        let inner = &self.inner;
-        let rows: Vec<CheckRow> = sqlx::query_as(
+        let mut checked = 0;
+        for kind in 0..KINDS.len() {
+            let rows = self.rows_to_check(kind).await?;
+            checked += self.check_rows(rows).await?;
+        }
+        Ok(checked)
+    }
+
+    /// The next rows of [`KINDS`]`[kind]`, from where its last pass ended;
+    /// past the last one the next pass starts over.
+    async fn rows_to_check(&self, kind: usize) -> Result<Vec<CheckRow>, sqlx::Error> {
+        let from = |to: Option<(String, String)>| {
+            let mut all = self
+                .inner
+                .check_from
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            match to {
+                Some(to) => std::mem::replace(&mut all[kind], to),
+                None => all[kind].clone(),
+            }
+        };
+        let (did, cid) = from(None);
+        let rows: Vec<CheckRow> = sqlx::query_as(&format!(
             "SELECT did, cid, declared_mime_type, declared_size, last_failure FROM subject_blob
-                 WHERE (first_fetched_at IS NULL AND last_failed_at IS NULL)
-                    OR (last_failure = 'own_takedown' AND sha256 IS NULL)
-                 ORDER BY did, cid LIMIT $1",
-        )
+             WHERE ({}) AND (did, cid) > ($2, $3)
+             ORDER BY did, cid LIMIT $1",
+            KINDS[kind]
+        ))
         .bind(BATCH)
-        .fetch_all(&inner.pool)
+        .bind(&did)
+        .bind(&cid)
+        .fetch_all(&self.inner.pool)
         .await?;
+        let full = i64::try_from(rows.len()).unwrap_or(i64::MAX) >= BATCH;
+        from(Some(
+            rows.last()
+                .filter(|_| full)
+                .map(|r| (r.0.clone(), r.1.clone()))
+                .unwrap_or_default(),
+        ));
+        Ok(rows)
+    }
+
+    async fn check_rows(&self, rows: Vec<CheckRow>) -> Result<usize, sqlx::Error> {
+        let inner = &self.inner;
         let mut checked = 0;
         for (did, cid, mime, size, last) in rows {
             let Ok(cid) = BlobCid::parse(&cid) else {

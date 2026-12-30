@@ -1391,3 +1391,22 @@ async fn a_dragged_order_saves_whole_or_not_at_all(pool: PgPool) {
     let (_, page) = e.get(a, "/ui/labelers/1/reasons?q=zzzz").await;
     assert!(!page.contains("data-sort-handle"), "{page}");
 }
+
+/// The account step's page names the PDS cairn asks: opened by a member who
+/// may not do the step, it asks none.
+#[crate::testing::cairn_test]
+async fn the_account_step_calls_no_pds_for_a_member_who_may_not_do_it(pool: PgPool) {
+    let (e, _ctl, _pds, id) = account_env(&pool).await;
+    let there = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}", there.local_addr().unwrap());
+    let (code, page) = e
+        .get(
+            &e.moderator,
+            &format!("/ui/labelers/{id}/setup/3?pds={url}"),
+        )
+        .await;
+    assert_eq!(code, 200, "{page}");
+    assert!(page.contains("missing-permissions"), "{page}");
+    let called = tokio::time::timeout(std::time::Duration::from_millis(300), there.accept()).await;
+    assert!(called.is_err(), "cairn called the PDS");
+}

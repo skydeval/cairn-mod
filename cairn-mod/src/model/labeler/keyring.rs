@@ -296,8 +296,9 @@ pub struct PrimaryRefusal {
     pub why: String,
 }
 
-/// A hook the registry runs after each reload (the ring's).
-pub type ReloadHook = Arc<dyn Fn() -> Pin<Box<dyn Future<Output = ()> + Send>> + Send + Sync>;
+/// A hook the registry runs after each reload (the ring's); it answers
+/// whether it went through.
+pub type ReloadHook = Arc<dyn Fn() -> Pin<Box<dyn Future<Output = bool> + Send>> + Send + Sync>;
 
 impl KeyRing {
     /// Load every identity's key (startup), returning the ring and the
@@ -345,15 +346,22 @@ impl KeyRing {
     }
 
     /// Re-read the database and `key_dir` (the registry's notification); a
-    /// failure is logged and the ring kept as it was.
-    pub async fn reload(&self) {
+    /// failure is logged and the ring kept as it was. Returns whether it was
+    /// read.
+    pub async fn reload(&self) -> bool {
         let _one = self.0.reloading.lock().await;
         match self.find().await {
-            Ok(found) => self.apply(found).await,
-            Err(e) => tracing::warn!(
-                event = "labeler_key_reload_failed",
-                error = %crate::error::Error::from(e)
-            ),
+            Ok(found) => {
+                self.apply(found).await;
+                true
+            }
+            Err(e) => {
+                tracing::warn!(
+                    event = "labeler_key_reload_failed",
+                    error = %crate::error::Error::from(e)
+                );
+                false
+            }
         }
     }
 

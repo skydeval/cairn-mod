@@ -474,7 +474,7 @@ fn load_prism(
         None => Did::parse(NO_PRISM_DID).expect("a DID"),
     };
     let url = s.strict_opt("url", |v| rules.https(v))?;
-    let restore_grace_hours = s.opt_int("restore_grace_hours", 1..=i64::from(u32::MAX), 25, out);
+    let restore_grace_hours = s.opt_int("restore_grace_hours", 1..=87_600, 25, out);
     // A bad value is set aside: `off` makes no Umbrae-post request.
     let umbrae_posts = s
         .opt_string_with("umbrae_posts", out, |v| {
@@ -681,14 +681,14 @@ fn load_tags(mut s: Section, out: &mut Vec<SetAside>) -> Result<TagsConfig, Conf
 }
 
 /// `[stats]`: never set aside. `computer_interval_minutes`
-/// any integer (below 1 disables the computer), `reporter_window_days` a
-/// positive integer, `finalize_after_minutes` an integer in `0..=1439` (a
+/// any integer up to 2147483647 (below 1 disables the computer),
+/// `reporter_window_days` a positive integer, `finalize_after_minutes` an integer in `0..=1439` (a
 /// value of 1440 or more would never finalize); anything else fails the
 /// load (exit 78).
 fn load_stats(mut s: Section, out: &mut Vec<SetAside>) -> Result<StatsConfig, ConfigError> {
     let d = StatsConfig::default();
     let computer_interval_minutes = s
-        .strict_int("computer_interval_minutes", i64::MIN..=i64::MAX)?
+        .strict_int("computer_interval_minutes", i64::MIN..=i64::from(i32::MAX))?
         .unwrap_or(d.computer_interval_minutes);
     let reporter_window_days = s
         .strict_int("reporter_window_days", 1..=i64::from(u32::MAX))?

@@ -944,7 +944,9 @@ fn push_json(outcome: &PushOutcome) -> serde_json::Value {
         PushOutcome::RateLimited { reset } => {
             serde_json::json!({"class": "rate_limited", "reset": reset.map(|r| r.to_rfc3339())})
         }
-        PushOutcome::Failure(m) => serde_json::json!({"class": "failure", "detail": m}),
+        PushOutcome::Unreachable(m) | PushOutcome::Failure(m) => {
+            serde_json::json!({"class": "failure", "detail": m})
+        }
     }
 }
 

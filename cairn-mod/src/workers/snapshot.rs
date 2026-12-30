@@ -23,6 +23,12 @@
 //!   other, no bookkeeping); [`Refresher`] is the subject screen's read, at
 //!   most once per 5 minutes per URI.
 //!
+//! - **A pass** starts no read once [`PASS_BUDGET`] is spent, and after one
+//!   read of an account took [`SLOW_READ`] it puts the account's other due
+//!   rows off for 5 minutes, unattempted and uncounted, so one account whose
+//!   host hangs does not hold up the others (the takedown re-read does the
+//!   same).
+//!
 //! **One clock.** Every due comparison and every time written
 //! is the database's `clock_timestamp()`. The E5 instance clock is held in
 //! memory as the database time it was set, and compared in SQL. The
@@ -31,7 +37,7 @@
 
 #![deny(clippy::wildcard_enum_match_arm)]
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::Mutex;
 use std::time::Duration;
 
@@ -52,8 +58,48 @@ use crate::model::subject::POST_PRIVATE;
 pub const READ_BUDGET: Duration = Duration::from_secs(10);
 /// The most rows one pass attempts.
 pub const PASS_LIMIT: i64 = 100;
+/// How long a pass goes on starting reads; the rows it does not reach stay
+/// due for the next.
+pub const PASS_BUDGET: Duration = Duration::from_secs(60);
+/// A read that takes this long makes its account slow for the rest of the
+/// pass.
+pub const SLOW_READ: Duration = Duration::from_secs(5);
 /// The subject screen's refresh interval per URI.
 pub const REFRESH_EVERY: Duration = Duration::from_secs(5 * 60);
+
+/// One pass's time: when it stops, and the accounts found slow in it.
+#[derive(Debug)]
+pub(crate) struct Pace {
+    until: Instant,
+    slow: HashSet<String>,
+}
+
+impl Pace {
+    /// A pass that starts now.
+    pub(crate) fn start() -> Self {
+        Self {
+            until: Instant::now() + PASS_BUDGET,
+            slow: HashSet::new(),
+        }
+    }
+
+    /// Whether the pass is to start no other read.
+    pub(crate) fn spent(&self) -> bool {
+        Instant::now() >= self.until
+    }
+
+    /// Whether a read of `did` was slow in this pass.
+    pub(crate) fn is_slow(&self, did: &str) -> bool {
+        self.slow.contains(did)
+    }
+
+    /// Note a read of `did` that began at `began` and has ended.
+    pub(crate) fn note(&mut self, did: &str, began: Instant) {
+        if began.elapsed() >= SLOW_READ {
+            self.slow.insert(did.to_owned());
+        }
+    }
+}
 
 /// The retry offsets from the report: 1, 5, 15, 60 and 240 minutes, then
 /// daily for 30 days.
@@ -267,12 +313,21 @@ where
     ///
     /// # Errors
     ///
-    /// A database error selecting the rows; a row's own failure is logged
-    /// and leaves it due.
+    /// A database error selecting the rows or putting one off; a row's own
+    /// failure is logged and tried again 5 minutes later.
     pub async fn retry_pass(&self, index: &I) -> Result<PassReport, sqlx::Error> {
         let rows = self.due_rows().await?;
         let mut report = PassReport::default();
+        let mut pace = Pace::start();
         for row in &rows {
+            if pace.spent() {
+                break;
+            }
+            if row.scheduled && pace.is_slow(&row.did) {
+                self.put_off(row).await?;
+                continue;
+            }
+            let began = Instant::now();
             report.attempted += 1;
             let done = async {
                 let outcome = self
@@ -286,11 +341,29 @@ where
                 Ok(true) => report.booked += 1,
                 Ok(false) => {}
                 Err(e) => {
-                    tracing::warn!(event = "snapshot_retry_failed", uri = %row.uri, error = %e)
+                    tracing::warn!(event = "snapshot_retry_failed", uri = %row.uri, error = %e);
+                    // Put off, or it would be first in every pass.
+                    self.put_off(row).await?;
                 }
             }
+            pace.note(&row.did, began);
         }
         Ok(report)
+    }
+
+    /// Put a due row off for 5 minutes, no attempt counted.
+    async fn put_off(&self, row: &DueRow) -> Result<(), sqlx::Error> {
+        sqlx::query(
+            "UPDATE report_snapshot
+             SET next_attempt_at = clock_timestamp() + interval '5 minutes'
+             WHERE id = $1 AND next_attempt_at = $2
+               AND next_attempt_at <= clock_timestamp()",
+        )
+        .bind(row.id)
+        .bind(row.next_attempt_at)
+        .execute(&self.pool)
+        .await?;
+        Ok(())
     }
 
     /// A manual re-read of `uri`: a completed read like any other, with no

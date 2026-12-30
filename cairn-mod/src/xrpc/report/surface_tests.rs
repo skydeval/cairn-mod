@@ -346,3 +346,91 @@ async fn moderator_activity_lists_one_moderators_manual_history(pool: PgPool) {
         .await;
     assert_eq!(s, 400, "{v}");
 }
+
+/// The calls that write to a report's ticket need `cases.triage`: a
+/// verifier, and a role with `cases.view` alone, read reports and are
+/// refused each write, with nothing written.
+#[crate::testing::cairn_test]
+async fn the_ticket_writes_need_triage(pool: PgPool) {
+    let e = env(&pool).await;
+    let verifier = e
+        .member("did:plc:vzaaaaaaaaaaaaaaaaaaaaaa", Role::Verifier)
+        .await;
+    let viewer = "did:plc:rzaaaaaaaaaaaaaaaaaaaaaa";
+    let reader = e.member(viewer, Role::Triage).await;
+    let role: i64 = sqlx::query_scalar(
+        "INSERT INTO role (name, rank, permissions, ozone_token, built_in, created_at, updated_at,
+                           updated_by)
+         VALUES ('Readers', (SELECT max(rank) + 1 FROM role), '{cases.view}',
+                 'tools.ozone.team.defs#roleTriage', NULL, clock_timestamp(), clock_timestamp(),
+                 'operator')
+         RETURNING id",
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    sqlx::query("UPDATE member_role SET role_id = $1 WHERE member_did = $2")
+        .bind(role)
+        .bind(viewer)
+        .execute(&pool)
+        .await
+        .unwrap();
+    let subject = "did:plc:slzaaaaaaaaaaaaaaaaaaaaa";
+    let (id, _) = ReportFixture::new(&TestSubject::account(subject))
+        .insert(&pool)
+        .await;
+    let writes = [
+        (
+            "tools.ozone.report.createActivity",
+            json!({"reportId": id, "internalNote": "x",
+                   "activity": {"$type": "tools.ozone.report.defs#noteActivity"}}),
+        ),
+        (
+            "tools.ozone.report.closeReports",
+            json!({"subject": subject}),
+        ),
+        (
+            "tools.ozone.report.assignModerator",
+            json!({"reportId": id}),
+        ),
+        (
+            "tools.ozone.report.unassignModerator",
+            json!({"reportId": id}),
+        ),
+        (
+            "tools.ozone.report.reassignQueue",
+            json!({"reportId": id, "queueId": -1}),
+        ),
+    ];
+    for who in [&verifier, &reader] {
+        let (s, v) = e
+            .get(
+                "tools.ozone.report.getReport",
+                &format!("id={id}"),
+                Some(who),
+            )
+            .await;
+        assert_eq!(s, 200, "{v}");
+        for (nsid, body) in &writes {
+            let (s, v) = e.post(nsid, body, Some(who)).await;
+            assert_eq!(
+                (s, v["error"].as_str()),
+                (401, Some("AuthenticationRequired")),
+                "{nsid}: {v}"
+            );
+        }
+    }
+    for table in ["report_activity", "moderator_assignment"] {
+        let n: i64 = sqlx::query_scalar(&format!("SELECT count(*) FROM {table}"))
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+        assert_eq!(n, 0, "{table}");
+    }
+    let status: String = sqlx::query_scalar("SELECT status FROM report WHERE id = $1")
+        .bind(id)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert_eq!(status, "open");
+}

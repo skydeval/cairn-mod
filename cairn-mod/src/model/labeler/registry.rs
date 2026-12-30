@@ -553,12 +553,14 @@ impl Registry {
     }
 
     /// Handle one notification payload: the labeler id to reload. A payload
-    /// that is not an id reloads every labeler.
-    pub async fn on_notification(&self, payload: &str) {
+    /// that is not an id reloads every labeler. Returns whether the reload
+    /// and every hook went through; the caller reloads again when not.
+    pub async fn on_notification(&self, payload: &str) -> bool {
         let r = match payload.parse::<i64>() {
             Ok(id) => self.reload(id).await,
             Err(_) => self.reload_all().await,
         };
+        let mut ok = r.is_ok();
         if let Err(e) = r {
             tracing::warn!(event = "labeler_config_reload_failed", payload, error = %crate::error::Error::from(e));
         }
@@ -568,8 +570,9 @@ impl Registry {
             .unwrap_or_else(PoisonError::into_inner)
             .clone();
         for hook in hooks {
-            hook().await;
+            ok &= hook().await;
         }
+        ok
     }
 
     /// Run `hook` after each notification's reload (the key ring joins a

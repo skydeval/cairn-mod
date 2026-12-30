@@ -217,6 +217,43 @@ fn get_routes(id: i64) -> Vec<String> {
     .collect()
 }
 
+/// `id` as a path may spell it, every spelling the routes read as `id`.
+fn spellings(id: i64) -> Vec<String> {
+    let digits = id.to_string();
+    let escaped: String = digits.bytes().map(|b| format!("%{b:02X}")).collect();
+    vec![
+        escaped,
+        format!("+{id}"),
+        format!("%2B{id}"),
+        format!("0{id}"),
+        format!("%30{id}"),
+    ]
+}
+
+/// An id spelled another way (escaped, signed, with a leading zero) is
+/// gated as its plain digits are.
+#[crate::testing::cairn_test]
+async fn every_spelling_of_an_id_is_gated(pool: PgPool) {
+    let e = env(&pool, None).await;
+    let u = the_umbrae_labeler(&e, Kind::LabelsOnly).await;
+    let unused = u + 7_340_000;
+    let (outsider, holder, _) = members(&e, u).await;
+    for (a, b) in spellings(u).iter().zip(spellings(unused)) {
+        for t in ["", "/definitions", "/team", "/labels"] {
+            let seen = e.get(&outsider, &format!("/ui/labelers/{a}{t}")).await;
+            let none = e.get(&outsider, &format!("/ui/labelers/{b}{t}")).await;
+            assert_eq!(seen.0, none.0, "{a}{t}: {}", seen.1);
+            assert!(!seen.1.contains(UMBRAE_NAME), "{a}{t}: {}", seen.1);
+            assert!(!seen.1.contains(UMBRAE_ID), "{a}{t}");
+        }
+        if SUPPORTED {
+            let (code, page) = e.get(&holder, &format!("/ui/labelers/{a}")).await;
+            assert_eq!(code, 200, "{a}: {page}");
+            assert!(page.contains(UMBRAE_NAME), "{a}");
+        }
+    }
+}
+
 /// Every gated POST route, of labeler `id`, with its form.
 fn post_routes(id: i64) -> Vec<(String, Vec<(&'static str, String)>)> {
     let l = |t: &str| format!("/ui/labelers/{id}{t}");

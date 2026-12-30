@@ -402,6 +402,38 @@ fn the_placeholder_domain_is_not_a_domain() {
     assert!(domain_ok("mod.example"));
 }
 
+/// What a write cut short left is replaced on the retry; a whole key is kept.
+#[test]
+fn a_key_file_cut_short_is_written_again() {
+    use std::os::unix::fs::PermissionsExt as _;
+
+    let dir = temp("secret");
+    let path = dir.join(LABEL_KEY);
+    std::fs::write(&path, "").unwrap();
+    std::fs::write(dir.join(format!("{LABEL_KEY}.part")), "ab").unwrap();
+    let key = crate::auth::key::SigningKey::generate();
+    write_secret(&path, &key.file_text()).unwrap();
+    assert!(
+        crate::auth::key::SigningKey::load(&path)
+            .unwrap()
+            .same_key(&key)
+    );
+    let mode = std::fs::metadata(&path).unwrap().permissions().mode();
+    assert_eq!(mode & 0o777, 0o600);
+    write_secret(&path, "another").unwrap();
+    assert!(
+        crate::auth::key::SigningKey::load(&path)
+            .unwrap()
+            .same_key(&key)
+    );
+    assert_eq!(
+        std::fs::read_dir(&dir).unwrap().count(),
+        1,
+        "nothing beside it"
+    );
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
 async fn database_url(pool: &sqlx::PgPool) -> String {
     let db: String = sqlx::query_scalar("SELECT current_database()::text")
         .fetch_one(pool)

@@ -48,6 +48,11 @@
 //! carry [`NOTE_WARNING`] and the public-note input [`PUBLIC_NOTE_WARNING`].
 //! No filter.
 //!
+//! **Permissions.** Every write to the ticket (claims, the viewer's own
+//! included, notes, Escalate, Re-open, No-action, reassign) needs
+//! `cases.triage`, as its XRPC method does; without it the screen is read
+//! only but for the action form, whose events have their own checks.
+//!
 //! Every state-changing form carries the CSRF token; a written change
 //! redirects back to the screen, a refusal answers its status with the
 //! service layer's error name and message.
@@ -229,6 +234,9 @@ pub struct ReportDetail {
     pub members: Vec<MemberOption>,
     /// The other members' active temporary claims.
     pub viewers: Vec<String>,
+    /// The member's role holds `cases.triage`: without it no form that
+    /// writes to the ticket is offered.
+    pub can_triage: bool,
     /// Escalate is offered.
     pub can_escalate: bool,
     /// Re-open is offered.
@@ -530,6 +538,21 @@ async fn hidden(pool: &PgPool, s: &Session, id: i64) -> Option<Response> {
     }
 }
 
+/// The refusal for a post that writes to a report's ticket (claims, notes,
+/// escalate, re-open, No-action, reassign) from a member whose role lacks
+/// `cases.triage`, as the report XRPC methods refuse it; `None` when it has
+/// it.
+pub(crate) fn no_triage(s: &Session) -> Option<Response> {
+    if s.role.has(Permission::CasesTriage) {
+        return None;
+    }
+    Some(no_store(page(
+        StatusCode::FORBIDDEN,
+        "refused",
+        "Working on a report needs the cases.triage permission, which your role does not have.",
+    )))
+}
+
 fn not_found(id: i64) -> Response {
     no_store(page(
         StatusCode::BAD_REQUEST,
@@ -651,6 +674,7 @@ pub async fn gather(
         admin,
         members,
         viewers: viewers(pool, s.labeler_id, r.id, &s.did).await?,
+        can_triage: s.role.has(Permission::CasesTriage),
         can_escalate: offers.can_escalate,
         can_reopen: offers.can_reopen,
         can_move: offers.can_move,
@@ -992,6 +1016,9 @@ pub async fn claim(
         Ok(x) => x,
         Err(r) => return r,
     };
+    if let Some(r) = no_triage(&s) {
+        return r;
+    }
     if let Some(r) = hidden(&st.pool, &s, id).await {
         return r;
     }
@@ -1030,6 +1057,9 @@ pub async fn unclaim(
         Ok(x) => x,
         Err(r) => return r,
     };
+    if let Some(r) = no_triage(&s) {
+        return r;
+    }
     if let Some(r) = hidden(&st.pool, &s, id).await {
         return r;
     }
@@ -1056,8 +1086,9 @@ pub async fn view(
         Ok(x) => x,
         Err(r) => return r,
     };
-    // A report the member may not see: no claim, the same answer.
-    if hidden(&st.pool, &s, id).await.is_some() {
+    // A report the member may not see or not act on: no claim, the same
+    // answer.
+    if !s.role.has(Permission::CasesTriage) || hidden(&st.pool, &s, id).await.is_some() {
         return no_store(StatusCode::NO_CONTENT.into_response());
     }
     let r = async {
@@ -1095,6 +1126,9 @@ pub async fn viewers_partial(
         Ok(s) => s,
         Err(e) => return Error::from(e).into_response(),
     };
+    if let Some(r) = hidden(&st.pool, &s, id).await {
+        return r;
+    }
     match viewers(&st.pool, s.labeler_id, id, &s.did).await {
         Ok(v) => no_store(render(
             StatusCode::OK,
@@ -1122,6 +1156,9 @@ pub async fn activity(
         Ok(x) => x,
         Err(r) => return r,
     };
+    if let Some(r) = no_triage(&s) {
+        return r;
+    }
     if let Some(r) = hidden(&st.pool, &s, id).await {
         return r;
     }
@@ -1190,6 +1227,9 @@ pub async fn reassign(
         Ok(x) => x,
         Err(r) => return r,
     };
+    if let Some(r) = no_triage(&s) {
+        return r;
+    }
     if let Some(r) = hidden(&st.pool, &s, id).await {
         return r;
     }

@@ -28,7 +28,9 @@
 //!   account as the community's labeler (`getCommunity`, asked through the
 //!   account's PDS, since the account's own PDS answers 200 even for a write
 //!   the Umbrae won't take); and the labeler's Umbrae policy must pass its
-//!   check. Any that fails writes nothing in-space.
+//!   check. Any that fails writes nothing in-space. A delete needs the
+//!   session alone: a label must be removable from a community that no
+//!   longer names the account or that a twin no longer lists.
 //! - **Takedowns.** A community labeler's `!takedown` on one of the
 //!   community's posts is an ordinary in-space label here, and Umbrae counts
 //!   it as the community's takedown.
@@ -142,23 +144,128 @@ pub async fn note(
         .bind(label_rkey)
         .execute(conn)
         .await?;
+        Ok(())
     } else {
-        sqlx::query(
-            "UPDATE umbrae_space_label
-             SET wanted = false, cts = $4, label_rkey = $5, attempts = 0,
-                 next_attempt_at = clock_timestamp(), last_error = NULL,
-                 updated_at = clock_timestamp()
-             WHERE labeler_id = $1 AND subject = $2 AND val = $3",
-        )
-        .bind(labeler_id)
-        .bind(uri)
-        .bind(val)
-        .bind(cts)
-        .bind(label_rkey)
-        .execute(conn)
-        .await?;
+        unwant(conn, labeler_id, uri, val, cts, label_rkey).await
     }
+}
+
+/// The in-space copy of `val` on `uri`, if there ever was one, is no longer
+/// wanted: the label record `label_rkey` negates or restricts it. Unlike
+/// [`note`] it asks for no community, so it also holds for one no longer
+/// listed.
+///
+/// # Errors
+///
+/// A database error.
+pub async fn unwant(
+    conn: &mut PgConnection,
+    labeler_id: i64,
+    uri: &str,
+    val: &str,
+    cts: DateTime<Utc>,
+    label_rkey: &str,
+) -> Result<(), sqlx::Error> {
+    sqlx::query(
+        "UPDATE umbrae_space_label
+         SET wanted = false, cts = $4, label_rkey = $5, attempts = 0,
+             next_attempt_at = clock_timestamp(), last_error = NULL,
+             updated_at = clock_timestamp()
+         WHERE labeler_id = $1 AND subject = $2 AND val = $3",
+    )
+    .bind(labeler_id)
+    .bind(uri)
+    .bind(val)
+    .bind(cts)
+    .bind(label_rkey)
+    .execute(conn)
+    .await?;
     Ok(())
+}
+
+/// No in-space copy on any of `subjects` is wanted any more (their community
+/// was taken off labeler `labeler_id`'s list); the labels themselves stand.
+///
+/// # Errors
+///
+/// A database error.
+pub async fn unwant_all(
+    conn: &mut PgConnection,
+    labeler_id: i64,
+    subjects: &[String],
+) -> Result<(), sqlx::Error> {
+    if subjects.is_empty() {
+        return Ok(());
+    }
+    sqlx::query(
+        "UPDATE umbrae_space_label
+         SET wanted = false, attempts = 0, next_attempt_at = clock_timestamp(),
+             last_error = NULL, updated_at = clock_timestamp()
+         WHERE labeler_id = $1 AND subject = ANY($2) AND wanted",
+    )
+    .bind(labeler_id)
+    .bind(subjects)
+    .execute(conn)
+    .await?;
+    Ok(())
+}
+
+/// The in-space copies on `subjects` are wanted again (their community was put
+/// back on labeler `labeler_id`'s list) where the label record that last set
+/// them still applies the value, to everyone.
+///
+/// # Errors
+///
+/// A database error.
+pub async fn want_again(
+    conn: &mut PgConnection,
+    labeler_id: i64,
+    subjects: &[String],
+) -> Result<(), sqlx::Error> {
+    if subjects.is_empty() {
+        return Ok(());
+    }
+    sqlx::query(
+        "UPDATE umbrae_space_label s
+         SET wanted = true, attempts = 0, next_attempt_at = clock_timestamp(),
+             last_error = NULL, updated_at = clock_timestamp()
+         FROM umbrae_record r
+         WHERE s.labeler_id = $1 AND s.subject = ANY($2) AND NOT s.wanted
+           AND (s.exp IS NULL OR s.exp > clock_timestamp())
+           AND r.labeler_id = s.labeler_id AND r.collection = $3 AND r.rkey = s.label_rkey
+           AND r.value IS NOT NULL
+           AND r.value->'neg' IS DISTINCT FROM 'true'::jsonb
+           AND r.value->'audience' IS NULL",
+    )
+    .bind(labeler_id)
+    .bind(subjects)
+    .bind(records::Collection::Label.nsid())
+    .execute(conn)
+    .await?;
+    Ok(())
+}
+
+/// Whether labeler `labeler_id` ever had `val` on `uri` in-space: what a
+/// reversal is judged by once its community is no longer listed.
+///
+/// # Errors
+///
+/// A database error.
+pub async fn known(
+    conn: &mut PgConnection,
+    labeler_id: i64,
+    uri: &str,
+    val: &str,
+) -> Result<bool, sqlx::Error> {
+    sqlx::query_scalar(
+        "SELECT EXISTS (SELECT 1 FROM umbrae_space_label
+                        WHERE labeler_id = $1 AND subject = $2 AND val = $3)",
+    )
+    .bind(labeler_id)
+    .bind(uri)
+    .bind(val)
+    .fetch_one(conn)
+    .await
 }
 
 /// The in-space label record for `val` on `subject`, written by `writer`
@@ -402,14 +509,6 @@ impl Worker {
             .collect())
     }
 
-    /// Every due row of labeler `labeler_id` failed with `why`.
-    async fn fail_all(&self, labeler_id: i64, rows: &[Row], why: &str) -> Result<(), sqlx::Error> {
-        for r in rows {
-            self.failed(labeler_id, r, why).await?;
-        }
-        Ok(())
-    }
-
     async fn failed(&self, labeler_id: i64, r: &Row, why: &str) -> Result<(), sqlx::Error> {
         tracing::debug!(event = "umbrae_space_label_failed", labeler_id, why = %why);
         sqlx::query(
@@ -497,45 +596,38 @@ impl Worker {
         // A community labeler's one community, or the communities listed
         // for an Umbrae twin.
         let homes = super::community::homes(&mut conn, labeler_id).await?;
-        if homes.is_empty() {
-            return Ok(0);
-        }
-        if let Err(e) = super::community::gate(&mut conn, labeler_id).await? {
-            drop(conn);
-            self.fail_all(labeler_id, &rows, &e.to_string()).await?;
-            return Ok(0);
-        }
+        let refused = super::community::gate(&mut conn, labeler_id)
+            .await?
+            .err()
+            .map(|e| e.to_string());
         drop(conn);
-        let Some(writer) = session.writer(labeler_id) else {
-            self.fail_all(labeler_id, &rows, NO_SESSION).await?;
-            return Ok(0);
-        };
+        let writer = session.writer(labeler_id);
         let mut done = 0;
         for r in &rows {
-            // The community whose Umbrae holds the subject (a community
-            // labeler has one); its app must name the account.
-            let community = homes
-                .iter()
-                .find(|c| home(&r.subject, c).is_some())
-                .or_else(|| homes.first())
-                .cloned();
-            let Some(community) = community else {
-                continue;
-            };
-            let refused = match self.names(session, labeler_id, &community, &writer).await {
-                Ok(true) => None,
-                Ok(false) => Some(format!(
-                    "the community's app does not name {writer} as the community's labeler, so \
-                     nothing is written into community posts"
-                )),
-                Err(why) => Some(format!("the community's app could not be asked ({why})")),
-            };
-            if let Some(why) = refused {
-                self.failed(labeler_id, r, &why).await?;
+            // A delete needs the session alone (module docs).
+            if r.wanted
+                && let Some(why) = &refused
+            {
+                self.failed(labeler_id, r, why).await?;
                 continue;
             }
+            let Some(writer) = &writer else {
+                self.failed(labeler_id, r, NO_SESSION).await?;
+                continue;
+            };
+            let subject = if r.wanted {
+                match self.place(session, labeler_id, &homes, writer, r).await {
+                    Ok(s) => Some(s),
+                    Err(why) => {
+                        self.failed(labeler_id, r, &why).await?;
+                        continue;
+                    }
+                }
+            } else {
+                None
+            };
             match self
-                .one(session, labeler_id, &community, &writer, r)
+                .one(session, labeler_id, subject.as_ref(), writer, r)
                 .await?
             {
                 Ok(()) => done += 1,
@@ -543,6 +635,33 @@ impl Worker {
             }
         }
         Ok(done)
+    }
+
+    /// Where wanted row `r` is written: its subject in the Umbrae of the one
+    /// of `homes` that holds it, whose app must name `writer`. `Err` with
+    /// why nothing may be written.
+    async fn place(
+        &self,
+        session: &dyn Session,
+        labeler_id: i64,
+        homes: &[Community],
+        writer: &str,
+        r: &Row,
+    ) -> Result<SpaceRecordUri, String> {
+        let Some((community, subject)) = homes
+            .iter()
+            .find_map(|c| home(&r.subject, c).map(|s| (c, s)))
+        else {
+            return Err("the post is in no community this labeler writes in".to_owned());
+        };
+        match self.names(session, labeler_id, community, writer).await {
+            Ok(true) => Ok(subject),
+            Ok(false) => Err(format!(
+                "the community's app does not name {writer} as the community's labeler, so \
+                 nothing is written into community posts"
+            )),
+            Err(why) => Err(format!("the community's app could not be asked ({why})")),
+        }
     }
 
     /// Delete the written record `uri` by `writer` (who must be the
@@ -575,11 +694,13 @@ impl Worker {
         }
     }
 
+    /// Write or delete row `r`, `subject` ([`Worker::place`]) the post of a
+    /// wanted one.
     async fn one(
         &self,
         session: &dyn Session,
         labeler_id: i64,
-        community: &Community,
+        subject: Option<&SpaceRecordUri>,
         writer: &str,
         r: &Row,
     ) -> Result<Result<(), String>, sqlx::Error> {
@@ -595,15 +716,12 @@ impl Worker {
             }
             self.noted(labeler_id, r, None).await?;
         }
-        if !r.wanted {
+        let Some(subject) = subject else {
             return Ok(Ok(()));
-        }
-        let Some(subject) = home(&r.subject, community) else {
-            return Ok(Err("not a post in this community's Umbrae".to_owned()));
         };
         let seq = i64::from(rand_clock());
         let rkey = records::tid(Utc::now(), seq);
-        let Some((at, value)) = record(&subject, writer, &rkey, &r.val, r.cts, r.exp) else {
+        let Some((at, value)) = record(subject, writer, &rkey, &r.val, r.cts, r.exp) else {
             return Ok(Err("Umbrae's rules refuse the label record".to_owned()));
         };
         let body = json!({

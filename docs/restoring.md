@@ -18,7 +18,7 @@ The commands it uses, in order:
 | 7 | `cairn admin unfreeze <row>` | Releases a frozen push so it runs. |
 | 8 | `cairn admin restore-done` | Releases the timed reverser and the scheduler. |
 | 9 | `cairn admin retry …` | Retries failed pushes. |
-| link services | `cairn admin safelink-extract --out <file>` | Writes the link-safety history as JSON (mode `0600`). |
+| link services | `cairn admin safelink-extract --out <file>` | Writes the link-safety history as JSON (mode `0600`, also over an existing file). |
 
 Some words used below: the **outbox** is cairn's list of takedowns and
 reversals to push to PDS targets, one **row** per push; the **timed
@@ -579,7 +579,8 @@ normalization, applies the guard and the decision rule (the default unless
 `decisions` says otherwise), replaces a feed's rule by remove then add
 (repeated if a sync lands between), and records every event id it writes
 in the ledger. After a run it writes this restore's entry to the restore
-log; run it again with `"reset_done": true` once step 6 is done.
+log (if it can't, it says so and exits 1: a later restore reads that log);
+run it again with `"reset_done": true` once step 6 is done.
 
 ```json
 {"backup_name": "nightly-2026-11-01",

@@ -12,8 +12,9 @@
 //!   frame is dropped after reading its `kind`. A create whose record passes
 //!   the record checks and whose URI is a strict AT-URI is inserted unless
 //!   its URI is held (`ON CONFLICT DO NOTHING`); a delete marks the row
-//!   revoked by the record's DID unless it already is; an invalid record is
-//!   skipped with `verification_record_invalid` (the URI only).
+//!   revoked by the record's DID unless it already is; an invalid record, or
+//!   one the database refuses to store, is skipped with
+//!   `verification_record_invalid` (the URI only).
 //! - **The cursor** moves forward only, after a verification commit's row is
 //!   written; dropped frames never move it, so a reconnect replays from the
 //!   last verification commit (parity, and the mode's largest burst). Frames
@@ -22,7 +23,8 @@
 //!   reconnects; here the socket's own buffer holds the rest).
 //! - **Reconnects:** a refused, dropped or failed connection, or a write that
 //!   failed, reconnects from the stored cursor, 1 s doubling to 5 minutes
-//!   (reset once a connection delivers a frame). A connection quiet for
+//!   (reset once a connection delivers a frame that is applied or skipped,
+//!   however the connection then ends). A connection quiet for
 //!   [`PING_EVERY`] is pinged, and one that sends nothing for [`STALL`], not
 //!   even a pong, is given up.
 
@@ -85,7 +87,8 @@ pub enum Applied {
     Dropped,
     /// A create or a delete, applied; the cursor moved.
     Applied,
-    /// A create whose record or URI failed the checks: skipped.
+    /// A create whose record or URI failed the checks, or that the database
+    /// refused: skipped.
     Invalid,
 }
 
@@ -103,8 +106,8 @@ fn indexed(v: &Verifier, did: &str) -> bool {
 ///
 /// # Errors
 ///
-/// A database error: nothing moved, and the caller reconnects from the
-/// stored cursor.
+/// A database error other than a refusal of the record itself: nothing
+/// moved, and the caller reconnects from the stored cursor.
 pub async fn apply(v: &Verifier, text: &str) -> Result<Applied, sqlx::Error> {
     let frame: Value = serde_json::from_str(text).unwrap_or(Value::Null);
     if frame["kind"] != "commit" {
@@ -132,12 +135,23 @@ pub async fn apply(v: &Verifier, text: &str) -> Result<Applied, sqlx::Error> {
         Some("create") => {
             let fields = record::parse(collection, &commit["record"]);
             let cid = commit["cid"].as_str().unwrap_or_default();
-            let (Some(fields), true, false) = (fields, record::strict_uri(&uri), cid.is_empty())
+            let (Some(fields), true, true) =
+                (fields, record::strict_uri(&uri), record::cid_ok(cid))
             else {
                 tracing::warn!(event = "verification_record_invalid", uri = %uri);
                 return Ok(Applied::Invalid);
             };
-            store::insert_indexed(v.pool(), &uri, cid, did, &fields).await?;
+            match store::insert_indexed(v.pool(), &uri, cid, did, &fields).await {
+                Ok(_) => {}
+                // Read again it would be refused again, and hold every later
+                // frame back.
+                Err(e) if store::refused(&e) => {
+                    tracing::warn!(event = "verification_record_invalid", uri = %uri,
+                        error = %crate::error::Error::from(e));
+                    return Ok(Applied::Invalid);
+                }
+                Err(e) => return Err(e),
+            }
         }
         Some("delete") => {
             store::revoke_indexed(v.pool(), &uri, did).await?;
@@ -148,8 +162,14 @@ pub async fn apply(v: &Verifier, text: &str) -> Result<Applied, sqlx::Error> {
     Ok(Applied::Applied)
 }
 
-/// One connection: until it ends. Whether it delivered a frame.
-async fn session(v: &Verifier, base: &Url, policy: FetchPolicy) -> Result<bool, String> {
+/// One connection: until it ends. `got` is set once it has delivered a
+/// frame that was dealt with, however it ends.
+async fn session(
+    v: &Verifier,
+    base: &Url,
+    policy: FetchPolicy,
+    got: &mut bool,
+) -> Result<(), String> {
     let cursor = store::cursor(v.pool()).await.map_err(|e| {
         format!(
             "the cursor could not be read: {}",
@@ -169,7 +189,6 @@ async fn session(v: &Verifier, base: &Url, policy: FetchPolicy) -> Result<bool, 
         h.jetstream_connected = true;
         h.jetstream_error = None;
     });
-    let mut any = false;
     let mut heard = Instant::now();
     loop {
         let Ok(next) = timeout(PING_EVERY, ws.next()).await else {
@@ -189,7 +208,6 @@ async fn session(v: &Verifier, base: &Url, policy: FetchPolicy) -> Result<bool, 
             Ok(_) => continue,
             Err(e) => return Err(format!("the connection failed: {e}")),
         };
-        any = true;
         v.note(|h| h.jetstream_last_frame = Some(Utc::now()));
         if let Err(e) = apply(v, &text).await {
             return Err(format!(
@@ -197,20 +215,21 @@ async fn session(v: &Verifier, base: &Url, policy: FetchPolicy) -> Result<bool, 
                 crate::error::Error::from(e)
             ));
         }
+        *got = true;
     }
-    Ok(any)
+    Ok(())
 }
 
 /// Run the listener for good.
 pub async fn run(v: Arc<Verifier>, base: Url, policy: FetchPolicy) {
     let mut backoff = BACKOFF_START;
     loop {
-        let r = session(&v, &base, policy).await;
-        let why = match &r {
-            Ok(_) => "the jetstream closed the connection".to_owned(),
-            Err(e) => e.clone(),
+        let mut got = false;
+        let why = match session(&v, &base, policy, &mut got).await {
+            Ok(()) => "the jetstream closed the connection".to_owned(),
+            Err(e) => e,
         };
-        if matches!(r, Ok(true)) {
+        if got {
             backoff = BACKOFF_START;
         }
         tracing::warn!(event = "verification_listener_disconnected", why = %why);

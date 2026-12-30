@@ -207,3 +207,40 @@ async fn the_appeal_on_behalf(pool: PgPool) {
         "{body}"
     );
 }
+
+/// A list longer than a page links its next page, which shows the rest.
+#[crate::testing::cairn_test]
+async fn a_long_list_is_paged(pool: PgPool) {
+    let e = env(&pool, false).await;
+    let t = signed_in_as(&pool, TRIAGE, Role::Triage).await;
+    let other = TestSubject::public_post("did:plc:someoneelsezaaaaaaaaaaaa", "9");
+    let mut ids = Vec::new();
+    for _ in 0..51 {
+        let mut f = ReportFixture::new(&other);
+        f.reporter = AUTHOR.into();
+        ids.push(f.insert(&pool).await.0);
+    }
+    let shown = |html: &str| -> Vec<i64> {
+        ids.iter()
+            .copied()
+            .filter(|i| html.contains(&format!("href=\"/ui/reports/{i}\">")))
+            .collect()
+    };
+    let (s, html) = e.get(&tab(AUTHOR), &t).await;
+    assert_eq!(s, 200, "{html}");
+    let first = shown(&html);
+    assert_eq!(first.len(), 50);
+    let to = html
+        .split("<a class=\"next\" href=\"")
+        .nth(1)
+        .and_then(|r| r.split('"').next())
+        .expect("a next page")
+        .to_owned();
+    assert!(to.ends_with("#inbox-reports"), "{to}");
+    let (s, html) = e.get(to.split('#').next().unwrap(), &t).await;
+    assert_eq!(s, 200, "{html}");
+    let rest = shown(&html);
+    assert_eq!(rest.len(), 1);
+    assert!(!first.contains(&rest[0]));
+    assert!(!html.contains("More reports"), "the last page");
+}

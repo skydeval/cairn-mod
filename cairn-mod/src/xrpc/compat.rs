@@ -461,9 +461,10 @@ pub async fn subject_labels(
                      WHERE src = ANY($1) AND {}
                      ORDER BY src, cid, val, id DESC
                  ) latest
-                 WHERE NOT neg AND (exp IS NULL OR exp::timestamptz > clock_timestamp())
+                 WHERE NOT neg AND (exp IS NULL OR {} > clock_timestamp())
                  ORDER BY id",
-                p.render(2)
+                p.render(2),
+                crate::model::labels::store::exp_time_sql("exp")
             ))
             .bind(&srcs),
         )

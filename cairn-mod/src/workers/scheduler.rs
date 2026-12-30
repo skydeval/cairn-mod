@@ -54,6 +54,12 @@
 //! failed email transaction logs `scheduled_action_email_lost`, and
 //! `email_sent_unrecorded` when the email was delivered.
 //!
+//! The takedown's transaction marks the email due (`email_due`), and the
+//! mark is cleared with the send's intent row, just before the send. An
+//! email whose turn never came (cairn stopped in between) is therefore sent
+//! by the next pass (`Scheduler::send_waiting_emails`), unless the
+//! takedown no longer stands; one that may have been sent never is again.
+//!
 //! **One clock.** `T` and every stamp are database clock reads; the
 //! process clock only paces (the 30 s reverser wait, the hourly log).
 
@@ -253,6 +259,23 @@ pub struct FiredEmail {
     pub mod_tool: Option<Vec<u8>>,
 }
 
+impl FiredEmail {
+    /// The email of `row`, fired as event `event_id`.
+    fn of(row: &Row, event_id: i64) -> Self {
+        let action = row.takedown();
+        Self {
+            labeler_id: row.labeler_id,
+            row_id: row.id,
+            event_id,
+            did: row.did.clone(),
+            created_by: row.created_by.clone(),
+            subject: action.email_subject.unwrap_or_default(),
+            content: action.email_content.unwrap_or_default(),
+            mod_tool: row.mod_tool.clone(),
+        }
+    }
+}
+
 /// What a pass did.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct PassReport {
@@ -358,6 +381,7 @@ where
             .fetch_one(self.pool())
             .await?;
         report.at = Some(t);
+        self.send_waiting_emails().await?;
         let due: Vec<Row> = sqlx::query_as(&format!(
             "SELECT {COLUMNS} FROM scheduled_action
              WHERE status = 'pending' AND (execute_at <= $1 OR execute_after <= $1)
@@ -565,17 +589,8 @@ where
                     p.kick();
                 }
                 if action.has_email() {
-                    let email = FiredEmail {
-                        labeler_id: row.labeler_id,
-                        row_id: row.id,
-                        event_id: emitted.event_id,
-                        did: row.did.clone(),
-                        created_by: row.created_by.clone(),
-                        subject: action.email_subject.clone().unwrap_or_default(),
-                        content: action.email_content.clone().unwrap_or_default(),
-                        mod_tool: row.mod_tool.clone(),
-                    };
-                    self.send_email(&email).await;
+                    self.send_email(&FiredEmail::of(row, emitted.event_id))
+                        .await;
                 }
                 Ok(Fire::Fired(emitted.event_id))
             }
@@ -583,58 +598,122 @@ where
         }
     }
 
+    /// The emails still due from an earlier pass (module docs), oldest
+    /// first, each as one unit on the stop's tracker.
+    ///
+    /// # Errors
+    ///
+    /// A database error reading them or their takedowns.
+    async fn send_waiting_emails(&self) -> Result<(), sqlx::Error> {
+        let rows: Vec<Row> = sqlx::query_as(&format!(
+            "SELECT {COLUMNS} FROM scheduled_action
+             WHERE email_due AND status = 'executed' ORDER BY id"
+        ))
+        .fetch_all(self.pool())
+        .await?;
+        for row in rows {
+            if self.stop().is_stopping() {
+                break;
+            }
+            let stands: bool = sqlx::query_scalar(&format!(
+                "SELECT coalesce((SELECT takendown FROM moderation_subject_status
+                                  WHERE did = $1 AND {} AND labeler_id = $2), false)",
+                crate::model::subject::sql::account_status_sql("")
+            ))
+            .bind(&row.did)
+            .bind(row.labeler_id)
+            .fetch_one(self.pool())
+            .await?;
+            if !stands || !row.takedown().has_email() {
+                sqlx::query("UPDATE scheduled_action SET email_due = false WHERE id = $1")
+                    .bind(row.id)
+                    .execute(self.pool())
+                    .await?;
+                tracing::info!(event = "scheduled_action_email_dropped", id = row.id, did = %row.did);
+                continue;
+            }
+            let email = FiredEmail::of(&row, row.execution_event_id.unwrap_or_default());
+            tracing::info!(event = "scheduled_action_email_resumed", id = row.id, did = %row.did);
+            let me = self.clone();
+            let unit = self
+                .stop()
+                .spawn(async move { me.send_email(&email).await });
+            if let Err(e) = unit.await {
+                tracing::error!(event = "scheduled_action_email_lost", id = row.id, error = %e);
+            }
+        }
+        Ok(())
+    }
+
+    /// Take the row's email: no longer due, and with a send path its intent
+    /// row (no host yet: the send resolves it), in one transaction. `None`
+    /// when it was not due; else the intent row's id, if one was written.
+    async fn take_email(&self, email: &FiredEmail) -> Result<Option<Option<i64>>, sqlx::Error> {
+        let mut tx = crate::db::begin(self.pool()).await?;
+        let due = sqlx::query(
+            "UPDATE scheduled_action SET email_due = false WHERE id = $1 AND email_due",
+        )
+        .bind(email.row_id)
+        .execute(&mut *tx)
+        .await?
+        .rows_affected()
+            == 1;
+        if !due {
+            tx.rollback().await?;
+            return Ok(None);
+        }
+        let id = if self.route.mailer.is_some() {
+            let row = NewIntent {
+                kind: Kind::Email,
+                labeler_id: email.labeler_id,
+                subject_did: &email.did,
+                subject_uri: None,
+                host: None,
+                created_by: &email.created_by,
+            };
+            Some(intent::insert_in(&mut tx, self.stop().serve_id(), &row).await?)
+        } else {
+            None
+        };
+        tx.commit().await?;
+        Ok(Some(id))
+    }
+
     /// A fired row's email: the send, outside every
     /// transaction, then its `modEventEmail` in its own transaction. Neither
     /// changes the row's outcome: the takedown stands whatever happens here.
     async fn send_email(&self, email: &FiredEmail) {
-        // The stopping flag, then the intent row (no host yet: the send
-        // resolves it), immediately before the send. Stopping, or a row
-        // that could not be written: no mail, and the event is written
-        // undelivered; the fire's takedown stands.
-        let mut intent_id = None;
+        // The stopping flag, then the email taken ([`Self::take_email`]),
+        // immediately before the send. Stopping, or an email that could not
+        // be taken: nothing is sent, and the email stays due.
+        if self.stop().is_stopping() {
+            tracing::info!(event = "scheduled_action_email_waits", id = email.row_id, did = %email.did);
+            return;
+        }
+        let intent_id = match self.take_email(email).await {
+            Ok(Some(id)) => id,
+            Ok(None) => return,
+            Err(e) => {
+                tracing::warn!(
+                    event = "scheduled_action_email_waits",
+                    id = email.row_id,
+                    did = %email.did,
+                    error = %crate::error::Error::from(e),
+                );
+                return;
+            }
+        };
         let sent = match &self.route.mailer {
-            _ if self.stop().is_stopping() => Sent {
-                outcome: Outcome::NotDelivered(NotDelivered::Stopping),
-                host: None,
-            },
-            Some(m) => match intent::insert(
-                self.pool(),
-                self.stop().serve_id(),
-                &NewIntent {
-                    kind: Kind::Email,
-                    labeler_id: email.labeler_id,
-                    subject_did: &email.did,
-                    subject_uri: None,
-                    host: None,
-                    created_by: &email.created_by,
-                },
-            )
-            .await
-            {
-                Ok(id) => {
-                    intent_id = Some(id);
-                    m.send(EmailRequest {
-                        recipient_did: &email.did,
-                        subject: &email.subject,
-                        content: &email.content,
-                        wait: SCHEDULER_WAIT,
-                        resolved: None,
-                    })
-                    .await
-                }
-                Err(e) => {
-                    tracing::error!(
-                        event = "scheduled_action_email_lost",
-                        id = email.row_id,
-                        did = %email.did,
-                        error = %crate::error::Error::from(e),
-                    );
-                    Sent {
-                        outcome: Outcome::NotDelivered(NotDelivered::Network),
-                        host: None,
-                    }
-                }
-            },
+            Some(m) => {
+                m.send(EmailRequest {
+                    recipient_did: &email.did,
+                    subject: &email.subject,
+                    content: &email.content,
+                    wait: SCHEDULER_WAIT,
+                    resolved: None,
+                })
+                .await
+            }
             // `cairn serve` always gives the route a send path; without one
             // nothing is sent, and the event records that.
             None => {

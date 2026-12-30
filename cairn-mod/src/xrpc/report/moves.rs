@@ -11,7 +11,7 @@
 //!   re-locking and re-checking both queues; the last batch moves every
 //!   non-closed report still there and soft-deletes the queue in the same
 //!   transaction. Not atomic (a deliberate divergence from Ozone).
-//! - `reassignQueue` (triage+): the target is `-1` or a live, enabled
+//! - `reassignQueue` (`cases.triage`): the target is `-1` or a live, enabled
 //!   queue (`400 QueueNotFound`, `400 QueueDisabled`); under the report's
 //!   lock, `400 ReportNotFound`, `400 ReportClosed`, `400
 //!   AlreadyInTargetQueue`; `open → queued` into a queue, `queued → open`
@@ -36,7 +36,7 @@ use serde::Deserialize;
 use serde_json::json;
 use sqlx::PgPool;
 
-use super::reads::member;
+use super::reads::{member, triage_member};
 use super::views::{report_by_id, report_view};
 #[cfg(test)]
 use crate::auth::roles::Role;
@@ -370,7 +370,7 @@ pub async fn reassign_queue(
     headers: HeaderMap,
     body: Bytes,
 ) -> Response {
-    let (did, role) = match member(&st, &headers, REASSIGN_QUEUE).await {
+    let (did, role) = match triage_member(&st, &headers, REASSIGN_QUEUE).await {
         Ok(c) => c,
         Err(e) => return e.into_response(),
     };
@@ -572,7 +572,7 @@ pub async fn route_reports_as(
             "startReportId must be less than or equal to endReportId",
         ));
     }
-    if end - start + 1 > MAX_ROUTE {
+    if end.checked_sub(start).is_none_or(|n| n >= MAX_ROUTE) {
         return Err(XrpcError::bad_request(
             "OutOfRange",
             format!("Cannot route more than {MAX_ROUTE} reports at a time"),

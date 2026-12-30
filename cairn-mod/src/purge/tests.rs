@@ -901,3 +901,107 @@ async fn the_fresh_check_reads_plc_then_the_named_pds() {
     // Every check fetched the document afresh (none came from the cache).
     assert_eq!(stub.requests_to(&plc).len(), 5);
 }
+
+/// Refuse every write of a kind that `check` (a constraint on `table`) does
+/// not allow, rows already there left alone.
+async fn refuse(pool: &PgPool, table: &str, check: &str) {
+    sqlx::query(&format!(
+        "ALTER TABLE {table} ADD CONSTRAINT refused_by_the_test CHECK ({check}) NOT VALID"
+    ))
+    .execute(pool)
+    .await
+    .unwrap();
+}
+
+/// One DID's purge that ends in an error is put off, unmarked, and the DIDs
+/// after it are purged.
+#[crate::testing::cairn_test]
+async fn a_purge_that_fails_holds_up_no_other(pool: PgPool) {
+    const FIRST: &str = "did:plc:2222failspurgezaaaaaaaaa";
+    seed(&pool).await;
+    confirmed_ago(&pool, 2).await;
+    sqlx::query(
+        "INSERT INTO tracked_account (did, deleted_seen_at, deleted_confirmed_at)
+         VALUES ($1, clock_timestamp() - interval '2 days', clock_timestamp() - interval '2 days')",
+    )
+    .bind(FIRST)
+    .execute(&pool)
+    .await
+    .unwrap();
+    refuse(
+        &pool,
+        "tracked_account",
+        &format!("did <> '{FIRST}' OR purged_at IS NULL"),
+    )
+    .await;
+    let fake = Fake::new(Answer::RepoGone);
+    let r = purge_pass(&pool, &fake, 1).await.unwrap();
+    assert_eq!(r, [(DID.to_owned(), Purge::Purged)]);
+    let (marked, later): (bool, bool) = sqlx::query_as(
+        "SELECT purging_at IS NOT NULL, purge_next_at > clock_timestamp()
+         FROM tracked_account WHERE did = $1",
+    )
+    .bind(FIRST)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!((marked, later), (false, true));
+    assert!(purge_pass(&pool, &fake, 1).await.unwrap().is_empty());
+}
+
+/// A check whose answer cannot be written is put off, and the later ones run.
+#[crate::testing::cairn_test]
+async fn a_check_that_fails_holds_up_no_other(pool: PgPool) {
+    const FIRST: &str = "did:plc:2222failscheckzaaaaaaaaa";
+    for (did, ago) in [(FIRST, 2), (DID, 1)] {
+        sqlx::query(
+            "INSERT INTO tracked_account (did, deleted_seen_at, purge_check_due)
+             VALUES ($1, clock_timestamp(), clock_timestamp() - make_interval(mins => $2))",
+        )
+        .bind(did)
+        .bind(ago)
+        .execute(&pool)
+        .await
+        .unwrap();
+    }
+    refuse(
+        &pool,
+        "tracked_account",
+        &format!("did <> '{FIRST}' OR deleted_confirmed_at IS NULL"),
+    )
+    .await;
+    let fake = Fake::new(Answer::RepoGone);
+    assert_eq!(run_checks(&pool, &fake).await.unwrap(), 2);
+    assert_eq!(marks(&pool).await, (true, true, false, false));
+    assert_eq!(run_checks(&pool, &fake).await.unwrap(), 0, "put off");
+}
+
+/// An answer made for an older owed check settles nothing: the frame that
+/// owed the newer one is still answered.
+#[crate::testing::cairn_test]
+async fn an_older_answer_leaves_a_newer_owed_check(pool: PgPool) {
+    let owed: DateTime<Utc> = sqlx::query_scalar(
+        "INSERT INTO tracked_account (did, deleted_seen_at, purge_check_due)
+         VALUES ($1, clock_timestamp(), clock_timestamp() - interval '1 minute')
+         RETURNING purge_check_due",
+    )
+    .bind(DID)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    // A frame during the check.
+    sqlx::query("UPDATE tracked_account SET purge_check_due = clock_timestamp() WHERE did = $1")
+        .bind(DID)
+        .execute(&pool)
+        .await
+        .unwrap();
+    assert!(
+        !apply_answer(&pool, DID, Answer::RepoGone, Some(owed))
+            .await
+            .unwrap()
+    );
+    assert_eq!(marks(&pool).await, (true, false, false, false));
+    let fake = Fake::new(Answer::RepoGone);
+    assert_eq!(run_checks(&pool, &fake).await.unwrap(), 1, "still owed");
+    assert_eq!(marks(&pool).await, (true, true, false, false));
+}

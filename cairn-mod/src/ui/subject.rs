@@ -671,9 +671,10 @@ async fn labels(
              LEFT JOIN labeler_identity i ON i.did = latest.src
              LEFT JOIN labeler l ON l.id = i.labeler_id
              WHERE NOT latest.neg
-               AND (latest.exp IS NULL OR latest.exp::timestamptz > clock_timestamp())
+               AND (latest.exp IS NULL OR {} > clock_timestamp())
              ORDER BY l.id NULLS LAST, i.side = 'kryphocron', latest.src, latest.id",
-            on.render(1)
+            on.render(1),
+            crate::model::labels::store::exp_time_sql("latest.exp")
         )))
         .fetch_all(conn)
         .await?;
@@ -906,7 +907,9 @@ async fn record_parts(
          LEFT JOIN report_snapshot r ON r.event_id = e.id
          LEFT JOIN report t ON t.event_id = e.id
          LEFT JOIN report_queue q ON q.id = t.queue_id
-         LEFT JOIN member_effective m ON m.did = t.assigned_to AND m.labeler_id = 1
+         LEFT JOIN member_effective m ON m.did = t.assigned_to
+              AND m.labeler_id = coalesce(
+                  (SELECT l.umbrae_twin_of FROM labeler l WHERE l.id = $3), $3)
          WHERE e.action = 'modEventReport' AND e.subject_did = $1
            AND (e.subject_uri = $2 OR e.subject_uri = cairn_umbrae_legacy($2))
            AND e.labeler_id = $3

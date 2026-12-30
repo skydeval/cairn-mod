@@ -10,7 +10,8 @@
 //!
 //! A cycle reads `T0 = clock_timestamp()`; today and yesterday are its UTC
 //! date and the day before. It computes today ([`Mode::Today`]), then,
-//! whether or not that failed, finalizes yesterday when its aggregate row
+//! whether or not that failed (each step for every labeler, one labeler's
+//! failure logged and the later ones computed), finalizes yesterday when its aggregate row
 //! is missing or not `finalized` and both gates hold:
 //!
 //! - **router:** no `modEventReport` event with an id above
@@ -162,6 +163,34 @@ async fn umbrae_ids(pool: &PgPool) -> Result<HashSet<i64>, sqlx::Error> {
     Ok(ids.into_iter().collect())
 }
 
+/// Log labeler `labeler_id`'s failure and keep the first in `failed`. An
+/// error when the database cannot be reached: the later labelers would fail
+/// too.
+fn note_failure(
+    failed: &mut Option<sqlx::Error>,
+    labeler_id: i64,
+    umbrae: bool,
+    e: sqlx::Error,
+) -> Result<(), sqlx::Error> {
+    if crate::error::unavailable_sqlstate(&e).is_some() {
+        return Err(e);
+    }
+    let code = e
+        .as_database_error()
+        .and_then(|d| d.code())
+        .map_or_else(|| "none".to_owned(), std::borrow::Cow::into_owned);
+    crate::labeler_log!(
+        umbrae,
+        WARN,
+        event = "stats_labeler_failed",
+        labeler_id,
+        sqlstate = %code,
+        "a labeler's stats were not computed; the others go on"
+    );
+    failed.get_or_insert(e);
+    Ok(())
+}
+
 fn set_gauge(name: &'static str, v: f64) {
     metrics::gauge!(name).set(v);
 }
@@ -178,28 +207,33 @@ impl StatsComputer {
     }
 
     /// Yesterday's step at `t0` (module docs) for every moderation labeler,
-    /// each on its own; the primary's outcome is returned
-    /// (the first labeler's error stops the step). The pending gauge is 1
-    /// while the router gate warns for any.
+    /// each on its own; the primary's outcome is returned. One labeler's
+    /// error does not stop the later ones; the step then fails with the
+    /// first. The pending gauge is 1 while the router gate warns for any.
     ///
     /// # Errors
     ///
-    /// A database error.
+    /// A database error: some labeler's day was not finalized.
     pub async fn finalize_yesterday(&self, t0: DateTime<Utc>) -> Result<Finalization, sqlx::Error> {
         let mut first = None;
         let mut warned_any = false;
+        let mut failed = None;
         let umbrae = umbrae_ids(&self.pool).await?;
         for l in moderation_labelers(&self.pool).await? {
-            let f = self
-                .finalize_yesterday_of(l, t0, umbrae.contains(&l))
-                .await?;
+            let f = match self.finalize_yesterday_of(l, t0, umbrae.contains(&l)).await {
+                Ok(f) => f,
+                Err(e) => {
+                    note_failure(&mut failed, l, umbrae.contains(&l), e)?;
+                    continue;
+                }
+            };
             // The gauge counts public labelers only.
             warned_any |=
                 !umbrae.contains(&l) && matches!(f, Finalization::RouterBehind { warned: true });
             first.get_or_insert(f);
         }
         set_gauge(PENDING_GAUGE, if warned_any { 1.0 } else { 0.0 });
-        Ok(first.unwrap_or(Finalization::AlreadyFinal))
+        failed.map_or(Ok(first.unwrap_or(Finalization::AlreadyFinal)), Err)
     }
 
     /// Labeler `labeler_id`'s yesterday step at `t0`.
@@ -268,14 +302,19 @@ impl StatsComputer {
     }
 
     /// Today's computation for every moderation labeler: the rows written.
+    /// As [`StatsComputer::finalize_yesterday`], one labeler's error does not
+    /// stop the later ones.
     async fn compute_today(&self, today: NaiveDate) -> Result<u64, sqlx::Error> {
         let mut written = 0;
+        let mut failed = None;
+        let umbrae = umbrae_ids(&self.pool).await?;
         for l in moderation_labelers(&self.pool).await? {
-            written += compute_date(&self.pool, l, today, &Mode::Today)
-                .await?
-                .written;
+            match compute_date(&self.pool, l, today, &Mode::Today).await {
+                Ok(c) => written += c.written,
+                Err(e) => note_failure(&mut failed, l, umbrae.contains(&l), e)?,
+            }
         }
-        Ok(written)
+        failed.map_or(Ok(written), Err)
     }
 
     /// One cycle.

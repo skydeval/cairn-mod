@@ -525,6 +525,15 @@ own proxy, load balancer or CDN.
   `/xrpc/tools.ozone.report.refreshStats`, and the UI's `/ui/email/`,
   `/ui/analytics/refresh` and `/ui/workspace/run/` posts. Other routes
   keep the proxy's defaults.
+- **Pass the client's address in `X-Forwarded-For`**, as the last entry, as
+  the shipped templates do. cairn reads it to limit what one address can
+  take up: 50 label stream connections and 20 pending sign-ins. (An IPv6
+  address counts as its /64. Behind Cloudflare, cairn uses its
+  `CF-Connecting-IP` header.) Without it only the limits on the total apply.
+- **Allow request bodies of 6 MB** on the hosts that proxy everything: a
+  link feed's `tools.ozone.safelink.syncSource` may send 5 MiB. nginx's
+  default is 1 MiB, so the template sets `client_max_body_size 6m`. Caddy
+  has no limit.
 - **WebSockets:** `subscribeLabels` is a WebSocket on every labeler host.
   Pass the upgrade through, with a long read timeout (the nginx template
   uses one hour).
@@ -616,7 +625,7 @@ also a startup error, because keys must be files.
 | `[database]` | `url_env` | `CAIRN_DATABASE_URL` | The environment variable that holds the database URL. Strict. |
 | `[prism]` | `did` | none | The appview's DID. Strict. Without it cairn runs with no appview: every call to the appview fails as it does while the appview is unreachable, and no caller is taken for the appview. |
 | | `url` | from the appview's DID document | If set, it must equal the `#bsky_appview` endpoint in that document, or every read from the appview fails. Strict. |
-| | `restore_grace_hours` | 25 | Keep it one hour above the appview's `restore_wait_hours`. See [Integrations](integrations.md#prism). |
+| | `restore_grace_hours` | 25 | Keep it one hour above the appview's `restore_wait_hours`. At most 87600. See [Integrations](integrations.md#prism). |
 | | `umbrae_posts` | `"off"` | `"read"` lets cairn read Umbrae posts from the appview. Set it when the appview serves them to cairn. See [Integrations](integrations.md#umbrae). |
 | `[umbrae]` | `enabled` | `false` | Turns Umbrae on. Needs a build with [Umbrae support](#umbrae-support-in-the-build); `true` on a build without it exits 78. |
 | `[labelers]` | `key_dir` | none | The key directory. Without it, no labeler can be added. See [Labelers](labelers.md#the-key-directory). |
@@ -651,7 +660,7 @@ also a startup error, because keys must be files.
 | | `online_excluded_dids` | `[]` | Accounts never listed as online. Strict. |
 | `[strikes]` | `suspension` | none | Strike thresholds, `"count:hours,…"`. See [Moderating](moderating.md#strikes-and-standing). Strict. |
 | `[tags]` | `report_tags_disabled` | `false` | Turns off the `report:*` auto-tags. Strict. |
-| `[stats]` | `computer_interval_minutes` | 15 | How often report statistics are computed; 0 or less turns the computer off. Strict. |
+| `[stats]` | `computer_interval_minutes` | 15 | How often report statistics are computed; 0 or less turns the computer off; at most 2147483647. Strict. |
 | | `reporter_window_days` | 180 | The window for a reporter's statistics; at least 1. Strict. |
 | | `finalize_after_minutes` | 5 | Yesterday's figures become final no earlier than this long after midnight UTC; 0 to 1439. Strict. |
 | `[ui]` | `oauth_key_path` | required | The OAuth client key: a P-256 key as 64 hex characters, with the signing keys' file rules. Strict. |
@@ -834,7 +843,8 @@ an alert:
 | `cairn_stats_last_success_timestamp_seconds` | more than two intervals old |
 | `cairn_stats_finalization_pending` | 1 |
 | `cairn_relay_connected{relay}`, `cairn_relay_lag_seconds{relay}` | no relay connected, or lag growing |
-| `cairn_outbox_dead`, `cairn_outbox_reconcile_failed` | above 0: a push to a PDS has given up |
+| `cairn_outbox_dead`, `cairn_outbox_reconcile_failed` | above 0: a push to a PDS has given up, after ten refusals or a day with no answer |
+| `cairn_outbox_unanswered` | above 0 for long: a PDS isn't answering, and its takedowns and reversals wait |
 | `cairn_cdn_invalidations{sender,state}` | `state="failed"` above 0 |
 
 The UI's status header shows the rest to the team: the mode, restore
@@ -1049,7 +1059,7 @@ error.
 | Command | What it does |
 |---|---|
 | `cairn serve [--listen <addr>]` | Runs the service. Exactly one per database. |
-| `cairn migrate [--owner <did\|handle>]` | Applies the migrations and builds their indexes. Run it before the first start and after every update. `--owner` names the first owner on an empty database. |
+| `cairn migrate [--owner <did\|handle>]` | Applies the migrations and builds their indexes. Run it before the first start and after every update. `--owner` names the first owner on an empty database; naming an existing member makes them the owner and enables them. |
 | `cairn migrate --contract` | Once, before adding a second moderation labeler. See [above](#before-adding-a-second-moderation-labeler). |
 | `cairn publish-service-record` | Publishes a labeler's records from the host. See [Labelers](labelers.md#publishing-from-the-command-line). |
 | `cairn import ozone …` | Imports a stopped Ozone's database into an empty cairn. See [below](#cairn-import-ozone). |
@@ -1097,7 +1107,7 @@ says an identity can't sign.
 | Command | What it does |
 |---|---|
 | `cairn admin key list [--identity <did>]` | Every identity's keys and states; whether it can sign and why not; key files the database doesn't know; keys left half-generated by a crash; and **lost identities**, whose files name a DID this database doesn't know. |
-| `cairn admin key adopt <did> <file> [--yes]` | Makes a key file the identity's active key. Any other active key is retired. |
+| `cairn admin key adopt <did> <file> [--yes]` | Makes a key file the identity's active key. Any other active key is retired. After adopting the primary labeler's key, restart cairn: its own calls to other services are signed with the old key until then. |
 | `cairn admin key dismiss <did> <file>` | Records a key file as dismissed, so it no longer stops the identity from signing. The file is kept. |
 | `cairn admin key forget <did>` | Acknowledges a lost identity, so the status header stops naming it. |
 

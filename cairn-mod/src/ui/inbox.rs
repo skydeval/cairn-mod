@@ -23,6 +23,8 @@
 //!   filters, and the three unread counts.
 //! - **Preferences**: read-only.
 //!
+//! The three lists are paged ("More" links, one section at a time).
+//!
 //! **Appeal on behalf** ([`appeal`], `POST /ui/inbox/appeal`, CSRF): on an
 //! actioned subject the author could appeal now (`availableActions`), and on
 //! the subject screen of a subject with an appealable action ([`form_for`]):
@@ -86,6 +88,12 @@ pub struct InboxQuery {
     pub unread: String,
     /// `appealed` after an appeal on behalf.
     pub notice: String,
+    /// The actioned subjects' page cursor.
+    pub subjects_cursor: String,
+    /// The reports filed' page cursor.
+    pub reports_cursor: String,
+    /// The notifications' page cursor.
+    pub notifications_cursor: String,
 }
 
 /// One action on an actioned subject's history.
@@ -213,10 +221,16 @@ pub struct InboxView {
     pub sort: String,
     /// Their sort direction.
     pub direction: String,
+    /// The next page of actioned subjects, or empty.
+    pub subjects_next: String,
     /// The reports filed.
     pub filed: Vec<FiledLine>,
+    /// The next page of reports filed, or empty.
+    pub filed_next: String,
     /// The notifications.
     pub notifications: Vec<NotificationLine>,
+    /// The next page of notifications, or empty.
+    pub notifications_next: String,
     /// Their section filter.
     pub section: String,
     /// Their reason filter.
@@ -433,6 +447,30 @@ async fn inbox_labeler(st: &UiState, labeler_id: i64) -> Result<InboxLabeler, sq
 }
 
 impl InboxView {
+    /// The link to the page after the listed `answer` (its `cursor`), as the
+    /// query's `key`, with every section's filters, at the section `anchor`;
+    /// empty when it is the last. The other sections start at their first
+    /// page again.
+    fn next_page(&self, key: &str, answer: &Value, anchor: &str) -> String {
+        let Some(c) = answer["cursor"].as_str() else {
+            return String::new();
+        };
+        let to = super::screens::href(
+            INBOX_PATH,
+            &[
+                ("did", self.did.as_str()),
+                ("filter", self.filter.as_str()),
+                ("sort", self.sort.as_str()),
+                ("direction", self.direction.as_str()),
+                ("section", self.section.as_str()),
+                ("reason", self.reason.as_str()),
+                ("unread", if self.unread { "true" } else { "" }),
+                (key, c),
+            ],
+        );
+        format!("{to}#{anchor}")
+    }
+
     /// Read the tab for `did` in labeler `labeler_id`'s case space as member
     /// `member` (read-only: no watermark, no row).
     ///
@@ -490,9 +528,11 @@ impl InboxView {
                 ("filter", v.filter.as_str()),
                 ("sortField", v.sort.as_str()),
                 ("sortDirection", v.direction.as_str()),
+                ("cursor", q.subjects_cursor.as_str()),
             ]),
         )
         .await?;
+        v.subjects_next = v.next_page("subjects_cursor", &list, "inbox-subjects");
         let mut conn = pool.acquire().await?;
         for item in list["subjects"].as_array().into_iter().flatten() {
             let subject = subject_of(&item["subject"]);
@@ -552,7 +592,14 @@ impl InboxView {
             });
         }
 
-        let filed = reports::list(pool, &scope, did, &params(&[])).await?;
+        let filed = reports::list(
+            pool,
+            &scope,
+            did,
+            &params(&[("cursor", q.reports_cursor.as_str())]),
+        )
+        .await?;
+        v.filed_next = v.next_page("reports_cursor", &filed, "inbox-reports");
         for item in filed["reports"].as_array().into_iter().flatten() {
             let id = item["id"].as_i64().unwrap_or_default();
             let id_text = id.to_string();
@@ -596,9 +643,11 @@ impl InboxView {
                 ("section", v.section.as_str()),
                 ("reasons", v.reason.as_str()),
                 ("unreadOnly", unread),
+                ("cursor", q.notifications_cursor.as_str()),
             ]),
         )
         .await?;
+        v.notifications_next = v.next_page("notifications_cursor", &notes, "inbox-notifications");
         for n in notes["notifications"].as_array().into_iter().flatten() {
             let t = &n["target"];
             let mut target = subject_of(&t["subject"]);

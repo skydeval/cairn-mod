@@ -94,9 +94,12 @@ fn unpack_cursor(token: &str) -> Result<Key, XrpcError> {
 }
 
 fn pack_cursor(k: &Key) -> String {
-    URL_SAFE_NO_PAD.encode(
-        json!({"id": k.id, "createdAt": time(k.created_at), "source": k.source}).to_string(),
-    )
+    // To the microsecond, as stored: cut short, the rows of the same
+    // millisecond would not come after it.
+    let at = k
+        .created_at
+        .to_rfc3339_opts(chrono::SecondsFormat::Micros, true);
+    URL_SAFE_NO_PAD.encode(json!({"id": k.id, "createdAt": at, "source": k.source}).to_string())
 }
 
 /// Whether a `modTool` view says it is automated
@@ -378,11 +381,67 @@ pub async fn query_moderator_activity(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::auth::roles::Role;
+    use crate::testing::fixtures::{ReportFixture, TestSubject};
+
+    /// Rows written at one time (`closeReports` stamps a whole batch with
+    /// one), and others in the same millisecond, are each listed once across
+    /// the pages.
+    #[crate::testing::cairn_test]
+    async fn rows_of_one_microsecond_survive_a_page_break(pool: sqlx::PgPool) {
+        let e = crate::xrpc::tests::env(&pool).await;
+        let admin = e
+            .member("did:plc:adminzaaaaaaaaaaaaaaaaaa", Role::Admin)
+            .await;
+        let (r, _) = ReportFixture::new(&TestSubject::account("did:plc:szaaaaaaaaaaaaaaaaaaaaaa"))
+            .insert(&pool)
+            .await;
+        let mut want: Vec<i64> = Vec::new();
+        for micros in ["123100", "123456", "123456", "123456", "123456", "123900"] {
+            want.push(
+                sqlx::query_scalar(
+                    "INSERT INTO report_activity
+                         (report_id, activity_type, is_automated, created_by, created_at)
+                     VALUES ($1, 'closeActivity', false, 'did:plc:modzaaaaaaaaaaaaaaaaaaaa',
+                             $2::text::timestamptz)
+                     RETURNING id",
+                )
+                .bind(r)
+                .bind(format!("2026-11-20T10:00:00.{micros}Z"))
+                .fetch_one(&pool)
+                .await
+                .unwrap(),
+            );
+        }
+        want.reverse();
+        let mut got = Vec::new();
+        let mut cursor = String::new();
+        for _ in 0..want.len() {
+            let q = format!(
+                "moderator=did:plc:modzaaaaaaaaaaaaaaaaaaaa&createdAfter=2026-11-20T00:00:00Z\
+                 &createdBefore=2026-11-21T00:00:00Z&limit=2{cursor}"
+            );
+            let (s, v) = e.get(QUERY_MODERATOR_ACTIVITY, &q, Some(&admin)).await;
+            assert_eq!(s, 200, "{v}");
+            got.extend(
+                v["rows"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .map(|r| r["id"].as_i64().unwrap()),
+            );
+            match v["cursor"].as_str() {
+                Some(c) => cursor = format!("&cursor={c}"),
+                None => break,
+            }
+        }
+        assert_eq!(got, want);
+    }
 
     #[test]
     fn the_cursor_round_trips_and_refuses_anything_else() {
         let k = Key {
-            created_at: DateTime::parse_from_rfc3339("2026-11-20T10:00:00.123Z")
+            created_at: DateTime::parse_from_rfc3339("2026-11-20T10:00:00.123456Z")
                 .unwrap()
                 .with_timezone(&Utc),
             source: "activity",

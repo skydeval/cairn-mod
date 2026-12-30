@@ -559,7 +559,31 @@ pub async fn set_account(
     pds_url: &str,
     repo_key: &str,
 ) -> Result<(), SetupError> {
+    set_account_and_handle(pool, actor, labeler_id, side, pds_url, repo_key, None).await
+}
+
+/// [`set_account`], and with `handle` the identity's account handle too
+/// (`labeler_identity.handle`, the `alsoKnownAs` a cairn-hosted document
+/// serves), in one transaction. The handle has its own `labeler_handle_set`
+/// audit row.
+///
+/// # Errors
+///
+/// As [`set_account`], or not a handle; nothing is written then.
+pub async fn set_account_and_handle(
+    pool: &PgPool,
+    actor: &str,
+    labeler_id: i64,
+    side: Side,
+    pds_url: &str,
+    repo_key: &str,
+    handle: Option<&str>,
+) -> Result<(), SetupError> {
     let pds = pds_of(pds_url)?;
+    let handle = handle
+        .map(crate::clients::handle::normalize)
+        .transpose()
+        .map_err(|_| refused("The handle is not a valid handle."))?;
     let repo_key = repo_key.trim();
     if !repo_key.is_empty() && !repo_key.starts_with("did:key:z") {
         return Err(refused("The repo key is a did:key."));
@@ -593,51 +617,26 @@ pub async fn set_account(
     .bind((!repo_key.is_empty()).then_some(repo_key))
     .execute(&mut *conn)
     .await?;
-    finish(
-        tx,
-        labeler_id,
-        actor,
-        "labeler_account_set",
-        json!({"side": side.as_str(), "pdsUrl": pds, "repoKey": repo_key}),
-    )
-    .await
-}
-
-/// Identity `side`'s account handle (`labeler_identity.handle`), the
-/// `alsoKnownAs` a cairn-hosted document serves: a valid handle, normalized
-/// (`None` clears it). One `labeler_handle_set` audit row.
-///
-/// # Errors
-///
-/// [`SetupError::Refused`]: no such identity, or not a handle.
-pub async fn set_handle(
-    pool: &PgPool,
-    actor: &str,
-    labeler_id: i64,
-    side: Side,
-    handle: Option<&str>,
-) -> Result<(), SetupError> {
-    let handle = match handle {
-        Some(h) => Some(
-            crate::clients::handle::normalize(h)
-                .map_err(|_| refused("The handle is not a valid handle."))?,
-        ),
-        None => None,
+    let account = json!({"side": side.as_str(), "pdsUrl": pds, "repoKey": repo_key});
+    let Some(handle) = handle else {
+        return finish(tx, labeler_id, actor, "labeler_account_set", account).await;
     };
-    let (mut tx, _) = begin(pool).await?;
-    let conn = tx.after_chain_tip()?;
-    let n =
-        sqlx::query("UPDATE labeler_identity SET handle = $3 WHERE labeler_id = $1 AND side = $2")
-            .bind(labeler_id)
-            .bind(side.as_str())
-            .bind(handle.as_deref())
-            .execute(&mut *conn)
-            .await?
-            .rows_affected();
-    if n == 0 {
-        tx.rollback().await?;
-        return Err(refused("Set the identity first."));
-    }
+    sqlx::query("UPDATE labeler_identity SET handle = $3 WHERE labeler_id = $1 AND side = $2")
+        .bind(labeler_id)
+        .bind(side.as_str())
+        .bind(&handle)
+        .execute(&mut *conn)
+        .await?;
+    append_config_change(
+        &mut tx,
+        &NewConfigChange {
+            labeler_id: Some(labeler_id),
+            actor: actor.to_owned(),
+            kind: "labeler_account_set".to_owned(),
+            body: account,
+        },
+    )
+    .await?;
     finish(
         tx,
         labeler_id,
@@ -1133,15 +1132,16 @@ pub async fn in_force(
     labeler_id: i64,
     identifier: &str,
 ) -> Result<i64, sqlx::Error> {
-    sqlx::query_scalar(
+    sqlx::query_scalar(&format!(
         "SELECT count(*) FROM (
              SELECT DISTINCT ON (l.src, l.uri, l.cid) l.neg, l.exp
              FROM label l JOIN labeler_identity i ON i.did = l.src
              WHERE i.labeler_id = $1 AND l.val = $2
              ORDER BY l.src, l.uri, l.cid, l.id DESC
          ) latest
-         WHERE NOT neg AND (exp IS NULL OR exp::timestamptz > clock_timestamp())",
-    )
+         WHERE NOT neg AND (exp IS NULL OR {} > clock_timestamp())",
+        crate::model::labels::store::exp_time_sql("exp")
+    ))
     .bind(labeler_id)
     .bind(identifier)
     .fetch_one(pool)

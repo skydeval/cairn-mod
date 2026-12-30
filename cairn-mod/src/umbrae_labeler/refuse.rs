@@ -16,7 +16,9 @@
 //! One exception ([`event_as`]): a community labeler takes down an Umbrae
 //! post or repost in its own community's Umbrae, permanently, and reverses
 //! that takedown. Its takedown is a `!takedown` label there, which Umbrae
-//! counts as the community's takedown.
+//! counts as the community's takedown. A twin may ask to reverse one in a
+//! community no longer listed for it too: where the label is stored, that is
+//! taken only when the twin made it.
 //!
 //! A label on an Umbrae repost is taken here, and written only while cairn
 //! holds a version of the repost that names the post it reposts
@@ -102,7 +104,8 @@ pub fn twin_subject(ev: &Event) -> bool {
 /// `!takedown` counts as the community's (a community labeler's own
 /// community, or the communities listed for a twin); `twin` is whether it
 /// is an Umbrae twin. As [`event`], except that a [`community_takedown`] in
-/// one of `communities` is taken, and a twin acts on Umbrae posts and
+/// one of `communities` is taken, as is a twin's reversal anywhere (module
+/// docs), and a twin acts on Umbrae posts and
 /// reposts only ([`twin_umbrae_only`]).
 ///
 /// # Errors
@@ -116,7 +119,8 @@ pub fn event_as(
     if twin && !twin_subject(ev) {
         return Err(twin_umbrae_only());
     }
-    if communities.iter().any(|c| community_takedown(ev, c)) {
+    let reversal = twin && ev.kind == EventType::ReverseTakedown && ev.timed_hours().is_none();
+    if reversal || communities.iter().any(|c| community_takedown(ev, c)) {
         if kind_for_subject(&ev.subject) == LabelerKind::Kryphocron {
             return Err(XrpcError::bad_request("SubjectOutOfScope", OUT_OF_SCOPE));
         }

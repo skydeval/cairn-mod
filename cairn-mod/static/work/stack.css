@@ -1,5 +1,5 @@
 /* The Card stack layout (templates/work/stack.html): one case as a card,
-   the next two peeking out behind it, swiped (static/swipe-1.js) or worked
+   the next two peeking out behind it, swiped (static/swipe-2.js) or worked
    with the buttons below. Colours and sizes are cairn.css's tokens. */
 .stack { display: flex; flex-direction: column; gap: 0.9rem; max-width: 34rem; margin: 0 auto; }
 .stack-deck { display: grid; padding-top: 1.1rem; }

@@ -984,6 +984,35 @@ async fn gaps_are_persisted_served_and_merged_by_version(pool: PgPool) {
     );
 }
 
+/// A gap that cannot be served stays, and holds up no other.
+#[crate::testing::cairn_test]
+async fn a_gap_that_fails_holds_up_no_other(pool: PgPool) {
+    const STUCK: &str = "did:plc:2222stuckaaaaaaaaaaaaaaa";
+    track(&pool, "a").await;
+    let mut conn = pool.acquire().await.unwrap();
+    for did in [STUCK, DID] {
+        chain::write_gap(&mut conn, did, GapKind::Did)
+            .await
+            .unwrap();
+    }
+    sqlx::raw_sql(
+        "CREATE FUNCTION refuse_gap() RETURNS trigger LANGUAGE plpgsql AS
+             $$ BEGIN RAISE EXCEPTION 'refused'; END $$;
+         CREATE TRIGGER refuse_gap BEFORE DELETE ON relay_gap
+             FOR EACH ROW WHEN (OLD.did LIKE '%stuck%') EXECUTE FUNCTION refuse_gap();",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+    assert_eq!(followup::serve_gaps_once(&pool).await.unwrap(), 1);
+    assert_eq!(gap_version(&pool).await, None, "the later gap was served");
+    let left: Vec<String> = sqlx::query_scalar("SELECT did FROM relay_gap")
+        .fetch_all(&pool)
+        .await
+        .unwrap();
+    assert_eq!(left, [STUCK]);
+}
+
 #[crate::testing::cairn_test]
 async fn a_forgers_gaps_never_delay_an_honest_gap_beyond_5_minutes(pool: PgPool) {
     track(&pool, "a").await;

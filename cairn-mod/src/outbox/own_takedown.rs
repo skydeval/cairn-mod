@@ -427,7 +427,7 @@ impl OwnTakedownCheck for OwnTakedownRule {
     ) -> Result<bool, sqlx::Error> {
         // Every identity of the instance.
         let grace_secs = self.restore_grace.num_seconds();
-        sqlx::query_scalar::<_, bool>(
+        sqlx::query_scalar::<_, bool>(&format!(
             "WITH now AS (SELECT clock_timestamp() AS t),
              served AS (SELECT e5_served_at FROM subject_record_state WHERE uri = $1),
              latest AS (
@@ -438,12 +438,13 @@ impl OwnTakedownCheck for OwnTakedownRule {
                  ORDER BY src, uri, cid, id DESC)
              SELECT EXISTS (
                  SELECT 1 FROM latest, now
-                 WHERE (NOT neg AND (exp IS NULL OR exp::timestamptz > now.t))
+                 WHERE (NOT neg AND (exp IS NULL OR {} > now.t))
                     OR (neg
                         AND cts::timestamptz + $4 * interval '1 second' > now.t
                         AND NOT coalesce(
                             (SELECT e5_served_at FROM served) > cts::timestamptz, false)))",
-        )
+            crate::model::labels::store::exp_time_sql("exp")
+        ))
         .bind(uri)
         .bind(did)
         .bind(TAKEDOWN)

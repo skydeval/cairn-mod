@@ -126,7 +126,9 @@ where
         let failed = match calls.revoke(&host, &target.did, did).await {
             PushOutcome::Success => None,
             PushOutcome::MayHaveApplied(why) => Some((why, Settle::Unknown)),
-            PushOutcome::Failure(why) => Some((why, Settle::NotSent)),
+            PushOutcome::Unreachable(why) | PushOutcome::Failure(why) => {
+                Some((why, Settle::NotSent))
+            }
             PushOutcome::RateLimited { .. } => Some(("status 429".to_owned(), Settle::NotSent)),
         };
         if let Some((why, outcome)) = failed {

@@ -1,5 +1,5 @@
-//! `tools.ozone.report.createActivity`, `listActivities` and
-//! `queryActivities`, each triage+.
+//! `tools.ozone.report.createActivity` (`cases.triage`), `listActivities`
+//! and `queryActivities` (`cases.view`).
 //!
 //! Ported from Ozone's report activity service and its three endpoints.
 //!
@@ -38,7 +38,7 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 use sqlx::{Postgres, QueryBuilder};
 
-use super::reads::member;
+use super::reads::{member, triage_member};
 use super::views::{ACTIVITY_COLUMNS, ActivityRow, activity_view};
 use crate::db::OrderedTx;
 use crate::error::{Error, XrpcError};
@@ -253,7 +253,7 @@ pub async fn create_activity(
     headers: HeaderMap,
     body: Bytes,
 ) -> Response {
-    let (did, _) = match member(&st, &headers, CREATE_ACTIVITY).await {
+    let (did, _) = match triage_member(&st, &headers, CREATE_ACTIVITY).await {
         Ok(c) => c,
         Err(e) => return e.into_response(),
     };

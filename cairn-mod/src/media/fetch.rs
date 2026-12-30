@@ -278,6 +278,8 @@ pub struct Bounds {
     /// A video response that accepts no waiting byte for this long is
     /// ended toward the client ([`WRITE_PROGRESS`]).
     pub write_progress: Duration,
+    /// A public response's hard end ([`PUBLIC_HARD_END`]).
+    pub public_end: Duration,
 }
 
 impl Default for Bounds {
@@ -287,6 +289,7 @@ impl Default for Bounds {
             start_limit: START_LIMIT,
             image_send: super::image::IMAGE_SEND,
             write_progress: WRITE_PROGRESS,
+            public_end: PUBLIC_HARD_END,
         }
     }
 }
@@ -308,6 +311,9 @@ pub(crate) struct Inner {
     /// The own-takedown rule on the blob row ("taken down by cairn"); none in a test
     /// that needs no outbox.
     pub(crate) own: Option<Arc<OwnTakedownRule>>,
+    /// Where the blob check goes on from, by kind of row
+    /// ([`super::check`]).
+    pub(crate) check_from: std::sync::Mutex<[(String, String); 2]>,
 }
 
 /// What a source attempt holds when it reads a head.
@@ -399,6 +405,7 @@ impl Fetcher {
                 bounds,
                 memory: Arc::default(),
                 own: None,
+                check_from: std::sync::Mutex::default(),
             }),
         }
     }
@@ -613,7 +620,8 @@ pub(crate) enum RelayEnd {
     DrainIncomplete,
 }
 
-/// A public response ends this long after its first byte was sent.
+/// A public response ends this long after its first byte was sent, and one
+/// with no byte sent yet this long after its relay started.
 pub const PUBLIC_HARD_END: Duration = Duration::from_secs(600);
 
 /// One relay: a source body to the client.
@@ -637,17 +645,20 @@ pub(crate) struct Relay {
     /// The stream slot the upstream holds, released when the relay ends
     /// (or when a drain starts).
     pub(crate) slot: Option<StreamSlot>,
-    /// The hard end: the caller's, or 10 minutes after the first byte sent.
+    /// The hard end: the caller's, or 10 minutes after the first byte sent
+    /// (until then, after the relay's start).
     pub(crate) hard_end: Option<Instant>,
-    /// A response with no caller's hard end (its hard end starts at its
-    /// first byte).
-    pub(crate) public: bool,
+    /// A response with no caller's hard end, none of whose bytes was sent
+    /// yet: its hard end starts again at its first byte.
+    pub(crate) unsent: bool,
     /// Where a drain slot comes from, and the source host.
     pub(crate) drains: Option<(Arc<Limits>, String)>,
     /// The drain running, once the client is gone.
     pub(crate) draining: Option<DrainSlot>,
     /// The write-progress bound.
     pub(crate) write_progress: Duration,
+    /// How long a response with no caller's hard end lasts.
+    pub(crate) public_end: Duration,
 }
 
 impl Relay {
@@ -674,10 +685,11 @@ impl Relay {
             cut: false,
             slot: None,
             hard_end: None,
-            public: false,
+            unsent: false,
             drains: None,
             draining: None,
             write_progress: WRITE_PROGRESS,
+            public_end: PUBLIC_HARD_END,
         }
     }
 
@@ -689,9 +701,12 @@ impl Relay {
         limits: &Arc<Limits>,
         host: &str,
     ) -> Self {
-        self.hard_end = req.hard_end;
+        self.hard_end = req
+            .hard_end
+            .or_else(|| Some(Instant::now() + bounds.public_end));
         self.write_progress = bounds.write_progress;
-        self.public = req.hard_end.is_none();
+        self.public_end = bounds.public_end;
+        self.unsent = req.hard_end.is_none();
         if self.checked {
             self.drains = Some((limits.clone(), host.to_owned()));
         }
@@ -767,8 +782,8 @@ impl Relay {
         let sent = tokio::time::timeout_at(until, sender.send(Msg::Data(out))).await;
         match sent {
             Ok(Ok(())) => {
-                if self.public && self.hard_end.is_none() {
-                    self.hard_end = Some(Instant::now() + PUBLIC_HARD_END);
+                if std::mem::take(&mut self.unsent) {
+                    self.hard_end = Some(Instant::now() + self.public_end);
                 }
                 Ok(())
             }
@@ -807,7 +822,26 @@ impl Relay {
                 break;
             }
             let (until, hard) = self.until(STALL);
-            let next = tokio::time::timeout_at(until, HttpClient::chunk(&mut self.resp)).await;
+            // A client that leaves while nothing is sent to it (a checked
+            // relay withholds the end) is noticed here.
+            let watched = tx.as_ref().filter(|_| self.draining.is_none());
+            let left = async {
+                match watched {
+                    Some(t) => t.closed().await,
+                    None => std::future::pending().await,
+                }
+            };
+            let next = tokio::select! {
+                n = tokio::time::timeout_at(until, HttpClient::chunk(&mut self.resp)) => Some(n),
+                () = left => None,
+            };
+            let Some(next) = next else {
+                tx = None;
+                if let Err(end) = self.client_gone() {
+                    return end;
+                }
+                continue;
+            };
             let next = match next {
                 Err(_) if hard && self.draining.is_some() => return RelayEnd::DrainIncomplete,
                 Err(_) if hard => return RelayEnd::HardEnd,

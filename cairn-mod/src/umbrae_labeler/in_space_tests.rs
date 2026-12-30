@@ -545,3 +545,26 @@ async fn only_a_community_takedown_of_its_own_post_is_written(pool: PgPool) {
     ));
     let _ = tx.rollback().await;
 }
+
+/// A delete needs the session alone: the copy goes even when the community's
+/// app no longer names the account, and without asking it.
+#[crate::testing::cairn_test]
+async fn a_label_is_removed_where_the_app_no_longer_names_the_account(pool: PgPool) {
+    let l = community_labeler(&pool).await;
+    label(&pool, l, &post(), "spam", false, None).await.unwrap();
+    let w = in_space::Worker::new(pool.clone());
+    assert_eq!(w.run_once(&Fake::signed_in(Some(WRITER))).await.unwrap(), 1);
+    label(&pool, l, &post(), "spam", true, None).await.unwrap();
+    // Signed out, the reason is kept.
+    assert_eq!(w.run_once(&Fake::default()).await.unwrap(), 0);
+    let (_, uri, _, _, why) = row(&pool, l, "spam").await.unwrap();
+    assert!(uri.is_some());
+    assert_eq!(why.as_deref(), Some(NO_SESSION));
+    in_space::retry_now(&pool, l).await.unwrap();
+    let unnamed = Fake::signed_in(None);
+    assert_eq!(w.run_once(&unnamed).await.unwrap(), 1);
+    let calls = unnamed.calls();
+    assert_eq!(calls.len(), 1, "{calls:?}");
+    assert_eq!(calls[0].0, DELETE_RECORD);
+    assert!(row(&pool, l, "spam").await.unwrap().1.is_none());
+}

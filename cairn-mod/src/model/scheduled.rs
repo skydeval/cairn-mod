@@ -263,7 +263,9 @@ impl TakedownAction {
         };
         Self {
             comment: s("comment"),
-            duration_in_hours: n("durationInHours").filter(|h| *h > 0),
+            duration_in_hours: n("durationInHours")
+                .filter(|h| *h > 0)
+                .map(|h| h.min(crate::model::events::MAX_DURATION_HOURS)),
             acknowledge_account_subjects: v
                 .get("acknowledgeAccountSubjects")
                 .and_then(Value::as_bool),
@@ -935,7 +937,7 @@ pub async fn claim_for_fire(tx: &mut OrderedTx, id: i64, did: &str) -> Result<()
 }
 
 /// Mark the row executed by `event_id` at the transaction's clock, in the
-/// takedown's transaction.
+/// takedown's transaction, and its email, when it has one, due.
 ///
 /// # Errors
 ///
@@ -944,7 +946,9 @@ pub async fn mark_executed(tx: &mut OrderedTx, id: i64, event_id: i64) -> Result
     let now = tx.db_now().await?;
     sqlx::query(
         "UPDATE scheduled_action
-         SET status = 'executed', last_executed_at = $2, updated_at = $2, execution_event_id = $3
+         SET status = 'executed', last_executed_at = $2, updated_at = $2, execution_event_id = $3,
+             email_due = coalesce(event_data ->> 'emailSubject', '') <> ''
+                 AND coalesce(event_data ->> 'emailContent', '') <> ''
          WHERE id = $1",
     )
     .bind(id)

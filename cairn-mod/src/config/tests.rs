@@ -872,6 +872,10 @@ fn stats_keys_fail_the_load_when_bad() {
             "stats.computer_interval_minutes",
         ),
         (
+            "computer_interval_minutes = 2147483648",
+            "stats.computer_interval_minutes",
+        ),
+        (
             "finalize_after_minutes = 1440",
             "stats.finalize_after_minutes",
         ),

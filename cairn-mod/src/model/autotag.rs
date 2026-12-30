@@ -10,6 +10,15 @@
 //! path (it may create the status row). It passes no protected-tag check and
 //! writes no notification.
 //!
+//! **A tag never costs the event.** The step runs in a savepoint: if the
+//! database or the event path refuses it, only the tags are undone
+//! (`autotag_failed` in the log) and the triggering report or takedown
+//! stands.
+//!
+//! **An author's `langs`** are the author's own text: only primary subtags of
+//! 1 to 8 ASCII letters or digits are kept, at most [`MAX_LANGS`] distinct
+//! ones.
+//!
 //! **What a tagger reads.** The record taggers read cairn's stored
 //! snapshot (the event's CID, else the URI's current version), always
 //! through [`crate::xrpc::compat::compat_value`], so a kryphocron-tier value
@@ -25,7 +34,7 @@ use std::sync::OnceLock;
 use serde_json::Value;
 use sqlx::PgConnection;
 
-use crate::db::OrderedTx;
+use crate::db::{OrderedTx, TxError};
 use crate::model::events::{Event, EventError, EventType, read_status, write_event};
 use crate::model::record::{decode_block, value_to_json};
 use crate::model::subject::{RecordPath, SubjectKind};
@@ -35,6 +44,10 @@ use crate::xrpc::compat::{compat_value, split_uri};
 pub const LANG: &str = "lang:";
 /// The `embed:` prefix.
 pub const EMBED: &str = "embed:";
+/// At most this many languages are tagged on one subject.
+pub const MAX_LANGS: usize = 10;
+/// The step's savepoint.
+const SAVEPOINT: &str = "autotag";
 /// The `report:` prefix.
 pub const REPORT: &str = "report:";
 
@@ -144,18 +157,31 @@ pub fn text_of(v: &Value) -> Option<String> {
     Some(t.trim().to_owned())
 }
 
-/// A record's languages: its `langs` (each before the first `-`) when
-/// non-empty, else the detected language of its text.
+/// The primary subtags of `langs` (each before the first `-`) that are 1 to 8
+/// ASCII letters or digits, distinct, the first [`MAX_LANGS`].
+fn primary_subtags<'a>(langs: impl Iterator<Item = &'a str>) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    for l in langs {
+        let l = l.split('-').next().unwrap_or_default();
+        let ok = (1..=8).contains(&l.len()) && l.bytes().all(|b| b.is_ascii_alphanumeric());
+        if ok && !out.iter().any(|x| x == l) {
+            out.push(l.to_owned());
+            if out.len() == MAX_LANGS {
+                break;
+            }
+        }
+    }
+    out
+}
+
+/// A record's languages: its `langs` (each before the first `-`; one that is
+/// no language subtag is skipped) when any is left, else the detected
+/// language of its text.
 pub fn record_langs(v: &Value) -> Vec<String> {
     let langs: Vec<String> = v
         .get("langs")
         .and_then(Value::as_array)
-        .map(|a| {
-            a.iter()
-                .filter_map(Value::as_str)
-                .map(|l| l.split('-').next().unwrap_or_default().to_owned())
-                .collect()
-        })
+        .map(|a| primary_subtags(a.iter().filter_map(Value::as_str)))
         .unwrap_or_default();
     if !langs.is_empty() {
         return langs;
@@ -278,9 +304,7 @@ async fn build(
         if feed_subject(ev) {
             match feed {
                 Some(items) => {
-                    for l in items.iter().flatten() {
-                        langs.push(l.split('-').next().unwrap_or_default().to_owned());
-                    }
+                    langs = primary_subtags(items.iter().flatten().map(String::as_str));
                 }
                 // No prefetched feed: no `lang:` tag (Ozone's failure).
                 None => feed_ok = false,
@@ -292,7 +316,7 @@ async fn build(
             }
             let mut seen: Vec<String> = Vec::new();
             for l in langs {
-                if !seen.contains(&l) {
+                if seen.len() < MAX_LANGS && !seen.contains(&l) {
                     seen.push(l);
                 }
             }
@@ -310,13 +334,37 @@ async fn build(
 }
 
 /// The tag-service step for `ev` in `tx` (module docs), by `service_did`.
-/// Returns the tag event's id, if one was written.
+/// Returns the tag event's id, if one was written. A failure to tag undoes
+/// the tags alone, in a savepoint, and is logged.
 ///
 /// # Errors
 ///
-/// A database error or a refused write, which fails the triggering
-/// transaction.
+/// The transaction cannot go on (the savepoint cannot be made or rolled back
+/// to: the connection is gone), or a step out of the lock order.
 pub async fn run(
+    tx: &mut OrderedTx,
+    ev: &Event,
+    service_did: &str,
+    report_tags_disabled: bool,
+    feed: &Feed,
+) -> Result<Option<i64>, EventError> {
+    tx.savepoint(SAVEPOINT).await?;
+    let error = match tag(tx, ev, service_did, report_tags_disabled, feed).await {
+        Ok(id) => {
+            tx.release_savepoint(SAVEPOINT).await?;
+            return Ok(id);
+        }
+        Err(EventError::Tx(TxError::Order(e))) => return Err(e.into()),
+        Err(EventError::Tx(TxError::Db(e))) => crate::error::Error::from(e).to_string(),
+        Err(EventError::Refused(e)) => e.body().error.to_string(),
+    };
+    tx.rollback_to_savepoint(SAVEPOINT).await?;
+    tracing::warn!(event = "autotag_failed", action = ev.kind.action(), %error);
+    Ok(None)
+}
+
+/// [`run`]'s tag event, inside its savepoint.
+async fn tag(
     tx: &mut OrderedTx,
     ev: &Event,
     service_did: &str,
@@ -343,12 +391,12 @@ pub async fn run(
     if add.is_empty() {
         return Ok(None);
     }
-    let mut tag = Event::new(EventType::Tag, ev.subject.clone(), service_did);
-    tag.subject_cid.clone_from(&ev.subject_cid);
-    tag.add_tags = add;
+    let mut out = Event::new(EventType::Tag, ev.subject.clone(), service_did);
+    out.subject_cid.clone_from(&ev.subject_cid);
+    out.add_tags = add;
     // The tag event belongs to the triggering event's case space.
-    tag.labeler_id = ev.labeler_id;
-    Ok(Some(write_event(tx, &tag).await?.event_id))
+    out.labeler_id = ev.labeler_id;
+    Ok(Some(write_event(tx, &out).await?.event_id))
 }
 
 #[cfg(test)]
@@ -449,5 +497,109 @@ mod tests {
             record_langs(&bare).is_empty(),
             "never detected from a kryphocron post"
         );
+    }
+
+    /// Only language subtags are kept, and only so many.
+    #[test]
+    fn langs_that_are_no_languages_are_skipped() {
+        let bad = json!({"$type": "app.bsky.feed.post", "text": "",
+            "langs": ["\u{0}", "", "e n", "ninechars", "日本", "en-US", "en"]});
+        assert_eq!(record_langs(&bad), ["en"]);
+        let none = json!({"$type": "app.bsky.feed.post", "text": "", "langs": ["\u{0}"]});
+        assert!(record_langs(&none).is_empty());
+        let many: Vec<String> = (0..50_000).map(|n| format!("x{n}")).collect();
+        let many = json!({"$type": "app.bsky.feed.post", "text": "", "langs": many});
+        assert_eq!(record_langs(&many).len(), MAX_LANGS);
+    }
+
+    const DID: &str = "did:plc:authorzaaaaaaaaaaaaaaaaa";
+
+    /// Report a stored post with `langs`, tag it and commit; the status
+    /// row's tags after.
+    async fn reported(pool: &sqlx::PgPool, rkey: &str, langs: Value) -> Vec<String> {
+        use crate::model::snapshot::{NewVersion, Provenance, SourceKind, Stored, store_version};
+        let uri = format!("at://{DID}/app.bsky.feed.post/{rkey}");
+        let value = json!({"$type": "app.bsky.feed.post", "text": "", "langs": langs});
+        let mut tx = OrderedTx::begin(pool).await.unwrap();
+        tx.lock_uri(&uri).await.unwrap();
+        let stored = store_version(
+            tx.conn(),
+            NewVersion {
+                uri: &uri,
+                did: DID,
+                given_cid: None,
+                value: &value,
+                source: SourceKind::Pds,
+                provenance: Provenance::AuthorPds,
+                e5_fallback: false,
+                source_relay: None,
+                indexed_at: None,
+                intake: true,
+            },
+        )
+        .await
+        .unwrap();
+        let Stored::Version { cid, .. } = stored else {
+            panic!("the post is not stored");
+        };
+        let subject = crate::model::subject::Subject::record(&uri).unwrap();
+        let mut ev = Event::new(
+            EventType::Report,
+            subject.clone(),
+            "did:plc:reporterzaaaaaaaaaaaaaaa",
+        );
+        ev.subject_cid = Some(cid);
+        ev.report_type = Some("com.atproto.moderation.defs#reasonSpam".to_owned());
+        let written = write_event(&mut tx, &ev).await.unwrap();
+        run(&mut tx, &ev, "did:web:mod.example", false, &None)
+            .await
+            .unwrap();
+        tx.commit().await.unwrap();
+        let kept: bool =
+            sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM moderation_event WHERE id = $1)")
+                .bind(written.event_id)
+                .fetch_one(pool)
+                .await
+                .unwrap();
+        assert!(kept, "the report stands");
+        let mut conn = pool.acquire().await.unwrap();
+        read_status(&mut conn, ev.labeler_id, &subject)
+            .await
+            .unwrap()
+            .unwrap()
+            .tags
+    }
+
+    /// A post whose `langs` hold U+0000 is still reported, and tagged.
+    #[crate::testing::cairn_test]
+    async fn hostile_langs_do_not_stop_a_report(pool: sqlx::PgPool) {
+        assert_eq!(
+            reported(&pool, "3knul", json!(["\u{0}"])).await,
+            ["report:spam", "lang:und"]
+        );
+        assert_eq!(
+            reported(&pool, "3kmix", json!(["\u{0}", "ja"])).await,
+            ["report:spam", "lang:ja"]
+        );
+    }
+
+    /// The database refusing the tag event undoes the tags, not the report,
+    /// and the audit chain still verifies.
+    #[crate::testing::cairn_test]
+    async fn a_failed_tag_event_leaves_the_report(pool: sqlx::PgPool) {
+        sqlx::raw_sql(
+            "CREATE FUNCTION refuse_tag() RETURNS trigger LANGUAGE plpgsql AS
+                 $$ BEGIN RAISE EXCEPTION 'refused'; END $$;
+             CREATE TRIGGER refuse_tag BEFORE INSERT ON moderation_event FOR EACH ROW
+                 WHEN (NEW.action LIKE '%modEventTag') EXECUTE FUNCTION refuse_tag();",
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
+        assert!(
+            reported(&pool, "3kfail", json!(["en"])).await.is_empty(),
+            "no tag"
+        );
+        assert!(crate::db::audit::verify(&pool).await.unwrap().is_clean());
     }
 }
