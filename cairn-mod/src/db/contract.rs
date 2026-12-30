@@ -111,7 +111,7 @@ async fn short_tx(pool: &PgPool, statements: &[String]) -> Result<(), sqlx::Erro
     let mut attempt = 1;
     loop {
         let r = async {
-            let mut tx = pool.begin().await?;
+            let mut tx = crate::db::begin(pool).await?;
             sqlx::query("SET LOCAL lock_timeout = '5s'")
                 .execute(&mut *tx)
                 .await?;

@@ -909,7 +909,7 @@ pub async fn set_pins(
     labeler: i64,
     pinned: &[Option<i32>],
 ) -> Result<(), sqlx::Error> {
-    let mut tx = pool.begin().await?;
+    let mut tx = crate::db::begin(pool).await?;
     sqlx::query("DELETE FROM ui_pin WHERE member_did = $1 AND labeler_id = $2")
         .bind(did)
         .bind(labeler)

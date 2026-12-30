@@ -1319,7 +1319,7 @@ pub struct TokenRestored {
 ///
 /// A database error (nothing is changed).
 pub async fn reassert_builtin_tokens(pool: &PgPool) -> Result<Vec<TokenRestored>, sqlx::Error> {
-    let mut tx = pool.begin().await?;
+    let mut tx = crate::db::begin(pool).await?;
     // `RETURNING` gives only new values, so the old token comes from the
     // locked subquery.
     let changed: Vec<(i64, String, String, String, String)> = sqlx::query_as(&format!(

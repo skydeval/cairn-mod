@@ -441,7 +441,7 @@ pub async fn compute_rows(
     d: NaiveDate,
     mode: &Mode,
 ) -> Result<(DateTime<Utc>, Vec<StatRow>), sqlx::Error> {
-    let mut tx = pool.begin().await?;
+    let mut tx = crate::db::begin(pool).await?;
     sqlx::query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY")
         .execute(&mut *tx)
         .await?;
@@ -562,7 +562,7 @@ pub async fn write_rows(
     rows.sort_by_cached_key(|r| r.group.key());
     rows.dedup_by(|a, b| a.group.key() == b.group.key());
     let aggregate = Group::aggregate().key();
-    let mut tx = pool.begin().await?;
+    let mut tx = crate::db::begin(pool).await?;
     sqlx::query("SET TRANSACTION ISOLATION LEVEL READ COMMITTED")
         .execute(&mut *tx)
         .await?;

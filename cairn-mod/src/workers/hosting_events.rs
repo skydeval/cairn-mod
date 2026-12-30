@@ -145,7 +145,7 @@ async fn write_cursor(conn: &mut PgConnection, c: &Cursor) -> Result<(), sqlx::E
 ///
 /// A database error.
 pub async fn prepare(pool: &PgPool, on: bool) -> Result<bool, sqlx::Error> {
-    let mut tx = pool.begin().await?;
+    let mut tx = crate::db::begin(pool).await?;
     // The row, if any, held for the start's write.
     let current: Option<serde_json::Value> =
         sqlx::query_scalar("SELECT value FROM service_state WHERE key = $1 FOR UPDATE")
@@ -634,7 +634,7 @@ impl HostingWorker {
             return;
         }
         let r = async {
-            let mut tx = self.pool.begin().await?;
+            let mut tx = crate::db::begin(&self.pool).await?;
             write_cursor(&mut tx, state).await?;
             tx.commit().await
         }

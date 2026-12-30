@@ -252,7 +252,7 @@ pub async fn rewrite(
     pds: &[PdsTarget],
     appview: &[PdsTarget],
 ) -> Result<RewriteReport, RewriteError> {
-    let mut tx = pool.begin().await?;
+    let mut tx = crate::db::begin(pool).await?;
     let mut report = RewriteReport::default();
     for (list, kind, other) in [(pds, "pds", "appview"), (appview, "appview", "pds")] {
         let (urls, dids) = identities(list);

@@ -760,7 +760,7 @@ pub async fn backfill_mod_tool(pool: &PgPool) -> Result<u64, sqlx::Error> {
             .get("after")
             .and_then(serde_json::Value::as_i64)
             .unwrap_or(0);
-        let mut tx = pool.begin().await?;
+        let mut tx = crate::db::begin(pool).await?;
         let rows: Vec<(i64, Vec<u8>)> = sqlx::query_as(
             "SELECT id, mod_tool FROM moderation_event
              WHERE id > $1 AND mod_tool IS NOT NULL AND mod_tool_name IS NULL

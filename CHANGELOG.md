@@ -14,6 +14,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   redirect to the account's authorization server. cairn now answers with a
   page that moves on by itself. The publish, verifier and community labeler
   sign-ins are fixed the same way.
+- **Database writes after a cut-off request.** A request or task cancelled
+  at the moment it began a database transaction could leave that transaction
+  open on a shared connection. Later writes on the connection were then not
+  saved, and rows stayed locked, until it was used for another transaction
+  or closed. A transaction's start can no longer be cut short.
 
 ### Changed
 

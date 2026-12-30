@@ -713,7 +713,7 @@ pub async fn backfill(pool: &PgPool) -> Result<Backfilled, sqlx::Error> {
     // The outbox, in id batches.
     let mut after = 0_i64;
     loop {
-        let mut tx = pool.begin().await?;
+        let mut tx = crate::db::begin(pool).await?;
         let upto: Option<i64> = sqlx::query_scalar(
             "SELECT max(id) FROM (SELECT id FROM enforcement_outbox WHERE id > $1
                                   ORDER BY id LIMIT $2) b",
@@ -764,7 +764,7 @@ pub async fn backfill(pool: &PgPool) -> Result<Backfilled, sqlx::Error> {
     if let (Some(public), Some(kryphocron)) = (id_of("public"), id_of("kryphocron")) {
         let mut after = 0_i64;
         loop {
-            let mut tx = pool.begin().await?;
+            let mut tx = crate::db::begin(pool).await?;
             let rows: Vec<(i64, Option<String>)> = sqlx::query_as(
                 "SELECT id, subject_uri FROM prism_reindex_check
                  WHERE id > $1 ORDER BY id LIMIT $2",

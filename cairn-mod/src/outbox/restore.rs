@@ -129,7 +129,7 @@ pub async fn restored(
     targets: &[PdsTarget],
     again: bool,
 ) -> Result<Restored, sqlx::Error> {
-    let mut tx = pool.begin().await?;
+    let mut tx = crate::db::begin(pool).await?;
     if !again && flag(&mut tx, TIMED_HOLD_KEY).await? {
         return Ok(Restored::Refused);
     }
@@ -243,7 +243,7 @@ pub enum RestoreDone {
 ///
 /// A database error.
 pub async fn restore_done(pool: &PgPool) -> Result<RestoreDone, sqlx::Error> {
-    let mut tx = pool.begin().await?;
+    let mut tx = crate::db::begin(pool).await?;
     if labels_held(&mut tx).await? {
         return Ok(RestoreDone::LabelsHeld);
     }
@@ -284,7 +284,7 @@ const THAW: &str = "restore_frozen = false, dead = false, attempts = 0,
 ///
 /// A database error; nothing is changed.
 pub async fn unfreeze(pool: &PgPool, id: i64) -> Result<Unfreeze, sqlx::Error> {
-    let mut tx = pool.begin().await?;
+    let mut tx = crate::db::begin(pool).await?;
     let row: Option<(String, String, Option<String>, bool)> = sqlx::query_as(
         "SELECT kind, target_did, uri, restore_frozen FROM enforcement_outbox
          WHERE id = $1 FOR UPDATE",

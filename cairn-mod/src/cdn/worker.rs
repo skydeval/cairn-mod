@@ -927,7 +927,7 @@ pub async fn retry(
     id: i64,
     now: DateTime<Utc>,
 ) -> Result<Retried, sqlx::Error> {
-    let mut tx = pool.begin().await?;
+    let mut tx = crate::db::begin(pool).await?;
     let row: Option<RetryRow> = sqlx::query_as(
         "SELECT state, sender, did, blob_cid, paths FROM cdn_invalidation WHERE id = $1 FOR UPDATE",
     )

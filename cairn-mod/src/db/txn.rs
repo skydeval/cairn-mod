@@ -269,7 +269,7 @@ impl OrderedTx {
     /// The database is unreachable.
     pub async fn begin(pool: &PgPool) -> Result<Self, sqlx::Error> {
         Ok(Self {
-            tx: pool.begin().await?,
+            tx: crate::db::begin(pool).await?,
             step: Step::Start,
             uri: None,
             tracked_did: None,

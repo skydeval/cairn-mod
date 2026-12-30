@@ -316,7 +316,7 @@ pub async fn upsert(
 ) -> Result<OptionRow, crate::error::Error> {
     let role: Grants = role.into();
     priority_gate(is_priority_key(&u.key), u.scope, role)?;
-    let mut tx = pool.begin().await?;
+    let mut tx = crate::db::begin(pool).await?;
     let (owner, manager_role) = match u.scope {
         Scope::Personal => {
             if u.value.is_null() {
@@ -427,7 +427,7 @@ pub async fn remove(
 ) -> Result<u64, crate::error::Error> {
     let role: Grants = role.into();
     priority_gate(keys.iter().any(|k| is_priority_key(k)), scope, role)?;
-    let mut tx = pool.begin().await?;
+    let mut tx = crate::db::begin(pool).await?;
     let removed = match scope {
         Scope::Personal => sqlx::query(
             "DELETE FROM setting

@@ -248,7 +248,7 @@ pub async fn create(
     bounded("subject", &t.subject, MAX_NAME_BYTES)?;
     bounded("contentMarkdown", &t.content_markdown, MAX_CONTENT_BYTES)?;
     let lang = check_lang(t.lang.as_deref())?.flatten();
-    let mut tx = pool.begin().await?;
+    let mut tx = crate::db::begin(pool).await?;
     let n = now(&mut tx).await?;
     let row = sqlx::query_as(&format!(
         "INSERT INTO communication_template
@@ -334,7 +334,7 @@ pub async fn update(
         bounded("contentMarkdown", v, MAX_CONTENT_BYTES)?;
     }
     let lang = check_lang(p.lang.as_deref())?;
-    let mut tx = pool.begin().await?;
+    let mut tx = crate::db::begin(pool).await?;
     let current: Option<Template> = sqlx::query_as(&format!(
         "SELECT {COLUMNS} FROM communication_template WHERE id = $1 AND labeler_id = $2
          FOR UPDATE"

@@ -13,6 +13,41 @@ fn violation(e: sqlx::Error) -> (String, String) {
 
 const UNIQUE_VIOLATION: &str = "23505";
 
+/// A caller cancelled while `BEGIN` is on its way leaves no open transaction
+/// on the pool's connections: every later statement on them commits.
+#[crate::testing::cairn_test(migrations = false)]
+async fn a_begin_cut_short_loses_no_later_write(pool: PgPool) {
+    use sqlx::Connection as _;
+    const N: i32 = 600;
+    sqlx::query("CREATE TABLE written (n integer)")
+        .execute(&pool)
+        .await
+        .unwrap();
+    for n in 0..N {
+        // Cancelled a little later each time, from before `BEGIN` is sent to
+        // after it is answered.
+        tokio::select! {
+            biased;
+            _ = begin(&pool) => {}
+            () = async { for _ in 0..n { tokio::task::yield_now().await } } => {}
+        }
+        sqlx::query("INSERT INTO written VALUES ($1)")
+            .bind(n)
+            .execute(&pool)
+            .await
+            .unwrap();
+    }
+    // Counted from outside the pool: only what was committed.
+    let mut other = sqlx::PgConnection::connect_with(&pool.connect_options())
+        .await
+        .unwrap();
+    let written: i64 = sqlx::query_scalar("SELECT count(*) FROM written")
+        .fetch_one(&mut other)
+        .await
+        .unwrap();
+    assert_eq!(written, i64::from(N), "every write was committed");
+}
+
 #[crate::testing::cairn_test(migrations = false)]
 async fn migrations_apply_on_an_empty_database_and_are_idempotent(pool: PgPool) {
     let version: i32 = sqlx::query_scalar("SELECT current_setting('server_version_num')::int")

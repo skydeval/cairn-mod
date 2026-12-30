@@ -47,7 +47,7 @@ impl SafelinkTx {
     ///
     /// A database error.
     pub async fn begin(pool: &PgPool) -> Result<Self, sqlx::Error> {
-        let mut tx = pool.begin().await?;
+        let mut tx = crate::db::begin(pool).await?;
         sqlx::query("SELECT pg_advisory_xact_lock($1, $2)")
             .bind(locks::SAFELINK_CLASS)
             .bind(locks::SAFELINK_KEY)

@@ -281,7 +281,7 @@ async fn pull(st: &AppState, headers: &HeaderMap, body: &Bytes) -> Result<Respon
     // One snapshot for the page and the scan's end. Rows commit in `seq`
     // order (each is written under the chain-tip lock), so every row this
     // snapshot lacks has a higher `seq` than every row it holds.
-    let mut tx = st.pool.begin().await.map_err(db)?;
+    let mut tx = crate::db::begin(&st.pool).await.map_err(db)?;
     sqlx::query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY")
         .execute(&mut *tx)
         .await

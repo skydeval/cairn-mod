@@ -747,7 +747,7 @@ async fn reserve(
     identity: &IdentityRow,
     state: NewState,
 ) -> Result<KeyRow, KeyError> {
-    let mut tx = pool.begin().await?;
+    let mut tx = crate::db::begin(pool).await?;
     sqlx::query("SELECT 1 FROM labeler_identity WHERE id = $1 FOR UPDATE")
         .bind(identity.id)
         .execute(&mut *tx)

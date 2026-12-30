@@ -37,6 +37,28 @@ pub async fn connect(url: &str) -> Result<PgPool, sqlx::Error> {
         .await
 }
 
+/// Begin a transaction. Use this and not `pool.begin()`.
+///
+/// `BEGIN` runs in a task of its own, so a caller cancelled while it is on
+/// its way (a client that went away, a task aborted by a stop) does not
+/// interrupt it: the transaction is still made, then dropped and rolled
+/// back. sqlx 0.8 does not roll back a `BEGIN` cut short: the connection goes
+/// back to the pool with the transaction open, where later statements run
+/// inside it, never commit and keep their locks.
+///
+/// # Errors
+///
+/// The database is unreachable, or the pool is closed.
+pub async fn begin(
+    pool: &PgPool,
+) -> Result<sqlx::Transaction<'static, sqlx::Postgres>, sqlx::Error> {
+    let pool = pool.clone();
+    tokio::spawn(async move { pool.begin().await })
+        .await
+        // The task ends early only when the runtime is shutting down.
+        .unwrap_or(Err(sqlx::Error::PoolClosed))
+}
+
 /// Apply every migration not yet applied. Applying twice is a no-op.
 ///
 /// # Errors

@@ -260,7 +260,7 @@ pub async fn upsert(
     name: &str,
     description: Option<&str>,
 ) -> Result<SetRow, Error> {
-    let mut tx = pool.begin().await?;
+    let mut tx = crate::db::begin(pool).await?;
     let t = now(&mut tx).await?;
     // Insert, else update the labeler's set (the name's
     // uniqueness gains `labeler_id`, so no key is named as a conflict target).
@@ -312,7 +312,7 @@ pub async fn add_values(
     name: &str,
     values: &[String],
 ) -> Result<(), Error> {
-    let mut tx = pool.begin().await?;
+    let mut tx = crate::db::begin(pool).await?;
     let Some(id) = locked(&mut tx, labeler_id, name).await? else {
         return Err(
             XrpcError::invalid_request(format!("Set with name \"{name}\" does not exist")).into(),
@@ -354,7 +354,7 @@ pub async fn delete_values(
     name: &str,
     values: &[String],
 ) -> Result<(), Error> {
-    let mut tx = pool.begin().await?;
+    let mut tx = crate::db::begin(pool).await?;
     let id = locked(&mut tx, labeler_id, name)
         .await?
         .ok_or_else(set_not_found)?;
@@ -386,7 +386,7 @@ pub async fn delete_set(
     caller: &str,
     name: &str,
 ) -> Result<(), Error> {
-    let mut tx = pool.begin().await?;
+    let mut tx = crate::db::begin(pool).await?;
     let id = locked(&mut tx, labeler_id, name)
         .await?
         .ok_or_else(set_not_found)?;
