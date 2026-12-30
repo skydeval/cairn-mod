@@ -337,6 +337,52 @@ impl Conn for TestConn {
     }
 }
 
+/// A subscriber's message over the limit ends its connection, and one that
+/// left is no longer counted.
+#[crate::testing::cairn_test]
+async fn an_oversized_client_message_ends_the_connection(pool: PgPool) {
+    use futures_util::{SinkExt as _, StreamExt as _};
+    let seq = Sequencer::start_with_buffer(pool.clone(), &[SRC, PRIV], 4)
+        .await
+        .unwrap();
+    let url = serve(&pool, seq.clone()).await;
+    let before = seq.subscribers(SRC);
+    let (mut ws, _) = tokio_tungstenite::connect_async(url).await.unwrap();
+    assert_eq!(seq.subscribers(SRC), before + 1);
+    let big = vec![0_u8; crate::xrpc::label::MAX_CLIENT_MESSAGE + 1];
+    ws.send(WsMessage::Binary(big.into())).await.unwrap();
+    let ended = tokio::time::timeout(Duration::from_secs(10), async {
+        while let Some(Ok(m)) = ws.next().await {
+            assert!(!matches!(m, WsMessage::Binary(_)));
+        }
+    });
+    ended.await.expect("the connection ends");
+    let until = tokio::time::Instant::now() + Duration::from_secs(10);
+    while seq.subscribers(SRC) != before {
+        assert!(tokio::time::Instant::now() < until, "still counted");
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+}
+
+/// Past [`crate::xrpc::label::MAX_SUBSCRIBERS`] a new connection is refused,
+/// until one leaves.
+#[crate::testing::cairn_test]
+async fn a_full_stream_refuses_a_new_connection(pool: PgPool) {
+    let seq = Sequencer::start_with_buffer(pool.clone(), &[SRC, PRIV], 4)
+        .await
+        .unwrap();
+    let url = serve(&pool, seq.clone()).await;
+    let mut held: Vec<_> = (0..crate::xrpc::label::MAX_SUBSCRIBERS)
+        .map(|_| seq.subscribe(SRC).unwrap())
+        .collect();
+    match tokio_tungstenite::connect_async(url.clone()).await {
+        Err(tokio_tungstenite::tungstenite::Error::Http(r)) => assert_eq!(r.status(), 503),
+        other => panic!("{other:?}"),
+    }
+    held.pop();
+    tokio_tungstenite::connect_async(url).await.unwrap();
+}
+
 #[crate::testing::cairn_test]
 async fn a_slow_consumer_is_dropped_with_consumer_too_slow(pool: PgPool) {
     let seq = Sequencer::start_with_buffer(pool.clone(), &[SRC, PRIV], 4)

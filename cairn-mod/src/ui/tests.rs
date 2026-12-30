@@ -406,6 +406,12 @@ impl Env {
         assert_eq!(r.status(), 200);
         assert!(r.headers().get("location").is_none());
         assert_eq!(r.headers()["cache-control"], "no-store");
+        let started = cookie_of(&r);
+        assert!(
+            started.contains("; HttpOnly; Secure; SameSite=Lax; Path=/ui/oauth;"),
+            "{started}"
+        );
+        let started = started.split(';').next().unwrap().to_owned();
         let to = super::leaves_for(&r.text().await.unwrap());
         assert!(
             to.starts_with(&format!("{}/authorize?", self.stub.url())),
@@ -415,8 +421,25 @@ impl Env {
         let par = self.stub.requests_to("/par");
         let state = form_field(par.last().unwrap(), "state");
         let iss = iss.map_or_else(|| self.stub.url(), str::to_owned);
+        // Another browser, with no cookie or another sign-in's: refused,
+        // and the sign-in is still there for its own.
+        for other in [None, Some("cairn_sign_in=AAAA")] {
+            let mut q = self.http.get(self.url("/ui/oauth/callback")).query(&[
+                ("state", state.as_str()),
+                ("code", "c1"),
+                ("iss", iss.as_str()),
+            ]);
+            if let Some(c) = other {
+                q = q.header("cookie", c);
+            }
+            let r = q.send().await.unwrap();
+            assert_eq!(r.status(), 400);
+            assert!(r.headers().get("set-cookie").is_none());
+            assert!(self.stub.requests_to("/token").is_empty());
+        }
         self.http
             .get(self.url("/ui/oauth/callback"))
+            .header("cookie", started)
             .query(&[
                 ("state", state.as_str()),
                 ("code", "c1"),

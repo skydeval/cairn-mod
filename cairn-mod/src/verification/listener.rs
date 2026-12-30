@@ -22,14 +22,17 @@
 //!   reconnects; here the socket's own buffer holds the rest).
 //! - **Reconnects:** a refused, dropped or failed connection, or a write that
 //!   failed, reconnects from the stored cursor, 1 s doubling to 5 minutes
-//!   (reset once a connection delivers a frame).
+//!   (reset once a connection delivers a frame). A connection quiet for
+//!   [`PING_EVERY`] is pinged, and one that sends nothing for [`STALL`], not
+//!   even a pong, is given up.
 
 use std::sync::Arc;
 use std::time::Duration;
 
 use chrono::Utc;
-use futures_util::StreamExt;
+use futures_util::{SinkExt, StreamExt};
 use serde_json::Value;
+use tokio::time::{Instant, timeout};
 use tokio_tungstenite::tungstenite::Message;
 use url::Url;
 
@@ -41,6 +44,10 @@ use crate::clients::http::FetchPolicy;
 pub const BACKOFF_START: Duration = Duration::from_secs(1);
 /// The longest reconnect delay.
 pub const BACKOFF_MAX: Duration = Duration::from_secs(300);
+/// How long a quiet connection waits before it is pinged.
+pub const PING_EVERY: Duration = Duration::from_secs(30);
+/// Nothing at all for this long, pongs included, is a stall.
+pub const STALL: Duration = Duration::from_secs(90);
 
 /// The subscription URL: the configured jetstream URL with the collection,
 /// the mode's `wantedDids` and the cursor.
@@ -150,16 +157,32 @@ async fn session(v: &Verifier, base: &Url, policy: FetchPolicy) -> Result<bool, 
         )
     })?;
     let url = subscribe_url(v, base, cursor);
-    let mut ws = crate::relay::stream::connect(&url, policy)
-        .await
-        .map_err(|e| e.to_string())?;
+    let mut ws = timeout(
+        crate::relay::stream::CONNECT_TIMEOUT,
+        crate::relay::stream::connect(&url, policy),
+    )
+    .await
+    .map_err(|_| "the connect timed out".to_owned())?
+    .map_err(|e| e.to_string())?;
     tracing::info!(event = "verification_listener_connected", cursor = ?cursor);
     v.note(|h| {
         h.jetstream_connected = true;
         h.jetstream_error = None;
     });
     let mut any = false;
-    while let Some(msg) = ws.next().await {
+    let mut heard = Instant::now();
+    loop {
+        let Ok(next) = timeout(PING_EVERY, ws.next()).await else {
+            if heard.elapsed() >= STALL {
+                return Err("the jetstream went silent".to_owned());
+            }
+            match timeout(PING_EVERY, ws.send(Message::Ping(Vec::new().into()))).await {
+                Ok(Ok(())) => continue,
+                _ => return Err("the connection failed: a ping was not sent".to_owned()),
+            }
+        };
+        let Some(msg) = next else { break };
+        heard = Instant::now();
         let text = match msg {
             Ok(Message::Text(t)) => t.to_string(),
             Ok(Message::Close(_)) => break,

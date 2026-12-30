@@ -30,6 +30,11 @@ pub enum CidRefused {
     Hash,
 }
 
+/// The longest text read as a CID: a sha2-256 CIDv1 in base2, the longest
+/// multibase spelling, is 289 characters. Decoding base58 takes time
+/// quadratic in its length.
+pub const MAX_CID_TEXT: usize = 300;
+
 /// The canonical text of a CID over a sha2-256 digest, or `None` when it
 /// has none: the multibase text must decode to exactly one CID, with
 /// minimal varints, hash code `0x12` and length `0x20`, and no trailing
@@ -37,6 +42,9 @@ pub enum CidRefused {
 /// 46 characters) is its own canonical form. Two texts with one canonical
 /// form name one CID.
 pub fn canonical_text(text: &str) -> Option<String> {
+    if text.len() > MAX_CID_TEXT {
+        return None;
+    }
     if text.len() == 46 && text.starts_with("Qm") {
         let bytes = multibase::Base::Base58Btc.decode(text).ok()?;
         return (bytes.len() == 34 && bytes[0] == 0x12 && bytes[1] == 0x20)
@@ -51,6 +59,9 @@ pub fn canonical_text(text: &str) -> Option<String> {
 }
 
 fn parse_v1(text: &str, codec: u64) -> Result<Cid, CidRefused> {
+    if text.len() > MAX_CID_TEXT {
+        return Err(CidRefused::NotV1);
+    }
     let cid: Cid = text.parse().map_err(|_| CidRefused::NotV1)?;
     if cid.version != 1 {
         return Err(CidRefused::NotV1);
@@ -200,6 +211,21 @@ mod tests {
     use super::*;
 
     const BLOB_B32: &str = "bafkreiggdriqhq73sja4t7ks3aczshuh5hx4jm56lh6rbb3dbrmwlrxpjq";
+
+    /// Every multibase spelling is read, base2 (the longest) included; a
+    /// text longer than that is refused before it is decoded.
+    #[test]
+    fn an_overlong_cid_is_refused_undecoded() {
+        let cid = BlobCid::parse(BLOB_B32).unwrap();
+        let base2 = multibase::encode(multibase::Base::Base2, cid.cid().to_bytes());
+        assert_eq!(BlobCid::parse(&base2).unwrap(), cid);
+        assert_eq!(canonical_text(&base2).as_deref(), Some(BLOB_B32));
+        let huge = format!("z{}", "2".repeat(2_000_000));
+        let t = std::time::Instant::now();
+        assert_eq!(BlobCid::parse(&huge), Err(CidRefused::NotV1));
+        assert_eq!(canonical_text(&huge), None);
+        assert!(t.elapsed() < std::time::Duration::from_secs(1));
+    }
 
     fn base58btc(cid: &BlobCid) -> String {
         multibase::encode(multibase::Base::Base58Btc, cid.cid().to_bytes())

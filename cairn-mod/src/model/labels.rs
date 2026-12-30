@@ -137,6 +137,9 @@ pub fn sign_label(key: &SigningKey, label: &Label) -> Result<[u8; 64], LabelSign
 /// not verify.
 pub fn verify_label(public_key_multibase: &str, label: &Label) -> Result<(), LabelSignError> {
     let sig = label.sig.ok_or(LabelSignError::Unsigned)?;
+    if public_key_multibase.len() > crate::clients::did::MAX_MULTIKEY_BYTES {
+        return Err(LabelSignError::BadKey);
+    }
     let parsed = parse_multikey(public_key_multibase).map_err(|_| LabelSignError::BadKey)?;
     if parsed.jwt_alg != "ES256K" {
         return Err(LabelSignError::BadKey);

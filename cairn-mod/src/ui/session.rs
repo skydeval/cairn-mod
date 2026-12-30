@@ -67,15 +67,46 @@ pub fn clear_cookie() -> String {
     format!("{COOKIE}=; HttpOnly; Secure; SameSite=Strict; Path=/ui; Max-Age=0")
 }
 
+/// The cookie that ties a pending sign-in to the browser that started it.
+const SIGN_IN_COOKIE: &str = "cairn_sign_in";
+
+fn sign_in_hash(state: &str) -> String {
+    let mut h = Sha256::new();
+    h.update(b"cairn-sign-in");
+    h.update(state.as_bytes());
+    URL_SAFE_NO_PAD.encode(h.finalize())
+}
+
+/// The `Set-Cookie` value for a sign-in just started with `state`. `Lax`,
+/// not `Strict`: the callback is reached from the authorization server's
+/// site.
+pub fn set_sign_in_cookie(state: &str) -> String {
+    format!(
+        "{SIGN_IN_COOKIE}={}; HttpOnly; Secure; SameSite=Lax; Path=/ui/oauth; Max-Age=600",
+        sign_in_hash(state)
+    )
+}
+
+/// Whether the request comes from the browser that started the sign-in
+/// `state` last. Without this, a team member could have a colleague's
+/// browser finish the member's own sign-in and act under their name.
+pub fn started_here(headers: &HeaderMap, state: &str) -> bool {
+    cookie_of(headers, SIGN_IN_COOKIE).is_some_and(|v| v == sign_in_hash(state))
+}
+
 /// The session token from the request's cookies.
 pub fn token_of(headers: &HeaderMap) -> Option<String> {
+    cookie_of(headers, COOKIE)
+}
+
+fn cookie_of(headers: &HeaderMap, name: &str) -> Option<String> {
     headers
         .get_all(axum::http::header::COOKIE)
         .iter()
         .filter_map(|v| v.to_str().ok())
         .flat_map(|v| v.split(';'))
         .filter_map(|c| c.trim().split_once('='))
-        .find(|(k, _)| *k == COOKIE)
+        .find(|(k, _)| *k == name)
         .map(|(_, v)| v.to_owned())
         .filter(|v| !v.is_empty())
 }

@@ -117,8 +117,9 @@ pub struct Proof {
     /// The multibase key the commit verified under.
     pub key: String,
     /// A CARv1 of the commit block and the MST nodes the lookup visited
-    /// (never the record block), rooted at the commit.
-    pub car: Vec<u8>,
+    /// (never the record block), rooted at the commit; `None` when it is over
+    /// [`MAX_PROOF_BYTES`], which is not kept.
+    pub car: Option<Vec<u8>>,
 }
 
 /// A parked copy's bundle.
@@ -596,8 +597,8 @@ pub(crate) struct ProofRow<'a> {
     pub source: ProofSource,
     /// The relay or PDS URL.
     pub host: &'a str,
-    /// The CARv1 of the commit block and the visited MST nodes.
-    pub blocks: &'a [u8],
+    /// The CARv1 of the commit block and the visited MST nodes ([`Proof::car`]).
+    pub blocks: Option<&'a [u8]>,
     /// When it was written (database clock).
     pub created_at: DateTime<Utc>,
 }
@@ -610,9 +611,9 @@ pub(crate) async fn insert_proof(
     conn: &mut PgConnection,
     row: &ProofRow<'_>,
 ) -> Result<bool, sqlx::Error> {
-    if row.blocks.len() > MAX_PROOF_BYTES {
+    let Some(blocks) = row.blocks.filter(|b| b.len() <= MAX_PROOF_BYTES) else {
         return Ok(false);
-    }
+    };
     sqlx::query(
         "INSERT INTO relay_proof
              (uri, cid, did, commit_cid, rev, key, proof_source, proof_host, blocks, created_at)
@@ -627,7 +628,7 @@ pub(crate) async fn insert_proof(
     .bind(row.key)
     .bind(row.source.as_str())
     .bind(row.host)
-    .bind(row.blocks)
+    .bind(blocks)
     .bind(row.created_at)
     .execute(conn)
     .await?;
@@ -654,7 +655,7 @@ async fn write_proof(
             key: &proof.key,
             source: ProofSource::Relay,
             host: copy.relay,
-            blocks: &proof.car,
+            blocks: proof.car.as_deref(),
             created_at: now,
         },
     )
@@ -976,6 +977,24 @@ pub fn proof_car(commit: &verify::CheckedCommit, blocks: Vec<(Cid, Vec<u8>)>) ->
     frame::car(std::slice::from_ref(&commit.cid), &all)
 }
 
+/// The CARv1 of `commit` and the `visited` nodes ([`Proof::car`]). The sizes
+/// are added up first, so nothing over [`MAX_PROOF_BYTES`] is copied.
+pub fn bounded_proof_car(
+    index: &mut CarIndex<'_>,
+    commit: &verify::CheckedCommit,
+    visited: &[Cid],
+) -> Option<Vec<u8>> {
+    let mut total = commit.block.len();
+    for c in visited {
+        total = total.saturating_add(index.block(c).map_or(0, <[u8]>::len));
+        if total > MAX_PROOF_BYTES {
+            return None;
+        }
+    }
+    let car = proof_car(commit, visited_blocks(index, visited));
+    (car.len() <= MAX_PROOF_BYTES).then_some(car)
+}
+
 /// The visited node blocks of a lookup, from `index` (each already found).
 pub fn visited_blocks(index: &mut CarIndex<'_>, visited: &[Cid]) -> Vec<(Cid, Vec<u8>)> {
     visited
@@ -1154,10 +1173,9 @@ pub async fn settle_bundle(
                     let visited = Lookup::new()
                         .find(&mut index, &commit.data, repo_path(&uri).as_bytes())
                         .visited;
-                    let blocks = visited_blocks(&mut index, &visited);
                     Some(Proof {
                         key: key.clone(),
-                        car: proof_car(commit, blocks),
+                        car: bounded_proof_car(&mut index, commit, &visited),
                     })
                 }
                 _ => None,

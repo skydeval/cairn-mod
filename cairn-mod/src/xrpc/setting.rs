@@ -1,5 +1,5 @@
 //! `tools.ozone.setting.*`: `listOptions`,
-//! `upsertOption` and `removeOptions`, every one triage+ with the gates of
+//! `upsertOption` and `removeOptions`, every one triage+ with the further gates of
 //! [`crate::model::settings`]. They replace the old empty `listOptions`.
 
 use axum::body::Bytes;

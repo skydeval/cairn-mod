@@ -848,7 +848,8 @@ async fn scheduled_strikes(
         if sev.strike_count.unwrap_or(0) != 0
             && let Some(days) = sev.expiry_days.filter(|d| *d > 0)
         {
-            action.strike_expires_at = Some(time(start + TimeDelta::days(days)));
+            action.strike_expires_at =
+                Some(time(crate::model::settings::strike_expiry(start, days)));
         }
     }
     Ok(Ok(()))

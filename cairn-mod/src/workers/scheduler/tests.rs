@@ -906,6 +906,47 @@ async fn not_due_under_the_lock_stays_pending(pool: PgPool) {
     assert_eq!(takedowns(&pool).await, 0);
 }
 
+/// A fire that failed because the database could not be reached for a
+/// moment (a full pool, a dropped connection) stays pending, though the
+/// database answers again by the time the failure is judged.
+#[crate::testing::cairn_test]
+async fn a_database_blip_at_the_fire_stays_pending(pool: PgPool) {
+    let e = env(&pool).await;
+    let r = route(e.state.clone(), &pool, scoped(Mode::Full));
+    let s = scheduler(&r);
+    let blips = || {
+        [
+            sqlx::Error::PoolTimedOut,
+            sqlx::Error::Io(std::io::ErrorKind::ConnectionReset.into()),
+        ]
+    };
+    for b in blips() {
+        let x = crate::error::Error::from(b).to_xrpc();
+        assert_eq!(x.status(), 500);
+        assert!(matches!(s.refused(&x).await, Fire::Deferred(_)), "{x:?}");
+    }
+    // Any other internal failure still fails the row.
+    let x = crate::error::Error::from(sqlx::Error::RowNotFound).to_xrpc();
+    assert!(matches!(s.refused(&x).await, Fire::Failed(_)));
+
+    // The fire itself, with every connection of its pool taken.
+    let id = sched(&r, AUTHOR, json!({}), json!({"executeAt": PAST})).await;
+    let due = row(&pool, id).await;
+    let small = sqlx::postgres::PgPoolOptions::new()
+        .max_connections(1)
+        .acquire_timeout(Duration::from_millis(300))
+        .connect(&crate::testing::db_url(&pool).await)
+        .await
+        .unwrap();
+    let starved = route(e.state.clone(), &small, scoped(Mode::Full));
+    let s = scheduler(&starved);
+    let taken = small.acquire().await.unwrap();
+    let fire = s.fire(&due).await;
+    drop(taken);
+    assert!(matches!(fire, Fire::Deferred(_)));
+    assert_eq!(row(&pool, id).await.status, "pending");
+}
+
 /// A deadlock inside the fire's event transaction (SQLSTATE
 /// `40P01`) leaves the row pending and deferred with the reason, writes no
 /// takedown, and the next pass fires it. The deadlock is forced: another

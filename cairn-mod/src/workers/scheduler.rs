@@ -446,7 +446,7 @@ where
         match self.try_fire(row).await {
             Ok(f) => f,
             Err(e) => {
-                if let Some(reason) = e.retryable() {
+                if let Some(reason) = e.retryable().or_else(|| e.unavailable_reason()) {
                     return Fire::Deferred(reason.to_owned());
                 }
                 tracing::error!(event = "scheduled_action_failed", id = row.id, error = %e);
@@ -758,7 +758,7 @@ where
         if name == restore::HELD_ERROR {
             return Fire::Stop("labels are held after a restore".to_owned());
         }
-        if let Some(reason) = e.retryable() {
+        if let Some(reason) = e.retryable().or_else(|| e.unavailable_reason()) {
             return Fire::Deferred(reason.to_owned());
         }
         if KEY_RETRYABLE.contains(&name) {

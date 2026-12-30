@@ -12,7 +12,8 @@
 //!   needs it), and refreshes the entry on success. A write never
 //!   replaces an entry whose fetch started later (newest-fetch-start-wins).
 //!   Expired entries are kept, so a caller that needs *any* answer can fall
-//!   back to one. Clones share the cache; `serve` hands the relay log and
+//!   back to one, up to [`CACHE_MAX_DOCS`] documents and [`CACHE_MAX_BYTES`]:
+//!   anyone can have cairn resolve a DID, so past either the oldest go. Clones share the cache; `serve` hands the relay log and
 //!   the intake clones of one resolver, so a takedown's fresh fetch
 //!   refreshes the relay log's entry.
 //! - **Relay verification.**
@@ -56,8 +57,16 @@ pub const CACHE_TTL: Duration = Duration::from_secs(5 * 60);
 /// The limits of one document fetch.
 pub const DOC_LIMITS: Limits = Limits {
     timeout: Duration::from_secs(5),
-    max_bytes: 1024 * 1024,
+    max_bytes: 64 * 1024,
 };
+
+/// The most documents the cache holds.
+pub const CACHE_MAX_DOCS: usize = 10_000;
+/// The most memory the cached documents may take, by [`DidDocument::weight`].
+pub const CACHE_MAX_BYTES: usize = 32 * 1024 * 1024;
+/// The longest `publicKeyMultibase` read as a key (one is about 50
+/// characters). Decoding base58 takes time quadratic in its length.
+pub const MAX_MULTIKEY_BYTES: usize = 128;
 
 /// The service id of a PDS endpoint.
 pub const ATPROTO_PDS: &str = "atproto_pds";
@@ -137,12 +146,44 @@ impl DidDocument {
     }
 
     /// The multibase key of verification method `fragment` (e.g. `atproto`,
-    /// `atproto_label`), in either id form.
+    /// `atproto_label`), in either id form. `None` when absent, or longer
+    /// than any key ([`MAX_MULTIKEY_BYTES`]).
     pub fn verification_key(&self, fragment: &str) -> Option<&str> {
         self.verification_method
             .iter()
             .find(|m| self.names(&m.id, fragment))
             .and_then(|m| m.public_key_multibase.as_deref())
+            .filter(|k| k.len() <= MAX_MULTIKEY_BYTES)
+    }
+
+    /// About how much memory the document takes, in bytes.
+    fn weight(&self) -> usize {
+        fn value(v: &serde_json::Value) -> usize {
+            let own = size_of::<serde_json::Value>();
+            own + match v {
+                serde_json::Value::String(s) => s.len(),
+                serde_json::Value::Array(a) => a.iter().map(value).sum(),
+                serde_json::Value::Object(o) => {
+                    o.iter().map(|(k, v)| 48 + k.len() + value(v)).sum()
+                }
+                _ => 0,
+            }
+        }
+        let aka = |a: &String| size_of::<String>() + a.len();
+        let method = |m: &VerificationMethod| {
+            size_of::<VerificationMethod>()
+                + m.id.len()
+                + m.kind.len()
+                + m.public_key_multibase.as_ref().map_or(0, String::len)
+        };
+        let service = |s: &Service| {
+            size_of::<Service>() + s.id.len() + s.kind.len() + value(&s.service_endpoint)
+        };
+        size_of::<Self>()
+            + self.id.len()
+            + self.also_known_as.iter().map(aka).sum::<usize>()
+            + self.verification_method.iter().map(method).sum::<usize>()
+            + self.service.iter().map(service).sum::<usize>()
     }
 
     /// The handle: the first `at://` entry of `alsoKnownAs`.
@@ -241,6 +282,47 @@ struct Entry {
     started_at: DateTime<Utc>,
 }
 
+/// The cached documents, bounded.
+#[derive(Debug, Default)]
+struct Cache {
+    docs: HashMap<String, Entry>,
+    /// The documents' [`DidDocument::weight`] in all.
+    bytes: usize,
+}
+
+impl Cache {
+    fn get(&self, did: &str) -> Option<&Entry> {
+        self.docs.get(did)
+    }
+
+    fn insert(&mut self, did: &str, entry: Entry) {
+        self.bytes += entry.doc.weight();
+        if let Some(old) = self.docs.insert(did.to_owned(), entry) {
+            self.bytes -= old.doc.weight();
+        }
+        if self.docs.len() <= CACHE_MAX_DOCS && self.bytes <= CACHE_MAX_BYTES {
+            return;
+        }
+        // A tenth goes at once, so a full cache is not sorted at every
+        // insert.
+        let mut by_age: Vec<(DateTime<Utc>, String)> = self
+            .docs
+            .iter()
+            .map(|(k, e)| (e.started_at, k.clone()))
+            .collect();
+        by_age.sort_unstable();
+        for (_, k) in by_age {
+            if self.docs.len() <= CACHE_MAX_DOCS / 10 * 9 && self.bytes <= CACHE_MAX_BYTES / 10 * 9
+            {
+                break;
+            }
+            if let Some(gone) = self.docs.remove(&k) {
+                self.bytes -= gone.doc.weight();
+            }
+        }
+    }
+}
+
 /// A current document (no older than [`CACHE_TTL`]) and when its fetch
 /// started.
 #[derive(Debug, Clone)]
@@ -280,7 +362,7 @@ pub enum WorkerFetchError {
 pub struct DidResolver {
     http: HttpClient,
     plc: Url,
-    cache: Arc<Mutex<HashMap<String, Entry>>>,
+    cache: Arc<Mutex<Cache>>,
     /// Per DID: when the relay worker last fetched it (process clock).
     /// Set only by [`DidResolver::worker_fetch`].
     last_fresh: Arc<Mutex<HashMap<String, DateTime<Utc>>>>,
@@ -333,7 +415,7 @@ impl DidResolver {
         self
     }
 
-    fn cache(&self) -> std::sync::MutexGuard<'_, HashMap<String, Entry>> {
+    fn cache(&self) -> std::sync::MutexGuard<'_, Cache> {
         self.cache.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
@@ -349,7 +431,7 @@ impl DidResolver {
         if cache.get(did).is_some_and(|e| e.started_at > started_at) {
             return;
         }
-        cache.insert(did.to_owned(), Entry { doc, started_at });
+        cache.insert(did, Entry { doc, started_at });
     }
 
     fn document_url(&self, did: &str) -> Result<Url, ResolveError> {
@@ -496,10 +578,15 @@ impl DidResolver {
     /// DID): until a fetch that starts later, that relay's frames for the
     /// DID have no current document. Other relays are unaffected.
     pub fn note_identity(&self, relay: &str, did: &str) {
-        self.identity_seen
+        let mut seen = self
+            .identity_seen
             .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .insert((relay.to_owned(), did.to_owned()), self.clock.now());
+            .unwrap_or_else(PoisonError::into_inner);
+        seen.insert((relay.to_owned(), did.to_owned()), self.clock.now());
+        // One older than the TTL rules out no document still current.
+        if seen.len() > CACHE_MAX_DOCS {
+            seen.retain(|_, t| self.live(*t));
+        }
     }
 
     /// The resolver's process clock now: the clock [`Self::last_fresh_at`]
@@ -538,10 +625,17 @@ impl DidResolver {
             .fetch_one(pool)
             .await?;
         let started_at = self.clock.now();
-        self.last_fresh
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .insert(did.to_owned(), started_at);
+        {
+            let mut last = self
+                .last_fresh
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner);
+            last.insert(did.to_owned(), started_at);
+            // Read only for the once-per-60-s bound.
+            if last.len() > CACHE_MAX_DOCS {
+                last.retain(|_, t| self.live(*t));
+            }
+        }
         let doc = Arc::new(self.fetch(did).await?);
         self.store(did, doc.clone(), started_at);
         Ok(WorkerFetch {
@@ -664,6 +758,69 @@ mod tests {
             Arc::new(clock.clone()),
         );
         (stub, resolver, clock)
+    }
+
+    /// The cache is bounded in documents and in bytes, the oldest going
+    /// first; a document replaced is counted once.
+    #[test]
+    fn the_cache_is_bounded() {
+        let t0 = Utc::now();
+        let entry = |id: &str, aka: usize, n: usize| Entry {
+            doc: Arc::new(DidDocument {
+                id: id.to_owned(),
+                also_known_as: vec!["x".repeat(aka)],
+                verification_method: Vec::new(),
+                service: Vec::new(),
+            }),
+            started_at: t0 + TimeDelta::seconds(i64::try_from(n).unwrap()),
+        };
+        let sum = |c: &Cache| c.docs.values().map(|e| e.doc.weight()).sum::<usize>();
+        let mut c = Cache::default();
+        for n in 0..=CACHE_MAX_DOCS {
+            let id = format!("did:web:{n}.example");
+            c.insert(&id, entry(&id, 10, n));
+            c.insert(&id, entry(&id, 20, n));
+        }
+        assert_eq!(c.docs.len(), CACHE_MAX_DOCS / 10 * 9);
+        assert_eq!(c.bytes, sum(&c));
+        assert!(c.get("did:web:0.example").is_none(), "the oldest went");
+        assert!(
+            c.get(&format!("did:web:{CACHE_MAX_DOCS}.example"))
+                .is_some()
+        );
+        let mut c = Cache::default();
+        for n in 0..1000 {
+            let id = format!("did:web:{n}.example");
+            c.insert(&id, entry(&id, 60_000, n));
+            assert!(c.bytes <= CACHE_MAX_BYTES);
+        }
+        assert_eq!(c.bytes, sum(&c));
+        assert!(c.get("did:web:999.example").is_some());
+    }
+
+    /// A document over the limit is refused, and a key longer than any real
+    /// one is no key.
+    #[tokio::test]
+    async fn an_oversized_document_or_key_is_not_read() {
+        let (stub, r, _) = setup().await;
+        let did = "did:plc:xzaaaaaaaaaaaaaaaaaaaaaa";
+        let mut long = doc_json(did, "https://pds.example");
+        long["verificationMethod"][0]["publicKeyMultibase"] =
+            format!("z{}", "1".repeat(MAX_MULTIKEY_BYTES)).into();
+        let mut huge = doc_json(did, "https://pds.example");
+        huge["alsoKnownAs"] = serde_json::json!(["x".repeat(DOC_LIMITS.max_bytes)]);
+        stub.script(
+            "GET",
+            &format!("/{did}"),
+            [Reply::json(200, &long), Reply::json(200, &huge)],
+        );
+        let d = r.resolve(did, Freshness::Fresh).await.unwrap();
+        assert_eq!(d.verification_key("atproto"), None);
+        assert_eq!(d.verification_key("atproto_label"), Some("zLabel"));
+        assert!(matches!(
+            r.resolve(did, Freshness::Fresh).await,
+            Err(ResolveError::Fetch(_))
+        ));
     }
 
     #[test]

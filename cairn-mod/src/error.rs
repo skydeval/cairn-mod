@@ -37,12 +37,14 @@ pub mod exit {
 /// An internal failure that is worth retrying (a serialization failure or a
 /// deadlock, [`retryable_sqlstate`]) carries that reason beside the body,
 /// never on the wire, so a background caller such as the scheduler can
-/// leave its work pending instead of failing it.
+/// leave its work pending instead of failing it. So does one the database
+/// could not be reached for ([`unavailable_sqlstate`]).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct XrpcError {
     status: StatusCode,
     body: XrpcErrorBody,
     retry: Option<&'static str>,
+    unavailable: Option<&'static str>,
 }
 
 /// The JSON body of an [`XrpcError`].
@@ -69,6 +71,7 @@ impl XrpcError {
                 message: message.map(Into::into),
             },
             retry: None,
+            unavailable: None,
         }
     }
 
@@ -156,6 +159,12 @@ impl XrpcError {
     /// to the caller).
     pub fn retryable(&self) -> Option<&'static str> {
         self.retry
+    }
+
+    /// Why the database could not be reached or served the call, when that
+    /// is this internal failure's cause (never sent to the caller).
+    pub fn unavailable_reason(&self) -> Option<&'static str> {
+        self.unavailable
     }
 }
 
@@ -284,6 +293,7 @@ impl Error {
             Self::Xrpc(e) => e.clone(),
             _ => XrpcError {
                 retry: self.retryable(),
+                unavailable: self.unavailable_reason(),
                 ..XrpcError::internal()
             },
         }
@@ -295,6 +305,16 @@ impl Error {
         match self {
             Self::Database(e) => retryable_sqlstate(e),
             Self::Xrpc(e) => e.retryable(),
+            _ => None,
+        }
+    }
+
+    /// Why the database could not be reached or served the call, when that
+    /// is this error's cause ([`unavailable_sqlstate`]).
+    pub fn unavailable_reason(&self) -> Option<&'static str> {
+        match self {
+            Self::Database(e) => unavailable_sqlstate(e),
+            Self::Xrpc(e) => e.unavailable_reason(),
             _ => None,
         }
     }

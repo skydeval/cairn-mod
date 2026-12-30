@@ -396,8 +396,16 @@ struct LoginForm {
 }
 
 async fn login(State(st): State<UiState>, Form(f): Form<LoginForm>) -> Response {
-    match st.flows.start(&f.who).await {
-        Ok(to) => no_store(leave_for(&to)),
+    match st.flows.start_with_state(&f.who).await {
+        Ok((state, to)) => {
+            let mut r = leave_for(&to);
+            r.headers_mut().insert(
+                header::SET_COOKIE,
+                HeaderValue::from_str(&session::set_sign_in_cookie(&state))
+                    .expect("a cookie value"),
+            );
+            no_store(r)
+        }
         Err(e) => {
             tracing::warn!(event = "ui_sign_in_failed", stage = "start", error = %e);
             no_store(page(StatusCode::BAD_REQUEST, "sign in", &e.to_string()))
@@ -413,7 +421,11 @@ struct Callback {
     error: Option<String>,
 }
 
-async fn callback(State(st): State<UiState>, Query(q): Query<Callback>) -> Response {
+async fn callback(
+    State(st): State<UiState>,
+    headers: HeaderMap,
+    Query(q): Query<Callback>,
+) -> Response {
     // Read before the flow is taken, so a failed sign-in is logged with
     // whose it was.
     let who = q
@@ -432,6 +444,14 @@ async fn callback(State(st): State<UiState>, Query(q): Query<Callback>) -> Respo
             "The sign-in was not completed.",
         ));
     };
+    if st.flows.is_sign_in(state) && !session::started_here(&headers, state) {
+        tracing::warn!(event = "ui_sign_in_refused", did = %who, reason = "another_browser");
+        return no_store(page(
+            StatusCode::BAD_REQUEST,
+            "sign in",
+            "This sign-in was started in another browser, or a newer one was started in this one. Sign in again.",
+        ));
+    }
     let did = match st.flows.finish(state, &code, &iss).await {
         Ok(d) => d,
         Err(e @ oauth::OAuthError::WrongFlow) => {
@@ -1024,6 +1044,23 @@ mod proxy_template_tests {
         );
         // No other timeout is set: other routes keep Caddy's defaults.
         assert_eq!(c.matches("_timeout").count(), 2, "{c}");
+    }
+
+    /// The compose file pulls this version's image: a release that forgot it
+    /// would have an operator's update change nothing.
+    #[test]
+    fn compose_names_this_versions_image() {
+        let v = env!("CARGO_PKG_VERSION");
+        let minor = &v[..v.rfind('.').unwrap()];
+        let c = read("docker-compose.yml");
+        let line = c
+            .lines()
+            .find(|l| l.trim_start().starts_with("image:") && l.contains("cairn-mod"))
+            .expect("cairn's image");
+        assert!(
+            line.contains(&format!("cairn-mod:{minor}")),
+            "{line} for {v}"
+        );
     }
 
     #[test]

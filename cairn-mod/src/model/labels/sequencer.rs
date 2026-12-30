@@ -289,6 +289,16 @@ impl Sequencer {
             .find(|(s, _)| s == src)
             .map(|(_, tx)| tx.subscribe())
     }
+
+    /// How many receivers the labeler `src`'s live labels have now.
+    pub fn subscribers(&self, src: &str) -> usize {
+        self.channels
+            .read()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .iter()
+            .find(|(s, _)| s == src)
+            .map_or(0, |(_, tx)| tx.receiver_count())
+    }
 }
 
 fn header(op: i64, t: Option<&str>) -> LexValue {

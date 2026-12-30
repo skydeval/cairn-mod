@@ -265,6 +265,24 @@ pub fn manageable_roles(role: Role) -> &'static [&'static str] {
     }
 }
 
+/// The longest `expiryInDays` a severity level may set: a hundred years.
+pub const MAX_EXPIRY_DAYS: i64 = 36_500;
+
+/// When strikes given at `from` expire, `days` later. A stored level may
+/// hold more than [`MAX_EXPIRY_DAYS`] (an older or an imported one): it
+/// counts as that many, so the sum never leaves the calendar.
+pub fn strike_expiry(from: DateTime<Utc>, days: i64) -> DateTime<Utc> {
+    let days = chrono::TimeDelta::days(days.clamp(0, MAX_EXPIRY_DAYS));
+    from.checked_add_signed(days).unwrap_or(from)
+}
+
+/// Whether `key` is one of the settings only a holder of `settings` may
+/// write at instance scope, as on the Configure screen: the protected tags,
+/// the policies and the severity levels.
+fn needs_settings(key: &str) -> bool {
+    [PROTECTED_TAGS, POLICY_LIST, SEVERITY_LEVELS].contains(&key)
+}
+
 /// An `upsertOption` input.
 #[derive(Debug, Clone)]
 pub struct Upsert {
@@ -325,6 +343,13 @@ pub async fn upsert(
             (caller, None)
         }
         Scope::Instance => {
+            if needs_settings(&u.key) && !role.has(Permission::Settings) {
+                return Err(XrpcError::authentication_required_msg(format!(
+                    "Not permitted to update setting {}",
+                    u.key
+                ))
+                .into());
+            }
             let existing = get(&mut tx, labeler_id, service_did, Scope::Instance, &u.key).await?;
             if let Some(m) = existing.as_ref().and_then(|e| e.manager_role.as_deref())
                 && !manageable_roles(role.token).contains(&m)
@@ -726,12 +751,11 @@ pub fn validate_with(
                     )));
                 }
                 let safe = field(val, "expiryInDays").is_none_or(|v| {
-                    is_int(v)
-                        && as_num(v).is_some_and(|n| (0.0..=9_007_199_254_740_991.0).contains(&n))
+                    is_int(v) && as_num(v).is_some_and(|n| (0.0..=36_500.0).contains(&n))
                 });
                 if !safe {
                     return Err(bad(format!(
-                        "Expiry in days must be a non-negative safe integer for severity level {level}"
+                        "Expiry in days must be an integer from 0 to {MAX_EXPIRY_DAYS} for severity level {level}"
                     )));
                 }
                 if !int_at_least("firstOccurrenceStrikeCount", 0.0) {

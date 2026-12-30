@@ -198,6 +198,8 @@ struct Fake {
     writer: Option<String>,
     named: Option<String>,
     pds_status: u16,
+    /// The PDS does the write, and its answer is lost.
+    lost: bool,
     calls: Mutex<Vec<(String, Value)>>,
 }
 
@@ -249,6 +251,9 @@ impl Session for Fake {
                 .push((nsid.to_owned(), body.clone()));
             if self.writer.is_none() {
                 return Err(OAuthFail::Closed("not signed in".into()));
+            }
+            if self.lost {
+                return Err(OAuthFail::Unanswered("timed out".into()));
             }
             if self.pds_status != 200 {
                 return Ok(answer(
@@ -420,14 +425,77 @@ async fn labels_are_created_then_deleted_never_negated(pool: PgPool) {
     let direct = direct_labels(&pool, l).await;
     assert_eq!(w.run_once(&failing).await.unwrap(), 0);
     let (wanted, uri, _, attempts, why) = row(&pool, l, "lewd").await.unwrap();
-    assert!(wanted && uri.is_none());
+    // It may have been written all the same: the record is kept to delete.
+    assert!(wanted && uri.is_some());
     assert_eq!(attempts, 1);
+    let sum = in_space::summary(&mut pool.acquire().await.unwrap(), l)
+        .await
+        .unwrap();
+    assert_eq!(sum.waiting, 1);
     assert!(why.unwrap().contains("500"));
     assert_eq!(direct_labels(&pool, l).await, direct);
     // Retried: the Overview's retry makes it due, and it is written.
     in_space::retry_now(&pool, l).await.unwrap();
     assert_eq!(w.run_once(&fake).await.unwrap(), 1);
     assert!(row(&pool, l, "lewd").await.unwrap().1.is_some());
+}
+
+/// A create whose answer never comes may have been written: the next pass
+/// deletes that very record before it writes another, or only deletes it
+/// when the label is gone. A refused create leaves nothing to delete.
+#[crate::testing::cairn_test]
+async fn a_create_with_no_answer_leaves_no_copy_behind(pool: PgPool) {
+    let l = community_labeler(&pool).await;
+    let lost = || Fake {
+        lost: true,
+        ..Fake::signed_in(Some(WRITER))
+    };
+    let w = in_space::Worker::new(pool.clone());
+    label(&pool, l, &post(), "spam", false, None).await.unwrap();
+    label(&pool, l, &post(), "rude", false, None).await.unwrap();
+    let first = lost();
+    assert_eq!(w.run_once(&first).await.unwrap(), 0);
+    let sent = first.space_calls();
+    assert_eq!(sent.len(), 2);
+    let rkey_of = |val: &str| {
+        sent.iter()
+            .find(|(_, b)| b["record"]["val"] == val)
+            .unwrap()
+            .1["rkey"]
+            .clone()
+    };
+    // Gone meanwhile: only deleted. Still wanted: deleted, then written.
+    label(&pool, l, &post(), "rude", true, None).await.unwrap();
+    in_space::retry_now(&pool, l).await.unwrap();
+    let ok = Fake::signed_in(Some(WRITER));
+    assert_eq!(w.run_once(&ok).await.unwrap(), 2);
+    let calls = ok.space_calls();
+    assert_eq!(calls.len(), 3);
+    let deleted: Vec<&Value> = calls
+        .iter()
+        .filter(|(n, _)| n == DELETE_RECORD)
+        .map(|(_, b)| &b["rkey"])
+        .collect();
+    assert_eq!(deleted.len(), 2);
+    assert!(deleted.contains(&&rkey_of("spam")) && deleted.contains(&&rkey_of("rude")));
+    let at = |n: &str, rkey: Option<&Value>| {
+        calls
+            .iter()
+            .position(|(c, b)| c == n && rkey.is_none_or(|r| b["rkey"] == *r))
+            .unwrap()
+    };
+    assert!(at(DELETE_RECORD, Some(&rkey_of("spam"))) < at(CREATE_RECORD, None));
+    assert_eq!(w.run_once(&ok).await.unwrap(), 0, "settled");
+
+    let refusing = Fake {
+        pds_status: 400,
+        ..Fake::signed_in(Some(WRITER))
+    };
+    label(&pool, l, &post(), "lewd", false, None).await.unwrap();
+    assert_eq!(w.run_once(&refusing).await.unwrap(), 0);
+    let (wanted, uri, by, attempts, _) = row(&pool, l, "lewd").await.unwrap();
+    assert!(wanted && uri.is_none() && by.is_none());
+    assert_eq!(attempts, 1);
 }
 
 /// A community labeler's `!takedown` on its community's post is written

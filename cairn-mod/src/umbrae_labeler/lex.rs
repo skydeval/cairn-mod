@@ -64,7 +64,10 @@ pub fn to_drisl(v: &Json) -> Result<Value, LexError> {
                     .map_err(|_| LexError::Bytes);
             }
             if let Some(l) = o.get("$link") {
-                let text = l.as_str().ok_or(LexError::Link)?;
+                let text = l
+                    .as_str()
+                    .filter(|t| t.len() <= crate::model::cid::MAX_CID_TEXT)
+                    .ok_or(LexError::Link)?;
                 return Cid::parse(text)
                     .map(Value::Link)
                     .map_err(|_| LexError::Link);

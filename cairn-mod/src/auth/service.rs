@@ -8,13 +8,14 @@
 //!    key of the same algorithm, and the signature verifies against it
 //!    (low-S only). A failure against a cached document re-resolves once,
 //!    fresh, so a rotated key is picked up;
-//! 3. `exp` is in the future, with at most [`SKEW`] of tolerance, and `iat`
-//!    is not more than [`SKEW`] ahead;
+//! 3. `exp` is in the future, with at most [`SKEW`] of tolerance, and at
+//!    most [`MAX_LIFETIME`] ahead, and `iat` is not more than [`SKEW`] ahead;
 //! 4. `lxm` equals the method's NSID (a missing `lxm` fails step 1);
 //! 5. `aud` is cairn's service DID or `<service DID>#atproto_labeler`. Which
 //!    form was sent is logged (`event = "service_jwt_aud_form"`);
 //! 6. `(iss, jti)` has not been seen before: it is remembered until `exp`
-//!    plus [`SKEW`], the whole time the token could be accepted.
+//!    plus [`SKEW`], the whole time the token could be accepted. A `jti` over
+//!    [`MAX_JTI_BYTES`] is refused.
 //!
 //! **Replay cache in memory.** With one instance an in-memory cache is
 //! enough. A restart forgets it, which reopens a token for at most its
@@ -44,6 +45,13 @@ use crate::error::XrpcError;
 
 /// The tolerance on `exp` and `iat`.
 pub const SKEW: TimeDelta = TimeDelta::seconds(60);
+
+/// The furthest ahead a token's `exp` may be. A PDS signs service tokens for
+/// a minute, and for an hour at most when a client asks.
+pub const MAX_LIFETIME: TimeDelta = TimeDelta::hours(24);
+
+/// The longest `jti` accepted (it is kept until the token expires).
+pub const MAX_JTI_BYTES: usize = 256;
 
 /// The most `(iss, jti)` pairs remembered at once.
 pub const REPLAY_CAPACITY: usize = 100_000;
@@ -120,6 +128,12 @@ pub enum AuthFailure {
     /// `exp` passed (beyond the skew).
     #[error("expired")]
     Expired,
+    /// `exp` is more than [`MAX_LIFETIME`] ahead.
+    #[error("exp is too far ahead")]
+    Lifetime,
+    /// `jti` is over [`MAX_JTI_BYTES`].
+    #[error("jti is too long")]
+    Jti,
     /// `iat` is too far ahead.
     #[error("issued in the future")]
     IssuedInFuture,
@@ -385,8 +399,16 @@ impl ServiceAuth {
 
         let now = self.clock.now();
         let exp = DateTime::from_timestamp(parsed.claims.exp, 0).ok_or(AuthFailure::Expired)?;
-        if exp + SKEW <= now {
+        // Checked: `exp` is the caller's, and a panic would end the process.
+        let until = exp.checked_add_signed(SKEW).ok_or(AuthFailure::Lifetime)?;
+        if until <= now {
             return Err(AuthFailure::Expired);
+        }
+        if exp.signed_duration_since(now) > MAX_LIFETIME {
+            return Err(AuthFailure::Lifetime);
+        }
+        if parsed.claims.jti.len() > MAX_JTI_BYTES {
+            return Err(AuthFailure::Jti);
         }
         let iat =
             DateTime::from_timestamp(parsed.claims.iat, 0).ok_or(AuthFailure::IssuedInFuture)?;
@@ -410,7 +432,7 @@ impl ServiceAuth {
         };
         if !self
             .replay
-            .check_and_record(&iss, &parsed.claims.jti, exp + SKEW, now)
+            .check_and_record(&iss, &parsed.claims.jti, until, now)
         {
             return Err(AuthFailure::Replay);
         }
@@ -620,6 +642,46 @@ pub(crate) mod tests {
             )],
         );
         auth.verify(&bob.token(|_, _| {}), NSID).await.unwrap();
+    }
+
+    /// An `exp` at the end of the calendar, where adding the skew would
+    /// overflow, or only too far ahead, is refused and never panics.
+    #[tokio::test]
+    async fn an_exp_too_far_ahead_is_refused() {
+        let (_stub, auth, alice, clock) = setup().await;
+        let now = clock.now().timestamp();
+        let last = DateTime::<Utc>::MAX_UTC.timestamp();
+        for exp in [last, last - 59, last - 61, now + 25 * 3600] {
+            let t = alice.token(|_, c| c.exp = exp);
+            assert!(
+                matches!(
+                    auth.verify(&t, NSID).await.unwrap_err(),
+                    AuthFailure::Lifetime
+                ),
+                "{exp}"
+            );
+        }
+        for exp in [
+            i64::MAX,
+            i64::MIN,
+            last + 1,
+            DateTime::<Utc>::MIN_UTC.timestamp(),
+        ] {
+            let t = alice.token(|_, c| c.exp = exp);
+            assert!(auth.verify(&t, NSID).await.is_err(), "{exp}");
+        }
+        for iat in [i64::MAX, last] {
+            let t = alice.token(|_, c| c.iat = iat);
+            assert!(auth.verify(&t, NSID).await.is_err(), "{iat}");
+        }
+        // An hour, the longest a PDS signs for, passes.
+        let t = alice.token(|_, c| c.exp = now + 3600);
+        auth.verify(&t, NSID).await.unwrap();
+        let t = alice.token(|_, c| c.jti = "j".repeat(MAX_JTI_BYTES + 1));
+        assert!(matches!(
+            auth.verify(&t, NSID).await.unwrap_err(),
+            AuthFailure::Jti
+        ));
     }
 
     #[tokio::test]

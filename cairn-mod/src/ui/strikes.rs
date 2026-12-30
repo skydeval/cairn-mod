@@ -824,7 +824,7 @@ pub async fn prepare_with(
                 let now: DateTime<Utc> = sqlx::query_scalar("SELECT clock_timestamp()")
                     .fetch_one(pool)
                     .await?;
-                ev.strike_expires_at = Some(now + TimeDelta::days(days));
+                ev.strike_expires_at = Some(crate::model::settings::strike_expiry(now, days));
                 let tool = json!({"name": TOOL, "meta": {"strikeExpiryDays": days}});
                 ev.mod_tool = mod_tool::parse(&tool).ok().map(|t| t.into_bytes());
             }

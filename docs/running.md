@@ -531,8 +531,9 @@ own proxy, load balancer or CDN.
 - **`/metrics`** is on the primary's host and the templates pass it
   through. Restrict it at the proxy if it shouldn't be public.
 
-**Minimum releases.** Caddy 2.8.4 or later (the compose file pins 2.8.4;
-`log_skip` needs 2.8), or nginx 1.28.0 or later, with the shipped
+**Minimum releases.** Caddy 2.8.4 or later (`log_skip` needs 2.8; the
+compose file pins 2.11.9, and releases before 2.11.4 have known security
+problems), or nginx 1.28.0 or later, with the shipped
 template. On these, a media response cairn aborts reaches the client as a
 broken transfer over HTTP/1.1 and HTTP/2, with or without a
 `Content-Length`. On an older release or a changed template, check your

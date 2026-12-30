@@ -13,6 +13,7 @@
 //!   connection.
 
 use std::sync::Arc;
+use std::time::Duration;
 
 use axum::Json;
 use axum::extract::ws::rejection::WebSocketUpgradeRejection;
@@ -32,6 +33,15 @@ use crate::model::labels::{QueryLabels, query_labels as query, query_labels_json
 pub const SUBSCRIBE_LABELS: &str = "com.atproto.label.subscribeLabels";
 /// `com.atproto.label.queryLabels`.
 pub const QUERY_LABELS: &str = "com.atproto.label.queryLabels";
+
+/// The largest message or frame a subscriber may send (it has none to send).
+pub const MAX_CLIENT_MESSAGE: usize = 4096;
+/// The most connections one labeler's stream serves at once.
+pub const MAX_SUBSCRIBERS: usize = 1000;
+/// How long a subscriber may take to read one message.
+pub const SEND_TIMEOUT: Duration = Duration::from_secs(30);
+/// How often a quiet connection is pinged, so one whose client is gone ends.
+pub const PING_EVERY: Duration = Duration::from_secs(30);
 
 /// The state `subscribeLabels` needs: one labeler's stream.
 #[derive(Debug, Clone)]
@@ -79,13 +89,29 @@ pub(crate) async fn refused(
 
 struct Ws(WebSocket);
 
+impl Ws {
+    async fn put(&mut self, m: Message) -> bool {
+        matches!(
+            tokio::time::timeout(SEND_TIMEOUT, self.0.send(m)).await,
+            Ok(Ok(()))
+        )
+    }
+}
+
 impl Conn for Ws {
     async fn send(&mut self, frame: Vec<u8>) -> bool {
-        self.0.send(Message::Binary(frame.into())).await.is_ok()
+        self.put(Message::Binary(frame.into())).await
     }
 
     async fn recv(&mut self) -> ClientEvent {
-        match self.0.recv().await {
+        let Ok(got) = tokio::time::timeout(PING_EVERY, self.0.recv()).await else {
+            return if self.put(Message::Ping(Vec::new().into())).await {
+                ClientEvent::Control
+            } else {
+                ClientEvent::Gone
+            };
+        };
+        match got {
             None | Some(Err(_) | Ok(Message::Close(_))) => ClientEvent::Gone,
             Some(Ok(Message::Ping(_) | Message::Pong(_))) => ClientEvent::Control,
             Some(Ok(Message::Text(_) | Message::Binary(_))) => ClientEvent::Data,
@@ -94,8 +120,7 @@ impl Conn for Ws {
 
     async fn close(&mut self, code: u16, reason: &'static str) {
         let _ = self
-            .0
-            .send(Message::Close(Some(CloseFrame {
+            .put(Message::Close(Some(CloseFrame {
                 code,
                 reason: reason.into(),
             })))
@@ -129,9 +154,18 @@ pub async fn subscribe_labels(
     let Some(rx) = st.sequencer.subscribe(&st.src) else {
         return XrpcError::internal().into_response();
     };
+    // `rx` is counted.
+    if st.sequencer.subscribers(&st.src) > MAX_SUBSCRIBERS {
+        tracing::warn!(event = "subscribe_labels_full", labeler = st.kind.as_str());
+        return XrpcError::unavailable("Unavailable", "too many connections to this stream")
+            .into_response();
+    }
     let Ok(head) = sequencer::head(&st.pool, &st.src).await else {
         return XrpcError::internal().into_response();
     };
+    let ws = ws
+        .max_message_size(MAX_CLIENT_MESSAGE)
+        .max_frame_size(MAX_CLIENT_MESSAGE);
     ws.on_upgrade(move |socket| async move {
         let mut conn = Ws(socket);
         let of = StreamOf {

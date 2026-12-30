@@ -1911,6 +1911,7 @@ where
             moderation_routes: Some(moderation_routes),
         }),
     );
+    let app = crate::outside::detach::layer(app, stop.clone());
     // The labeler DID-document check, once the listener is bound.
     let doc_task = tokio::spawn(discovery::run_document_check(
         upstream_resolver(loaded, upstream_http(loaded)),

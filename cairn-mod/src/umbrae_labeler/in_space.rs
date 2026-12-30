@@ -460,6 +460,34 @@ impl Worker {
         Ok(())
     }
 
+    /// Note the record about to be written for `r` (`Some((uri, writer))`),
+    /// or that none is (`None`). The `written_exp` of a noted record is
+    /// `-infinity`, which no label has, so the row stays due: when the
+    /// answer never comes, the next pass deletes that record before it
+    /// writes another, and no copy is left behind that nothing would remove.
+    async fn noted(
+        &self,
+        labeler_id: i64,
+        r: &Row,
+        about: Option<(&str, &str)>,
+    ) -> Result<(), sqlx::Error> {
+        sqlx::query(
+            "UPDATE umbrae_space_label
+             SET record_uri = $4, record_cid = NULL, writer = $5,
+                 written_exp = CASE WHEN $4::text IS NULL THEN NULL
+                                    ELSE '-infinity'::timestamptz END
+             WHERE labeler_id = $1 AND subject = $2 AND val = $3",
+        )
+        .bind(labeler_id)
+        .bind(&r.subject)
+        .bind(&r.val)
+        .bind(about.map(|(u, _)| u))
+        .bind(about.map(|(_, w)| w))
+        .execute(&self.pool)
+        .await?;
+        Ok(())
+    }
+
     async fn labeler(&self, session: &dyn Session, labeler_id: i64) -> Result<usize, sqlx::Error> {
         let rows = self.due(labeler_id).await?;
         if rows.is_empty() {
@@ -561,10 +589,11 @@ impl Worker {
             if let Err(why) = self.delete(session, labeler_id, writer, uri, by).await {
                 return Ok(Err(why));
             }
-            self.written(labeler_id, r, None).await?;
             if !r.wanted {
+                self.written(labeler_id, r, None).await?;
                 return Ok(Ok(()));
             }
+            self.noted(labeler_id, r, None).await?;
         }
         if !r.wanted {
             return Ok(Ok(()));
@@ -584,6 +613,8 @@ impl Worker {
             "rkey": rkey,
             "record": value,
         });
+        self.noted(labeler_id, r, Some((&at.to_string(), writer)))
+            .await?;
         match session.post(labeler_id, CREATE_RECORD, &body).await {
             Ok(a) if (200..300).contains(&a.status) => {
                 let v: Value = serde_json::from_slice(&a.body).unwrap_or(Value::Null);
@@ -600,8 +631,20 @@ impl Worker {
                 tracing::debug!(event = "umbrae_space_label_written", labeler_id);
                 Ok(Ok(()))
             }
-            Ok(a) => Ok(Err(answer_why("the write", &a))),
-            Err(f) => Ok(Err(fail_why(&f))),
+            Ok(a) => {
+                // Refused: nothing was written. A 5xx may follow a write.
+                if (400..500).contains(&a.status) {
+                    self.noted(labeler_id, r, None).await?;
+                }
+                Ok(Err(answer_why("the write", &a)))
+            }
+            Err(f) => {
+                // Not sent at all.
+                if matches!(f, OAuthFail::Closed(_)) {
+                    self.noted(labeler_id, r, None).await?;
+                }
+                Ok(Err(fail_why(&f)))
+            }
         }
     }
 
@@ -649,7 +692,8 @@ pub struct Summary {
 /// A database error.
 pub async fn summary(conn: &mut PgConnection, labeler_id: i64) -> Result<Summary, sqlx::Error> {
     let (written, waiting): (i64, i64) = sqlx::query_as(&format!(
-        "SELECT count(*) FILTER (WHERE record_uri IS NOT NULL),
+        "SELECT count(*) FILTER (WHERE record_uri IS NOT NULL
+                                   AND written_exp IS DISTINCT FROM '-infinity'),
                 count(*) FILTER (WHERE {PENDING_SQL})
          FROM umbrae_space_label WHERE labeler_id = $1"
     ))

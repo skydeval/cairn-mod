@@ -272,6 +272,22 @@ async fn bounds_on_versions_ops_and_blocks_hold_per_relay(pool: PgPool) {
         before
     );
     assert!(cap.text().contains("relay_op_cap"));
+    // So are those of a frame with more ops than a commit may have, however
+    // few came before it that day.
+    sqlx::query("UPDATE relay_chain SET ops_count = 0 WHERE relay = $1")
+        .bind(R1)
+        .execute(&pool)
+        .await
+        .unwrap();
+    let ops = (0..=super::apply::MAX_COMMIT_OPS)
+        .map(|_| op(Action::Delete, "a", None))
+        .collect();
+    let o = apply(&pool, R1, &set, &mk(51, &rev(302), None, ops, &[])).await;
+    assert!(o.capped && o.gap);
+    assert_eq!(
+        count(&pool, "SELECT count(*) FROM hosting_event").await,
+        before
+    );
     let ok = apply(
         &pool,
         R2,

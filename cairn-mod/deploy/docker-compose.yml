@@ -21,7 +21,8 @@
 x-cairn-domain: &domain cairn.example.com
 
 # An upgrade is: `docker compose stop cairn`, back up the database, then
-# `docker compose up -d --build` from the new release's files.
+# `docker compose pull` and `docker compose up -d` with the new release's
+# files (`--build` if you build from source).
 #
 # One cairn per database: the service is not replicated, and compose's
 # recreate stops and removes the old container before it starts the new
@@ -45,7 +46,7 @@ services:
   cairn:
     # The published image, with Umbrae support. To build from source
     # instead, comment out `image` and uncomment `build`.
-    image: ghcr.io/skydeval/cairn-mod:0.2
+    image: ghcr.io/skydeval/cairn-mod:0.3
     # build:
     #   context: ..
     #   dockerfile: deploy/Dockerfile
@@ -133,7 +134,7 @@ services:
 
   postgres:
     # Postgres 14 or later (the instance lock sets idle_session_timeout).
-    image: postgres:16.6-bookworm
+    image: postgres:16.16-bookworm
     restart: unless-stopped
     stop_grace_period: 60s
     environment:
@@ -162,7 +163,7 @@ services:
   caddy:
     # Pinned: 2.8 or later (log_skip), and a release whose proxy passes an
     # aborted upstream response through as an abort.
-    image: caddy:2.8.4-alpine
+    image: caddy:2.11.9-alpine
     restart: unless-stopped
     # Started, not healthy: Caddy gets its certificates while cairn
     # migrates, and answers 502 until cairn listens.

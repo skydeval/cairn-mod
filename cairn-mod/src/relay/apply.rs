@@ -59,6 +59,8 @@ use crate::db::{OrderedTx, RowLock, TxError};
 
 /// The largest record block stored (the single-record limit).
 pub const MAX_BLOCK_BYTES: usize = 2 * 1024 * 1024;
+/// The most ops one commit may have (`subscribeRepos`' lexicon).
+pub const MAX_COMMIT_OPS: i32 = 200;
 /// The most unraised versions kept per URI and relay.
 pub const MAX_UNRAISED_VERSIONS: i64 = 20;
 
@@ -118,7 +120,6 @@ pub struct CommitApplied {
 
 /// One tracked op of a frame, checked.
 struct Checked<'f> {
-    op: &'f Op,
     outcome: Outcome,
     block: RecordBlock<'f>,
 }
@@ -204,7 +205,6 @@ fn check_op<'f>(
     let commit = match checked {
         Err(class) => {
             return Checked {
-                op,
                 outcome: Outcome::Final {
                     class: *class,
                     proof: None,
@@ -221,19 +221,16 @@ fn check_op<'f>(
     );
     let class = verify::classify(op.action, op.cid.as_ref(), &found.outcome, key, false);
     let outcome = match class {
-        verify::Class::Verified => {
-            let nodes = outcome::visited_blocks(index, &found.visited);
-            Outcome::Final {
-                class,
-                proof: match key {
-                    Some(KeyCheck::Verified { key }) => Some(Proof {
-                        key: key.clone(),
-                        car: outcome::proof_car(commit, nodes),
-                    }),
-                    _ => None,
-                },
-            }
-        }
+        verify::Class::Verified => Outcome::Final {
+            class,
+            proof: match key {
+                Some(KeyCheck::Verified { key }) => Some(Proof {
+                    key: key.clone(),
+                    car: outcome::bounded_proof_car(index, commit, &found.visited),
+                }),
+                _ => None,
+            },
+        },
         verify::Class::Pending => {
             let mut blocks = outcome::visited_blocks(index, &found.visited);
             // The record block as published, never one that would be
@@ -250,7 +247,7 @@ fn check_op<'f>(
         }
         class => Outcome::Final { class, proof: None },
     };
-    Checked { op, outcome, block }
+    Checked { outcome, block }
 }
 
 /// Apply the tracked part of `c` from `relay`, verifying it against
@@ -333,12 +330,14 @@ pub async fn apply_commit(
         }
         return Ok(out);
     }
-    // Past 10,000 ops a day from this relay for this DID, its ops are
-    // counted, not written, and a DID gap is written.
-    if chain::ops_today(pool, relay, did)
-        .await?
-        .saturating_add(counted)
-        > chain::OPS_PER_DAY
+    // Past 10,000 ops a day from this relay for this DID, or in a frame of
+    // more ops than a commit may have, its ops are counted, not written, and
+    // a DID gap is written.
+    if counted > MAX_COMMIT_OPS
+        || chain::ops_today(pool, relay, did)
+            .await?
+            .saturating_add(counted)
+            > chain::OPS_PER_DAY
     {
         tracing::warn!(event = "relay_op_cap", relay, did);
         out.capped = true;
@@ -362,16 +361,6 @@ pub async fn apply_commit(
     let (checked, key) = check_frame(&mut index, resolver, relay, c);
     let level = commit_level(&checked, key.as_ref());
     let mut lookup = Lookup::new();
-    let by_uri: Vec<(String, Vec<Checked<'_>>)> = by_uri
-        .into_iter()
-        .map(|(uri, ops)| {
-            let checked_ops = ops
-                .into_iter()
-                .map(|op| check_op(&mut index, &mut lookup, &checked, key.as_ref(), op))
-                .collect();
-            (uri, checked_ops)
-        })
-        .collect();
     let commit_cid = c.commit.as_ref().map(Cid::to_string_base32);
     let last = by_uri.len() - 1;
     for (i, (uri, ops)) in by_uri.into_iter().enumerate() {
@@ -393,8 +382,10 @@ pub async fn apply_commit(
         let now = tx.db_now().await?;
         let mut new_op = false;
         let mut stored_any = false;
-        for checked_op in ops {
-            let op = checked_op.op;
+        for op in ops {
+            // One op at a time: an op's proof or bundle copies blocks of the
+            // frame, up to all of it.
+            let checked_op = check_op(&mut index, &mut lookup, &checked, key.as_ref(), op);
             let class = checked_op.outcome.class();
             let copy = OpCopy {
                 relay,

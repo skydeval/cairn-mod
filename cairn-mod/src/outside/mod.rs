@@ -26,6 +26,7 @@
 //! before a tracked unit is spawned and set before the tracker is closed,
 //! so a unit that read it just before it was set is still waited for.
 
+pub mod detach;
 pub mod divert;
 pub mod intent;
 pub mod pds;

@@ -713,7 +713,9 @@ Where cairn differs from Ozone:
   verification only; badges are given in cairn's UI.
 - Ozone's quirks in instance settings are kept: a setting with no manager
   role can be overwritten by any member, and an update that leaves out a
-  field clears it.
+  field clears it. The exception is the protected tags, the policies and the
+  severity levels: only a holder of `settings` can write them, as on the
+  Configure screen. Ozone lets any member write one that isn't set yet.
 
 ## cairn's own methods
 

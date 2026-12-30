@@ -281,6 +281,17 @@ async fn the_detail_and_the_recompute_form(pool: PgPool) {
         .get(&format!("{DETAIL_PATH}?start={start}&end={today}"), &t)
         .await;
     assert_eq!(s, 400, "101 days");
+    // A date at the calendar's end is no date: it once stopped the server.
+    for q in [
+        "end=-262143-01-01",
+        "end=%2B262142-12-31",
+        "start=2026-01-01&end=-262143-01-01",
+    ] {
+        let (s, _) = e.get(&format!("{DETAIL_PATH}?{q}"), &t).await;
+        assert!(s == 200 || s == 400, "{q}: {s}");
+    }
+    let (s, _) = e.get(&format!("{DETAIL_PATH}?end=0000-01-01"), &t).await;
+    assert_eq!(s, 200);
     let (s, html) = e
         .get(
             &format!("{DETAIL_PATH}?group=moderator&member={MODERATOR}"),

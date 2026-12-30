@@ -47,7 +47,7 @@ use super::car_index::CarIndex;
 use super::followup::OwnTakedownCheck;
 use super::frame::Action;
 use super::outcome::{
-    ProofMark, ProofRow, ProofSource, insert_proof, mark_commit_proof, proof_car, visited_blocks,
+    ProofMark, ProofRow, ProofSource, bounded_proof_car, insert_proof, mark_commit_proof,
 };
 use super::verify::{self, Class, FrameKind, KeyCheck, Lookup};
 use crate::clients::did::{DidDocument, DidResolver, Freshness};
@@ -142,7 +142,7 @@ struct Checked {
     commit_cid: String,
     rev: String,
     key: String,
-    car: Vec<u8>,
+    car: Option<Vec<u8>>,
 }
 
 /// Steps 1–4 for one version (no lock held): the checked proof, or why
@@ -214,14 +214,14 @@ async fn read_and_check(
     if class != Class::Verified {
         return Err(Outcome::Unproved(class));
     }
-    let blocks = visited_blocks(&mut index, &lookup.visited);
+    let car = bounded_proof_car(&mut index, &commit, &lookup.visited);
     Ok(Checked {
         host,
         sent_at: account.sent_at,
         commit_cid: commit.cid.to_string_base32(),
         rev: commit.rev.clone(),
         key,
-        car: proof_car(&commit, blocks),
+        car,
     })
 }
 
@@ -277,7 +277,7 @@ async fn write<O: OwnTakedownCheck>(
             key: &checked.key,
             source: ProofSource::PdsSyncGetRecord,
             host,
-            blocks: &checked.car,
+            blocks: checked.car.as_deref(),
             created_at: now,
         },
     )

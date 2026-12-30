@@ -1025,6 +1025,14 @@ pub fn detail_group(
     }
 }
 
+/// A `YYYY-MM-DD` date: a four-digit year, so never one at the calendar's
+/// ends, where date arithmetic overflows.
+fn day(v: &str) -> Option<NaiveDate> {
+    (v.len() == 10 && v.starts_with(|c: char| c.is_ascii_digit()))
+        .then(|| NaiveDate::parse_from_str(v, "%Y-%m-%d").ok())
+        .flatten()
+}
+
 /// `GET /ui/analytics/detail`.
 pub async fn detail(
     State(st): State<UiState>,
@@ -1037,9 +1045,10 @@ pub async fn detail(
     };
     let r = async {
         let today = crate::stats::read::today(&st.pool).await?;
-        let parse = |v: &str| NaiveDate::parse_from_str(v, "%Y-%m-%d").ok();
-        let end = parse(&q.end).unwrap_or(today);
-        let start = parse(&q.start).unwrap_or(end - TimeDelta::days(29));
+        let end = day(&q.end).unwrap_or(today);
+        let start = day(&q.start)
+            .or_else(|| end.checked_sub_signed(TimeDelta::days(29)))
+            .unwrap_or(end);
         Ok::<_, Error>((today, start, end))
     }
     .await;
@@ -1270,8 +1279,7 @@ pub async fn refresh(State(st): State<UiState>, headers: HeaderMap, body: Bytes)
             "Recomputing stats is for moderators and admins.",
         ));
     }
-    let parse = |v: &str| NaiveDate::parse_from_str(v.trim(), "%Y-%m-%d").ok();
-    let (Some(start), Some(end)) = (parse(f.get("start")), parse(f.get("end"))) else {
+    let (Some(start), Some(end)) = (day(f.get("start").trim()), day(f.get("end").trim())) else {
         return no_store(page(
             StatusCode::BAD_REQUEST,
             "analytics",

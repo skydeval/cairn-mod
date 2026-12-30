@@ -239,6 +239,51 @@ async fn codec_failures() {
     ));
 }
 
+/// Damaged and random `encodedContent`: a member writes these bytes, and a
+/// panic in the codec would end the process. Each is refused or decoded.
+#[tokio::test]
+async fn hostile_content_never_panics() {
+    let rec = |content: &[u8]| {
+        let v = json!({"$type": PP, "createdAt": "2026-01-01T00:00:00.000Z",
+                       "encodedContent": {"$bytes": b64(content)},
+                       "encodedContentCodec": "laquna/0.2"});
+        encode_block(&value_from_json(&v).unwrap()).unwrap()
+    };
+    // xorshift, seeded: the same inputs at every run.
+    let mut s = 0x9e37_79b9_7f4a_7c15_u64;
+    let mut next = move || {
+        s ^= s << 13;
+        s ^= s >> 7;
+        s ^= s << 17;
+        s
+    };
+    for payload in [
+        b"x".to_vec(),
+        content_payload(json!({"text": "words ".repeat(400), "embed": images(BLOB_A)})),
+    ] {
+        let good = kryphocron::codec::laquna::encode_standalone(&payload, DID, PP, "3k1", 1)
+            .unwrap()
+            .content;
+        assert!(open("3k1", &rec(&good)).await.is_ok());
+        for n in 0..good.len() {
+            let _ = open("3k1", &rec(&good[..n])).await;
+            for flip in [0x01, 0x80, 0xff] {
+                let mut b = good.clone();
+                b[n] ^= flip;
+                let _ = open("3k1", &rec(&b)).await;
+            }
+        }
+        for _ in 0..1000 {
+            // A valid start, then noise of any length.
+            let keep = usize::try_from(next() % 64).unwrap().min(good.len());
+            let len = usize::try_from(next() % 300).unwrap();
+            let mut b = good[..keep].to_vec();
+            b.extend((0..len).map(|_| next().to_le_bytes()[0]));
+            let _ = open("3k1", &rec(&b)).await;
+        }
+    }
+}
+
 use crate::testing::log_capture::Capture;
 
 #[tokio::test]

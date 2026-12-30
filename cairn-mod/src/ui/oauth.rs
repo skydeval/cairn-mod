@@ -23,7 +23,8 @@
 //!   logged, not fatal).
 //!
 //! Every call goes through the hardened client (https only, no redirects).
-//! A pending flow lives in memory for 10 minutes.
+//! A pending flow lives in memory for 10 minutes; anyone can start a sign-in,
+//! so past [`MAX_PENDING`] the oldest pending sign-in ends.
 //!
 //! **Flow kinds.** Each pending flow is tagged with its
 //! kind ([`FlowKind`]): a member sign-in, a publish session's sign-in as
@@ -700,9 +701,15 @@ pub struct Flows {
     publisher: Option<Arc<crate::ui::publish::Publisher>>,
 }
 
+/// The most pending flows kept.
+pub const MAX_PENDING: usize = 1000;
+/// The longest URL read from a server's metadata.
+const MAX_URL_BYTES: usize = 2048;
+
 fn url_field(v: &Value, k: &str) -> Option<Url> {
     v.get(k)
         .and_then(Value::as_str)
+        .filter(|s| s.len() <= MAX_URL_BYTES)
         .and_then(|s| Url::parse(s).ok())
 }
 
@@ -830,6 +837,7 @@ impl Flows {
             .get("authorization_servers")
             .and_then(|a| a.get(0))
             .and_then(Value::as_str)
+            .filter(|s| s.len() <= MAX_URL_BYTES)
             .ok_or(OAuthError::Metadata)?
             .to_owned();
         let base = Url::parse(&issuer).map_err(|_| OAuthError::Metadata)?;
@@ -908,11 +916,19 @@ impl Flows {
     ///
     /// [`OAuthError`].
     pub async fn start(&self, who: &str) -> Result<Url, OAuthError> {
+        Ok(self.start_with_state(who).await?.1)
+    }
+
+    /// [`Self::start`], with the flow's `state`, which the browser is given
+    /// a hash of ([`super::session::set_sign_in_cookie`]).
+    ///
+    /// # Errors
+    ///
+    /// [`OAuthError`].
+    pub async fn start_with_state(&self, who: &str) -> Result<(String, Url), OAuthError> {
         let did = self.did_of(who).await?;
-        Ok(self
-            .begin(FlowKind::SignIn, &did, "atproto", Freshness::Cached)
-            .await?
-            .1)
+        self.begin(FlowKind::SignIn, &did, "atproto", Freshness::Cached)
+            .await
     }
 
     /// Start a flow of `kind` for `did` asking for `scope` (PAR, PKCE,
@@ -969,6 +985,15 @@ impl Flows {
             .append_pair("request_uri", &request_uri);
         let mut pending = self.pending.lock().unwrap_or_else(PoisonError::into_inner);
         pending.retain(|_, p| p.started.elapsed() < FLOW_TTL);
+        if pending.len() >= MAX_PENDING
+            && let Some(oldest) = pending
+                .iter()
+                .filter(|(_, p)| p.kind == FlowKind::SignIn)
+                .min_by_key(|(_, p)| p.started)
+                .map(|(s, _)| s.clone())
+        {
+            pending.remove(&oldest);
+        }
         pending.insert(
             state.clone(),
             Grant {
@@ -1019,6 +1044,15 @@ impl Flows {
             .unwrap_or_else(PoisonError::into_inner)
             .get(state)
             .map(|g| g.did.clone())
+    }
+
+    /// Whether `state` is a pending sign-in to cairn's UI.
+    pub fn is_sign_in(&self, state: &str) -> bool {
+        self.pending
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .get(state)
+            .is_some_and(|g| g.kind == FlowKind::SignIn)
     }
 
     /// Drop the pending flow of `state`, if any (a publish session ended

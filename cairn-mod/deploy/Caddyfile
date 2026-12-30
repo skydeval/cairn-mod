@@ -9,8 +9,8 @@
 #   status line can take up to 120 s, and a slow video source can leave
 #   over 180 s between bytes.
 # - An upstream abort must reach the browser as a broken response; it does
-#   on Caddy 2.8.4 (the compose file's pin, and the minimum release), with
-#   and without a source Content-Length, over HTTP/1.1 and HTTP/2.
+#   on Caddy 2.8.4 (the minimum release) and 2.11.9 (the compose file's
+#   pin), with and without a source Content-Length, over HTTP/1.1 and HTTP/2.
 # - /ui/media/kryphocron/* and /ui/media/umbrae/* are never written to an
 #   access log (log_skip, Caddy 2.8+): each path names a kryphocron or
 #   Umbrae post's blob and a response's size is that blob's size.

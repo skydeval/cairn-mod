@@ -28,6 +28,20 @@ async fn put_in(pool: &PgPool, labeler_id: i64, key: &str, value: Value) {
     .unwrap();
 }
 
+/// A stored level's expiry of any size gives a date and never overflows.
+#[test]
+fn a_strike_expiry_never_leaves_the_calendar() {
+    let now = Utc::now();
+    let days = |d: i64| chrono::TimeDelta::days(d);
+    assert_eq!(strike_expiry(now, 30), now + days(30));
+    for d in [MAX_EXPIRY_DAYS, 9_007_199_254_740_991, i64::MAX] {
+        assert_eq!(strike_expiry(now, d), now + days(MAX_EXPIRY_DAYS));
+    }
+    assert_eq!(strike_expiry(now, i64::MIN), now);
+    let end = DateTime::<Utc>::MAX_UTC;
+    assert_eq!(strike_expiry(end, 1), end);
+}
+
 #[test]
 fn javascript_truthiness() {
     for (v, t) in [

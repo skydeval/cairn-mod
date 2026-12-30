@@ -57,7 +57,7 @@ use axum::body::Bytes;
 use axum::extract::{Query, State};
 use axum::http::{HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
-use chrono::{DateTime, TimeDelta, Utc};
+use chrono::{DateTime, Utc};
 use serde::Deserialize;
 use sqlx::PgPool;
 
@@ -701,7 +701,7 @@ async fn panel_strikes(
         let now: DateTime<Utc> = sqlx::query_scalar("SELECT clock_timestamp()")
             .fetch_one(&st.pool)
             .await?;
-        ev.strike_expires_at = Some(now + TimeDelta::days(days));
+        ev.strike_expires_at = Some(crate::model::settings::strike_expiry(now, days));
         let tool = serde_json::json!({"name": strikes::TOOL, "meta": {"strikeExpiryDays": days}});
         ev.mod_tool = mod_tool::parse(&tool).ok().map(|t| t.into_bytes());
     }

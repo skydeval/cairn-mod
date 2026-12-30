@@ -211,6 +211,45 @@ async fn each_labelers_origin_has_its_own_options(pool: PgPool) {
     assert_eq!(keys(&v), ["tools.ozone.primary.only"]);
 }
 
+/// The protected tags, the policies and the severity levels are written at
+/// instance scope by a holder of `settings` alone, whatever `managerRole`
+/// the caller names and with no row there yet.
+#[crate::testing::cairn_test]
+async fn only_settings_holders_write_the_admin_settings(pool: PgPool) {
+    let e = env(&pool).await;
+    let a = e.member(ADMIN, Role::Admin).await;
+    let m = e.member(MODERATOR, Role::Moderator).await;
+    let t = e.member(TRIAGE, Role::Triage).await;
+    for (key, value) in [
+        (
+            settings::PROTECTED_TAGS,
+            json!({"vip": {"roles": [settings::ROLE_ADMIN]}}),
+        ),
+        (
+            settings::POLICY_LIST,
+            json!({"p": {"name": "P", "description": "d"}}),
+        ),
+        (settings::SEVERITY_LEVELS, json!({"s": {"strikeCount": 1}})),
+    ] {
+        let b = opt(key, "instance", value, Some(settings::ROLE_ADMIN));
+        for who in [&m, &t] {
+            let (s, v) = e.post(UPSERT_OPTION, &b, Some(who)).await;
+            assert_eq!(s, 401, "{key}: {v}");
+            assert_eq!(
+                v["message"],
+                format!("Not permitted to update setting {key}")
+            );
+        }
+        assert_eq!(rows(&pool).await, 0, "{key}");
+        let (s, v) = e.post(UPSERT_OPTION, &b, Some(&a)).await;
+        assert_eq!(s, 200, "{key}: {v}");
+        sqlx::query("DELETE FROM setting")
+            .execute(&pool)
+            .await
+            .unwrap();
+    }
+}
+
 /// The gates, each refusal writing nothing; a moderator's remove
 /// of an admin row leaves it; an upsert omitting `managerRole` clears it.
 #[crate::testing::cairn_test]
@@ -464,7 +503,13 @@ async fn the_validators(pool: PgPool) {
             settings::SEVERITY_LEVELS,
             json!({"s": {"expiryInDays": 1.5}}),
             admin,
-            "Expiry in days must be a non-negative safe integer for severity level s",
+            "Expiry in days must be an integer from 0 to 36500 for severity level s",
+        ),
+        (
+            settings::SEVERITY_LEVELS,
+            json!({"s": {"expiryInDays": 36_501}}),
+            admin,
+            "Expiry in days must be an integer from 0 to 36500 for severity level s",
         ),
         (
             settings::SEVERITY_LEVELS,
@@ -553,7 +598,7 @@ async fn the_validators(pool: PgPool) {
         );
     }
     assert_eq!(rows(&pool).await, 0);
-    // A valid list of each, from a moderator while no row exists.
+    // A valid list of each.
     let ok_values = [
         (
             settings::PROTECTED_TAGS,
@@ -573,11 +618,11 @@ async fn the_validators(pool: PgPool) {
     ];
     for (key, value) in ok_values {
         let (s, v) = e
-            .post(UPSERT_OPTION, &opt(key, "instance", value, admin), Some(&m))
+            .post(UPSERT_OPTION, &opt(key, "instance", value, admin), Some(&a))
             .await;
         assert_eq!(s, 200, "{key}: {v}");
     }
-    // Once it exists, the moderator may no longer change it.
+    // A moderator may not change it.
     let (s, _) = e
         .post(
             UPSERT_OPTION,
