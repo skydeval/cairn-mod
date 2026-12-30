@@ -5,6 +5,89 @@ All notable changes to this project are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## 0.3.2 - 2026-12-30
+
+A security release: **update as soon as you can.** It closes everything a
+second, wider review found after 0.3.1.
+
+There is one database migration, and it runs in moments.
+
+### Security
+
+- **Any team member could stop the server** with an enormous number of hours
+  in the suspension form's duration.
+- **An author could make a post or an account impossible to report or take
+  down.** A null character in a post's language list, in an image's declared
+  type or in the account's DID document made the database refuse the report
+  or takedown. Such text is now cleaned or skipped, and a failure to add
+  automatic tags never undoes the report it belongs to.
+- **One crafted verification record, or one relay frame, could hold up all
+  the ones after it.** What the database refuses to store is skipped, and the
+  rest goes on.
+- **Working on reports needs `cases.triage`.** Any member could claim,
+  reassign, close, re-open or add notes to a report, in the UI and through
+  `tools.ozone.report.*`, including verifiers and roles that can only read.
+- **Umbrae labelers stay out of sight** for members who may not see them. An
+  id written another way in the address opened their pages, and the "acted
+  via" filter named them.
+- **Outsiders have less room to use up the server.** One address gets at most
+  50 label stream connections and 20 pending sign-ins, so it can no longer
+  use up everyone's share. One token issuer can't push another's used tokens
+  out of memory, forged signatures make cairn fetch a DID document at most
+  three times in 30 seconds, and media streams end when their viewer leaves.
+- cairn's outgoing requests refuse more special-purpose addresses, including
+  IPv4 ones written inside IPv6.
+- `safelink-extract` over an existing file, and a key file cut short by a
+  full disk, no longer leave a readable or an empty file behind.
+
+### Fixed
+
+- **Takedowns while a PDS is down.** A takedown or reversal was given up
+  after about five minutes without an answer. cairn now keeps trying for a
+  day, and a PDS that is down no longer slows the others. A refusal still
+  counts, and ten of them end it. `cairn_outbox_unanswered` in the metrics,
+  and the Outbox screen, show what is waiting.
+- **One failing item no longer stops the ones behind it**, in lifting timed
+  suspensions and mutes, expiring labels and tags, strike expiry, purges of
+  deleted accounts, statistics, snapshots and the reads that follow relay
+  events. A host that hangs no longer uses up a whole pass.
+- **A scheduled takedown's email** is sent by the next start if cairn stopped
+  between the takedown and the email, and still never twice.
+- **Labeler changes** made while the database was briefly unreachable are
+  read again, where they were missed until the next change or restart.
+- **Closing the browser during a publish** left the labeler locked for later
+  publishes. The step now runs to its end.
+- **Verifications of an account that moved to another PDS** could be marked
+  revoked, and so could one granted while the daily check was listing.
+- **An Umbrae label or takedown in a community** taken off a labeler's list
+  stayed in that community for good. It is removed, and comes back if the
+  community is listed again and the label still stands.
+- **A late relay update** could make a deleted post show as live again.
+- **The UI offers only what your role and the labeler allow**: the action
+  panel, the outcomes, the report screen and the Workspace. Most of what was
+  offered beyond that was then refused.
+- Swiping a case while signed out said it was done. It now says it wasn't.
+- The Inbox preview listed only the first 50 entries. All three lists have
+  further pages.
+- A bulk verification that fails part way shows what was done and what
+  wasn't.
+- `cairn migrate --owner` naming a disabled member enables them; until now it
+  left a cairn nobody could manage.
+- Deleting a draft labeler that is then refused keeps its key files.
+- Paging a moderator's activity could skip entries written at the same
+  moment.
+
+### Changed
+
+- **Check your custom roles**: one without `cases.triage` can no longer claim
+  or change reports.
+- A duration may be at most 1,000 years, and `[prism] restore_grace_hours` at
+  most 87,600. Labels from before with a longer expiry count as never
+  expiring.
+- **If you run nginx**, add `client_max_body_size 6m;` to the servers that
+  proxy everything, as the template now does. Its default refuses larger
+  link-safety syncs.
+
 ## 0.3.1 - 2026-12-30
 
 A security release: **update as soon as you can.** Two of the problems below
