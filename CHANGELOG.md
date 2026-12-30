@@ -5,13 +5,35 @@ All notable changes to this project are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## Unreleased
+## 0.3.1 - 2026-12-30
+
+A security release: **update as soon as you can.** Two of the problems below
+let someone with no role on your cairn stop it with one request.
 
 ### Security
 
-- **Update as soon as you can.** A crafted JSON body of a few dozen kilobytes
-  could overflow the stack in `serde_json` and stop the server
-  (RUSTSEC-2026-0650). `serde_json` is updated to 1.0.157, which refuses it.
+- **A crafted JSON body could stop the server.** A few dozen kilobytes could
+  overflow the stack in `serde_json` (RUSTSEC-2026-0650). `serde_json` is updated to 1.0.157, which refuses it.
+- **A crafted service token could stop the server.** Anyone with an account
+  of their own could sign a token whose expiry was at the very end of the
+  calendar; checking it crashed cairn. Such a token is refused, and so is
+  one that expires more than a day ahead or whose id is over 256 bytes.
+- **Any team member could stop the server** with a crafted date on the
+  analytics screen, or with a severity level whose strikes expire in
+  billions of days. Dates are checked, and a strike's expiry is at most
+  36,500 days.
+- **Requests that could use up memory or processor time** are bounded: the
+  DID document cache (its count and size, and a document's own size, now
+  64 KiB), pending sign-ins, over-long keys and CIDs, a relay commit's proofs
+  and number of operations, and `subscribeLabels` connections (1,000 for each
+  labeler, small client messages only, and a client that stops reading is
+  dropped).
+- **Admin settings through the API.** Protected tags, policies and severity
+  levels that weren't set yet could be written by any member through
+  `tools.ozone.setting.upsertOption`. They now need the `settings`
+  permission, as the Configure screen already did.
+- **Sign-in is tied to the browser that started it**, so a team member can't
+  have a colleague finish the member's own sign-in and act under their name.
 - `url`, `tokio`, `pulldown-cmark`, `curve25519-dalek` and a few others are
   updated for their own advisories and withdrawn versions.
 
@@ -27,6 +49,22 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   open on a shared connection. Later writes on the connection were then not
   saved, and rows stayed locked, until it was used for another transaction
   or closed. A transaction's start can no longer be cut short.
+- **Scheduled takedowns after a database hiccup.** One that came due while
+  the database was unreachable for a moment was marked failed for good. It
+  now stays pending and runs on the next pass.
+- **Requests cut off half way.** A change whose client disconnected could
+  stop between two steps: a verification written but not recorded, the
+  verifier or a community labeler signed out by a token refresh, a new
+  labeler account left behind. Every change now runs to its end, and a
+  server stop waits for it.
+- **Labels in community posts.** When the account's PDS wrote a label but its
+  answer was lost, a second copy was written and the first never removed. The
+  first is now deleted before another is written.
+- The verification listener notices a jetstream that has gone silent, and
+  reconnects.
+- **The Docker Compose file** pulls the 0.3 image; it still named 0.2, so an
+  update from it changed nothing. PostgreSQL is updated to 16.16 and Caddy
+  to 2.11.9.
 
 ### Changed
 
