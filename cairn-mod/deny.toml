@@ -1,0 +1,14 @@
+# `cargo deny check advisories`, run by the `advisories` job in
+# .github/workflows/ci.yml.
+
+[graph]
+all-features = true
+
+[advisories]
+version = 2
+# A yanked version in Cargo.lock fails the check, like a vulnerability.
+yanked = "deny"
+ignore = [
+    { id = "RUSTSEC-2026-0543", reason = "chrono is unmaintained, with no known vulnerability and no newer release; replacing it is a change of its own" },
+    { id = "RUSTSEC-2026-0387", reason = "crypto-bigint 0.5 comes in through elliptic-curve 0.13, which has no release on a fixed version" },
+]

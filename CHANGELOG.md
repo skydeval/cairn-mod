@@ -7,6 +7,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## Unreleased
 
+### Security
+
+- **Update as soon as you can.** A crafted JSON body of a few dozen kilobytes
+  could overflow the stack in `serde_json` and stop the server
+  (RUSTSEC-2026-0650). `serde_json` is updated to 1.0.157, which refuses it.
+- `url`, `tokio`, `pulldown-cmark`, `curve25519-dalek` and a few others are
+  updated for their own advisories and withdrawn versions.
+
 ### Fixed
 
 - **Signing in from Chrome.** Pressing Sign in did nothing in Chrome and

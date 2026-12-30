@@ -77,14 +77,14 @@ proto-blue = { version = "=0.3.3", default-features = false }
 # The email composer's markdown to HTML: CommonMark, as the
 # stock UI's remark. Only the HTML renderer; raw HTML is filtered out of the
 # event stream before rendering.
-pulldown-cmark = { version = "=0.13.0", default-features = false, features = ["html"] }
+pulldown-cmark = { version = "=0.13.6", default-features = false, features = ["html"] }
 reqwest = { version = "=0.12.28", default-features = false, features = ["rustls-tls", "json"] }
 # TLS for the relay WebSockets: cairn connects the socket itself, to
 # the address its SSRF rules allow, then runs rustls (ring) over it with the
 # web PKI roots. The same versions reqwest already builds.
 rustls = { version = "=0.23.46", default-features = false, features = ["ring", "std", "tls12"] }
-serde = { version = "=1.0.229", features = ["derive"] }
-serde_json = { version = "=1.0.154", features = ["float_roundtrip"] }
+serde = { version = "=1.0.230", features = ["derive"] }
+serde_json = { version = "=1.0.157", features = ["float_roundtrip"] }
 # The path of a JSON input error (`rules[3].url`), so XRPC validation errors
 # name where the input failed without quoting it. Already built by axum.
 serde_path_to_error = "=0.1.20"
@@ -93,7 +93,7 @@ serde_path_to_error = "=0.1.20"
 sha2 = "=0.10.9"
 sqlx = { version = "=0.8.6", default-features = false, features = ["runtime-tokio", "postgres", "macros", "migrate", "chrono", "json"] }
 thiserror = "=2.0.21"
-tokio = { version = "=1.53.1", features = ["full"] }
+tokio = { version = "=1.53.5", features = ["full"] }
 tokio-rustls = { version = "=0.26.6", default-features = false, features = ["ring", "tls12"] }
 # The tracker that keeps the outside calls' tasks alive through a stop.
 # Already built by a dependency.
@@ -109,7 +109,7 @@ tracing-subscriber = { version = "=0.3.23", features = ["env-filter", "fmt"] }
 # Grapheme counts for lexicon `maxGraphemes` bounds (the inbox appeal's
 # `reason`). Already built by a dependency.
 unicode-segmentation = "=1.13.3"
-url = "=2.5.8"
+url = "=2.5.9"
 webpki-roots = "=1.0.11"
 # The language tagger's detector for record text without `langs`: pure
 # Rust, ISO 639-3 codes, mapped through Ozone's table.
@@ -130,7 +130,7 @@ proc-macro2 = "=1.0.107"
 quote = "=1.0.47"
 regex = "=1.13.1"
 syn = { version = "=2.0.119", features = ["full", "visit", "parsing", "printing"] }
-tokio = { version = "=1.53.1", features = ["test-util"] }
+tokio = { version = "=1.53.5", features = ["test-util"] }
 
 # No process memory on disk: a panic aborts, raising SIGABRT, which the
 # crash handlers turn into `_exit(134)` with no core dump.
