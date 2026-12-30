@@ -92,7 +92,7 @@ fn the_order_is_overdue_then_priority_then_age() {
         oldest: t - Duration::minutes(mins),
         tie: tie.to_owned(),
     };
-    let mut v = vec![
+    let mut v = [
         rank(false, None, 100, "old-unscored"),
         rank(false, Some(5), 1, "new-high"),
         rank(true, None, 1, "overdue"),

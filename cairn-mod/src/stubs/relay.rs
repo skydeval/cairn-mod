@@ -443,14 +443,13 @@ pub fn build(f: &Value) -> Option<Vec<u8>> {
             m.insert("status".to_owned(), text(&a["status"]));
         }
         ("#account", m)
-    } else if let Some(i) = f.get("identity") {
+    } else {
+        let i = f.get("identity")?;
         let mut m = BTreeMap::from([("did".to_owned(), text(&i["did"]))]);
         if i["handle"].is_string() {
             m.insert("handle".to_owned(), text(&i["handle"]));
         }
         ("#identity", m)
-    } else {
-        return None;
     };
     let mut body = body;
     body.insert("seq".to_owned(), LexValue::Integer(seq));

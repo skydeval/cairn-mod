@@ -306,7 +306,7 @@ pub fn lines(
             text: activity_sentence(a),
         }))
         .collect();
-    out.sort_by(|a, b| b.at.cmp(&a.at));
+    out.sort_by_key(|l| std::cmp::Reverse(l.at));
     out.truncate(n);
     out
 }

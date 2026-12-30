@@ -62,7 +62,7 @@ impl EnvFile {
                 return Err(i + 1);
             }
             let value = value.trim();
-            let value = [b'"', b'\'']
+            let value = b"\"'"
                 .iter()
                 .find_map(|q| {
                     let b = value.as_bytes();

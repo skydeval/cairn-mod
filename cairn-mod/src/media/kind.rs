@@ -114,7 +114,8 @@ impl MediaType {
             .clamp(12, head.len());
         let major: &[u8] = &head[8..12];
         let compatible = head.get(16..size).unwrap_or(&[]);
-        let brands = std::iter::once(major).chain(compatible.chunks_exact(4));
+        let brands =
+            std::iter::once(major).chain(compatible.as_chunks::<4>().0.iter().map(|b| &b[..]));
         let brands: Vec<&[u8]> = brands.collect();
         if brands
             .iter()

@@ -320,9 +320,6 @@ pub fn exists(path: &Path, absent: &[PathBuf]) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use std::io::Write as _;
-    use std::os::unix::fs::MetadataExt as _;
-
     use super::*;
 
     fn dir(name: &str) -> PathBuf {

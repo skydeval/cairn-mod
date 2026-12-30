@@ -1,3 +1,8 @@
+# The size an error may have before `result_large_err` flags it (clippy's own
+# limit is 128 bytes). An axum `Response` is 128 bytes, and a handler's checks
+# return one as their error; the import's `Failure` is 136.
+large-error-threshold = 144
+
 # The decode boundary. Kryphocron content is decoded only inside
 # `decode::`, which alone carries the `#[expect]` for these lints. The paths
 # are the items' defining paths; the crate-root re-exports
