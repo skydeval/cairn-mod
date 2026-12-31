@@ -4,46 +4,46 @@
 <p>{% if view.is_record %}{{ view.did }}{% else %}<code data-did-raw>{{ view.did }}</code>{% endif %}</p>
 {% if view.no_action %}<p class="banner no-action-warning" role="note">{{ crate::model::no_action::WARNING }}</p>{% endif %}
 <p>Review: {{ view.review }}{% if view.takendown %} · taken down{% endif %}</p>
-{% for d in view.status_details %}<p class="detail">{{ d }}</p>
+{% for d in view.status_details %}<p class="detail">{% if d.starts_with("sticky comment") %}{{ d }}{% else %}{{ crate::ui::times::html(d)|safe }}{% endif %}</p>
 {% endfor %}
-{% if !view.purged.is_empty() %}<p class="purged">{{ view.purged }}</p>{% endif %}
+{% if !view.purged.is_empty() %}<p class="purged">{{ crate::ui::times::html(view.purged)|safe }}</p>{% endif %}
 <h3>Current labels</h3>
 {% if view.labels.is_empty() %}<p class="empty">No labels.</p>{% else %}<ul>
-{% for l in view.labels %}{% if l.group_start %}<li class="label-source"><strong>{{ l.source }}</strong></li>{% endif %}<li class="label">{{ l.val }} ({{ l.labeler }} labeler){% if !l.cid.is_empty() %} on {{ l.cid }}{% endif %}{% if !l.exp.is_empty() %}, expires {{ l.exp }}{% endif %}</li>
+{% for l in view.labels %}{% if l.group_start %}<li class="label-source"><strong>{{ l.source }}</strong></li>{% endif %}<li class="label">{{ l.val }} ({{ l.labeler }} labeler){% if !l.cid.is_empty() %} on {{ l.cid }}{% endif %}{% if !l.exp.is_empty() %}, expires {{ crate::ui::times::html(l.exp)|safe }}{% endif %}</li>
 {% endfor %}</ul>{% endif %}
 {% if !view.other_cases.is_empty() %}<p class="other-cases">Also a case at: {% for o in view.other_cases %}{% if o.href.is_empty() %}{{ o.name }}{% else %}<a href="{{ o.href }}">{{ o.name }}</a>{% endif %}{% if !loop.last %}, {% endif %}{% endfor %}</p>{% endif %}
 {% if !view.pending.is_empty() %}<p class="pending">{{ view.pending }}</p>{% endif %}
 {% if !view.label_only.is_empty() %}<p class="label-only">Taken down as a label only (<code>{{ view.label_only }}</code>): cairn has no admin on this subject's PDS, so the PDS still serves it; apps and appviews that follow this labeler hide it.</p>{% endif %}
 {% if !view.pds_rows.is_empty() %}<h3>At the enforcement targets</h3><ul>
-{% for r in view.pds_rows %}<li>{{ r }}</li>
+{% for r in view.pds_rows %}<li>{{ crate::ui::times::html(r)|safe }}</li>
 {% endfor %}</ul>{% endif %}
 </section>
 {% match view.restore %}{% when Some with (r) %}<section class="card restore">
 <h3>prism's restore state</h3>
-<p class="prism-answer">{{ r.answer }}</p>
+<p class="prism-answer">{{ crate::ui::times::html(r.answer)|safe }}</p>
 {% if !r.outcome.is_empty() %}<p class="outcome">Outcome: {{ r.outcome }}</p>{% endif %}
 {% if r.failing %}<p class="failing">prism's restore of this subject keeps failing on prism's side; prism's operator can see why</p>{% endif %}
 </section>{% when None %}{% endmatch %}
 {% if !view.notes.is_empty() %}<section class="card reindex-notes">
 <h3>Re-index notes</h3><ul>
-{% for n in view.notes %}<li class="note">#{{ n.id }} ({% if n.verified %}verified{% else %}unverified{% endif %}, {{ n.at }}{% if !n.prism_last_answer.is_empty() %}, prism's last answer “{{ n.prism_last_answer }}”{% endif %}): {{ n.text }}</li>
+{% for n in view.notes %}<li class="note">#{{ n.id }} ({% if n.verified %}verified{% else %}unverified{% endif %}, {{ crate::ui::times::html(n.at)|safe }}{% if !n.prism_last_answer.is_empty() %}, prism's last answer “{{ n.prism_last_answer }}”{% endif %}): {{ n.text }}</li>
 {% endfor %}</ul></section>{% endif %}
 {% if view.is_record %}<section class="card history">
 <h3>What cairn captured</h3>
-{% if !view.closed.is_empty() %}<p class="post-closed">{{ view.closed }}</p>{% else %}<p>Live state: {{ view.live }}</p>
+{% if !view.closed.is_empty() %}<p class="post-closed">{{ view.closed }}</p>{% else %}<p>Live state: {{ crate::ui::times::html(view.live)|safe }}</p>
 {% if view.did_unresolved %}<p class="did-unresolved">the author's DID no longer resolves; the live state shown is the last one cairn learned</p>{% endif %}
 {% if view.reread_due %}<p class="reread-due">prism's index has not yet been read for this post.</p>{% endif %}
-{% if !view.reread_stopped.is_empty() %}<p class="reread-stopped">{{ view.reread_stopped }}</p>{% endif %}
-{% for c in view.capture %}<p class="capture">{{ c }}</p>
+{% if !view.reread_stopped.is_empty() %}<p class="reread-stopped">{{ crate::ui::times::html(view.reread_stopped)|safe }}</p>{% endif %}
+{% for c in view.capture %}<p class="capture">{{ crate::ui::times::html(c)|safe }}</p>
 {% endfor %}
 {% if !view.reread_note.is_empty() %}<p class="reread-note">{{ view.reread_note }}</p>{% endif %}
 {% if view.versions.is_empty() %}<p class="empty">No version captured.</p>{% endif %}
 {% for ver in view.versions %}<article class="version">
-<p>CID {{ ver.cid }} · {{ ver.source }} · {{ ver.provenance }} · observed {{ ver.observed_at }}{% if ver.fallback %} · from the author's PDS; not (yet) in prism's index{% endif %}{% if !ver.relay.is_empty() %} · via {{ ver.relay }}{% endif %}{% if !ver.proof.is_empty() %} · <span class="proof">{{ ver.proof }}</span>{% endif %}{% if ver.reported %} · <strong>reported</strong>{% endif %}</p>
+<p>CID {{ ver.cid }} · {{ ver.source }} · {{ ver.provenance }} · observed {{ crate::ui::times::html(ver.observed_at)|safe }}{% if ver.fallback %} · from the author's PDS; not (yet) in prism's index{% endif %}{% if !ver.relay.is_empty() %} · via {{ crate::ui::times::html(ver.relay)|safe }}{% endif %}{% if !ver.proof.is_empty() %} · <span class="proof">{{ crate::ui::times::html(ver.proof)|safe }}</span>{% endif %}{% if ver.reported %} · <strong>reported</strong>{% endif %}</p>
 {% if ver.unreadable %}<p class="unreadable">The stored block does not decode.</p>{% endif %}
 {% if view.kryphocron %}<p class="asserted">Clear fields, as the encoder asserts them (the Post card shows the post decoded):</p>{% endif %}
 <dl>{% for f in ver.fields %}<dt>{{ f.name }}</dt><dd>{{ f.value }}</dd>{% endfor %}</dl>
-{% for m in ver.media %}<div class="public-media">{% if m.kind == "image" %}<div class="veil">{% include "media_veil.html" %}<img src="{{ m.src }}" alt=""></div>{% else if m.kind == "video" %}<div class="veil">{% include "media_veil.html" %}<video controls preload="none" src="{{ m.src }}"></video></div>{% else %}<a href="{{ m.src }}">open media</a>{% endif %} <span class="media-cid">{{ m.cid }}</span>{% if !m.facts.is_empty() %} <span class="media-facts">{{ m.facts }}</span>{% endif %}</div>
+{% for m in ver.media %}<div class="public-media">{% if m.kind == "image" %}<div class="veil">{% include "media_veil.html" %}<img src="{{ m.src }}" alt=""></div>{% else if m.kind == "video" %}<div class="veil">{% include "media_veil.html" %}<video controls preload="none" src="{{ m.src }}"></video></div>{% else %}<a href="{{ m.src }}">open media</a>{% endif %} <span class="media-cid">{{ m.cid }}</span>{% if !m.facts.is_empty() %} <span class="media-facts">{{ crate::ui::times::html(m.facts)|safe }}</span>{% endif %}</div>
 {% endfor %}
 </article>
 {% endfor %}{% endif %}
@@ -51,25 +51,25 @@
 <section class="card reports">
 <h3>Reports</h3>
 {% if view.reports.is_empty() %}<p class="empty">No reports.</p>{% endif %}
-<ul>{% for r in view.reports %}<li class="report">#{{ r.id }} {{ r.at }} by {{ r.by }}: {{ r.reason }}{% if !r.cid.is_empty() %} (CID {{ r.cid }}){% endif %}{% if !r.status.is_empty() %} · {{ r.status }}{% endif %}{% if r.changed %} · changed since{% endif %}{% match r.ticket %}{% when Some with (t) %} · <a class="ticket" href="/ui/reports/{{ t.id }}">ticket {{ t.id }}</a>: <span class="ticket-status">{{ t.status }}</span>, {{ t.queue }}{% if !t.claimed_by.is_empty() %}, claimed by {{ t.claimed_by }}{% if t.former %} (former member){% endif %}{% endif %}{% when None %}{% endmatch %}
-{% if !r.words.is_empty() %}<p class="status-words">{{ r.words }}</p>{% endif %}
-{% for l in r.relay %}<p class="relay-after">{{ l }}</p>{% endfor %}</li>
+<ul>{% for r in view.reports %}<li class="report">#{{ r.id }} {{ crate::ui::times::html(r.at)|safe }} by {{ r.by }}: {{ r.reason }}{% if !r.cid.is_empty() %} (CID {{ r.cid }}){% endif %}{% if !r.status.is_empty() %} · {{ r.status }}{% endif %}{% if r.changed %} · changed since{% endif %}{% match r.ticket %}{% when Some with (t) %} · <a class="ticket" href="/ui/reports/{{ t.id }}">ticket {{ t.id }}</a>: <span class="ticket-status">{{ t.status }}</span>, {{ t.queue }}{% if !t.claimed_by.is_empty() %}, claimed by {{ t.claimed_by }}{% if t.former %} (former member){% endif %}{% endif %}{% when None %}{% endmatch %}
+{% if !r.words.is_empty() %}<p class="status-words">{{ crate::ui::times::html(r.words)|safe }}</p>{% endif %}
+{% for l in r.relay %}<p class="relay-after">{{ crate::ui::times::html(l)|safe }}</p>{% endfor %}</li>
 {% endfor %}</ul>
 </section>{% endif %}
 <section class="card hosting">
 <h3>Hosting log, per the relay log</h3>
-<p>The log starts when cairn began tracking this subject{% if !view.tracked_since.is_empty() %} ({{ view.tracked_since }}){% endif %}.</p>
-<ul>{% for h in view.hosting %}<li>{{ h }}</li>
+<p>The log starts when cairn began tracking this subject{% if !view.tracked_since.is_empty() %} ({{ crate::ui::times::html(view.tracked_since)|safe }}){% endif %}.</p>
+<ul>{% for h in view.hosting %}<li>{{ crate::ui::times::html(h)|safe }}</li>
 {% endfor %}</ul>
 </section>
 <section class="card events">
 <h3>Events</h3>
 {% if view.events.is_empty() %}<p class="empty">No events.</p>{% else %}<ol class="event-list">
 {% for e in view.events %}<li class="event-card" data-event="{{ e.id }}">
-<p class="event-head event-chips"><span class="chip action">{{ e.name }}</span>{% if e.client %} <span class="chip client">from a client</span>{% endif %} <code class="did">{{ e.by }}</code> <time class="muted" datetime="{{ e.at }}">{{ e.at_short }}</time></p>
+<p class="event-head event-chips"><span class="chip action">{{ e.name }}</span>{% if e.client %} <span class="chip client">from a client</span>{% endif %} <code class="did">{{ e.by }}</code> <time class="muted" data-time="short" datetime="{{ e.at }}">{{ e.at_short }}</time></p>
 {% if !e.changes.is_empty() || !e.batch.is_empty() %}<p class="event-chips">{% for ch in e.changes %}<span class="chip {{ ch.class }}">{{ ch.text }}</span> {% endfor %}{% if !e.batch.is_empty() %}<a class="batch" href="{{ e.batch }}">batch</a>{% endif %}</p>
 {% endif %}{% if !e.comment.is_empty() %}<p class="event-comment">{{ e.comment }}</p>
-{% endif %}{% if !e.cdn.is_empty() %}<ul class="cdn-lines">{% for c in e.cdn %}<li class="cdn-line">{{ c }}</li>{% endfor %}</ul>
+{% endif %}{% if let Some(m) = e.moment %}{% include "video_moment.html" %}{% endif %}{% if !e.cdn.is_empty() %}<ul class="cdn-lines">{% for c in e.cdn %}<li class="cdn-line">{{ crate::ui::times::html(c)|safe }}</li>{% endfor %}</ul>
 {% endif %}{% match e.email %}{% when Some with (m) %}{% include "email_event.html" %}{% when None %}{% endmatch %}
 </li>
 {% endfor %}</ol>{% endif %}
@@ -77,7 +77,7 @@
 {% if view.is_record && !view.views.is_empty() %}<section class="card views">
 <h3>Reveal history</h3>
 <p class="muted">Reveals recorded before cairn showed kryphocron posts decoded on capture.</p>
-<ul>{% for w in view.views %}<li>{{ w.at }} {{ w.by }} revealed {{ w.cid }} ({{ w.basis }}): {{ w.rationale }}</li>
+<ul>{% for w in view.views %}<li>{{ crate::ui::times::html(w.at)|safe }} {{ w.by }} revealed {{ w.cid }} ({{ w.basis }}): {{ w.rationale }}</li>
 {% endfor %}</ul>
 </section>{% endif %}
 </div>

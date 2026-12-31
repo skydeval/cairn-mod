@@ -27,9 +27,9 @@
 <p class="muted">Every label reaches the community's app directly. With the labeler account signed in, cairn also writes its open labels on the community's posts into each post's own Umbrae, where other apps that serve the community read them, and a takedown there counts as the community's. Removing a label deletes that record.</p>
 {% if writer.did.is_empty() %}<p>Nobody is signed in as the labeler account, so nothing is written into community posts.</p>
 {% if can_setup %}<form method="post" action="/ui/labelers/{{ id }}/label-writer/sign-in" class="stack">{% call csrf_input() %}<label>Labeler account (the one the community's app names as its labeler; a handle or a DID) <input name="account" required></label><button>Sign in as the labeler account to write labels into community posts</button></form>{% endif %}
-{% else %}<dl class="facts"><dt>Signed in as</dt><dd><code data-did-raw>{{ writer.did }}</code></dd>{% if !writer.since.is_empty() %}<dt>Since</dt><dd>{{ writer.since }}</dd>{% endif %}<dt>Last write</dt><dd>{% if writer.last_write.is_empty() %}none yet{% else %}{{ writer.last_write }}{% endif %}</dd><dt>Written in community posts</dt><dd>{{ writer.written }}</dd></dl>
+{% else %}<dl class="facts"><dt>Signed in as</dt><dd><code data-did-raw>{{ writer.did }}</code></dd>{% if !writer.since.is_empty() %}<dt>Since</dt><dd>{{ crate::ui::times::html(writer.since)|safe }}</dd>{% endif %}<dt>Last write</dt><dd>{% if writer.last_write.is_empty() %}none yet{% else %}{{ crate::ui::times::html(writer.last_write)|safe }}{% endif %}</dd><dt>Written in community posts</dt><dd>{{ writer.written }}</dd></dl>
 {% if can_setup %}<form method="post" action="/ui/labelers/{{ id }}/label-writer/sign-out" class="inline">{% call csrf_input() %}<button class="secondary">Sign out</button></form>{% endif %}{% endif %}
-{% if !writer.expired.is_empty() %}<p class="banner unable">{{ writer.expired }}</p>{% endif %}
+{% if !writer.expired.is_empty() %}<p class="banner unable">{{ crate::ui::times::html(writer.expired)|safe }}</p>{% endif %}
 {% if writer.waiting > 0 %}<p class="banner unable">{{ writer.waiting }} label{% if writer.waiting != 1 %}s{% endif %} waiting to be written or removed in community posts{% if !writer.problem.is_empty() %}: {{ writer.problem }}{% endif %}. The direct labels are not affected.</p>
 {% if can_setup %}<form method="post" action="/ui/labelers/{{ id }}/label-writer/retry" class="inline">{% call csrf_input() %}<button class="secondary">Retry now</button></form>{% endif %}{% endif %}
 </section>{% endif %}
@@ -64,7 +64,7 @@
 {% if u.writer.did.is_empty() %}{% if can_setup %}<form method="post" action="/ui/labelers/{{ u.twin }}/label-writer/sign-in" class="stack">{% call csrf_input() %}<button>Sign in as <code data-did-raw>{{ u.did }}</code> to write labels into community posts</button></form>{% endif %}
 {% else %}<dl class="facts"><dt>Signed in as</dt><dd><code data-did-raw>{{ u.writer.did }}</code></dd><dt>Written in community posts</dt><dd>{{ u.writer.written }}</dd></dl>
 {% if can_setup %}<form method="post" action="/ui/labelers/{{ u.twin }}/label-writer/sign-out" class="inline">{% call csrf_input() %}<button class="secondary">Sign out</button></form>{% endif %}{% endif %}
-{% if !u.writer.expired.is_empty() %}<p class="banner unable">{{ u.writer.expired }}</p>{% endif %}
+{% if !u.writer.expired.is_empty() %}<p class="banner unable">{{ crate::ui::times::html(u.writer.expired)|safe }}</p>{% endif %}
 {% if u.writer.waiting > 0 %}<p class="banner unable">{{ u.writer.waiting }} label{% if u.writer.waiting != 1 %}s{% endif %} waiting to be written or removed in community posts{% if !u.writer.problem.is_empty() %}: {{ u.writer.problem }}{% endif %}. The direct labels are not affected.</p>{% endif %}{% endif %}{% endif %}
 </section>
 {% else %}<p class="muted not-available no-umbrae-layer">This labeler has no Umbrae layer here: Umbrae labelers are off on this instance (<code>[umbrae] enabled</code>), or it is not a moderation labeler with a public identity.</p>{% endif %}

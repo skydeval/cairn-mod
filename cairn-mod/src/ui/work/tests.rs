@@ -458,7 +458,7 @@ async fn the_shortcuts_script_is_served_with_its_integrity_hash(pool: PgPool) {
     );
     assert!(html.contains(&tag), "{html}");
     assert!(html.contains(crate::ui::screens::HTMX_INTEGRITY));
-    assert_eq!(html.matches("<script").count(), 5, "{html}");
+    assert_eq!(html.matches("<script").count(), 7, "{html}");
     let css = crate::ui::assets::work_css_href("focus").unwrap();
     assert!(html.contains(&format!("<link rel=\"stylesheet\" href=\"{css}\">")));
     // Each layout's stylesheet is served; nothing else under its prefix.

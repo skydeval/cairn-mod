@@ -39,6 +39,11 @@
 //! says so and points to No-action. On the account path its notice does not
 //! say it answered the report's appeal, which stays pending on the record.
 //!
+//! **The labeler's settings** may fill in which reports the label, takedown
+//! and reversal forms close, and close others as no action after the event
+//! ([`super::closing_defaults`]). Then an event applied to the account closes
+//! reports too, as the form says.
+//!
 //! **No-action** (`POST /ui/reports/{id}/no-action`, for `open`, `assigned`
 //! and `escalated`; needs `cases.triage`): on an appeal report it first sends the resolveAppeal
 //! (the note as its comment, or `[RESOLVING_APPEAL]`) and its acknowledge;
@@ -63,6 +68,7 @@ use axum::http::{HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
 
 use super::actions::build;
+use super::closing_defaults;
 use super::report::{back_with, posted_for};
 
 use super::service::UiService;
@@ -114,6 +120,9 @@ pub struct ReportForm {
     /// The note-to-the-reporter warning on a kryphocron post's report
     /// ([`super::report::PUBLIC_NOTE_WARNING`]), or empty.
     pub reporter_warning: String,
+    /// Where the label, takedown and reversal forms ask what the labeler's
+    /// settings close ([`super::closing_defaults`]), or empty.
+    pub closing_url: String,
 }
 
 /// `getDefaultReportTypes` (Ozone's): for an
@@ -449,7 +458,26 @@ pub(crate) async fn perform(
     let kind = ev.kind;
     let status_event = STATUS_EVENTS.contains(&kind);
     let closes = resolving.as_ref().is_none_or(|r| r.close);
-    if status_event && !to_account && closes {
+    // What the labeler's settings filled in, when the form shows it.
+    let mut others = None;
+    let by_settings = status_event && closes && f.text(closing_defaults::KEY).is_some();
+    if by_settings {
+        let act = closing_defaults::Act {
+            kind,
+            to_account,
+            hours: ev.duration_in_hours,
+            policy: ev.policies.first().map(String::as_str),
+        };
+        let note = f.text("reporter_note");
+        match closing_defaults::choice(&st, &s, &r, &report_subject, act, &f, note).await {
+            Ok(Ok(c)) => {
+                ev.report_action = c.action;
+                others = c.others;
+            }
+            Ok(Err(m)) => return no_store(page(StatusCode::BAD_REQUEST, "refused", m)),
+            Err(e) => return crate::error::Error::from(e).into_response(),
+        }
+    } else if status_event && !to_account && closes {
         let scope = f.get("scope");
         let mut ra = ReportActionSpec::default();
         if scope == "this" || !matches!(kind, EventType::Escalate | EventType::ResolveAppeal) {
@@ -466,6 +494,7 @@ pub(crate) async fn perform(
         }
     }
     if to_account
+        && !by_settings
         && let Some(res) = &resolving
         && res.close
     {
@@ -534,6 +563,32 @@ pub(crate) async fn perform(
         }
         Err(e) => Err(e),
     };
+    // The event stands whatever becomes of the others, and the page says so.
+    let mut closed_others = 0;
+    let steps = match (steps, others) {
+        (Ok(mut steps), Some(req)) => {
+            match close_reports_as(&st.pool, s.labeler_id, &req, &s.did).await {
+                Ok(ids) => {
+                    closed_others = ids.len();
+                    if !steps.lines.is_empty() {
+                        steps.say(format!(
+                            "Other reports closed as no action: {closed_others}."
+                        ));
+                    }
+                }
+                Err(e) => {
+                    let b = e.body();
+                    steps.say(format!(
+                        "The action was applied. Closing the other reports as no action failed: {}",
+                        b.message.as_deref().unwrap_or(b.error.as_ref())
+                    ));
+                    steps.failed = true;
+                }
+            }
+            Ok(steps)
+        }
+        (steps, _) => steps,
+    };
     match steps {
         Ok(steps) if steps.lines.is_empty() => {}
         Ok(steps) => {
@@ -552,6 +607,9 @@ pub(crate) async fn perform(
     // notice says what is left to do, so it stays on the report.
     match (notice, super::registry::advance_of(&f)) {
         (None, Some(to)) => super::registry::advance_to(&to),
+        (None, None) if closed_others > 0 => {
+            back_with(id, f.get("back"), Some("others"), Some(closed_others))
+        }
         _ => back_with(id, f.get("back"), notice, None),
     }
 }

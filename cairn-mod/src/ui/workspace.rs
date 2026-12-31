@@ -42,7 +42,8 @@
 //! required when the instance lists policies. Strike fields follow the
 //! action panel's; for Scheduled they come from the severity level's own
 //! `strikeCount` and `expiryInDays` (one action per chunk), with
-//! `strikeExpiresAt` measured from the execution time. A takedown or
+//! `strikeExpiresAt` measured from the execution time. Scheduled can also
+//! close the accounts' own open reports when it is made (`closing`). A takedown or
 //! reversal sent as events also runs the action panel's strike-threshold
 //! follow-ups: its chunk is grouped by DID, each
 //! group's events in order, then one account follow-up per group
@@ -106,6 +107,7 @@ use crate::communication::send::{NotDelivered, Outcome as SendOutcome};
 use crate::error::{Error, XrpcError};
 use crate::model::events::{EMAIL_REPO_ONLY, Event, EventType, mod_tool};
 use crate::model::no_action;
+use crate::model::reports::action::ReportActionSpec;
 use crate::model::scheduled::schedule::Request;
 use crate::model::scheduled::{RawAction, Scheduling, TAKEDOWN_TYPE, TakedownAction};
 use crate::model::strikes::Hours;
@@ -1042,6 +1044,10 @@ async fn run_chunk(
     if !TYPES.iter().any(|(v, _)| *v == kind) {
         return Ok(Err("Unknown action."));
     }
+    let report_action = match closing(f) {
+        Ok(a) => a,
+        Err(m) => return Ok(Err(m)),
+    };
     let mode = f.get("mode");
     if kind == "modEventTakedown" && mode == "scheduled" {
         if !role.has(Permission::Scheduled) {
@@ -1088,7 +1094,7 @@ async fn run_chunk(
             subjects: chunk.to_vec(),
             action,
             scheduling,
-            report_action: None,
+            report_action,
         };
         return Ok(Ok(match svc.schedule(b.labeler, member, req).await {
             Ok(out) => {
@@ -1143,6 +1149,36 @@ async fn run_chunk(
         .collect::<Vec<_>>()
         .await;
     Ok(Ok(outcomes.into_iter().collect::<Result<Vec<_>, _>>()?))
+}
+
+/// The reports a form closes with a scheduled takedown, when it is made
+/// (`close`: empty or `none`, `all`, or `types` with `close_types`; and
+/// `close_note` to their reporters): the accounts' own, never an appeal, as
+/// `scheduleAction`'s `reportAction` does. Fields that would do nothing are
+/// refused, on every action of the form.
+fn closing(f: &Fields) -> Result<Option<ReportActionSpec>, &'static str> {
+    let types = f.list("close_types");
+    let note = f.text("close_note");
+    let mut spec = ReportActionSpec::default();
+    match f.get("close") {
+        "" | "none" if types.is_empty() && note.is_none() => return Ok(None),
+        "" | "none" => return Err("Pick which reports close, or clear the reasons and the note."),
+        _ if f.get("action") != "modEventTakedown" || f.get("mode") != "scheduled" => {
+            return Err("Only a scheduled takedown closes reports from here.");
+        }
+        "all" if types.is_empty() => spec.all = true,
+        "all" => return Err("Every open report closes: clear the reasons, or pick by reason."),
+        "types" if types.is_empty() => return Err("List the reasons whose reports close."),
+        "types" if types.iter().any(|t| crate::model::reports::is_appeal(t)) => {
+            return Err(
+                "An appeal is answered on its own report: take its reason out of the list.",
+            );
+        }
+        "types" => spec.types = types,
+        _ => return Err("Pick which reports close."),
+    }
+    spec.note = note;
+    Ok(Some(spec))
 }
 
 /// Whether the form's action is a takedown or a reversal sent as events

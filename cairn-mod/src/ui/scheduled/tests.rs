@@ -81,7 +81,7 @@ async fn the_screen_and_its_cancel(pool: PgPool) {
         "Account is already taken down",
         "cairn-ui/workspace (batch b-77)",
         "Cancel selected",
-        "at 2099-01-01T00:00:00.000Z",
+        "at <time datetime=\"2099-01-01T00:00:00.000Z\">2099-01-01 00:00:00 UTC</time>",
     ] {
         assert!(body.contains(want), "{want}");
     }

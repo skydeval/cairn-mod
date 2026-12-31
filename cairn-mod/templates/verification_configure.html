@@ -1,7 +1,7 @@
 {% extends "screen.html" %}
 {% block title %}verification{% endblock %}
 {% block nav %}{% let current = "configure" %}{% include "nav.html" %}{% endblock %}
-{% block banners %}{% include "status.html" %}{% if !v.pds_problem.is_empty() %}<p class="banner" role="alert">{{ v.pds_problem }}. Until it resolves with a PDS, grants and revocations through the verifier sign-in and the app password answer that the verifier is unavailable, and nothing is written.</p>{% endif %}{% if v.oauth_expired %}<p class="banner" role="alert">{{ v.oauth_line }}</p>{% endif %}{% endblock %}
+{% block banners %}{% include "status.html" %}{% if !v.pds_problem.is_empty() %}<p class="banner" role="alert">{{ v.pds_problem }}. Until it resolves with a PDS, grants and revocations through the verifier sign-in and the app password answer that the verifier is unavailable, and nothing is written.</p>{% endif %}{% if v.oauth_expired %}<p class="banner" role="alert">{{ crate::ui::times::html(v.oauth_line)|safe }}</p>{% endif %}{% endblock %}
 {% block eyebrow %}<a href="/ui/configure">Configure</a> · Verification{% endblock %}
 {% block content %}
 <p class="back"><a href="/ui/configure">← Configure</a></p>
@@ -16,14 +16,14 @@
 <h2>The verifier account</h2>
 <dl class="facts">
 <dt>Account</dt><dd>{% if !v.verifier_handle.is_empty() %}{{ v.verifier_handle }} <span class="muted">{{ v.verifier }}</span>{% else %}{{ v.verifier }}{% endif %}</dd>
-<dt>Set</dt><dd>{% if v.in_file %}In the configuration file (<code>[verification]</code>){% else if v.from_settings %}On this screen{% if !v.set_by.is_empty() %} by {{ v.set_by }}, {{ v.set_at }}{% endif %}{% endif %}</dd>
+<dt>Set</dt><dd>{% if v.in_file %}In the configuration file (<code>[verification]</code>){% else if v.from_settings %}On this screen{% if !v.set_by.is_empty() %} by {{ v.set_by }}, {{ crate::ui::times::html(v.set_at)|safe }}{% endif %}{% endif %}</dd>
 <dt>Login service</dt><dd><code>{{ v.login_url }}</code></dd>
 <dt>Records written to</dt><dd>{% if v.pds.is_empty() %}<span class="muted">unknown: the DID document names no PDS now</span>{% else %}<code>{{ v.pds }}</code>{% endif %}</dd>
-<dt>Verifier sign-in</dt><dd>{% if v.oauth_line.is_empty() %}<span class="muted">nobody is signed in as the verifier</span>{% else %}{{ v.oauth_line }}{% endif %}</dd>
+<dt>Verifier sign-in</dt><dd>{% if v.oauth_line.is_empty() %}<span class="muted">nobody is signed in as the verifier</span>{% else %}{{ crate::ui::times::html(v.oauth_line)|safe }}{% endif %}</dd>
 <dt>App password</dt><dd>{% if v.password %}set in the configuration file{% else %}<span class="muted">not set (only the configuration file sets one)</span>{% endif %}</dd>
-<dt>Write path</dt><dd>{{ v.route }}. <span class="muted">{{ v.route_state }}</span></dd>
-{% if !v.last_login.is_empty() %}<dt>Last login</dt><dd>{{ v.last_login }}</dd>{% endif %}
-{% if !v.last_managed_write.is_empty() %}<dt>Last Locus write</dt><dd>{{ v.last_managed_write }}</dd>{% endif %}
+<dt>Write path</dt><dd>{{ v.route }}. <span class="muted">{{ crate::ui::times::html(v.route_state)|safe }}</span></dd>
+{% if !v.last_login.is_empty() %}<dt>Last login</dt><dd>{{ crate::ui::times::html(v.last_login)|safe }}</dd>{% endif %}
+{% if !v.last_managed_write.is_empty() %}<dt>Last Locus write</dt><dd>{{ crate::ui::times::html(v.last_managed_write)|safe }}</dd>{% endif %}
 </dl>
 <p class="muted">Records are written through the Locus trust link when a Locus manages the account for this cairn, else through the verifier sign-in below, else through an app password from the configuration file. The records go to the PDS the verifier's DID document names, looked up again at each use.</p>
 </section>
@@ -44,8 +44,8 @@
 <dt>Issuers indexed</dt><dd>{% if v.every_issuer %}Every issuer on the network{% else %}{% for d in v.listed %}{{ d }}{% if !loop.last %}, {% endif %}{% endfor %}, and the verifier{% endif %}</dd>
 <dt>Issuers with a verification here</dt><dd>{{ v.issuer_count }}{% if v.every_issuer %} <span class="muted">(each is listed again at least every {{ v.cycle_days }} day{% if v.cycle_days != 1 %}s{% endif %})</span>{% endif %}</dd>
 <dt>Jetstream</dt><dd>{% if v.jetstream.is_empty() %}<span class="muted">none: only the daily reconcile keeps the index</span>{% else %}<code>{{ v.jetstream }}</code>. {{ v.jetstream_state }}{% endif %}</dd>
-{% if !v.cursor_age.is_empty() %}<dt>Read up to</dt><dd>{{ v.cursor_age }}</dd>{% endif %}
-<dt>Last reconcile</dt><dd>{% if v.reconcile.is_empty() %}<span class="muted">not run yet</span>{% else %}{{ v.reconcile }}{% endif %}</dd>
+{% if !v.cursor_age.is_empty() %}<dt>Read up to</dt><dd>{{ crate::ui::times::html(v.cursor_age)|safe }}</dd>{% endif %}
+<dt>Last reconcile</dt><dd>{% if v.reconcile.is_empty() %}<span class="muted">not run yet</span>{% else %}{{ crate::ui::times::html(v.reconcile)|safe }}{% endif %}</dd>
 {% if !v.reconcile_failed.is_empty() %}<dt>Could not list</dt><dd>{% for d in v.reconcile_failed %}{{ d }}{% if !loop.last %}, {% endif %}{% endfor %} <span class="muted">(listed again on a later run)</span></dd>{% endif %}
 </dl>
 </section>
@@ -93,7 +93,7 @@
 <dl class="facts">
 <dt>Named to prism</dt><dd>{% if v.prism_value.is_empty() %}<span class="muted">none: {{ v.prism_none }}</span>{% else %}{{ v.prism_value }}{% endif %}</dd>
 <dt>State</dt><dd>{% if v.prism_confirmed %}Confirmed: prism has read this value.{% else %}Pending: prism has not read this value yet. <span class="muted">That is expected until prism reads it. A prism without verification support never reads it.</span>{% endif %}</dd>
-<dt>Last read by prism</dt><dd>{% if v.prism_read_at.is_empty() %}<span class="muted">never</span>{% else %}{{ v.prism_read_at }}, served {{ v.prism_read_value }}{% endif %}</dd>
+<dt>Last read by prism</dt><dd>{% if v.prism_read_at.is_empty() %}<span class="muted">never</span>{% else %}{{ crate::ui::times::html(v.prism_read_at)|safe }}, served {{ v.prism_read_value }}{% endif %}</dd>
 </dl>
 </section>
 <section class="card" id="trust-note" hx-target="this">

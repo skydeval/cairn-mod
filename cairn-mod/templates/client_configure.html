@@ -14,7 +14,7 @@
 <dt>Address</dt><dd><code>{{ c.url }}</code></dd>
 <dt>Links read</dt><dd>Open in {{ c.name }}</dd>
 <dt>Kryphocron and Umbrae posts</dt><dd>{% if c.layers %}Linked: this client shows them.{% else %}Not linked: this client does not show them.{% endif %}</dd>
-<dt>Set</dt><dd>{% match stored %}{% when Some with (s) %}On this screen by {{ s.set_by }}, {{ s.set_at }}{% when None %}In the configuration file (<code>[service] horizon_url</code>), the default while nothing is saved here{% endmatch %}</dd>
+<dt>Set</dt><dd>{% match stored %}{% when Some with (s) %}On this screen by {{ s.set_by }}, {{ crate::ui::times::html(s.set_at)|safe }}{% when None %}In the configuration file (<code>[service] horizon_url</code>), the default while nothing is saved here{% endmatch %}</dd>
 </dl>{% when None %}<p>No client is set, so cairn shows no "Open in" links.</p>{% endmatch %}
 </section>
 <section class="card" id="set-client">

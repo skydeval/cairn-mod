@@ -119,6 +119,8 @@ pub mod capture;
 pub mod case;
 pub mod chat;
 pub mod client;
+pub mod closing_defaults;
+pub mod closing_tab;
 pub mod communication;
 pub mod compose;
 pub mod configure;
@@ -140,6 +142,7 @@ pub mod layout;
 pub mod lifecycle;
 pub mod live;
 pub mod manual;
+pub mod moment;
 pub mod nav;
 pub mod network;
 pub mod oauth;
@@ -163,6 +166,7 @@ pub mod roles_tab;
 pub mod safelink;
 pub mod scheduled;
 pub mod screens;
+pub mod search;
 pub mod service;
 pub mod session;
 pub mod sort;
@@ -173,6 +177,7 @@ pub mod subject;
 pub mod subject_cards;
 pub mod team;
 #[cfg(feature = "umbrae")]
+pub mod times;
 pub mod umbrae_audiences;
 #[cfg(feature = "umbrae")]
 pub mod umbrae_twin;
@@ -721,6 +726,7 @@ fn routes(state: UiState) -> Router {
             "/ui/reports/{id}/resolve",
             axum::routing::post(resolve::report_resolve),
         )
+        .route("/ui/reports/{id}/closing", get(closing_defaults::fields))
         .route(
             "/ui/reports/{id}/no-action",
             axum::routing::post(report_actions::no_action),
@@ -775,6 +781,8 @@ fn routes(state: UiState) -> Router {
         )
         .route(network::NETWORK_PATH, get(network::screen))
         .route(network::ADD_PATH, axum::routing::post(network::add))
+        .route(search::SEARCH_PATH, get(search::screen))
+        .route(search::ADD_PATH, axum::routing::post(search::add))
         .route(workspace::WORKSPACE_PATH, get(workspace::screen))
         .route(
             workspace::ADD_PATH,
@@ -822,6 +830,10 @@ fn routes(state: UiState) -> Router {
         .route(team::SWITCH_PATH, get(team::switcher).post(team::switch))
         .route(client::PATH, get(client::configure).post(client::post))
         .route(proxy::PATH, get(proxy::configure).post(proxy::post))
+        .route(
+            closing_tab::PATH,
+            get(closing_tab::configure).post(closing_tab::post),
+        )
         .route(import_report::PATH, get(import_report::configure))
         .route(verification::CONFIGURE_PATH, get(verification::configure))
         .route(
@@ -937,6 +949,8 @@ fn routes(state: UiState) -> Router {
         .route(screens::HTMX_PATH, get(screens::htmx))
         .route(live::SCRIPT_PATH, get(live::script))
         .route(sort::SCRIPT_PATH, get(sort::script))
+        .route(moment::SCRIPT_PATH, get(moment::script))
+        .route(times::SCRIPT_PATH, get(times::script))
         .route(assets::css_href(), get(assets::css))
         .route("/ui/static/fonts/{name}", get(assets::font))
         .route(
@@ -1052,6 +1066,12 @@ fn routes(state: UiState) -> Router {
             }
         }))
         .layer(axum::middleware::from_fn(nav::scope))
+        .layer(axum::middleware::from_fn({
+            let offered = state.service.as_ref().is_some_and(|s| s.search_offered());
+            move |req: axum::extract::Request, next: axum::middleware::Next| {
+                search::scope(offered, req, next)
+            }
+        }))
         // The member's preferences, for `<html>` and the menu.
         .layer(axum::middleware::from_fn({
             let pool = state.pool.clone();

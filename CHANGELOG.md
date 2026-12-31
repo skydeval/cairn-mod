@@ -61,10 +61,22 @@ backup you made before upgrading. See
 - **A divert closes its reports** with the takedown that follows it. Before,
   its `reportAction` did nothing.
 - **A scheduled takedown can close the account's reports when it is made**
-  (`reportAction` on `scheduleAction`). Their reporters see them as pending
-  until the takedown happens. If it is cancelled or fails, the reports open
-  again with a note that says why. See
+  (in the Workspace, and `reportAction` on `scheduleAction`). Their reporters
+  see them as pending until the takedown happens. If it is cancelled or fails,
+  the reports open again with a note that says why. See
   [Moderating](docs/moderating.md#scheduled-takedowns-and-batches).
+- **The moment of a video a reporter pointed at** is shown with the report,
+  with a button that plays the video from there. See
+  [Moderating](docs/moderating.md#a-reported-moment-in-a-video).
+- **Search posts** by their words, and add what you find to the Workspace. Public
+  posts only. It is off until you name an AppView that allows it, with
+  `search_appview_url`. See
+  [Moderating](docs/moderating.md#searching-posts).
+- **Choose which reports close by default.** Configure → Report closing holds
+  rules, shared with Ozone's UI, that fill in which reports a label, a takedown
+  or its reversal closes, and which others close as no action. You can always
+  change it before you send. Never for appeals. See
+  [Moderating](docs/moderating.md#which-reports-close-by-default).
 - **`tools.ozone.report.getStatGroupDetails`**: how many reports came in for
   each reason, over up to 120 days, for one queue, one moderator, some
   reasons or everything.
@@ -100,6 +112,10 @@ backup you made before upgrading. See
 - **Who is online**, in the menu: which of the labeler's team were active in
   the last few minutes. Only the team sees it, and it never says what anyone
   opened. **Tell your moderators it exists.**
+- **Times in your own time zone.** Every screen shows them in your browser's
+  zone and names it, with the exact UTC time as a tooltip. Fields you type in
+  UTC say so, and show the same moment in your time. Statistics still count
+  UTC days, and exports, emails and the API are unchanged.
 - **Media kept in object storage.** When an author's PDS or a media source
   answers with a redirect, cairn follows it, so the media shows and can be
   diverted. At most 5 redirects, to https names at public addresses only, and

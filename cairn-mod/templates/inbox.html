@@ -12,8 +12,8 @@
 {% if !v.notice.is_empty() %}<p class="notice" data-notice>{{ v.notice }}</p>{% endif %}
 <section class="card inbox-standing">
 <h2>Standing</h2>
-<p class="standing">{{ v.standing }}{% if !v.standing_expires.is_empty() %} until {{ v.standing_expires }}{% endif %} (updated {{ v.standing_updated }})</p>
-<p class="in-force">{{ v.in_force }}. {% if v.active_strikes %}It has active strikes.{% else %}No active strikes.{% endif %}</p>
+<p class="standing">{{ v.standing }}{% if !v.standing_expires.is_empty() %} until {{ crate::ui::times::html(v.standing_expires)|safe }}{% endif %} (updated {{ crate::ui::times::html(v.standing_updated)|safe }})</p>
+<p class="in-force">{{ crate::ui::times::html(v.in_force)|safe }}. {% if v.active_strikes %}It has active strikes.{% else %}No active strikes.{% endif %}</p>
 </section>
 <section class="card inbox-subjects" id="inbox-subjects">
 <h2>Actioned subjects</h2>
@@ -24,14 +24,14 @@
 <button class="secondary">Apply</button></form>
 {% if v.subjects.is_empty() %}<p class="empty">No actioned subjects.</p>{% endif %}
 {% for s in v.subjects %}<details class="actioned-subject">
-<summary><a href="{{ s.link }}">{{ s.subject }}</a>: {{ s.latest }} · {{ s.enforcement }} · appeal {{ s.appeal }}{% if !s.read %} · unread{% endif %}</summary>
+<summary><a href="{{ s.link }}">{{ s.subject }}</a>: {{ s.latest }} · {{ crate::ui::times::html(s.enforcement)|safe }} · appeal {{ s.appeal }}{% if !s.read %} · unread{% endif %}</summary>
 {% if s.kryphocron %}<p class="kryphocron-note">A kryphocron post: its clear fields, from cairn's newest stored snapshot. The subject screen shows it decoded.</p>
 {% if s.clear.is_empty() %}<p class="empty">No stored snapshot.</p>{% else %}<dl class="clear-fields">{% for f in s.clear %}<dt>{{ f.name }}</dt><dd>{{ f.value }}</dd>{% endfor %}</dl>{% endif %}{% endif %}
-<p class="enforcement">Enforcement: {{ s.enforcement }}{% if !s.labels.is_empty() %}; labels {{ s.labels }}{% endif %}</p>
-<p class="appeal-state">Appeal: {{ s.appeal }}{% if !s.appealed.is_empty() %}, of {{ s.appealed }}{% endif %}{% if !s.appealable_until.is_empty() %}; appealable until {{ s.appealable_until }}{% endif %}{% if !s.outcome.is_empty() %}; outcome {{ s.outcome }}{% endif %}{% if !s.resolution_action.is_empty() %} ({{ s.resolution_action }}){% endif %}</p>
+<p class="enforcement">Enforcement: {{ crate::ui::times::html(s.enforcement)|safe }}{% if !s.labels.is_empty() %}; labels {{ s.labels }}{% endif %}</p>
+<p class="appeal-state">Appeal: {{ s.appeal }}{% if !s.appealed.is_empty() %}, of {{ s.appealed }}{% endif %}{% if !s.appealable_until.is_empty() %}; appealable until {{ crate::ui::times::html(s.appealable_until)|safe }}{% endif %}{% if !s.outcome.is_empty() %}; outcome {{ s.outcome }}{% endif %}{% if !s.resolution_action.is_empty() %} ({{ s.resolution_action }}){% endif %}</p>
 {% if !s.reports.is_empty() %}<p class="reports-summary">{{ s.reports }}</p>{% endif %}
 <div class="scroll"><table class="action-history"><thead><tr><th>Action</th><th>When</th><th>Labels</th><th>Scope</th><th>Expires</th><th>Reversed</th></tr></thead><tbody>
-{% for a in s.actions %}<tr><td class="name">{{ a.kind }}</td><td class="when">{{ a.at }}</td><td>{{ a.labels }}</td><td>{{ a.scope }}</td><td class="when">{{ a.expires }}</td><td>{{ a.reversed }}</td></tr>
+{% for a in s.actions %}<tr><td class="name">{{ a.kind }}</td><td class="when">{{ crate::ui::times::html(a.at)|safe }}</td><td>{{ a.labels }}</td><td>{{ a.scope }}</td><td class="when">{{ crate::ui::times::html(a.expires)|safe }}</td><td>{{ crate::ui::times::html(a.reversed)|safe }}</td></tr>
 {% endfor %}</tbody></table></div>
 {% match s.form %}{% when Some with (form) %}{% include "appeal_form.html" %}{% when None %}{% endmatch %}
 </details>
@@ -43,8 +43,8 @@
 {% if v.filed.is_empty() %}<p class="empty">No reports filed.</p>{% endif %}
 {% for r in v.filed %}<details class="filed-report">
 <summary><a href="/ui/reports/{{ r.id }}">Report {{ r.id }}</a>: {{ r.reason_type }} on {{ r.subject }} · {{ r.status }}</summary>
-<p>Filed {{ r.created }}.</p>
-{% if !r.resolution.is_empty() %}<p class="resolution">Resolution: {{ r.resolution }}</p>{% endif %}
+<p>Filed {{ crate::ui::times::html(r.created)|safe }}.</p>
+{% if !r.resolution.is_empty() %}<p class="resolution">Resolution: {{ crate::ui::times::html(r.resolution)|safe }}</p>{% endif %}
 {% if !r.now.is_empty() %}<p class="subject-now">Now: {% for w in r.now %}{% if !loop.first %}, {% endif %}{{ w }}{% endfor %}</p>{% endif %}
 </details>
 {% endfor %}
@@ -59,7 +59,7 @@
 <label><input type="checkbox" name="unread" value="true"{% if v.unread %} checked{% endif %}> Unread only</label>
 <button class="secondary">Apply</button></form>
 {% if v.notifications.is_empty() %}<p class="empty">No notifications.</p>{% else %}<div class="scroll"><table class="notifications"><thead><tr><th>Reason</th><th>About</th><th>When</th><th>Read</th></tr></thead><tbody>
-{% for n in v.notifications %}<tr><td class="name">{{ n.reason }}</td><td class="text">{{ n.target }}</td><td class="when">{{ n.at }}</td><td class="state">{% if n.read %}read{% else %}<span class="pill info">unread</span>{% endif %}</td></tr>
+{% for n in v.notifications %}<tr><td class="name">{{ n.reason }}</td><td class="text">{{ n.target }}</td><td class="when">{{ crate::ui::times::html(n.at)|safe }}</td><td class="state">{% if n.read %}read{% else %}<span class="pill info">unread</span>{% endif %}</td></tr>
 {% endfor %}</tbody></table></div>{% endif %}
 {% if !v.notifications_next.is_empty() %}<p class="activity-more"><a class="next" href="{{ v.notifications_next }}">More notifications</a></p>{% endif %}
 </section>

@@ -87,6 +87,13 @@ quiet line.
 
 Your team can hide menu items it doesn't use (Configure → Team defaults).
 
+**Times** are in your own time zone, as your browser has it, with the zone's
+name on each: "Nov 3, 2026, 14:31 EST". Point at one for the exact UTC time.
+Where cairn needs UTC it says so: a field labelled "(UTC)" is typed in UTC,
+and one with a clock shows the same moment in your time below it. Statistics
+count whole UTC days, and so do the openings log's date filters. Exports are
+in UTC. With JavaScript off, every time is in UTC and says so.
+
 ## Labelers and layers
 
 One cairn can run several labelers, and you work as one of them at a time.
@@ -294,6 +301,19 @@ Workspace. All are ticked at first.
 Kryphocron and Umbrae posts have none of these pages: cairn never sends the
 address of one to an AppView.
 
+#### Searching posts
+
+**Search posts**, in the menu, finds public posts by their words, best or newest
+first, 50 a page. Tick posts and add them, or their authors, to your Workspace.
+All are ticked at first. A post's pictures and videos are named, not shown: open
+the post to see them.
+
+- The menu shows it only when your operator has named an AppView for it
+  (`search_appview_url`, see [Running cairn](running.md)).
+- Your words go to that AppView. cairn keeps neither them nor what it finds.
+- Kryphocron and Umbrae posts are never searched, and a search that holds the
+  address of one is refused.
+
 **Media is blurred** until you press **Show media** on it. You can turn
 that off in Preferences. Avatars are never blurred.
 
@@ -314,6 +334,41 @@ You can add a note to the reporter and an internal comment. Each outcome
 goes through the same path as the matching action below, so policies,
 strikes and enforcement are the same. Outcomes your role can't perform
 aren't offered. Appeals have their own flow.
+
+### A reported moment in a video
+
+When the reporter's app says which moment of a video they mean, the report
+shows it, such as "at 1:23", on its page, in its case and in the subject's
+events. **Go to 1:23** shows the video on the page and plays it from there. An
+app sends it with the report as `modTool.meta.videoTimestampSeconds`.
+
+### Which reports close by default
+
+**Configure → Report closing** holds rules that fill in, on a report's page,
+which reports close with a label, a takedown or its reversal. A member who can
+change the labeler's settings edits them; everyone can read them. Ozone's UI
+shares them.
+
+- A rule says when it applies: the action, what it is on, a takedown's length,
+  the report's reason, and the policy picked. The first rule that fits is used,
+  so put the narrow ones first.
+- It can **close reports with the action**: the report's own reason, or the
+  ones you list. A permanent takedown of an account can also reach the reports
+  on its posts and chats. This part is for takedowns.
+- It can **close the other reports as no action**, on the same subject, or on
+  everything the account owns for a permanent takedown of an account. Reasons
+  listed under **Never closed as no action** always stay open. This part needs
+  `cases.triage`.
+- **It only fills in the form.** The form says so, shows what will close, and
+  you can change it. If a rule changed since you opened the page, nothing is
+  sent and cairn asks you to look again.
+- It reaches only the reasons on your labeler's list. Reports for a reason you
+  have taken off the list stay open.
+- An appeal is never closed by a rule, and its page uses none. Assigned,
+  escalated and claimed reports stay open, except the report you are on.
+- Without a rule that fits, the forms close what they always did. The Resolve
+  card on a subject's screen and the one-press layouts don't use the rules.
+- A suspension or takedown that strikes bring about uses no rule of its own.
 
 ## Actions
 
@@ -597,11 +652,12 @@ Workspace, and list and cancel schedules on the **Scheduled** screen.
 - When the box to also close the account's open reports is ticked
   (`acknowledgeAccountSubjects`), they close when the takedown happens, not
   before. Assigned, escalated and claimed ones stay open.
-- **Through the API, a schedule can close reports when it is made**
-  (`reportAction`; cairn's own screens don't offer it): only reports on the
-  account itself, never on its posts or chats, and never an appeal. Until the
-  takedown happens, their reporters still see them as pending. Then they
-  hear the outcome.
+- **A schedule can close reports when it is made**: pick them under Scheduled
+  in the Workspace, all of the account's open reports or those with the
+  reasons you list, with a note to the reporters. Through the API it is
+  `reportAction`. It closes only reports on the account itself, never on its
+  posts or chats, and never an appeal. Until the takedown happens, their
+  reporters still see them as pending. Then they hear the outcome.
 - **If the takedown is cancelled or fails, those reports open again**, with
   a note that says why. That includes an account someone took down by hand in
   the meantime. A report you reopened yourself is left as it is.

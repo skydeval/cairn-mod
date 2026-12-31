@@ -6,7 +6,7 @@
 {% block content %}
 <p class="back"><a href="/ui/analytics">← Analytics</a></p>
 <h1>{{ group_name }}</h1>
-<p class="muted">{{ start }} to {{ end }}{% if !updated.is_empty() %} · <span class="updated">{{ updated }}</span>{% endif %} · <a href="/ui/analytics">Overview</a></p>
+<p class="muted">{{ start }} to {{ end }}{% if !updated.is_empty() %} · <span class="updated">{{ crate::ui::times::html(updated)|safe }}</span>{% endif %} · <a href="/ui/analytics">Overview</a></p>
 {% if !backlog.is_empty() %}<p class="backlog">{{ backlog }}</p>{% endif %}
 {% if !history.is_empty() %}<p><a href="{{ history }}">What this member did in this range</a></p>{% endif %}
 <nav class="tabs periods" aria-label="Range">{% for l in steps.spans %}<a href="{{ l.href }}"{% if l.current %} aria-current="page"{% endif %}>{{ l.name }}</a>{% endfor %}<a href="{{ steps.earlier }}">← Earlier</a>{% if !steps.later.is_empty() %}<a href="{{ steps.later }}">Later →</a>{% endif %}</nav>

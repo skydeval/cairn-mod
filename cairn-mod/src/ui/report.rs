@@ -215,6 +215,8 @@ pub struct ReportDetail {
     pub reporter: String,
     /// The reporter's comment, or empty.
     pub comment: String,
+    /// The moment of the video a report points at.
+    pub moment: Option<super::moment::Moment>,
     /// The DID or at-URI.
     pub subject: String,
     /// When reported.
@@ -654,6 +656,9 @@ pub async fn gather(
         }
         None => None,
     };
+    let moment = super::moment::of_events(&mut conn, &[r.event_id])
+        .await?
+        .remove(&r.event_id);
     drop(conn);
     let offers = Offers::of(r);
     Ok(ReportDetail {
@@ -672,6 +677,7 @@ pub async fn gather(
         queue: queue_label(&names, r.queue_id),
         reporter: r.reporter_did.clone(),
         comment: r.comment.clone().unwrap_or_default(),
+        moment,
         subject: r.key.to_param(),
         created: when(Some(r.created_at)),
         updated: when(Some(r.updated_at)),
@@ -757,6 +763,10 @@ pub async fn report(
             Ok(p) => p,
             Err(e) => return Error::from(e).into_response(),
         };
+        let closing_url = match super::closing_defaults::url(&st, &s, &r).await {
+            Ok(u) => u,
+            Err(e) => return Error::from(e).into_response(),
+        };
         // The Resolve card ([`super::resolve`]), not for an appeal report.
         if !crate::model::reports::is_appeal(&r.report_type) {
             match super::resolve::card_for(
@@ -768,7 +778,8 @@ pub async fn report(
             )
             .await
             {
-                Ok(Some(card)) => {
+                Ok(Some(mut card)) => {
+                    card.closing_url.clone_from(&closing_url);
                     resolve = super::resolve::ResolveTemplate { card: &card }.html();
                 }
                 Ok(None) => {}
@@ -781,6 +792,7 @@ pub async fn report(
             types: detail.types.clone(),
             not_account: !matches!(subject.kind(), SubjectKind::Account),
             reporter_warning: detail.public_warning.clone(),
+            closing_url,
         };
         let Ok(a) = (ActionPanelTemplate {
             panel: &action_panel,
@@ -900,6 +912,10 @@ pub fn notice_text(code: &str, closed: &str, status: &str) -> String {
              report stays {status}; close it with No-action."
         ),
         "closed" => format!("Closed {n} {} as no-action.", reports(n)),
+        "others" => format!(
+            "The action was applied, and {n} other {} closed as no action.",
+            reports(n)
+        ),
         "none-closed" => "No reports were closed for this subject.".to_owned(),
         "none-closed-types" => "No open reports matched the selected types. Choose different \
              types or close this report only."

@@ -20,6 +20,7 @@
 {% if !card.policies.is_empty() || !card.severities.is_empty() %}<div class="strike-pickers"><p class="hint">For a removal, suspension or takedown{% if !card.policies.is_empty() %}: a policy is required{% endif %}.</p>
 {% if !card.policies.is_empty() %}<label>Policy <select name="policy"><option value="">pick one</option>{% for p in card.policies %}<option value="{{ p }}">{{ p }}</option>{% endfor %}</select></label>{% endif %}
 {% if !card.severities.is_empty() %}<label>Severity (sets the strikes) <select name="severity"><option value="">none</option>{% for v in card.severities %}<option value="{{ v }}">{{ v }}</option>{% endfor %}</select></label>{% endif %}</div>
+{% endif %}{% if !card.closing_url.is_empty() %}<div class="closing-fields" hx-get="{{ card.closing_url }}" hx-trigger="load, change delay:100ms from:closest form" hx-include="closest form" hx-params="outcome,suspend_duration,suspend_custom,policy,closing_key" hx-target="this" hx-swap="innerHTML"></div>
 {% endif %}<label>Note to the reporter (optional) <textarea name="reporter_note"></textarea></label>
 {% if !card.reporter_warning.is_empty() %}<p class="reporter-note-warning">{{ card.reporter_warning }}</p>
 {% endif %}<label>Internal comment (optional) <textarea name="comment"></textarea></label>

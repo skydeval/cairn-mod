@@ -11,7 +11,7 @@
 {% else if card.key == "reports" %}<div class="layout-card" data-sort-item data-sort-id="reports" data-sort-label="{{ card.label }}"><section class="card thumb-reports">
 <h2>{% include "layout_grip.html" %}Reports</h2>
 <ul class="thumb-report-list">{% for r in reports %}<li><span class="thumb-reason">{{ r.reason }}</span> from {{ r.reporter }} · {{ r.ago }}{% if !r.status.is_empty() %} · <span class="badge status">{{ r.status }}</span>{% endif %}
-{% if !r.comment.is_empty() %}<blockquote class="reporter-comment">{{ r.comment }}</blockquote>{% endif %}</li>
+{% if !r.comment.is_empty() %}<blockquote class="reporter-comment">{{ r.comment }}</blockquote>{% endif %}{% if let Some(m) = r.moment %}{% include "video_moment.html" %}{% endif %}</li>
 {% endfor %}</ul>
 </section></div>
 {% else if card.key == "story" %}<div class="layout-card" data-sort-item data-sort-id="story" data-sort-label="{{ card.label }}"><section class="card thumb-fold-card">

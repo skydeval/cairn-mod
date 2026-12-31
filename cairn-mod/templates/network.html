@@ -29,7 +29,7 @@
 <p>{% if versions.len() < 2 %}This post was never edited.{% else %}{{ versions.len() }} versions, newest first. <ins>Underlined</ins> words were added and <del>struck-out</del> words removed since the version before.{% endif %}{% if !more.is_empty() %} {{ more }}{% endif %}</p>
 <ol class="post-versions">{% for v in versions %}<li class="post-version">
 <h2>{{ v.label }}{% if v.current %} <span class="badge muted">current</span>{% endif %}</h2>
-<p class="muted">{% if !v.when.is_empty() %}{{ v.when }} · {% endif %}{{ v.reports }} {% if v.reports == 1 %}report{% else %}reports{% endif %} of this version</p>
+<p class="muted">{% if !v.when.is_empty() %}{{ crate::ui::times::html(v.when)|safe }} · {% endif %}{{ v.reports }} {% if v.reports == 1 %}report{% else %}reports{% endif %} of this version</p>
 {% if !v.changed.is_empty() %}<p>Changed: {{ v.changed }}</p>{% endif %}
 {% if v.text.is_empty() %}<p class="muted">No text.</p>{% else %}<p class="post-text version-text"><bdi>{% for p in v.text %}{% if p.kind == "ins" %}<ins>{{ p.text }}</ins>{% else if p.kind == "del" %}<del>{{ p.text }}</del>{% else %}{{ p.text }}{% endif %}{% endfor %}</bdi></p>{% endif %}
 {% for a in v.alts %}<p class="alt"><span class="alt-badge">ALT</span> <bdi>{{ a }}</bdi></p>{% endfor %}

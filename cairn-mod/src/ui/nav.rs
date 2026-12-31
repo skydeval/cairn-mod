@@ -311,7 +311,8 @@ pub fn came_from(default_href: impl AsRef<str>, default_label: impl AsRef<str>) 
 #[must_use]
 pub fn label_of(to: impl AsRef<str>) -> &'static str {
     let to = to.as_ref();
-    const NAMES: [(&str, &str); 21] = [
+    const NAMES: [(&str, &str); 22] = [
+        ("/ui/search", "Search posts"),
         ("/ui/verifications", "Verifications"),
         ("/ui/queues", "Queues"),
         ("/ui/queue", "Queue"),

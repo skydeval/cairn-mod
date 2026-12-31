@@ -688,6 +688,10 @@ form.filters { margin: 0 0 1rem; }
 form.filters label { display: inline-flex; align-items: center; gap: 0.4rem; font-size: 0.88rem; color: var(--muted); font-weight: 600; flex: 1 1 12rem; }
 form.filters label:has(> input[type=checkbox]) { flex: 0 0 auto; font-weight: 400; color: var(--fg); }
 form.filters label > :is(input:not([type=checkbox]), select) { flex: 1 1 8rem; min-width: 0; width: auto; }
+/* What was typed in a UTC field, in the reader's zone (times-1.js). */
+.utc-local { display: block; font-weight: 400; font-size: 0.84rem; color: var(--muted); }
+form.filters label:has(> .utc-local) { flex-wrap: wrap; }
+form.filters .utc-local:not(:empty) { flex-basis: 100%; }
 form.filters fieldset { border: none; padding: 0; margin: 0; display: inline-flex; flex-wrap: wrap; gap: 0.25rem 0.75rem; align-items: center; }
 form.filters legend { float: left; font-size: 0.88rem; color: var(--muted); font-weight: 600; margin-right: 0.4rem; }
 
@@ -798,6 +802,10 @@ p.entries-summary { margin: 0.25rem 0 0.5rem; }
    handle on each row, and the arrow buttons only without script. The drop
    line takes no room, so rows do not shift under the pointer. */
 .sort-handle, .sort-only { display: none; }
+/* The moment of a video a reporter pointed at (moment-1.js, which marks
+   <html> moment-js): the button shows where there is a video to move. */
+.video-moment .moment-jump { display: none; }
+html.moment-js:has(main video) .video-moment .moment-jump { display: inline-flex; }
 html.sort-js .sort-handle { display: inline-flex; }
 html.sort-js .sort-only { display: block; }
 html.sort-js .sort-fallback { display: none; }

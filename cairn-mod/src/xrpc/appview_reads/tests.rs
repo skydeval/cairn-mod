@@ -621,3 +621,60 @@ async fn a_guarded_posts_likes_are_asked_of_nobody(pool: PgPool) {
     );
     assert_eq!(r.calls(), 0);
 }
+
+/// A search asks its own AppView alone, signed for it; what comes back
+/// beside public posts is left out; a search that names a closed post, and
+/// one with no source set up, are asked of nobody.
+#[crate::testing::cairn_test]
+async fn a_search_finds_public_posts_only(pool: PgPool) {
+    const DID: &str = "did:plc:authorzaaaaaaaaaaaaaaaaa";
+    let mut r = rig(&pool).await;
+    let none = search_posts(&r.state, "cats", Order::Top, None).await;
+    assert_eq!(none.unwrap_err().status().as_u16(), 501, "not set up");
+    let source = StubServer::start().await;
+    let mut config = (*r.state.config).clone();
+    config.hydration.search_appview_url = Some(normalize_url(&source.url()).unwrap());
+    r.state.config = Arc::new(config);
+    let view = |uri: &str, did: &str| {
+        json!({"uri": uri, "cid": "x", "author": {"did": did, "handle": "a.example"},
+               "record": {"text": "two cats", "createdAt": "2026-01-02T03:04:05Z",
+                          "embed": {"$type": "app.bsky.embed.images",
+                                    "images": [{"alt": "a cat"}, {"alt": ""}]}}})
+    };
+    source.script(
+        "GET",
+        &path(SEARCH_POSTS),
+        [Reply::json(
+            200,
+            &json!({"cursor": "c2", "posts": [
+                view(URI, DID), view(KRYPHOCRON, DID), view(UMBRAE, DID),
+                view(URI, "did:plc:otherzaaaaaaaaaaaaaaaaaa"), 4]}),
+        )],
+    );
+    let found = search_posts(&r.state, "two cats", Order::Latest, None)
+        .await
+        .unwrap();
+    assert_eq!(found.cursor.as_deref(), Some("c2"));
+    assert_eq!(found.posts.len(), 1, "{:?}", found.posts);
+    let p = &found.posts[0];
+    assert_eq!(
+        (p.uri.as_str(), p.text.as_str(), p.media.as_str()),
+        (URI, "two cats", "2 pictures")
+    );
+    assert_eq!(p.alts, ["a cat"]);
+    let asked = source.requests();
+    assert_eq!(asked.len(), 1);
+    assert_eq!(claims(&asked[0])["lxm"], SEARCH_POSTS);
+    for q in [
+        KRYPHOCRON.to_owned(),
+        format!("see {UMBRAE} now"),
+        format!("url:{KRYPHOCRON}"),
+        String::new(),
+        "a".repeat(MAX_SEARCH + 1),
+    ] {
+        let e = search_posts(&r.state, &q, Order::Top, None).await;
+        assert_eq!(e.unwrap_err().status().as_u16(), 400, "{q}");
+    }
+    assert_eq!(source.requests().len(), 1);
+    assert_eq!(r.calls(), 0, "the other AppViews");
+}

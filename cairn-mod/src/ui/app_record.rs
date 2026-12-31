@@ -38,6 +38,8 @@ pub struct Line {
     pub href: String,
     /// A subject screen, or empty.
     pub subject: String,
+    /// The text is a time, shown in the reader's zone.
+    pub time: bool,
 }
 
 /// A record as its card shows it.
@@ -158,8 +160,11 @@ impl Lines<'_> {
     fn time(&mut self, name: &'static str, key: &str) {
         let s = text(self.v, key);
         let long = super::preview::long_time(s);
-        let shown = if long.is_empty() { s.to_owned() } else { long };
-        self.put(name, &shown);
+        let is_time = !long.is_empty();
+        self.put(name, if is_time { &long } else { s });
+        if let Some(l) = self.out.last_mut().filter(|l| l.name == name) {
+            l.time = is_time;
+        }
     }
 
     fn url(&mut self, name: &'static str, s: &str) {

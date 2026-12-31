@@ -13,8 +13,8 @@
 <button class="secondary">Filter</button>
 <details class="more-filters"{% if !starts_after.is_empty() || !ends_before.is_empty() %} open{% endif %}><summary>More filters</summary>
 <div class="more-filters-body">
-<label>Starts after <input type="datetime-local" name="starts_after" value="{{ starts_after }}"></label>
-<label>Ends before <input type="datetime-local" name="ends_before" value="{{ ends_before }}"></label>
+<label>Starts after (UTC) <input data-utc type="datetime-local" name="starts_after" value="{{ starts_after }}"></label>
+<label>Ends before (UTC) <input data-utc type="datetime-local" name="ends_before" value="{{ ends_before }}"></label>
 </div>
 </details>
 </form>
@@ -24,14 +24,14 @@
 <input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="back" value="/ui/scheduled-actions">
 <ol class="item-list scheduled-list">{% for c in cards %}<li class="item-card list-card scheduled" id="scheduled-{{ c.id }}">
 <div class="item-head">{% if can_cancel && c.pending %}<label class="item-pick"><input type="checkbox" name="did" value="{{ c.did }}"> Select to cancel</label>{% endif %}<span class="member-chip">{% if !c.avatar.is_empty() %}<img class="avatar" src="{{ c.avatar }}" alt="">{% else %}<span class="avatar avatar-none" aria-hidden="true"></span>{% endif %}<a href="{{ c.link }}"><code class="did">{{ c.did }}</code></a></span>
-<p class="card-chips"><span class="pill {{ c.pill }} state">{{ c.status }}</span>{% if !c.when.is_empty() %}<span class="pill info when">{{ c.when }}{% if !c.distance.is_empty() %} ({{ c.distance }}){% endif %}</span>{% endif %}</p><span class="muted item-id">#{{ c.id }}</span></div>
-{% if !c.deferred.is_empty() %}<p class="banner">{{ c.deferred }}</p>{% endif %}
+<p class="card-chips"><span class="pill {{ c.pill }} state">{{ c.status }}</span>{% if !c.when.is_empty() %}<span class="pill info when">{{ crate::ui::times::html(c.when)|safe }}{% if !c.distance.is_empty() %} ({{ c.distance }}){% endif %}</span>{% endif %}</p><span class="muted item-id">#{{ c.id }}</span></div>
+{% if !c.deferred.is_empty() %}<p class="banner">{{ crate::ui::times::html(c.deferred)|safe }}</p>{% endif %}
 <p class="card-facts">by <code class="fact">{{ c.created_by }}</code>{% if !c.policies.is_empty() %} · policies <span class="fact policies">{{ c.policies }}</span>{% endif %}{% if !c.failure.is_empty() %} · failed: <span class="fact bad">{{ c.failure }}</span>{% endif %}</p>
 {% if !c.comment.is_empty() %}<p class="event-comment">{{ c.comment }}</p>{% endif %}
 <details class="item-more"><summary>Details</summary><dl>
 {% if !c.email_subject.is_empty() %}<dt>Email subject</dt><dd>{{ c.email_subject }}</dd>{% endif %}
 {% if !c.email.is_empty() %}<dt>Email</dt><dd class="email-content">{{ c.email }}</dd>{% endif %}
-<dt>Last update</dt><dd>{{ c.updated_at }}</dd>
+<dt>Last update</dt><dd>{{ crate::ui::times::html(c.updated_at)|safe }}</dd>
 {% if !c.event.is_empty() %}<dt>Takedown event</dt><dd>{{ c.event }}</dd>{% endif %}
 {% if !c.tool.is_empty() %}<dt>Tool</dt><dd>{{ c.tool }}</dd>{% endif %}
 </dl></details>

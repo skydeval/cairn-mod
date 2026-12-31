@@ -10,7 +10,7 @@
 <div class="scroll"><table>
 <thead><tr><th>Name</th><th>Subject</th><th>Language</th><th>State</th><th>Last updated</th><th></th></tr></thead>
 <tbody>
-{% for t in rows %}<tr class="template"><td class="name">{{ t.name }}</td><td class="text">{{ t.subject }}</td><td>{{ t.lang }}</td><td>{% if t.disabled %}<span class="pill off">disabled</span>{% else %}<span class="pill on">enabled</span>{% endif %}</td><td class="when">{{ t.at }} by {{ t.by }}</td><td class="actions"><a class="button secondary" href="/ui/communication-templates/{{ t.id }}">Edit</a></td></tr>
+{% for t in rows %}<tr class="template"><td class="name">{{ t.name }}</td><td class="text">{{ t.subject }}</td><td>{{ t.lang }}</td><td>{% if t.disabled %}<span class="pill off">disabled</span>{% else %}<span class="pill on">enabled</span>{% endif %}</td><td class="when">{{ crate::ui::times::html(t.at)|safe }} by {{ t.by }}</td><td class="actions"><a class="button secondary" href="/ui/communication-templates/{{ t.id }}">Edit</a></td></tr>
 {% endfor %}</tbody>
 </table></div>
 {% endif %}

@@ -1,0 +1,212 @@
+//! The report screen's forms with the labeler's closing settings: the
+//! fields they fill in, what a submitted form closes, and the refusals.
+
+use serde_json::{Value, json};
+use sqlx::PgPool;
+
+use super::*;
+use crate::auth::roles::Role;
+use crate::intake::tests::{AUTHOR, e5_version};
+use crate::testing::fixtures::{ReportFixture, TestSubject};
+use crate::ui::reports_tests::{Env, MODERATOR, SPAM, TRIAGE, Who, env, signed_in_as};
+
+const APPEAL: &str = "tools.ozone.report.defs#reasonAppeal";
+const OTHER: &str = "tools.ozone.report.defs#reasonSexualOther";
+const SEXUAL: &str = "tools.ozone.report.defs#reasonSexualDeepfake";
+const LEGAL: &str = "tools.ozone.report.defs#reasonSexualAnimal";
+
+/// The settings `value`, stored as the instance's.
+async fn set(pool: &PgPool, value: Value) {
+    Config::parse(&value).unwrap();
+    sqlx::query(
+        "INSERT INTO setting (key, scope, did, value, manager_role, created_by,
+                              last_updated_by, created_at, updated_at)
+         VALUES ($1, 'instance', $2, $3, 'tools.ozone.team.defs#roleAdmin', $2, $2,
+                 clock_timestamp(), clock_timestamp())",
+    )
+    .bind(settings::REPORT_CLOSURE)
+    .bind("did:web:mod.example")
+    .bind(value)
+    .execute(pool)
+    .await
+    .unwrap();
+}
+
+fn permanent_account() -> Value {
+    json!({
+        "version": 1,
+        "global": {"no-actioned": {"excludedReportTypes": [LEGAL]}},
+        "defaults": [{
+            "when": {
+                "event": {"$type": report_closure::TAKEDOWN, "durationInHours": 0},
+                "subject": {"$type": report_closure::ACCOUNT},
+                "reportTypes": "all",
+            },
+            "actioned": {"subjectTypes": ["account", "record"]},
+            "no-actioned": {"includeAllOwned": true},
+        }],
+    })
+}
+
+/// The hidden key in the fields `html`.
+fn key_in(html: &str) -> String {
+    html.split_once("name=\"closing_key\" value=\"")
+        .and_then(|(_, r)| r.split_once('"'))
+        .map(|(k, _)| k.to_owned())
+        .unwrap_or_default()
+}
+
+async fn statuses(pool: &PgPool, ids: &[i64]) -> Vec<String> {
+    let mut out = Vec::new();
+    for id in ids {
+        out.push(
+            sqlx::query_scalar("SELECT status FROM report WHERE id = $1")
+                .bind(id)
+                .fetch_one(pool)
+                .await
+                .unwrap(),
+        );
+    }
+    out
+}
+
+async fn act(e: &Env, who: &Who, id: i64, form: &[(&str, &str)]) -> (u16, String, String) {
+    let mut f = vec![("csrf", who.csrf.as_str())];
+    f.extend_from_slice(form);
+    e.post(&format!("/ui/reports/{id}/action"), who, &f).await
+}
+
+/// A permanent account takedown fills in the rule's choice; the same picks
+/// again leave the form alone; submitted, the matching reports close with
+/// it, the others as no action, and appeals and left-out reasons stay open.
+#[crate::testing::cairn_test]
+async fn a_rule_fills_in_and_closes_what_the_form_shows(pool: PgPool) {
+    let e = env(&pool, true).await;
+    let m = signed_in_as(&pool, MODERATOR, Role::Moderator).await;
+    set(&pool, permanent_account()).await;
+    let acct = TestSubject::account(AUTHOR);
+    let post = TestSubject::public_post(AUTHOR, "1");
+    let mut ids = Vec::new();
+    for (s, reason) in [
+        (&acct, SPAM),
+        (&post, SPAM),
+        (&acct, OTHER),
+        (&post, SEXUAL),
+        (&acct, APPEAL),
+        (&post, LEGAL),
+    ] {
+        ids.push(ReportFixture::new(s).reason(reason).insert(&pool).await.0);
+    }
+    let id = ids[0];
+    let (_, html) = e.get(&format!("/ui/reports/{id}"), &m).await;
+    assert!(
+        html.contains(&format!("hx-get=\"/ui/reports/{id}/closing\"")),
+        "{html}"
+    );
+    let url = format!("/ui/reports/{id}/closing?action=modEventTakedown&duration=0");
+    let (s, html) = e.get(&url, &m).await;
+    assert_eq!(s, 200);
+    let key = key_in(&html);
+    assert!(!key.is_empty(), "{html}");
+    assert!(
+        html.contains("the account, its posts and other records")
+            && html.contains("name=\"close_others\" checked")
+            && html.contains(LEGAL)
+            && html.contains(&format!("name=\"types\" value=\"{SPAM}\"")),
+        "{html}"
+    );
+    let (s, _) = e.get(&format!("{url}&closing_key={key}"), &m).await;
+    assert_eq!(s, 204, "nothing changed: the member's picks stay");
+    // A suspension matches no rule: the usual fields come back.
+    let day =
+        format!("/ui/reports/{id}/closing?action=modEventTakedown&duration=24&closing_key={key}");
+    let (s, html) = e.get(&day, &m).await;
+    assert_eq!((s, key_in(&html)), (200, String::new()), "{html}");
+
+    let form = |duration| {
+        [
+            ("action", "modEventTakedown"),
+            ("duration", duration),
+            ("scope", "types"),
+            ("types", SPAM),
+            ("close_others", "on"),
+            ("closing_key", key.as_str()),
+        ]
+    };
+    // Sent with other picks than the fields were drawn for: nothing is done.
+    let (s, _, body) = act(&e, &m, id, &form("24")).await;
+    assert_eq!(s, 400);
+    assert!(body.contains(CHANGED), "{body}");
+    let done: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM moderation_event WHERE action = 'modEventTakedown'",
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(done, 0);
+
+    *e.index().answer.lock().unwrap() = Some(e5_version(&json!({
+        "$type": "app.bsky.actor.profile", "displayName": "a"
+    })));
+    let (s, _, body) = act(&e, &m, id, &form("0")).await;
+    assert_eq!(s, 303, "{body}");
+    assert_eq!(
+        statuses(&pool, &ids).await,
+        ["closed", "closed", "closed", "closed", "open", "open"]
+    );
+    let linked: Vec<i64> = sqlx::query_scalar(
+        "SELECT id FROM report WHERE cardinality(action_event_ids) > 0 ORDER BY id",
+    )
+    .fetch_all(&pool)
+    .await
+    .unwrap();
+    assert_eq!(linked, ids[..2], "the rest closed as no action");
+}
+
+/// An appeal's forms never ask, nor do those of a labeler without rules; an
+/// appeal's reason typed into the list is refused.
+#[crate::testing::cairn_test]
+async fn appeals_and_labelers_without_rules_keep_the_usual_forms(pool: PgPool) {
+    let e = env(&pool, true).await;
+    let t = signed_in_as(&pool, TRIAGE, Role::Triage).await;
+    let post = TestSubject::public_post(AUTHOR, "1");
+    let (id, _) = ReportFixture::new(&post).insert(&pool).await;
+    let (appeal, _) = ReportFixture::new(&post).reason(APPEAL).insert(&pool).await;
+    let asks = async |id: i64| {
+        let (_, html) = e.get(&format!("/ui/reports/{id}"), &t).await;
+        html.contains("/closing\"")
+    };
+    assert!(!asks(id).await, "no settings");
+    set(
+        &pool,
+        json!({"version": 1, "global": {}, "defaults": [{
+            "when": {"event": {"$type": report_closure::LABEL},
+                     "subject": {"$type": report_closure::RECORD}, "reportTypes": "all"},
+            "no-actioned": {},
+        }]}),
+    )
+    .await;
+    assert!(asks(id).await);
+    assert!(!asks(appeal).await, "an appeal");
+    let label = "closing?action=modEventLabel";
+    let (s, _) = e.get(&format!("/ui/reports/{appeal}/{label}"), &t).await;
+    assert_eq!(s, 204);
+    let (_, html) = e.get(&format!("/ui/reports/{id}/{label}"), &t).await;
+    let key = key_in(&html);
+    assert!(!key.is_empty(), "{html}");
+    let (s, _, body) = act(
+        &e,
+        &t,
+        id,
+        &[
+            ("action", "modEventLabel"),
+            ("create", "parody"),
+            ("scope", "types"),
+            ("types", APPEAL),
+            ("closing_key", &key),
+        ],
+    )
+    .await;
+    assert_eq!(s, 400, "{body}");
+    assert_eq!(statuses(&pool, &[id, appeal]).await, ["open", "open"]);
+}

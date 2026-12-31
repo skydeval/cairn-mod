@@ -599,7 +599,7 @@ pub struct Analytics {
     pub details: String,
     /// The window's label and dates.
     pub window_label: String,
-    /// "Updated hh:mm UTC", or empty.
+    /// "Updated", then the time in UTC, or empty.
     pub updated: String,
     /// The window has no row.
     pub no_data: bool,
@@ -679,8 +679,8 @@ pub fn categories(rows: &[StatRow], w: &Window) -> (Vec<GroupLine>, GroupLine) {
     (lines, other)
 }
 
-fn hhmm(t: chrono::DateTime<chrono::Utc>) -> String {
-    format!("Updated {} UTC", t.format("%H:%M"))
+fn updated_line(t: chrono::DateTime<chrono::Utc>) -> String {
+    format!("Updated {}", t.format("%Y-%m-%d %H:%M UTC"))
 }
 
 /// `GET /ui/analytics`.
@@ -906,7 +906,9 @@ pub async fn analytics_view(
         } else {
             format!("{} ({} to {})", w.label, w.start, w.end)
         },
-        updated: live.map(|r| hhmm(r.computed_at)).unwrap_or_default(),
+        updated: live
+            .map(|r| updated_line(r.computed_at))
+            .unwrap_or_default(),
         no_data: agg_rows.is_empty(),
         cards: cards(&summary),
         chart,
@@ -959,7 +961,7 @@ pub struct DetailTemplate<'a> {
     pub refresh_queue: String,
     /// A result to show after a recompute, or empty.
     pub notice: String,
-    /// "Updated hh:mm UTC", or empty.
+    /// "Updated", then the time in UTC, or empty.
     pub updated: String,
 }
 
@@ -1355,7 +1357,7 @@ pub async fn detail(
             notice,
             updated: live
                 .as_ref()
-                .map(|r| hhmm(r.computed_at))
+                .map(|r| updated_line(r.computed_at))
                 .unwrap_or_default(),
         },
     ))

@@ -114,7 +114,10 @@ async fn a_permanent_reporter_mute_reads_as_permanent(pool: PgPool) {
     assert!(!subject.contains("9999"), "{subject}");
     for timed in ["168", ""] {
         let body = post("modEventMuteReporter", timed).await;
-        assert!(body.contains("<p>Reporting muted until 20"), "{body}");
+        assert!(
+            body.contains("<p>Reporting muted until <time datetime=\"20"),
+            "{body}"
+        );
         assert!(!body.contains("muted permanently"), "{body}");
     }
     let hours: Option<i32> = sqlx::query_scalar(

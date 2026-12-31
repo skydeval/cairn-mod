@@ -14,7 +14,7 @@
 <section class="card">
 <h2>{% if summary.is_empty() %}What it will do{% else %}What it did{% endif %}</h2>
 <ol class="item-list custom-steps">{% for x in steps %}<li class="item-card list-card" data-step="{{ x.id }}"><div class="item-head"><span class="pill {{ x.tone }} state">{{ x.state }}</span> <strong>{{ x.title }}</strong> <code>{{ x.id }}</code></div>
-{% if !x.lines.is_empty() %}<ul class="custom-lines">{% for l in x.lines %}<li>{{ l }}</li>{% endfor %}</ul>{% endif %}
+{% if !x.lines.is_empty() %}<ul class="custom-lines">{% for l in x.lines %}<li>{% if l.starts_with("Strikes expire") %}{{ crate::ui::times::html(l)|safe }}{% else %}{{ l }}{% endif %}</li>{% endfor %}</ul>{% endif %}
 {% if !x.note.is_empty() %}<p class="step-note">{{ x.note }}</p>{% endif %}</li>
 {% endfor %}</ol>
 </section>

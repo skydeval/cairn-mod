@@ -651,6 +651,7 @@ also a startup error, because keys must be files.
 | `[retention]` | `deleted_account_days` | 90 | How long a deleted account's data is kept before it is purged. Cases being worked hold the purge. |
 | `[hydration]` | `appview_url` | none | The appview cairn reads profiles and context from (usually the horizon-prism-rs appview's). |
 | | `fallback_appview_url` | `https://api.bsky.app` | Used when the first doesn't answer. |
+| | `search_appview_url` | none | The appview the [post search](moderating.md#searching-posts) asks, signed as your service. It must answer `app.bsky.feed.searchPosts`; many answer it only for someone signed in. Without it there is no search screen. |
 | `[snapshot]` | `public_sources` | `["prism", "pds", "appview:https://api.bsky.app"]` | Where cairn reads public records from, in order: `prism`, `pds`, `record_cache:<https URL>`, `appview:<https URL>`. |
 | | `e5` | unset | Set to `"absent"` when the horizon-prism-rs appview doesn't serve its record endpoint. See [Integrations](integrations.md#where-captures-come-from). |
 | `[media]` | `max_image_bytes` | 10485760 | The largest image cairn shows. |

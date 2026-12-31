@@ -182,8 +182,8 @@ fn chip(key: &str, v: &str) -> Option<(&'static str, String)> {
     Some(match key {
         "member" => ("Member", v.to_owned()),
         "filed" => ("Filed a report that opened it", String::new()),
-        "from" => ("From", v.to_owned()),
-        "to" => ("Through", v.to_owned()),
+        "from" => ("From (UTC)", v.to_owned()),
+        "to" => ("Through (UTC)", v.to_owned()),
         _ => return None,
     })
 }
@@ -227,7 +227,7 @@ fn after(v: &str) -> Option<(DateTime<Utc>, i64)> {
 
 /// A time as the screen shows it.
 fn shown(t: DateTime<Utc>) -> String {
-    t.format("%Y-%m-%d %H:%M:%S").to_string()
+    t.format("%Y-%m-%d %H:%M:%S UTC").to_string()
 }
 
 /// A time as the edit form's field holds it (`datetime-local`).

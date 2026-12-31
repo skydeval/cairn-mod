@@ -24,7 +24,7 @@ use crate::model::snapshot::chain::{Applied, AppviewSource, IndexSource, ReadOut
 use crate::model::snapshot::e5::RequestBudget;
 use crate::model::subject::Subject;
 use crate::outbox::rows::TargetResolver;
-use crate::xrpc::appview_reads::{self, List, People};
+use crate::xrpc::appview_reads::{self, Found, List, Order, People};
 use crate::xrpc::emit_event::{self, EmitRoute};
 
 /// The subject screen refreshes a subject from its sources at most this
@@ -186,6 +186,22 @@ pub trait UiService: Send + Sync + 'static {
         _subject: &'a str,
         _cursor: Option<&'a str>,
     ) -> BoxFuture<'a, Result<People, XrpcError>> {
+        Box::pin(async { Err(XrpcError::internal()) })
+    }
+
+    /// Whether there is a post search ([`Self::search_posts`]).
+    fn search_offered(&self) -> bool {
+        false
+    }
+
+    /// A page of the public posts matching `q`
+    /// ([`appview_reads::search_posts`]).
+    fn search_posts<'a>(
+        &'a self,
+        _q: &'a str,
+        _order: Order,
+        _cursor: Option<&'a str>,
+    ) -> BoxFuture<'a, Result<Found, XrpcError>> {
         Box::pin(async { Err(XrpcError::internal()) })
     }
 
@@ -423,6 +439,19 @@ where
         cursor: Option<&'a str>,
     ) -> BoxFuture<'a, Result<People, XrpcError>> {
         Box::pin(appview_reads::people(&self.app, list, subject, cursor))
+    }
+
+    fn search_offered(&self) -> bool {
+        self.app.config.hydration.search_appview_url.is_some()
+    }
+
+    fn search_posts<'a>(
+        &'a self,
+        q: &'a str,
+        order: Order,
+        cursor: Option<&'a str>,
+    ) -> BoxFuture<'a, Result<Found, XrpcError>> {
+        Box::pin(appview_reads::search_posts(&self.app, q, order, cursor))
     }
 
     fn inbox_appeal<'a>(

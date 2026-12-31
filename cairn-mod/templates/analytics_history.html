@@ -6,14 +6,14 @@
 {% block content %}
 <p class="back"><a href="/ui/analytics?tab=moderators">← Moderators</a></p>
 <h1>Moderator history</h1>
-<p class="muted">What one member did: their moderation events and their work on reports, newest first. Automated work is left out. Times are UTC.</p>
+<p class="muted">What one member did: their moderation events and their work on reports, newest first. Automated work is left out. The start and end you type are UTC.</p>
 <nav class="tabs periods" aria-label="Period">{% for p in periods %}<a href="{{ p.href }}"{% if p.current %} aria-current="page"{% endif %}>{{ p.name }}</a>{% endfor %}</nav>
 <form method="get" action="/ui/analytics/history" class="filters compact-filters" hx-get="/ui/analytics/history"><input type="hidden" name="period" value="custom">
 <label>Member <select name="member" required><option value="">Choose a member</option>
 {% for m in members %}<option value="{{ m.value }}"{% if m.selected %} selected{% endif %}>{{ m.words }}</option>
 {% endfor %}</select></label>
-<label>Start (UTC) <input type="datetime-local" step="any" name="start" value="{{ start }}" required></label>
-<label>End (UTC) <input type="datetime-local" step="any" name="end" value="{{ end }}"></label>
+<label>Start (UTC) <input data-utc type="datetime-local" step="any" name="start" value="{{ start }}" required></label>
+<label>End (UTC) <input data-utc type="datetime-local" step="any" name="end" value="{{ end }}"></label>
 <label>Or lasting <input type="number" name="duration" min="0" step="any" inputmode="decimal" aria-describedby="history-lasting"></label>
 <label>Unit <select name="unit"><option value="minutes">minutes</option><option value="hours" selected>hours</option><option value="days">days</option></select></label>
 <label>Entries per page <select name="limit">{% for n in sizes %}<option{% if n.1 %} selected{% endif %}>{{ n.0 }}</option>{% endfor %}</select></label>

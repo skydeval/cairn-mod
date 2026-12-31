@@ -2,7 +2,7 @@
 <h2>{% if sortable %}{% include "layout_grip.html" %}{% endif %}Post</h2>
 {% if !p.is_record %}<div class="post-author">{% if !p.author.avatar.is_empty() %}<img class="avatar" src="{{ p.author.avatar }}" alt="">{% else %}<span class="avatar avatar-none" aria-hidden="true"></span>{% endif %}<div class="author-names">{% if !p.author.name.is_empty() %}<a class="author-name" href="{{ p.author.href }}">{{ p.author.name }}</a> {% endif %}<a class="author-handle" href="{{ p.author.href }}">{{ p.author.did }}</a></div></div>
 {% if p.author.bio.is_empty() %}<p class="muted no-profile">{% if p.author.name.is_empty() %}cairn holds no profile record of this account.{% else %}No bio.{% endif %}</p>{% else %}<p class="author-bio">{{ p.author.bio }}</p>{% endif %}
-{% else %}{% if !p.deleted.is_empty() %}<p class="post-deleted banner">{{ p.deleted }}</p>{% endif %}
+{% else %}{% if !p.deleted.is_empty() %}<p class="post-deleted banner">{{ crate::ui::times::html(p.deleted)|safe }}</p>{% endif %}
 <div class="thread">
 {% if !p.ancestors.is_empty() %}<p class="thread-lead muted">The conversation above it, as cairn captured it</p>{% endif %}
 {% let slot = "post" %}{% let earlier = p.earlier.as_str() %}{% let note = p.thread_note %}{% include "thread_earlier.html" %}

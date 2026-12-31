@@ -45,7 +45,9 @@
 //! note to the reporter, and the reports' subject when the event is the
 //! account's): both happen or neither does, so when someone else closed one
 //! of them first, nothing is done and the refusal says so. The internal
-//! comment is the event's comment.
+//! comment is the event's comment. On the report screen the labeler's
+//! settings may fill in more reports to close with the primary outcome
+//! ([`super::closing_defaults`]).
 
 #![deny(clippy::wildcard_enum_match_arm)]
 
@@ -213,6 +215,11 @@ fn ticked(values: &[String]) -> Result<Vec<Outcome>, &'static str> {
     Ok(v)
 }
 
+/// The primary of the outcomes ticked; `None` when they don't go together.
+pub(crate) fn primary_of(values: &[String]) -> Option<Outcome> {
+    ticked(values).ok()?.first().copied()
+}
+
 /// An outcome done alongside the primary: its event carries no severity
 /// (the primary's strikes are the decision's).
 fn side_fields(f: Fields) -> Fields {
@@ -273,6 +280,9 @@ pub struct ResolveCard {
     pub severities: Vec<String>,
     /// The note-to-the-reporter warning on a kryphocron post, or empty.
     pub reporter_warning: String,
+    /// Where the card asks what else closes by the labeler's settings
+    /// ([`super::closing_defaults`]), or empty.
+    pub closing_url: String,
 }
 
 /// The section's template.
@@ -552,7 +562,16 @@ pub(crate) async fn resolve_report(st: &UiState, s: &Session, id: i64, f: &Field
     let mut answer = None;
     for (i, (o, fields)) in picked.into_iter().enumerate() {
         let primary = i == 0;
-        let fields = fields.with("scope", "this").with(
+        // The primary closes what the labeler's settings filled in, when they
+        // did ([`super::closing_defaults`]); else this report.
+        let fields = if primary && f.text(super::closing_defaults::KEY).is_some() {
+            fields
+        } else {
+            fields
+                .with("scope", "this")
+                .with(super::closing_defaults::KEY, "")
+        };
+        let fields = fields.with(
             "apply_account",
             if o.is_account() && !account_subject {
                 "on"
