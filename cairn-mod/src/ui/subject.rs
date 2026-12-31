@@ -62,6 +62,7 @@ use crate::config::PublicSource;
 use crate::error::Error;
 use crate::intake::wording::{Facts, SnapshotStatus, status_text};
 use crate::model::labeler::umbrae_gate;
+use crate::model::no_action;
 use crate::model::opened::{self, Reader};
 use crate::model::record::{decode_block, value_to_json};
 use crate::model::snapshot::takedown_reread;
@@ -348,6 +349,8 @@ pub struct SubjectView {
     pub closed: &'static str,
     /// The review state, or `none` with no status row.
     pub review: String,
+    /// Tagged `no-action`, on the subject or its account.
+    pub no_action: bool,
     /// Taken down.
     pub takendown: bool,
     /// Status details (suspend/mute end, sticky comment, tags).
@@ -548,6 +551,10 @@ impl SubjectView {
         .flatten()
         .unwrap_or_default();
         self::status(conn, ctx.labeler_id, subject, &mut v).await?;
+        let rows = no_action::labeler_rows(&mut *conn, ctx.labeler_id, ctx.viewer).await?;
+        v.no_action = no_action::marked(&mut *conn, &rows, &[subject])
+            .await?
+            .contains(&true);
         if let Some(target) = subject.label_target() {
             v.labels = labels(conn, &target, ctx.kryphocron_labeler).await?;
             v.labels

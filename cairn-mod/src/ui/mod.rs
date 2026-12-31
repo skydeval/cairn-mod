@@ -114,6 +114,7 @@ pub mod communication;
 pub mod compose;
 pub mod configure;
 pub mod context;
+pub mod csv;
 pub mod email;
 pub mod flag;
 pub mod handles;
@@ -739,6 +740,14 @@ fn routes(state: UiState) -> Router {
             workspace::ADD_PATH,
             axum::routing::post(workspace::add_post),
         )
+        // An import alone takes a body past the default limit.
+        .route(
+            workspace::IMPORT_PATH,
+            axum::routing::post(workspace::import_post).layer(
+                axum::extract::DefaultBodyLimit::max(workspace::MAX_IMPORT_BYTES),
+            ),
+        )
+        .route(workspace::EXPORT_PATH, get(workspace::export))
         .route(
             workspace::REMOVE_PATH,
             axum::routing::post(workspace::remove_post),

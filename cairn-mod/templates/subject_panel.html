@@ -2,6 +2,7 @@
 <section class="card subject-status">
 <h2>{{ view.subject }}</h2>
 <p>{% if view.is_record %}{{ view.did }}{% else %}<code data-did-raw>{{ view.did }}</code>{% endif %}</p>
+{% if view.no_action %}<p class="banner no-action-warning" role="note">{{ crate::model::no_action::WARNING }}</p>{% endif %}
 <p>Review: {{ view.review }}{% if view.takendown %} · taken down{% endif %}</p>
 {% for d in view.status_details %}<p class="detail">{{ d }}</p>
 {% endfor %}

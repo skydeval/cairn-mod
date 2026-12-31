@@ -915,7 +915,7 @@ html[data-veil="off"] .veil > .veil-toggle { display: none; }
 .case-head .avatar { display: inline-block; width: 2.75rem; height: 2.75rem; border-radius: 999px; object-fit: cover; background: var(--pill); border: 1px solid var(--line); }
 .case-chips { display: flex; flex-wrap: wrap; gap: 0.3rem; margin: 0; flex-basis: 100%; }
 .case-chips .chip { display: inline-block; padding: 0.1rem 0.55rem; border-radius: 999px; background: var(--pill); border: 1px solid var(--line); font-size: 0.78rem; }
-.case-chips .chip.overdue { background: var(--warn-bg); color: var(--warn); border-color: var(--warn-border); font-weight: 600; }
+.case-chips .chip.overdue, .case-chips .chip.no-action { background: var(--warn-bg); color: var(--warn); border-color: var(--warn-border); font-weight: 600; }
 .case-chips .chip.label { background: var(--warn-bg); color: var(--warn); border-color: var(--warn-border); }
 .case-story { margin: 0; padding-left: 1.1rem; font-size: 0.9rem; }
 .case-story time { color: var(--muted); font-size: 0.8rem; }
@@ -1105,6 +1105,9 @@ details.perm-scope fieldset > legend { position: absolute; width: 1px; height: 1
 .batch-bar form { display: inline-flex; flex-wrap: wrap; align-items: flex-end; gap: 0.35rem 0.5rem; margin: 0; }
 .batch-bar form.batch-clear { margin-left: auto; }
 .batch-bar button { margin: 0; }
+.batch .drawers { margin-bottom: 0; }
+.batch textarea { width: 100%; }
+.import-refused code, .workspace-no-action li { overflow-wrap: anywhere; }
 ul.members { list-style: none; padding: 0; display: flex; flex-wrap: wrap; gap: 0.4rem 0.75rem; }
 ul.members > li.queue-member { display: inline-flex; flex-wrap: wrap; align-items: center; gap: 0.35rem; margin: 0; }
 .card.events ol.event-list { gap: 0; }

@@ -297,6 +297,7 @@ fn summary() -> CaseSummary {
         strikes_active: 1,
         strikes_total: 2,
         review_state: "open".into(),
+        no_action: false,
         takendown: false,
         muted: false,
         priority_score: Some(40),

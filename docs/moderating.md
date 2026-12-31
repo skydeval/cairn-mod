@@ -485,6 +485,19 @@ Workspace, and list and cancel schedules on the **Scheduled** screen.
 a batch writes carries the batch's id; its batch chip opens the batch on the
 Activity screen, which can also filter by it.
 
+- **Import** adds up to 1,000 DIDs and addresses at once, typed or from a
+  CSV or JSON file with a `uri` or `did` column. It looks nothing up, so it
+  takes no handles. cairn lists what it didn't add, and why.
+- **Export** saves your whole list as CSV, with the columns you pick. It
+  never holds what a post says. The tags and labels of a post that isn't
+  open to you, and of Umbrae posts, are left empty.
+- **The `no-action` tag protects a subject.** Put it on an account or a post
+  your team has decided to leave alone. While one is in your workspace, or a
+  post whose account has it, only Comment and Escalate run, for the whole
+  batch. The Workspace names the tagged subjects and can remove them. The
+  subject's own screens and its cases show a warning, but you can still act
+  on it there. To forbid actions by role, use a protected tag.
+
 ## Email
 
 A moderator's email to an account goes through that account's own PDS.
