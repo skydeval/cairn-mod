@@ -20,6 +20,7 @@ pub mod protected_tags;
 pub mod queues;
 pub mod reasons;
 pub mod record;
+pub mod report_closure;
 pub mod reports;
 pub mod safelink;
 pub mod scheduled;

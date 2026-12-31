@@ -1,0 +1,56 @@
+{% extends "screen.html" %}
+{% macro hidden(op, n) %}<input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="stamp" value="{{ stamp }}"><input type="hidden" name="op" value="{{ op }}"><input type="hidden" name="rule" value="{{ n }}">{% endmacro %}
+{% macro move(op, n, words) %}<form method="post" action="/ui/configure/report-closing" class="inline" hx-post="/ui/configure/report-closing">{% call hidden(op, n) %}<button class="secondary" aria-label="{{ words }} rule {{ n }}">{{ words }}</button></form>{% endmacro %}
+{% block title %}report closing{% endblock %}
+{% block nav %}{% let current = "configure" %}{% include "nav.html" %}{% endblock %}
+{% block banners %}{% include "status.html" %}{% endblock %}
+{% block eyebrow %}<a href="/ui/configure">Configure</a> · Report closing{% endblock %}
+{% block content %}
+<p class="back"><a href="/ui/configure">← Configure</a></p>
+<h1>Configure</h1>
+{% let ctab = "report-closing" %}{% include "configure_tabs.html" %}
+<p class="muted">What a report's page fills in about closing reports when someone labels, takes down or restores its subject. The first rule that fits is used. It only fills in the form: moderators can change it. Appeals are never closed by a rule. The Ozone UI shares these settings.</p>
+{% if !broken.is_empty() %}<p class="banner bad" role="alert">The saved settings can't be read, so nothing is filled in ({{ broken }}). {% if edit %}Saving here replaces them.{% endif %}</p>{% endif %}
+{% if !edit %}<p class="muted">Read only: admins edit this tab.</p>{% endif %}
+<section id="closing-rules"><h2>Rules</h2>
+{% if cards.is_empty() %}<p class="empty">No rules: each form keeps its usual choice.</p>{% else %}
+<ol class="item-list settings">{% for c in cards %}<li class="item-card list-card setting-card">
+<div class="item-head"><span class="setting-name">{{ c.n }}. {{ c.title }}</span>{% if c.off %}<span class="card-chips"><span class="pill amber">off</span></span>{% endif %}</div>
+{% for (label, values) in c.facts %}<p class="card-chips setting-field"><span class="field-label">{{ label }}</span>{% for v in values %}<span class="chip">{{ v }}</span>{% endfor %}</p>
+{% endfor %}{% if edit %}<div class="item-actions"><a href="/ui/configure/report-closing?rule={{ c.n }}#closing-rule" aria-label="Change rule {{ c.n }}">Change</a>{% if !loop.first %}{% call move("up", c.n, "Move up") %}{% endif %}{% if !loop.last %}{% call move("down", c.n, "Move down") %}{% endif %}<form method="post" action="/ui/configure/report-closing" class="inline" hx-confirm="Remove rule {{ c.n }}?" hx-post="/ui/configure/report-closing">{% call hidden("remove", c.n) %}<button class="danger" aria-label="Remove rule {{ c.n }}">Remove</button></form></div>{% endif %}
+</li>
+{% endfor %}</ol>{% endif %}
+</section>
+{% if edit %}<section class="card" id="closing-rule"><h2>{% if form.n > 0 %}Change rule {{ form.n }}{% else %}Add a rule{% endif %}</h2>
+{% if form.n > 0 %}<p><a href="/ui/configure/report-closing#closing-rule">Add a new one instead</a></p>{% endif %}
+<form method="post" action="/ui/configure/report-closing" class="stack" hx-post="/ui/configure/report-closing">{% call hidden("save", form.n) %}
+<fieldset><legend>When</legend>
+<label>Action <select name="event">{% for o in form.events %}<option value="{{ o.0 }}"{% if o.2 %} selected{% endif %}>{{ o.1 }}</option>{% endfor %}</select></label>
+<label>Of <select name="subject">{% for o in form.subjects %}<option value="{{ o.0 }}"{% if o.2 %} selected{% endif %}>{{ o.1 }}</option>{% endfor %}</select></label>
+<label>A takedown's length <select name="length"><option value="any"{% if form.length == "any" %} selected{% endif %}>any</option><option value="permanent"{% if form.length == "permanent" %} selected{% endif %}>permanent</option><option value="hours"{% if form.length == "hours" %} selected{% endif %}>exactly the hours below</option></select></label>
+<label>Hours <input name="hours" inputmode="numeric" value="{{ form.hours }}"></label>
+<label>The report's reason <select name="when"><option value="all"{% if form.when == "all" %} selected{% endif %}>any reason</option><option value="listed"{% if form.when == "listed" %} selected{% endif %}>one of those below</option><option value="off"{% if form.when == "off" %} selected{% endif %}>none: keep the rule, turned off</option></select></label>
+<label>Reasons, one per line <textarea name="reasons" aria-describedby="closing-ids">{{ form.reasons }}</textarea></label>
+{% if !form.policies.is_empty() %}<fieldset><legend>Only with one of these policies (none ticked: any)</legend>{% for p in form.policies %}<label class="check"><input type="checkbox" name="policy" value="{{ p.0 }}"{% if p.2 %} checked{% endif %}> {{ p.1 }}</label>{% endfor %}</fieldset>{% endif %}
+</fieldset>
+<fieldset><legend>Reports closed with the action</legend>
+<label class="check"><input type="checkbox" name="actioned"{% if form.actioned %} checked{% endif %}> Close reports with the action</label>
+<p class="hint">Used for a takedown of a post or chat, and a permanent one of an account. Other actions keep the form's usual choice.</p>
+<label>Of these reasons, one per line (empty: the report's own) <textarea name="types" aria-describedby="closing-ids">{{ form.types }}</textarea></label>
+<fieldset><legend>For a permanent takedown of an account, on</legend>{% for k in form.kinds %}<label class="check"><input type="checkbox" name="kind" value="{{ k.0 }}"{% if k.2 %} checked{% endif %}> {{ k.1 }}</label>{% endfor %}</fieldset>
+</fieldset>
+<fieldset><legend>The other reports</legend>
+<label class="check"><input type="checkbox" name="others"{% if form.others %} checked{% endif %}> Close the other reports as no action</label>
+<label class="check"><input type="checkbox" name="all_owned"{% if form.all_owned %} checked{% endif %}> On everything the account owns (a permanent takedown of an account only)</label>
+<label>Only these reasons, one per line (empty: every other) <textarea name="only" aria-describedby="closing-ids">{{ form.only }}</textarea></label>
+<label>Never these reasons, one per line <textarea name="never" aria-describedby="closing-ids">{{ form.never }}</textarea></label>
+</fieldset>
+<button>{% if form.n > 0 %}Save rule {{ form.n }}{% else %}Add the rule{% endif %}</button></form></section>
+<section class="card" id="closing-never"><h2>Never closed as no action</h2>
+<form method="post" action="/ui/configure/report-closing" class="stack" hx-post="/ui/configure/report-closing">{% call hidden("never", 0) %}
+<label>Reasons every rule leaves open, one per line <textarea name="never" aria-describedby="closing-ids">{{ never }}</textarea></label>
+{% if more_global %}<p class="hint">These settings also hold defaults for every rule that were set in the Ozone UI. They are kept, and each rule above is shown with them.</p>{% endif %}
+<button>Save</button></form></section>{% endif %}
+<details class="card" id="closing-reasons"><summary>Your labeler's reasons</summary><p class="hint" id="closing-ids">A reason is written as its full ID, such as <code>tools.ozone.report.defs#reasonMisleadingSpam</code>.</p>
+<ul>{% for (id, name) in known %}<li>{{ name }}: <code>{{ id }}</code></li>{% endfor %}</ul></details>
+{% endblock %}

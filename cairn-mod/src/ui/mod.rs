@@ -118,6 +118,8 @@ pub mod capture;
 pub mod case;
 pub mod chat;
 pub mod client;
+pub mod closing_defaults;
+pub mod closing_tab;
 pub mod communication;
 pub mod compose;
 pub mod configure;
@@ -719,6 +721,7 @@ fn routes(state: UiState) -> Router {
             "/ui/reports/{id}/resolve",
             axum::routing::post(resolve::report_resolve),
         )
+        .route("/ui/reports/{id}/closing", get(closing_defaults::fields))
         .route(
             "/ui/reports/{id}/no-action",
             axum::routing::post(report_actions::no_action),
@@ -804,6 +807,10 @@ fn routes(state: UiState) -> Router {
         .route(team::SWITCH_PATH, get(team::switcher).post(team::switch))
         .route(client::PATH, get(client::configure).post(client::post))
         .route(proxy::PATH, get(proxy::configure).post(proxy::post))
+        .route(
+            closing_tab::PATH,
+            get(closing_tab::configure).post(closing_tab::post),
+        )
         .route(import_report::PATH, get(import_report::configure))
         .route(verification::CONFIGURE_PATH, get(verification::configure))
         .route(

@@ -313,6 +313,34 @@ goes through the same path as the matching action below, so policies,
 strikes and enforcement are the same. Outcomes your role can't perform
 aren't offered. Appeals have their own flow.
 
+### Which reports close by default
+
+**Configure → Report closing** holds rules that fill in, on a report's page,
+which reports close with a label, a takedown or its reversal. A member who can
+change the labeler's settings edits them; everyone can read them. Ozone's UI
+shares them.
+
+- A rule says when it applies: the action, what it is on, a takedown's length,
+  the report's reason, and the policy picked. The first rule that fits is used,
+  so put the narrow ones first.
+- It can **close reports with the action**: the report's own reason, or the
+  ones you list. A permanent takedown of an account can also reach the reports
+  on its posts and chats. This part is for takedowns.
+- It can **close the other reports as no action**, on the same subject, or on
+  everything the account owns for a permanent takedown of an account. Reasons
+  listed under **Never closed as no action** always stay open. This part needs
+  `cases.triage`.
+- **It only fills in the form.** The form says so, shows what will close, and
+  you can change it. If a rule changed since you opened the page, nothing is
+  sent and cairn asks you to look again.
+- It reaches only the reasons on your labeler's list. Reports for a reason you
+  have taken off the list stay open.
+- An appeal is never closed by a rule, and its page uses none. Assigned,
+  escalated and claimed reports stay open, except the report you are on.
+- Without a rule that fits, the forms close what they always did. The Resolve
+  card on a subject's screen and the one-press layouts don't use the rules.
+- A suspension or takedown that strikes bring about uses no rule of its own.
+
 ## Actions
 
 The **Actions** panel on a subject offers what your role allows.

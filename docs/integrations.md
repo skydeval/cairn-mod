@@ -537,6 +537,15 @@ escalation escalates them instead. It needs at least one of:
 - A new report takes up to a minute to get its id. Until then it can't be
   closed with the others, and it arrives open.
 
+- **The default choices** of the action forms are the setting
+  `tools.ozone.setting.reportClosure`, in the stock Ozone UI's format.
+  `upsertOption` refuses a value the stock UI would refuse to read, and needs
+  the labeler's settings permission with `managerRole` admin. The older field
+  names `reportAction`, `closeReports` and `excludedReportTypes` are still
+  read. The setting fills in forms only: `emitEvent` ignores it. An import from
+  Ozone takes the value as it is, and Configure → Report closing says so when
+  it can't be read.
+
 ## PDS targets
 
 Any PDS whose operator trusts cairn can be a target. List each one, and

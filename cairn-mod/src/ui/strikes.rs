@@ -312,7 +312,7 @@ pub struct Steps {
 }
 
 impl Steps {
-    fn say(&mut self, s: impl Into<String>) {
+    pub(crate) fn say(&mut self, s: impl Into<String>) {
         self.lines.push(s.into());
     }
 

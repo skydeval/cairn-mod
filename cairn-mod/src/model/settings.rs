@@ -3,7 +3,8 @@
 //!
 //! - [`list`] for `listOptions`;
 //! - [`upsert`] for `upsertOption` with its gates and the validators
-//!   of the five keys ([`validate`]);
+//!   of the five keys Ozone's server checks, and of the report closing
+//!   settings, which its UI checks ([`validate`]);
 //! - [`remove`] for `removeOptions`;
 //! - the readers the server uses, each reading the instance row owned by the
 //!   service DID with no lock at the start of its request or batch:
@@ -31,6 +32,9 @@ pub const SEVERITY_LEVELS: &str = "tools.ozone.setting.severityLevels";
 pub const PRIORITY_LEVELS: &str = "tools.ozone.setting.priorityLevels";
 /// `tools.ozone.setting.reportPriorityLevels`.
 pub const REPORT_PRIORITY_LEVELS: &str = "tools.ozone.setting.reportPriorityLevels";
+
+/// `tools.ozone.setting.reportClosure` ([`super::report_closure`]).
+pub const REPORT_CLOSURE: &str = "tools.ozone.setting.reportClosure";
 
 /// `tools.ozone.team.defs#roleAdmin`.
 pub const ROLE_ADMIN: &str = "tools.ozone.team.defs#roleAdmin";
@@ -278,9 +282,9 @@ pub fn strike_expiry(from: DateTime<Utc>, days: i64) -> DateTime<Utc> {
 
 /// Whether `key` is one of the settings only a holder of `settings` may
 /// write at instance scope, as on the Configure screen: the protected tags,
-/// the policies and the severity levels.
+/// the policies, the severity levels and the report closing settings.
 fn needs_settings(key: &str) -> bool {
-    [PROTECTED_TAGS, POLICY_LIST, SEVERITY_LEVELS].contains(&key)
+    [PROTECTED_TAGS, POLICY_LIST, SEVERITY_LEVELS, REPORT_CLOSURE].contains(&key)
 }
 
 /// An `upsertOption` input.
@@ -600,6 +604,16 @@ pub async fn validate(
     value: &Value,
     manager_role: Option<&str>,
 ) -> Result<(), crate::error::Error> {
+    // Checked here and not in `validate_with`: Ozone's server stores any value,
+    // so an import takes one as it is. Nothing is preselected from one cairn
+    // can't read, and its screen says so.
+    if key == REPORT_CLOSURE {
+        if manager_role != Some(ROLE_ADMIN) {
+            return Err(bad("Only admins should be able to manage report closure settings").into());
+        }
+        super::report_closure::Config::parse(value)
+            .map_err(|e| bad(format!("Invalid report closure settings: {e}")))?;
+    }
     let partner_key = match key {
         PRIORITY_LEVELS => Some(REPORT_PRIORITY_LEVELS),
         REPORT_PRIORITY_LEVELS => Some(PRIORITY_LEVELS),

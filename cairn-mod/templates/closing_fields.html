@@ -1,0 +1,8 @@
+{% if !key.is_empty() %}<input type="hidden" name="closing_key" value="{{ key }}">
+<p class="hint">Filled in from your labeler's report closing settings. You can change it.</p>
+{% endif %}<label>Reports <select name="scope">{% for s in scopes %}<option value="{{ s.0 }}"{% if s.2 %} selected{% endif %}>{{ s.1 }}</option>{% endfor %}</select></label>
+<label>Types <input name="types" value="{{ types }}"></label>
+{% if !reach.is_empty() %}<p class="hint">Reports of these types close on {{ reach }}. This report closes too.</p>{% endif %}
+{% if others %}<label><input type="checkbox" name="close_others" checked> Then close the other eligible reports on {% if all_owned %}the account and everything it owns{% else if on_account %}the account{% else %}this subject{% endif %} as no action</label>
+<p class="hint">Only with "this report" or "reports of these types". Assigned, escalated and claimed reports stay open, and so do appeals{% if !never.is_empty() %} and the reasons your labeler leaves out{% endif %}.</p>
+{% if !never.is_empty() %}<details><summary>Reasons left out</summary><ul>{% for r in never %}<li><code>{{ r }}</code></li>{% endfor %}</ul></details>{% endif %}{% endif %}

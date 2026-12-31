@@ -434,6 +434,18 @@ async fn the_validators(pool: PgPool) {
     let admin = Some(settings::ROLE_ADMIN);
     let cases: Vec<(&str, Value, Option<&str>, &str)> = vec![
         (
+            settings::REPORT_CLOSURE,
+            json!({"version": 1, "global": {}, "defaults": []}),
+            None,
+            "Only admins should be able to manage report closure settings",
+        ),
+        (
+            settings::REPORT_CLOSURE,
+            json!({"version": 2, "global": {}, "defaults": []}),
+            admin,
+            "Invalid report closure settings: version must be 1",
+        ),
+        (
             settings::PROTECTED_TAGS,
             json!({"t": {"roles": ["x"]}}),
             None,

@@ -32,6 +32,11 @@ backup you made before upgrading. See
   until the takedown happens. If it is cancelled or fails, the reports open
   again with a note that says why. See
   [Moderating](docs/moderating.md#scheduled-takedowns-and-batches).
+- **Choose which reports close by default.** Configure → Report closing holds
+  rules, shared with Ozone's UI, that fill in which reports a label, a takedown
+  or its reversal closes, and which others close as no action. You can always
+  change it before you send. Never for appeals. See
+  [Moderating](docs/moderating.md#which-reports-close-by-default).
 - **`tools.ozone.report.getStatGroupDetails`**: how many reports came in for
   each reason, over up to 120 days, for one queue, one moderator, some
   reasons or everything.
