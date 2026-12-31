@@ -70,6 +70,7 @@ fn scheduler(
         route: r.clone(),
         draw: || 0.999,
         background: r.background.clone(),
+        cascade: FIRE_CASCADES,
     }
 }
 
@@ -478,6 +479,58 @@ async fn an_exact_fire(pool: PgPool) {
     let again = scheduler(&r).pass().await.unwrap();
     assert!(again.fired.is_empty() && again.due == 0);
     assert!(crate::db::audit::verify(&pool).await.unwrap().is_clean());
+}
+
+/// A fire that cascades closes the account's open reports with its takedown,
+/// marked automated, and leaves those under review; without the flag, or
+/// with the cascade off, it closes none.
+#[crate::testing::cairn_test]
+async fn a_fire_cascades(pool: PgPool) {
+    use crate::testing::fixtures::{ReportFixture, TestSubject};
+    let e = env(&pool).await;
+    e.member(MODERATOR, Role::Moderator).await;
+    let r = route(e.state.clone(), &pool, scoped(Mode::Community));
+    let on = async |did: &str, status: &'static str| {
+        let post = TestSubject::public_post(did, "1");
+        let account = TestSubject::account(did);
+        [
+            ReportFixture::new(&post)
+                .status(status)
+                .insert(&pool)
+                .await
+                .0,
+            ReportFixture::new(&account)
+                .status(status)
+                .insert(&pool)
+                .await
+                .0,
+        ]
+    };
+    let open = on(AUTHOR, "open").await;
+    let assigned = on(AUTHOR, "assigned").await;
+    let kept = on(OTHER, "open").await;
+    let flag = json!({"acknowledgeAccountSubjects": true});
+    sched(&r, AUTHOR, flag, json!({"executeAt": PAST})).await;
+    sched(&r, OTHER, json!({}), json!({"executeAt": PAST})).await;
+    let mut s = scheduler(&r);
+    s.cascade = true;
+    let fired = s.pass().await.unwrap().fired;
+    // The cascade is off unless asked for.
+    let third = crate::testing::plc("third");
+    let off = on(&third, "open").await;
+    let flag = json!({"acknowledgeAccountSubjects": true});
+    sched(&r, &third, flag, json!({"executeAt": PAST})).await;
+    assert_eq!(scheduler(&r).pass().await.unwrap().fired.len(), 1);
+    let closed: Vec<(i64, Vec<i64>, bool, String)> = sqlx::query_as(
+        "SELECT r.id, r.action_event_ids, a.is_automated, a.created_by FROM report r
+         JOIN report_activity a ON a.report_id = r.id
+         WHERE r.status = 'closed' ORDER BY r.id",
+    )
+    .fetch_all(&pool)
+    .await
+    .unwrap();
+    let want = open.map(|id| (id, vec![fired[0].1], true, MODERATOR.to_owned()));
+    assert_eq!(closed, want, "not {assigned:?}, {kept:?} or {off:?}");
 }
 
 /// A duration fires `!suspend` until the fire plus 1 h.

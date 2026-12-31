@@ -6,12 +6,12 @@ use crate::model::labeler::registry::Kind;
 use crate::testing::fixtures::opened_posts;
 
 const RUDE: &str = "tools.ozone.report.defs#reasonRude";
-const SPAM: &str = "tools.ozone.report.defs#reasonMisleadingSpam";
-const APPEAL: &str = "tools.ozone.report.defs#reasonAppeal";
+pub(super) const SPAM: &str = "tools.ozone.report.defs#reasonMisleadingSpam";
+pub(super) const APPEAL: &str = "tools.ozone.report.defs#reasonAppeal";
 const NONE_FOUND: &str = "No matching reports found for the specified report IDs on this subject";
 
 /// A body of an event named `event` on the account of [`AUTHOR`].
-fn on_account(event: &str, ra: &Value) -> Value {
+pub(super) fn on_account(event: &str, ra: &Value) -> Value {
     json!({"event": ev(event, json!({})), "subject": account(AUTHOR), "reportAction": ra})
 }
 
@@ -36,7 +36,7 @@ async fn refused(r: &Route, who: &Issuer, b: &Value) -> (String, String) {
     )
 }
 
-async fn add(pool: &PgPool, s: &TestSubject, status: &'static str, reason: &str) -> i64 {
+pub(super) async fn add(pool: &PgPool, s: &TestSubject, status: &'static str, reason: &str) -> i64 {
     ReportFixture::new(s)
         .status(status)
         .reason(reason)
@@ -46,7 +46,7 @@ async fn add(pool: &PgPool, s: &TestSubject, status: &'static str, reason: &str)
 }
 
 /// A report on message `id` in conversation `convo`.
-async fn on_message(pool: &PgPool, convo: &str, id: &str, reason: &str) -> i64 {
+pub(super) async fn on_message(pool: &PgPool, convo: &str, id: &str, reason: &str) -> i64 {
     let r = add(pool, &TestSubject::account(AUTHOR), "open", reason).await;
     sqlx::query("UPDATE report SET convo_id = $2, subject_message_id = $3 WHERE id = $1")
         .bind(r)
@@ -58,7 +58,7 @@ async fn on_message(pool: &PgPool, convo: &str, id: &str, reason: &str) -> i64 {
     r
 }
 
-async fn closed(pool: &PgPool) -> Vec<i64> {
+pub(super) async fn closed(pool: &PgPool) -> Vec<i64> {
     sqlx::query_scalar("SELECT id FROM report WHERE status = 'closed' ORDER BY id")
         .fetch_all(pool)
         .await

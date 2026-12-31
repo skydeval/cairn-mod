@@ -5,10 +5,10 @@
 //!   [`ReportActionSpec::check`]: the rest of the stateless checks, on the
 //!   event it comes with: what widens it past the event's subject needs an
 //!   account event that closes reports, and it must select something.
-//! - [`precheck`]: the same `ids` check as [`apply`], with no lock, run
+//! - [`precheck`]: the same `ids` check as [`apply_step`], with no lock, run
 //!   before the event path's external reads to spare them on a request
-//!   that will fail; only [`apply`]'s check decides.
-//! - [`apply`]: inside the event transaction, after the event is written
+//!   that will fail; only [`apply_step`]'s check decides.
+//! - [`apply_step`]: inside the event transaction, after the event is written
 //!   and folded (so after the chain-tip lock) and before label, outbox and
 //!   notification rows: the subject's matching reports locked `FOR UPDATE`
 //!   in ascending id (closing or not, a deliberate divergence from Ozone),
@@ -379,34 +379,106 @@ fn tool_json(ev: &Event) -> Option<Value> {
     mod_tool::view(ev.mod_tool.as_deref(), ev.mod_tool_json.as_ref())
 }
 
-/// [`apply`]'s work on `ev` (written as `event_id`) in `tx`, which holds
-/// the chain-tip lock. Returns the number of reports updated.
+/// What the report-row step does past the event's own `reportAction`.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Step {
+    /// The caller runs the `acknowledgeAccountSubjects` cascade.
+    pub cascade: bool,
+    /// The scheduled action whose fire the event is.
+    pub fired: Option<i64>,
+}
+
+/// Whether `ev`'s cascade closes reports: an acknowledge or a takedown of an
+/// account with `acknowledgeAccountSubjects`, on a public labeler (an Umbrae
+/// labeler's reports are never an account's).
+async fn cascades(conn: &mut PgConnection, ev: &Event) -> Result<bool, sqlx::Error> {
+    if !ev.acknowledge_account_subjects
+        || !matches!(ev.kind, EventType::Acknowledge | EventType::Takedown)
+        || !on_account(ev)
+    {
+        return Ok(false);
+    }
+    Ok(umbrae_gate::umbrae_id_of(conn, ev.labeler_id)
+        .await?
+        .is_none())
+}
+
+/// [`apply_step`] with nothing past `ev`'s `reportAction`.
+///
+/// # Errors
+///
+/// As [`apply_step`].
+pub async fn apply(tx: &mut OrderedTx, ev: &Event, event_id: i64) -> Result<usize, XrpcError> {
+    apply_step(tx, ev, event_id, Step::default()).await
+}
+
+/// The report-row step of `ev` (written as `event_id`) in `tx`, which holds
+/// the chain-tip lock: the reports `ev`'s `reportAction` reaches, then, when
+/// it cascades, every other eligible report on the account. All are locked
+/// once, together, and read again under their locks. A report both reach
+/// belongs to the `reportAction`, so it keeps that note; one the cascade
+/// closes has none. Returns the number of reports updated.
 ///
 /// # Errors
 ///
 /// The `ids` errors (`400 InvalidRequest`), or `500`; the caller rolls the
 /// whole event transaction back.
-pub async fn apply(tx: &mut OrderedTx, ev: &Event, event_id: i64) -> Result<usize, XrpcError> {
-    let Some(spec) = &ev.report_action else {
-        return Ok(0);
-    };
+pub async fn apply_step(
+    tx: &mut OrderedTx,
+    ev: &Event,
+    event_id: i64,
+    step: Step,
+) -> Result<usize, XrpcError> {
+    let spec = ev.report_action.as_ref();
     if ev.kind == EventType::Email {
-        return apply_email(tx, ev, spec, event_id).await;
+        return match spec {
+            Some(spec) => apply_email(tx, ev, spec, event_id).await,
+            None => Ok(0),
+        };
     }
+    let cascade = step.cascade && cascades(tx.conn(), ev).await.map_err(db)?;
+    if spec.is_none() && !cascade {
+        return Ok(0);
+    }
+    let owned = Target {
+        all: true,
+        ..Target::new(ev.labeler_id, ev.subject.did(), Scope::AllOwned)
+    };
     let timed = Timed::start();
-    let candidates = closing::ids_of(
-        &matching(tx.conn(), ev, spec, Among::Any)
+    let mut candidates = Vec::new();
+    if let Some(spec) = spec {
+        let rows = matching(tx.conn(), ev, spec, Among::Any)
             .await
-            .map_err(db)?,
-    );
+            .map_err(db)?;
+        candidates.extend(closing::ids_of(&rows));
+    }
+    if cascade {
+        let rows = closing::matching(tx.conn(), &owned, Among::Any)
+            .await
+            .map_err(db)?;
+        candidates.extend(closing::ids_of(&rows));
+    }
+    candidates.sort_unstable();
+    candidates.dedup();
     tx.lock_report_rows(&candidates)
         .await
         .map_err(crate::intake::tx_error)?;
-    // Under the lock: the set as it now stands.
-    let matched = matching(tx.conn(), ev, spec, Among::Ids(&candidates))
-        .await
-        .map_err(db)?;
-    check_ids(spec, &matched)?;
+    // Under the lock: each set as it now stands.
+    let mut named = Vec::new();
+    if let Some(spec) = spec {
+        named = matching(tx.conn(), ev, spec, Among::Ids(&candidates))
+            .await
+            .map_err(db)?;
+        check_ids(spec, &named)?;
+    }
+    let mut others = Vec::new();
+    if cascade {
+        others = closing::matching(tx.conn(), &owned, Among::Ids(&candidates))
+            .await
+            .map_err(db)?;
+        // Both ascend.
+        others.retain(|r| named.binary_search_by_key(&r.id, |n| n.id).is_err());
+    }
     let now = tx.report_now().await.map_err(db)?;
     let Some((_, activity)) = event_target(ev.kind) else {
         return Ok(0);
@@ -419,28 +491,35 @@ pub async fn apply(tx: &mut OrderedTx, ev: &Event, event_id: i64) -> Result<usiz
         })
     });
     let meta = linked_activity_meta(activity, tool_ref, event_id);
+    let note = spec.and_then(|s| s.note.as_deref());
+    let part = Part {
+        action: ReportAction::Event(ev.kind),
+        link: Link::Append(event_id),
+        action_note: ActionNote::Set(note),
+        internal_note: None,
+        public_note: note,
+        appeal_meta: meta.clone(),
+        meta,
+        is_automated: step.fired.is_some() || spec.is_some_and(|s| s.is_automated),
+        created_by: &ev.created_by,
+    };
     // A closeActivity's reporter notification is written with it, in the
     // event transaction.
-    let updated = closing::write(
-        tx.conn(),
-        &matched,
-        &Part {
-            action: ReportAction::Event(ev.kind),
-            link: Link::Append(event_id),
-            action_note: ActionNote::Set(spec.note.as_deref()),
-            internal_note: None,
-            public_note: spec.note.as_deref(),
-            appeal_meta: meta.clone(),
-            meta,
-            is_automated: spec.is_automated,
-            created_by: &ev.created_by,
-        },
-        now,
-    )
-    .await
-    .map_err(db)?;
-    timed.done(updated.len());
-    Ok(updated.len())
+    let mut updated = closing::write(tx.conn(), &named, &part, now)
+        .await
+        .map_err(db)?
+        .len();
+    let part = Part {
+        action_note: ActionNote::Set(None),
+        public_note: None,
+        ..part
+    };
+    updated += closing::write(tx.conn(), &others, &part, now)
+        .await
+        .map_err(db)?
+        .len();
+    timed.done(updated);
+    Ok(updated)
 }
 
 /// The keys of a `reportAction`.

@@ -24,7 +24,7 @@
 <div class="drawers">
 {% if panel.may("modEventAcknowledge") %}{% call drawer("acknowledge", "Acknowledge", "Mark the subject reviewed, changing nothing else.") %}<form method="post" action="{% call target() %}" class="action-acknowledge" hx-post="{% call target() %}">{% call hidden("modEventAcknowledge") %}
 {% call comment_input() %}
-{% if !panel.is_record %}<label><input type="checkbox" name="cascade"> Also acknowledge the account's records</label>{% endif %}
+{% if !panel.is_record %}<label><input type="checkbox" name="cascade"> Also close the account's open reports and acknowledge its records and chats. Assigned and escalated reports stay open.</label>{% endif %}
 {% call report_fields(true, "this") %}<button>Acknowledge</button></form></details>{% endif %}
 {% if panel.may("modEventEscalate") %}{% call drawer("escalate", "Escalate", "Flag the subject for a closer look by the team.") %}<form method="post" action="{% call target() %}" class="action-escalate" hx-post="{% call target() %}">{% call hidden("modEventEscalate") %}
 {% call comment_input() %}{% call report_fields(true, "this") %}<button>Escalate</button></form></details>{% endif %}
@@ -101,7 +101,7 @@
 {% call duration_pick("takedown-duration", "Permanent") %}
 {% else %}<span class="duration-pick" hx-get="{{ panel.suspension_url }}" hx-trigger="change, input delay:300ms" hx-include="this" hx-target="#suspension-warning" hx-swap="innerHTML">{% call duration_pick("takedown-duration", "Permanent") %}</span>
 <div id="suspension-warning"></div>
-<label><input type="checkbox" name="cascade"> Also acknowledge the account's records</label>{% endif %}
+<label><input type="checkbox" name="cascade"> Also close the account's open reports and acknowledge its records and chats. Assigned and escalated reports stay open.</label>{% endif %}
 {% if !panel.policies.is_empty() || !panel.severities.is_empty() %}<div class="strike-pickers" hx-get="{{ panel.strike_url }}" hx-trigger="change" hx-include="this" hx-target="find .strike-preview-slot" hx-swap="innerHTML">
 {% if !panel.policies.is_empty() %}<label>Policy <select name="policy" required><option value="">pick one</option>{% for p in panel.policies %}<option value="{{ p }}">{{ p }}</option>{% endfor %}</select></label>{% endif %}
 {% if !panel.severities.is_empty() %}<label>Severity (sets the strikes) <select name="severity"><option value="">none</option>{% for s in panel.severities %}<option value="{{ s }}">{{ s }}</option>{% endfor %}</select></label>{% endif %}

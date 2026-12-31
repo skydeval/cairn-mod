@@ -660,6 +660,20 @@ pub async fn bulk_reports(pool: &PgPool, did: &str, n: i64, on_records: bool) ->
     .expect("insert bulk reports")
 }
 
+/// An open status on every record of `did` that has a report.
+pub async fn open_reported_records(pool: &PgPool, did: &str) {
+    sqlx::query(
+        "INSERT INTO moderation_subject_status
+             (did, record_path, review_state, created_at, updated_at)
+         SELECT DISTINCT did, record_path, 'open', clock_timestamp(), clock_timestamp()
+         FROM report WHERE did = $1 AND record_path <> ''",
+    )
+    .bind(did)
+    .execute(pool)
+    .await
+    .expect("insert open statuses");
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

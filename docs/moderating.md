@@ -287,6 +287,13 @@ The **Actions** panel on a subject offers what your role allows.
   unmutes the account.
 - **Divert and take down**, **Revoke credentials**, **Manual re-read**,
   where your role and the setup allow them.
+- **Closing the rest of an account's reports.** An acknowledge or a takedown
+  of an account can also close its open reports, on the account, its posts and
+  its chats, and acknowledge the posts and chats themselves. Appeals close
+  too. Reports that are assigned, escalated or claimed stay open, and so do
+  reports still on their way to a queue (up to a minute). The reporters hear
+  that their report was resolved, without a note. An Umbrae post's reports
+  belong to its own labeler and are never closed this way.
 - **Flag to a public labeler**, on an Umbrae labeler, in place of a
   takedown (see [Labelers](labelers.md#flags-instead-of-takedowns)).
 
@@ -473,6 +480,8 @@ Workspace, and list and cancel schedules on the **Scheduled** screen.
 - A scheduled takedown fires through the same path as one you make by
   hand: the capture, the label, the push to the PDS, the author's
   notification and any strike. It is attributed to whoever scheduled it.
+- It doesn't close the account's other open reports, even when the schedule
+  asks for it (`acknowledgeAccountSubjects`).
 - A schedule **fails**, with the reason on its row, when the account is
   already taken down or a protected tag forbids it.
 - It stays **pending** and is retried each minute while the account's PDS

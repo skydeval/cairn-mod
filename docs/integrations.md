@@ -491,6 +491,13 @@ escalation escalates them instead. It needs at least one of:
   (`account`, `record`, `message`, `conversation`) add more of the account's
   subjects; send one or the other. `allOwned`, `subjects` and `subjectTypes`
   need such an event.
+- `acknowledgeAccountSubjects` on an acknowledge or takedown of an account
+  closes every report `allOwned` would, in the same step, without a note. A
+  report that `reportAction` names as well keeps its note. On an Umbrae
+  labeler it closes none, and a scheduled takedown stores it without acting
+  on it.
+- A report takes up to a minute to reach a queue. Until then it has no id and
+  nothing closes it.
 - `note` goes to the reporters. `isAutomated` marks the entries in the
   reports' history.
 - If an id is missing, already closed or out of reach, the whole request is

@@ -65,6 +65,7 @@ use crate::db::{OrderedTx, TxError};
 use crate::error::XrpcError;
 use crate::model::cid::RecordCid;
 use crate::model::events::{Event, EventError, EventType, appeal, lock_for_event, write_event};
+use crate::model::reports::action::Step;
 use crate::model::scope::{self, MembershipSource, ModeView, Path, ScopeHandle};
 use crate::model::snapshot::chain::{
     self, Answer, AppviewSource, ChainInput, IndexAnswer, IndexSource, PdsReason, ReadOutcome,
@@ -909,7 +910,7 @@ where
         let written = write_event(tx, ev).await.map_err(event_error)?;
         // A moderator's report may carry `reportAction`; a
         // report event changes no report, but its `ids` are checked.
-        emit::report_action(tx, ev, written.event_id).await?;
+        emit::report_action(tx, ev, written.event_id, Step::default()).await?;
         // The auto-tagger: `createReport` and a moderator's
         // report (an inbox appeal does not run it).
         emit::autotag(tx, ev, &self.config, feed).await?;

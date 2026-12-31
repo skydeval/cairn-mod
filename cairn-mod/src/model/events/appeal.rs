@@ -26,7 +26,9 @@
 //! then a `modEventAcknowledge`, each by the same moderator with the comment
 //! [`AUTO_RESOLVE_COMMENT`] and the triggering event's id. They are written
 //! on the internal path: no labels, outbox rows or notifications. The caller
-//! runs it (the `emitEvent` handler), never the common event path.
+//! runs it (the `emitEvent` handler, a scheduled takedown's fire), never the
+//! common event path. The account's reports close before it, in the
+//! report-row step ([`crate::model::reports::action::apply_step`]).
 
 use axum::http::StatusCode;
 use sqlx::PgConnection;
@@ -172,6 +174,7 @@ pub async fn acknowledge_account_subjects(
 ) -> Result<Vec<Written>, EventError> {
     let did = trigger.subject.did();
     let conn = tx.after_chain_tip()?;
+    tracing::debug!(event = "account_subjects_started");
     // Every open or escalated status of the DID but the account's:
     // records, messages and conversations, each rebuilt from its full key
     // without a live check.
@@ -202,6 +205,7 @@ pub async fn acknowledge_account_subjects(
             written.push(write_event(tx, &ev).await?);
         }
     }
+    tracing::debug!(event = "account_subjects_written", events = written.len());
     Ok(written)
 }
 

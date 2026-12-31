@@ -55,7 +55,8 @@
 //!    - **label**: its labels on the subject's labeler;
 //!    - an account acknowledge or takedown with
 //!      `acknowledgeAccountSubjects`: the cascade, when
-//!      [`EmitOptions::cascade`] is set.
+//!      [`EmitOptions::cascade`] is set (its reports closed already, in the
+//!      report-row step).
 //!
 //! A caller-sent event's transaction that fails in a way a new run can
 //! clear (a deadlock, a serialization failure, a row a `NOWAIT` lock found
@@ -94,6 +95,7 @@ use crate::model::events::{
 use crate::model::labeler::umbrae_gate;
 use crate::model::labels::{LabelError, Labelers, emit_for_event, emit_for_event_to};
 use crate::model::opened::{self, Reader};
+use crate::model::reports::action::Step;
 use crate::model::scope::{self, MembershipSource};
 use crate::model::snapshot::chain::{self, AppviewSource, IndexSource};
 use crate::model::snapshot::{insert_report_row, takedown_reread};
@@ -169,7 +171,8 @@ pub struct EmitOptions<'a, I> {
     /// E5 with the background call class.
     pub background: &'a I,
     /// Run the `acknowledgeAccountSubjects` cascade when the event asks for
-    /// it (a background caller stores the flag without cascading).
+    /// it: the account's open reports close with the event, and its open
+    /// subjects are acknowledged.
     pub cascade: bool,
     /// The caller-sent event's member grants (the XRPC method and the UI's
     /// panels): the protected-tag checks run for it. `None`
@@ -416,15 +419,16 @@ fn signer(labels: &[crate::model::labels::StoredLabel]) -> &str {
     labels.first().map_or("", |l| l.label.src.as_str())
 }
 
-/// The report-row step: `reportAction`'s reports, locked
+/// The report-row step: `reportAction`'s reports and the cascade's, locked
 /// after the chain-tip lock and before any label or outbox row; an `ids`
 /// error fails the whole transaction.
 pub(crate) async fn report_action(
     tx: &mut OrderedTx,
     ev: &Event,
     event_id: i64,
+    step: Step,
 ) -> Result<(), XrpcError> {
-    crate::model::reports::action::apply(tx, ev, event_id)
+    crate::model::reports::action::apply_step(tx, ev, event_id, step)
         .await
         .map(|_| ())
 }
@@ -1181,7 +1185,7 @@ where
         ev.blob_cids = rows::takedown_blob_cids(target, &covered);
         let written = write_event(tx, &ev).await.map_err(event_error)?;
         // The report-row step, then the auto-tagger.
-        report_action(tx, &ev, written.event_id).await?;
+        report_action(tx, &ev, written.event_id, Step::default()).await?;
         self.autotag(tx, &ev, feed).await?;
         if let Some(doc) = &reads.doc {
             let conn = tx.after_chain_tip().map_err(|e| tx_error(e.into()))?;
@@ -1279,7 +1283,11 @@ where
         let written = write_event(tx, ev).await.map_err(event_error)?;
         // The report-row step, then the auto-tagger,
         // which a fire does not run, and its mark.
-        report_action(tx, ev, written.event_id).await?;
+        let step = Step {
+            cascade: opts.cascade,
+            fired: opts.scheduled,
+        };
+        report_action(tx, ev, written.event_id, step).await?;
         if let Some(id) = opts.scheduled {
             crate::model::scheduled::mark_executed(tx, id, written.event_id)
                 .await
@@ -1697,7 +1705,11 @@ where
         let written = write_event(tx, &ev).await.map_err(event_error)?;
         // The report-row step, then the auto-tagger,
         // which the scheduler's email does not run.
-        report_action(tx, &ev, written.event_id).await?;
+        let step = Step {
+            cascade: opts.cascade,
+            fired: None,
+        };
+        report_action(tx, &ev, written.event_id, step).await?;
         if opts.scheduled.is_none() {
             self.autotag(tx, &ev, feed).await?;
         }

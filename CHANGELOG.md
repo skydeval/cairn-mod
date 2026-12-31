@@ -29,6 +29,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   says so. Before, the account was acted on and the reports stayed open.
 - **No-action on every report of a subject, or on chosen types, also closes
   the report you are on**, when it is assigned, escalated or of another type.
+- **`acknowledgeAccountSubjects` closes reports too**, as in Ozone: the
+  account's open reports, and those on its posts and chats, close with the
+  acknowledge or takedown. Assigned and escalated ones stay open. In the
+  panels it is the box that used to say "Also acknowledge the account's
+  records". See [Moderating](docs/moderating.md#actions).
 - `reportAction` and `closeReports` refuse a key they don't know, instead of
   ignoring it.
 - **A `closeReports` note can't name an Umbrae post** on a public labeler, as

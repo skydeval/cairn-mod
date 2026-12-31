@@ -98,6 +98,12 @@ pub const DEFERRAL_LOG_EVERY: Duration = Duration::from_secs(3600);
 /// `executeAfter` (Ozone's).
 pub const DEFAULT_WINDOW: chrono::TimeDelta = chrono::TimeDelta::seconds(30);
 
+/// Whether a fire runs the `acknowledgeAccountSubjects` cascade its schedule
+/// asks for. Off: every open record of the account costs a few statements
+/// while the chain tip is held, which every other event waits for, and
+/// nobody is there to see it. The flag is stored either way.
+pub const FIRE_CASCADES: bool = false;
+
 /// The fail message for a taken-down account (Ozone's).
 pub const ALREADY_TAKEN_DOWN: &str = "Account is already taken down";
 /// The labeler-key refusals the retry list gains: a
@@ -319,6 +325,8 @@ pub struct Scheduler<M, I, R, A, D> {
     /// E5 for the fire's capture: every call on the background reserve,
     /// never waiting ([`crate::clients::prism::CallClass::BackgroundNow`]).
     pub background: Arc<I>,
+    /// Whether a fire cascades ([`FIRE_CASCADES`]).
+    pub cascade: bool,
 }
 
 impl<M, I, R, A, D> Clone for Scheduler<M, I, R, A, D> {
@@ -327,6 +335,7 @@ impl<M, I, R, A, D> Clone for Scheduler<M, I, R, A, D> {
             route: self.route.clone(),
             draw: self.draw,
             background: self.background.clone(),
+            cascade: self.cascade,
         }
     }
 }
@@ -346,6 +355,7 @@ where
             background: route.background.clone(),
             route,
             draw,
+            cascade: FIRE_CASCADES,
         }
     }
 
@@ -573,7 +583,7 @@ where
             deadline: RequestBudget::start().deadline(),
             interactive_first: 0,
             background: &*self.background,
-            cascade: false,
+            cascade: self.cascade,
             caller: None,
             scheduled: Some(row.id),
             // The fire is a takedown; its email, when the row has one, is
