@@ -43,7 +43,7 @@
 //! action panel's; for Scheduled they come from the severity level's own
 //! `strikeCount` and `expiryInDays` (one action per chunk), with
 //! `strikeExpiresAt` measured from the execution time. Scheduled can also
-//! close the accounts' own open reports when it is made ([`closing`]). A takedown or
+//! close the accounts' own open reports when it is made (`closing`). A takedown or
 //! reversal sent as events also runs the action panel's strike-threshold
 //! follow-ups: its chunk is grouped by DID, each
 //! group's events in order, then one account follow-up per group

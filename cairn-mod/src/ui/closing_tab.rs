@@ -5,7 +5,7 @@
 //! `GET` shows them to every member; `?rule=N` opens rule N in the form. A
 //! post needs `settings`, and goes through [`crate::model::settings::upsert`]
 //! as `upsertOption` does. Each form says which version of the settings it
-//! was drawn from ([`stamp`]), so an edit never lands on a list someone else
+//! was drawn from (`stamp`), so an edit never lands on a list someone else
 //! has changed.
 //!
 //! What `global` holds beside its exclusions has no form here: it is kept as

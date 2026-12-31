@@ -8,7 +8,7 @@
 //! [`KEY`], which names the rule and how it applies. While that stays the
 //! same the form is left alone, so what the member changed is kept.
 //!
-//! A submitted form carries the key back ([`choice`]). The rule is looked up
+//! A submitted form carries the key back (`choice`). The rule is looked up
 //! again from the action itself; when it is no longer the one the form
 //! showed, nothing is sent. A form without a key (no rule matched, or no
 //! script ran) closes what it always did.
