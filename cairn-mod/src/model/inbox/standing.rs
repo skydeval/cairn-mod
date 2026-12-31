@@ -14,7 +14,8 @@
 //! against the configured thresholds' second (warning) and third (at-risk)
 //! counts. A suspension past
 //! `suspend_until` keeps `takendown` until the timed reverser runs, so it
-//! reads `atRisk` until then.
+//! reads `atRisk` until then, and [`Enforcement`] still calls it a
+//! suspension, with that end.
 
 use chrono::{DateTime, Utc};
 use sqlx::PgConnection;
@@ -60,6 +61,46 @@ impl AccountState {
     /// The running suspension's end, if one runs at `now`.
     pub fn running_suspension(&self, now: DateTime<Utc>) -> Option<DateTime<Utc>> {
         self.suspend_until.filter(|t| *t > now)
+    }
+}
+
+/// What is in force on an account now, whatever its strikes say.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Enforcement {
+    /// Nothing.
+    None,
+    /// Suspended until then. A suspension past its end stays one until it is
+    /// reversed.
+    Suspended(DateTime<Utc>),
+    /// Taken down.
+    Takendown,
+}
+
+impl Enforcement {
+    /// From a status row's `takendown` and `suspend_until`, at `now`.
+    pub fn of(takendown: bool, suspend_until: Option<DateTime<Utc>>, now: DateTime<Utc>) -> Self {
+        match suspend_until {
+            Some(t) if takendown || t > now => Self::Suspended(t),
+            Some(_) | None if takendown => Self::Takendown,
+            Some(_) | None => Self::None,
+        }
+    }
+
+    /// The wire spelling.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::None => "none",
+            Self::Suspended(_) => "suspended",
+            Self::Takendown => "takendown",
+        }
+    }
+
+    /// A suspension's end.
+    pub fn expires_at(self) -> Option<DateTime<Utc>> {
+        match self {
+            Self::Suspended(t) => Some(t),
+            Self::None | Self::Takendown => None,
+        }
     }
 }
 

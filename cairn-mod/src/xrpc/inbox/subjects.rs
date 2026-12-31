@@ -58,6 +58,7 @@ use super::{InboxLabeler, access, cursor, ids, internal, list_scope};
 use crate::error::{Error, XrpcError};
 use crate::model::inbox::action::{PUBLIC_EVENTS_SQL, action_type};
 use crate::model::inbox::appeal::{self, APPEAL_REPORT_SQL, AppealState};
+use crate::model::inbox::standing::Enforcement;
 use crate::model::inbox::start;
 use crate::model::subject::{self as subj, StatusKey, SubjectKind, SubjectType, sql};
 use crate::xrpc::AppState;
@@ -432,13 +433,13 @@ async fn enforcement(
         .active_labels(&mut conn, &subject.to_param(), ctx.now)
         .await?;
     drop(conn);
-    let running = status.suspend_until.filter(|t| *t > ctx.now);
-    let state = if account && status.takendown && running.is_none() {
-        "takendown"
-    } else if account && running.is_some() {
-        "suspended"
-    } else if !account && (status.takendown || running.is_some()) {
-        "removed"
+    let in_force = Enforcement::of(status.takendown, status.suspend_until, ctx.now);
+    let state = if in_force != Enforcement::None {
+        if account {
+            in_force.as_str()
+        } else {
+            "removed"
+        }
     } else if !labels.is_empty() {
         "labeled"
     } else {
@@ -462,7 +463,7 @@ async fn enforcement(
     if !labels.is_empty() {
         e["labels"] = json!(labels);
     }
-    if let Some(t) = running {
+    if let Some(t) = in_force.expires_at() {
         e["expiresAt"] = serve(t).into();
     }
     Ok(e)
@@ -809,12 +810,21 @@ pub async fn detail(
     if more && let Some(last) = page.last() {
         v["cursor"] = cursor::encode(last.created_at, last.id).into();
     }
-    // Only a record subject carries its record.
-    if let SubjectKind::Record(_) = core.kind() {
-        let uri = core.to_param();
-        if let Some(r) = super::record::record(pool, &uri, s.status.record_cid.as_deref()).await? {
-            v["record"] = r;
+    // A record subject carries its record, an account who it is.
+    match core.kind() {
+        SubjectKind::Record(_) => {
+            let uri = core.to_param();
+            let cid = s.status.record_cid.as_deref();
+            if let Some(r) = super::record::record(pool, &uri, cid).await? {
+                v["record"] = r;
+            }
         }
+        SubjectKind::Account => {
+            if let Some(a) = super::record::account(pool, core.did()).await? {
+                v["account"] = a;
+            }
+        }
+        SubjectKind::Message { .. } | SubjectKind::Convo { .. } | SubjectKind::Umbrae(_) => {}
     }
     if let Some(r) = reports_summary(pool, ctx.labeler.id, &core.report_key()).await? {
         v["reports"] = r;

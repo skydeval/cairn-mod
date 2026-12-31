@@ -793,7 +793,10 @@ Where cairn differs from Ozone:
   needs a signed-in viewer, so there a record whose author blocks the
   labeler can come back as not found.
 - **Kryphocron posts.** The inbox serves a kryphocron post's address,
-  never its record.
+  never its record. `tools.ozone.inbox.getReport` leaves `subjectStatus` out
+  for a kryphocron post, unless the reporter is its author.
+- **An account in the inbox.** `getActionedSubject` serves the handle and
+  profile cairn already has, without asking anyone, so either can be missing.
 - **Umbrae never appears here.** Nothing about an Umbrae labeler, an
   Umbrae twin or an Umbrae post is served on these routes.
 - **Verification.** The verification methods handle the standard

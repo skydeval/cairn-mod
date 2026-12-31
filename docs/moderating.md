@@ -652,13 +652,16 @@ The Queue and Activity screens can filter by age-assurance state.
 People outside the team see the results of moderation through an
 **inbox**, in a client that shows one (Horizon's app has one):
 
-- A **reporter** sees the outcome of their reports.
+- A **reporter** sees the outcome of their reports, and whether the account
+  or post they reported is now suspended, taken down or deleted.
 - An **author** sees what was done to their posts and account, the labels
-  on them, and their standing, and can appeal.
+  on them, their standing, and whether they have active strikes (not how
+  many), and can appeal.
 
 Nobody sees moderators' notes, who acted, or who reported. A reporter
-never sees which label was applied, only the type of action. The inbox
-holds no post content.
+never sees which label was applied, only the type of action. For a
+kryphocron post, a reporter isn't told whether the post itself is taken down
+or deleted now. A kryphocron post's content is never in the inbox.
 
 A team member can preview any account's inbox from the account's screen
 (**Inbox preview**). Looking never changes anything.

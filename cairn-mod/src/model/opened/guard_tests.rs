@@ -72,7 +72,7 @@ const READERS: &[(&str, &[(&str, usize)])] = &[
             ("ui/reports.rs", 1),
             ("ui/subject.rs", 1),
             ("workers/e5_reread.rs", 2),
-            ("xrpc/inbox/record.rs", 1),
+            ("xrpc/inbox/record.rs", 2),
         ],
     ),
     (
@@ -99,7 +99,7 @@ const READERS: &[(&str, &[(&str, usize)])] = &[
             ("workers/e5_reread.rs", 9),
             ("workers/snapshot.rs", 1),
             ("workers/takedown_reread.rs", 4),
-            ("xrpc/inbox/record.rs", 1),
+            ("xrpc/inbox/record.rs", 2),
         ],
     ),
     (

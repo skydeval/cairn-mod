@@ -15,6 +15,11 @@ backup you made before upgrading. See
 
 ### Added
 
+- **The inbox says more about now.** `getAccountStatus` says whether the
+  account is suspended or taken down and whether it has active strikes;
+  `getReport` says whether the reported account or post is suspended, taken
+  down or deleted; `getActionedSubject` shows an account's handle and profile.
+  A suspension past its end stays a suspension until it is lifted.
 - **An action on an account can close the reports on its posts and chats
   too.** `reportAction` takes `allOwned`, `subjects` and `subjectTypes`, and
   the ids of reports on the account's records, as Ozone's does. Before, cairn
