@@ -539,7 +539,8 @@ Activity screen, which can also filter by it.
   takes no handles. cairn lists what it didn't add, and why.
 - **Export** saves your whole list as CSV, with the columns you pick. It
   never holds what a post says. The tags and labels of a post that isn't
-  open to you, and of Umbrae posts, are left empty.
+  open to you, and of Umbrae posts, are left empty. A chat message's line has
+  its tags from every conversation it was reported in.
 - **The `no-action` tag protects a subject.** Put it on an account or a post
   your team has decided to leave alone. While one is in your workspace, or a
   post whose account has it, only Comment and Escalate run, for the whole

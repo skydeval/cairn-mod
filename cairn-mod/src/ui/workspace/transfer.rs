@@ -18,7 +18,10 @@
 //! **Export** ([`export`], a plain `GET` that changes nothing): the whole
 //! list as CSV with the columns picked ([`COLUMNS`]), at most [`EXPORT_MAX`]
 //! subjects. It holds no post's content. The tags and labels of a post the
-//! member may not read are left empty, and so are an Umbrae post's.
+//! member may not read are left empty, and so are an Umbrae post's. A
+//! message's line has its tags in every conversation: its address names none.
+
+#![deny(clippy::wildcard_enum_match_arm)]
 
 use std::collections::{HashMap, HashSet};
 
@@ -315,35 +318,59 @@ fn file_name(name: &str) -> String {
     format!("{}.csv", if kept.is_empty() { EXPORT_NAME } else { kept })
 }
 
-/// The tags of `subjects` on labeler `labeler_id`, by DID and record path.
+/// The tags of `subjects` on labeler `labeler_id`, one list a subject, in
+/// order. A message that names no conversation has its tags in every one, as
+/// [`crate::model::no_action::marked`] reads them.
 async fn tags_of(
     pool: &PgPool,
     labeler_id: i64,
     subjects: &[&Subject],
-) -> Result<HashMap<[String; 3], Vec<String>>, sqlx::Error> {
+) -> Result<Vec<Vec<String>>, sqlx::Error> {
     let (mut dids, mut paths, mut convos) = (Vec::new(), Vec::new(), Vec::new());
+    let mut any_convo = Vec::new();
     for s in subjects {
-        let [d, p, c] = s.status_key().columns().map(str::to_owned);
+        let k = s.status_key();
+        any_convo.push(k.in_any_convo());
+        let [d, p, c] = k.columns().map(str::to_owned);
         dids.push(d);
         paths.push(p);
         convos.push(c);
     }
-    let rows: Vec<(String, String, String, Vec<String>)> = sqlx::query_as(
-        "SELECT s.did, s.record_path, s.convo_id, s.tags FROM moderation_subject_status s
-         JOIN unnest($2::text[], $3::text[], $4::text[]) AS k(did, record_path, convo_id)
-           ON s.did = k.did AND s.record_path = k.record_path AND s.convo_id = k.convo_id
-         WHERE s.labeler_id = $1",
+    let rows: Vec<(i64, Vec<String>)> = sqlx::query_as(
+        "SELECT k.n, s.tags
+         FROM unnest($2::text[], $3::text[], $4::text[], $5::bool[])
+              WITH ORDINALITY AS k(did, record_path, convo_id, any_convo, n)
+         JOIN moderation_subject_status s
+           ON s.did = k.did
+              AND left(s.record_path, 64) = left(k.record_path, 64)
+              AND cairn_key_digest(s.record_path) = cairn_key_digest(k.record_path)
+              AND s.record_path = k.record_path
+              AND (k.any_convo
+                   OR (left(s.convo_id, 64) = left(k.convo_id, 64)
+                       AND cairn_key_digest(s.convo_id) = cairn_key_digest(k.convo_id)
+                       AND s.convo_id = k.convo_id))
+         WHERE s.labeler_id = $1
+         ORDER BY k.n, s.convo_id",
     )
     .bind(labeler_id)
     .bind(dids)
     .bind(paths)
     .bind(convos)
+    .bind(any_convo)
     .fetch_all(pool)
     .await?;
-    Ok(rows
-        .into_iter()
-        .map(|(d, p, c, t)| ([d, p, c], t))
-        .collect())
+    let mut out = vec![Vec::new(); subjects.len()];
+    for (n, tags) in rows {
+        let Some(of) = usize::try_from(n - 1).ok().and_then(|i| out.get_mut(i)) else {
+            continue;
+        };
+        for t in tags {
+            if !of.contains(&t) {
+                of.push(t);
+            }
+        }
+    }
+    Ok(out)
 }
 
 /// Labeler `labeler_id`'s labels in force on `uris`, by URI.
@@ -356,8 +383,13 @@ async fn labels_of(
         "SELECT latest.uri, array_agg(DISTINCT latest.val ORDER BY latest.val)
          FROM (
              SELECT DISTINCT ON (l.uri, l.src, l.cid, l.val) l.uri, l.val, l.neg, l.exp
-             FROM label l JOIN labeler_identity i ON i.did = l.src
-             WHERE i.labeler_id = $1 AND l.uri = ANY($2)
+             FROM labeler_identity i
+             CROSS JOIN unnest($2::text[]) AS k(uri)
+             JOIN label l ON l.src = i.did
+                  AND left(l.uri, 256) = left(k.uri, 256)
+                  AND cairn_key_digest(l.uri) = cairn_key_digest(k.uri)
+                  AND l.uri = k.uri
+             WHERE i.labeler_id = $1
              ORDER BY l.uri, l.src, l.cid, l.val, l.id DESC
          ) latest
          WHERE NOT latest.neg AND (latest.exp IS NULL OR {} > clock_timestamp())
@@ -412,7 +444,11 @@ async fn csv_of(
     .await?
     .into_iter()
     .collect();
-    let tags = tags_of(pool, s.labeler_id, &told_of).await?;
+    let tags: HashMap<String, Vec<String>> = told_of
+        .iter()
+        .map(|x| x.to_param())
+        .zip(tags_of(pool, s.labeler_id, &told_of).await?)
+        .collect();
     let uris: Vec<String> = told_of.iter().filter_map(|x| x.label_target()).collect();
     let labels = labels_of(pool, s.labeler_id, &uris).await?;
     let mut out = csv::line(columns.iter().map(|c| COLUMNS[*c]));
@@ -430,7 +466,7 @@ async fn csv_of(
                 .map(|l| l.join("|"))
                 .unwrap_or_default(),
             shown
-                .and_then(|x| tags.get(&x.status_key().columns().map(str::to_owned)))
+                .and_then(|x| tags.get(&x.to_param()))
                 .map(|t| t.join("|"))
                 .unwrap_or_default(),
             x.map(bsky_url).unwrap_or_default(),

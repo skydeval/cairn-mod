@@ -39,6 +39,8 @@
 //! over; anything else is `502 UpstreamFailure`. Nothing is stored, and no
 //! answer is logged.
 
+#![deny(clippy::wildcard_enum_match_arm)]
+
 use axum::Router;
 use axum::extract::{RawQuery, State};
 use axum::http::{HeaderMap, HeaderValue, StatusCode};
@@ -104,7 +106,10 @@ fn asked(uri: &str) -> Asked {
                 Asked::Public(r.collection().to_owned())
             }
             SubjectKind::Account => Asked::NotARecord,
-            _ => Asked::Closed,
+            SubjectKind::Record(_)
+            | SubjectKind::Message { .. }
+            | SubjectKind::Convo { .. }
+            | SubjectKind::Umbrae(_) => Asked::Closed,
         },
         Err(_) => match Subject::parse_stored(uri) {
             Ok(s) if matches!(s.kind(), SubjectKind::Account) => Asked::NotARecord,
@@ -290,7 +295,7 @@ async fn ask(
     }
     match refused {
         Some(e) if !failed => Err(e),
-        _ => Err(XrpcError::new(
+        Some(_) | None => Err(XrpcError::new(
             StatusCode::BAD_GATEWAY,
             "UpstreamFailure",
             Some("the AppView did not answer"),
@@ -320,11 +325,11 @@ fn close_guarded(v: &mut Value) {
                         "notFound": true,
                     });
                 }
-                _ => m.values_mut().for_each(close_guarded),
+                Some(_) | None => m.values_mut().for_each(close_guarded),
             }
         }
         Value::Array(a) => a.iter_mut().for_each(close_guarded),
-        _ => {}
+        Value::Null | Value::Bool(_) | Value::Number(_) | Value::String(_) => {}
     }
 }
 
@@ -356,7 +361,7 @@ pub async fn post_versions(st: &AppState, uri: &str) -> Result<Value, XrpcError>
         Asked::NotARecord if proto_blue::syntax::AtUri::new(uri).is_err() => {
             return Err(XrpcError::invalid_request("uri must be an AT-URI"));
         }
-        _ => return Err(post_not_found()),
+        Asked::Public(_) | Asked::Closed | Asked::NotARecord => return Err(post_not_found()),
     }
     let read = Read {
         nsid: GET_POST_VERSIONS,
@@ -458,9 +463,11 @@ pub async fn atmosphere_record_view(
     if let Some(view) = v.get_mut("view") {
         close_guarded(view);
     }
-    let taken = |v: &mut Value, k: &str| match v[k].take() {
-        Value::Array(a) => a,
-        _ => Vec::new(),
+    let taken = |v: &mut Value, k: &str| {
+        v.get_mut(k)
+            .and_then(Value::as_array_mut)
+            .map(std::mem::take)
+            .unwrap_or_default()
     };
     if v.get("associatedRefs").is_some() {
         let (refs, records) = (
@@ -502,7 +509,7 @@ pub async fn profile(st: &AppState, did: &str) -> Result<Value, XrpcError> {
 fn account(did: &str) -> Result<(), XrpcError> {
     match Subject::parse_live(did, None) {
         Ok(s) if matches!(s.kind(), SubjectKind::Account) && s.to_param() == did => Ok(()),
-        _ => Err(XrpcError::invalid_request("actor must be a DID")),
+        Ok(_) | Err(_) => Err(XrpcError::invalid_request("actor must be a DID")),
     }
 }
 

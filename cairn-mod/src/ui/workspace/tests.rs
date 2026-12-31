@@ -5,6 +5,7 @@ use sqlx::PgPool;
 use super::*;
 use crate::auth::roles::Role;
 use crate::ui::reports_tests::{ADMIN, MODERATOR, TRIAGE, env, signed_in_as};
+use crate::ui::subject::parse_subject_in;
 
 const A: &str = "did:plc:workspaceazaaaaaaaaaaaaa";
 const B: &str = "did:plc:workspacebzaaaaaaaaaaaaa";
@@ -641,6 +642,62 @@ async fn an_export_holds_no_content(pool: PgPool) {
     for bad in ["", "?column=text", "?column=email"] {
         assert_eq!(e.get(&format!("{EXPORT_PATH}{bad}"), &m).await.0, 400);
     }
+}
+
+/// A message's address names no conversation, so its line in an export has
+/// its tags in every one, as its no-action mark is read; a conversation's
+/// tags are its own, and neither is taken for the account.
+#[crate::testing::cairn_test]
+async fn a_message_keeps_its_tags_whatever_its_conversation(pool: PgPool) {
+    crate::testing::labelers::contract_uniqueness(&pool).await;
+    let e = env(&pool, true).await;
+    let m = signed_in_as(&pool, MODERATOR, Role::Moderator).await;
+    let message = format!("at://{A}/chat.bsky.convo.message/m1");
+    let convo = format!("at://{A}/chat.bsky.convo/c1");
+    let in_convo = |c: &str| parse_subject_in(&message, Some(c)).unwrap();
+    for (s, tags) in [
+        (in_convo("c1"), vec!["watch", "no-action"]),
+        (in_convo("c2"), vec!["watch", "second"]),
+        (parse_subject(&convo).unwrap(), vec!["talk"]),
+    ] {
+        let k = s.status_key();
+        let [did, path, c] = k.columns();
+        sqlx::query(
+            "INSERT INTO moderation_subject_status
+                 (did, record_path, convo_id, review_state, tags, created_at, updated_at)
+             VALUES ($1, $2, $3, 'open', $4, clock_timestamp(), clock_timestamp())",
+        )
+        .bind(did)
+        .bind(path)
+        .bind(c)
+        .bind(tags)
+        .execute(&pool)
+        .await
+        .unwrap();
+    }
+    for s in [message.as_str(), convo.as_str(), A] {
+        add(&pool, MODERATOR, s).await.unwrap();
+    }
+    let path = format!("{EXPORT_PATH}?column=uri&column=tags");
+    assert_eq!(
+        e.get(&path, &m).await.1,
+        format!(
+            "\"uri\",\"tags\"\r\n\"{message}\",\"watch|no-action|second\"\r\n\
+             \"{convo}\",\"talk\"\r\n\"{A}\",\"\"\r\n"
+        )
+    );
+    let asked = [
+        parse_subject(&message).unwrap(),
+        in_convo("c1"),
+        in_convo("c2"),
+        parse_subject(&convo).unwrap(),
+        parse_subject(A).unwrap(),
+    ];
+    let asked: Vec<&Subject> = asked.iter().collect();
+    assert_eq!(
+        no_action::marked(&pool, &[1], &asked).await.unwrap(),
+        [true, true, false, false, false]
+    );
 }
 
 /// One subject tagged `no-action`, or of an account that is, stops the whole

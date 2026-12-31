@@ -10,7 +10,7 @@
 use sqlx::PgExecutor;
 
 use super::labeler::umbrae_gate;
-use super::subject::Subject;
+use super::subject::{Subject, sql};
 
 /// The tag.
 pub const TAG: &str = "no-action";
@@ -40,29 +40,41 @@ pub async fn marked(
     subjects: &[&Subject],
 ) -> Result<Vec<bool>, sqlx::Error> {
     let (mut dids, mut paths, mut convos) = (Vec::new(), Vec::new(), Vec::new());
+    let mut any_convo = Vec::new();
     for s in subjects {
         let k = s.status_key();
+        any_convo.push(k.in_any_convo());
         let [d, p, c] = k.columns().map(str::to_owned);
         dids.push(d);
         paths.push(p);
         convos.push(c);
     }
     // A message listed without its conversation matches the message in any.
-    let hits: Vec<i64> = sqlx::query_scalar(
-        "SELECT DISTINCT k.n
-         FROM unnest($2::text[], $3::text[], $4::text[])
-              WITH ORDINALITY AS k(did, record_path, convo_id, n)
-         JOIN moderation_subject_status s ON s.did = k.did
-         WHERE s.labeler_id = ANY($1) AND $5 = ANY(s.tags)
-           AND ((s.record_path = '' AND s.convo_id = '')
-                OR (s.record_path = k.record_path
-                    AND (s.convo_id = k.convo_id
-                         OR (k.record_path <> '' AND k.convo_id = ''))))",
-    )
+    let hits: Vec<i64> = sqlx::query_scalar(&format!(
+        "WITH k AS (
+             SELECT * FROM unnest($2::text[], $3::text[], $4::text[], $5::bool[])
+                  WITH ORDINALITY AS u(did, record_path, convo_id, any_convo, n)
+         )
+         SELECT k.n FROM k JOIN moderation_subject_status s ON s.did = k.did
+         WHERE s.labeler_id = ANY($1) AND $6 = ANY(s.tags) AND {account}
+         UNION
+         SELECT k.n FROM k JOIN moderation_subject_status s
+           ON s.did = k.did
+              AND left(s.record_path, 64) = left(k.record_path, 64)
+              AND cairn_key_digest(s.record_path) = cairn_key_digest(k.record_path)
+              AND s.record_path = k.record_path
+              AND (k.any_convo
+                   OR (left(s.convo_id, 64) = left(k.convo_id, 64)
+                       AND cairn_key_digest(s.convo_id) = cairn_key_digest(k.convo_id)
+                       AND s.convo_id = k.convo_id))
+         WHERE s.labeler_id = ANY($1) AND $6 = ANY(s.tags)",
+        account = sql::account_status_sql("s")
+    ))
     .bind(labelers)
     .bind(dids)
     .bind(paths)
     .bind(convos)
+    .bind(any_convo)
     .bind(TAG)
     .fetch_all(conn)
     .await?;

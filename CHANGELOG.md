@@ -19,7 +19,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   another app, such as an article. Public records only.
 - **Workspace import and export.** Add up to 1,000 DIDs and addresses at once,
   typed or from a CSV or JSON file, and save your list as CSV. An export never
-  holds what a post says.
+  holds what a post says. A chat message's line has its tags from every
+  conversation.
 - **The `no-action` tag** now protects a subject: with a tagged post or account
   in the Workspace, only comments and escalations run. Its screens and cases
   show a warning.

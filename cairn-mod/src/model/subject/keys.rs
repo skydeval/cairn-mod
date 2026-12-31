@@ -345,6 +345,15 @@ impl StatusKey {
         }
     }
 
+    /// Whether this is a message's key that names no conversation, so it
+    /// stands for the message in any ([`Subject::to_param`] holds none).
+    pub fn in_any_convo(&self) -> bool {
+        match self.kind() {
+            SubjectType::Message => self.convo_id.is_empty(),
+            SubjectType::Account | SubjectType::Record | SubjectType::Convo => false,
+        }
+    }
+
     /// The subject of the row, rebuilt with [`Subject::from_stored`].
     pub fn to_subject(&self) -> Subject {
         let ty = self.kind();
