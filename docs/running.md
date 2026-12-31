@@ -262,7 +262,7 @@ or newer):
 ```sh
 git clone https://github.com/skydeval/cairn-mod
 cd cairn-mod/cairn-mod
-git checkout v0.3.3   # the release you want
+git checkout v0.3.4   # the release you want
 cargo build --release --locked --bin cairn
 ```
 
