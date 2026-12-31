@@ -664,7 +664,10 @@ kryphocron post, a reporter isn't told whether the post itself is taken down
 or deleted now. A kryphocron post's content is never in the inbox.
 
 A team member can preview any account's inbox from the account's screen
-(**Inbox preview**). Looking never changes anything.
+(**Inbox preview**). Looking never changes anything. It also shows what is
+in force on the account now, whether it has active strikes, and under each
+report it filed, whether the reported account or post is suspended, taken
+down or deleted now.
 
 **Appeals.** An author may appeal a takedown or a label for six months
 after it (the operator can change the window). An appeal becomes a ticket

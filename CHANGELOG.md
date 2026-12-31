@@ -20,6 +20,9 @@ backup you made before upgrading. See
   `getReport` says whether the reported account or post is suspended, taken
   down or deleted; `getActionedSubject` shows an account's handle and profile.
   A suspension past its end stays a suspension until it is lifted.
+- **The Inbox preview shows it too**: what is in force on the account, whether
+  it has active strikes, the state now of each account and post it reported,
+  and what an appeal was about and led to.
 - **Appeals say what was appealed and what was done**: `appealedAction` and
   `resolutionAction`.
 - **Appealable tags.** `[inbox] appealable_tags` lists tags whose holder may
