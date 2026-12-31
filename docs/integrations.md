@@ -685,6 +685,7 @@ What is served:
 | `tools.ozone.verification` | `grantVerifications`, `revokeVerifications`, `listVerifications` |
 | `tools.ozone.server` | `getConfig`, `getCapabilities` |
 | `chat.bsky.moderation` | the five chat context methods, when `[chat]` is set |
+| `app.bsky.feed.getPostVersions`, `app.bsky.unspecced.getAtmosphereRecordView` | passed through to the appview: `[hydration] appview_url`, then `fallback_appview_url` |
 | `tools.ozone.hosting`, `tools.ozone.signature`, `com.atproto.admin.searchAccounts` | passed through to the PDS named by `[enforcement] admin_pds`, for members holding `privacy.view` |
 
 Any other method answers `501 MethodNotImplemented`. A labels-only labeler
@@ -709,6 +710,16 @@ Where cairn differs from Ozone:
   has become a ticket.
 - **Sensitive details.** Age-assurance IPs and user agents are served only
   to members holding `privacy.view`. Ozone shows them to every role.
+- **An edited post's earlier versions.** `getRecord` with a `cid` answers
+  with the version cairn captured, else with the one in the post's history at
+  the appview. cairn checks that version against its CID, stores nothing, and
+  doesn't ask the author's PDS as Ozone does.
+- **Reads passed to the appview** cover public records only. A kryphocron or
+  Umbrae post is answered as not found (`getPostVersions`) or `{}`
+  (`getAtmosphereRecordView`) without asking. cairn signs each call as
+  `[service] did`, for the appview's DID: the `[[enforcement.appview]]`
+  target's with the same `url`, or `[prism] did` when its DID document names
+  that URL, else `did:web:<host>`.
 - **Kryphocron posts.** The inbox serves a kryphocron post's address,
   never its record.
 - **Umbrae never appears here.** Nothing about an Umbrae labeler, an

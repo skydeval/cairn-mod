@@ -870,6 +870,11 @@ pub const CALL_SITES: &[CallSite] = {
         ),
         site("xrpc/get_subjects.rs getSubjects", T, P::CasesView),
         site(
+            "xrpc/appview_reads.rs getPostVersions, getAtmosphereRecordView",
+            T,
+            P::CasesView,
+        ),
+        site(
             "xrpc/chat.rs getMessageContext, getConvo, getConvos, getConvoMembers, getActorMetadata",
             T,
             P::CasesView,

@@ -41,6 +41,8 @@
 //! - the PDS-side methods: `com.atproto.temp.revokeAccountCredentials`,
 //!   `getAccountPreferences`, the proxied hosting and signature reads, and
 //!   `tools.ozone.server.getCapabilities` ([`pds_proxy`]);
+//! - the reads passed on to an AppView, `app.bsky.feed.getPostVersions` and
+//!   `app.bsky.unspecced.getAtmosphereRecordView` ([`appview_reads`]);
 //! - link safety, `tools.ozone.safelink.*` ([`safelink`]);
 //! - `tools.ozone.moderation.listScheduledActions` and
 //!   `cancelScheduledActions` ([`scheduled`]);
@@ -72,6 +74,7 @@
 //! up in `member`. Every refusal is `401 AuthenticationRequired` and
 //! writes nothing.
 
+pub mod appview_reads;
 pub mod cairn_team;
 pub mod chat;
 pub mod chat_gate;
@@ -212,8 +215,8 @@ pub struct AppState {
     /// revocation, an account's preferences, the proxied reads); `None`
     /// refuses them with `500` (a state that holds no client).
     pub pds_calls: Option<Arc<dyn crate::outside::pds::PdsCalls>>,
-    /// The `[hydration]` AppView's public client (`searchRepos`' actor
-    /// search); `None` answers such a search `500`.
+    /// The `[hydration]` AppViews' client (`searchRepos`' actor search and
+    /// the reads passed on, [`appview_reads`]); `None` answers these `500`.
     pub appview: Option<crate::clients::appview::AppviewClient>,
 }
 
@@ -801,6 +804,8 @@ pub fn router(state: AppState) -> Router {
         .merge(inbox::routes(Router::new()))
         // The chat service's reads.
         .merge(chat::routes())
+        // The AppView's.
+        .merge(appview_reads::routes())
         // Scheduled actions; `scheduleAction` is merged by `cairn serve`.
         .route(
             &format!("/xrpc/{}", scheduled::LIST_SCHEDULED_ACTIONS),

@@ -1213,8 +1213,11 @@ where
                 upstream_resolver(loaded, http),
             )) as Arc<dyn crate::outside::pds::PdsCalls>
         }),
-        // `searchRepos`' actor search at the `[hydration]` AppView.
-        appview: Some(AppviewClient::new(upstream_http(loaded))),
+        // `searchRepos`' actor search at the `[hydration]` AppView, and the
+        // reads passed on to it, signed as the public labeler.
+        appview: Some(
+            AppviewClient::new(upstream_http(loaded)).signing_as(signer(Arc::new(SystemClock))),
+        ),
         // The chat service's reads, signed as the public labeler.
         chat: loaded.config.chat.as_ref().and_then(|c| {
             let url = url::Url::parse(c.url.as_str()).ok()?;

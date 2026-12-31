@@ -1,0 +1,487 @@
+//! The reads a moderation service passes to its AppView, for members
+//! holding `cases.view`:
+//!
+//! - `app.bsky.feed.getPostVersions?uri=`: a post's version history;
+//! - `app.bsky.unspecced.getAtmosphereRecordView?uri=&cid=`: the hydrated
+//!   view of one record of any app, at one version when `cid` is given,
+//!   with the caller's `atproto-accept-labelers`;
+//!
+//! and `post_version`, one earlier version of a post for `getRecord`.
+//!
+//! **Where.** Only the two `[hydration]` AppViews, `appview_url` then
+//! `fallback_appview_url`, the second when the first gives no usable
+//! answer: a caller chooses the record, never the host. Each call is
+//! signed as the service, for the method and for the DID of the AppView it
+//! goes to (`appview_did`), so a token is of no use anywhere else. The
+//! caller's own token is never sent on. One call takes at most 10 s and
+//! 2 MiB.
+//!
+//! **Which records.** Public ones. A kryphocron post, anything in the
+//! Umbrae family and a collection cairn does not take as public is answered
+//! from its address alone, as a record nobody has: nothing is asked of an
+//! AppView or of the database, so the answer is the same whether it exists.
+//! In an AppView's answer such a post, embedded in a view, is replaced by
+//! the "not found" view, and left out of the associated records.
+//!
+//! **Answers.** A usable one is a `200` about the record asked. An AppView's
+//! refusal (`400` or `404` with an XRPC error) is passed on when no other
+//! AppView answers and none failed; an AppView without the method is passed
+//! over; anything else is `502 UpstreamFailure`. Nothing is stored, and no
+//! answer is logged.
+
+use axum::Router;
+use axum::extract::{RawQuery, State};
+use axum::http::{HeaderMap, HeaderValue, StatusCode};
+use axum::response::{IntoResponse, Response};
+use axum::routing::get;
+use serde_json::{Value, json};
+
+use super::moderation::Params;
+use super::{AppState, caller, compat};
+use crate::auth::roles::{Permission, require};
+use crate::clients::did::Freshness;
+use crate::clients::http::Answer;
+use crate::config::{NormalizedUrl, normalize_url};
+use crate::error::XrpcError;
+use crate::model::cid::canonical_text;
+use crate::model::opened;
+use crate::model::record::{check_version, value_to_json};
+use crate::model::subject::{CollectionTier, Subject, SubjectKind};
+
+/// `app.bsky.feed.getPostVersions`.
+pub const GET_POST_VERSIONS: &str = "app.bsky.feed.getPostVersions";
+/// `app.bsky.unspecced.getAtmosphereRecordView`.
+pub const GET_ATMOSPHERE_RECORD_VIEW: &str = "app.bsky.unspecced.getAtmosphereRecordView";
+/// The caller's labelers, sent on with `getAtmosphereRecordView`.
+pub const ACCEPT_LABELERS: &str = "atproto-accept-labelers";
+
+/// The longest `atproto-accept-labelers` sent on, in bytes.
+const MAX_LABELERS_BYTES: usize = 4096;
+/// The longest refusal message passed on, in characters.
+const MESSAGE_MAX: usize = 300;
+/// The post collection.
+const POST: &str = "app.bsky.feed.post";
+
+/// What a `uri` parameter names.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum Asked {
+    /// A public record, by its collection.
+    Public(String),
+    /// Something never asked for: a kryphocron post, anything of Umbrae, a
+    /// chat subject or a collection cairn refuses.
+    Closed,
+    /// Not the address of one record under a DID.
+    NotARecord,
+}
+
+fn asked(uri: &str) -> Asked {
+    if opened::is_guarded(uri) {
+        return Asked::Closed;
+    }
+    match Subject::parse_live(uri, None) {
+        Ok(s) if s.to_param() != uri => Asked::NotARecord,
+        Ok(s) => match s.kind() {
+            SubjectKind::Record(r) if r.tier() == CollectionTier::Public => {
+                Asked::Public(r.collection().to_owned())
+            }
+            SubjectKind::Account => Asked::NotARecord,
+            _ => Asked::Closed,
+        },
+        Err(_) => match Subject::parse_stored(uri) {
+            Ok(s) if matches!(s.kind(), SubjectKind::Account) => Asked::NotARecord,
+            Ok(_) => Asked::Closed,
+            Err(_) => Asked::NotARecord,
+        },
+    }
+}
+
+/// The DID a token for the AppView at `url` is addressed to: the
+/// `[[enforcement.appview]]` target's with that URL; `[prism]`'s, when its
+/// DID document names that URL; else the `did:web` of the URL's own host.
+/// Each is the DID of the host the token is sent to.
+async fn appview_did(st: &AppState, url: &NormalizedUrl) -> String {
+    if let Some(t) = st
+        .config
+        .enforcement
+        .appview
+        .iter()
+        .find(|t| t.current.url == *url)
+    {
+        return t.current.did.as_str().to_owned();
+    }
+    let prism = &st.config.prism;
+    if prism.is_set()
+        && prism.url.as_ref().is_none_or(|u| u == url)
+        && let Ok(doc) = st
+            .auth
+            .resolver()
+            .resolve(prism.did.as_str(), Freshness::Cached)
+            .await
+        && doc
+            .appview_endpoint()
+            .and_then(|e| normalize_url(e.as_str()).ok())
+            .is_some_and(|e| e == *url)
+    {
+        return prism.did.as_str().to_owned();
+    }
+    format!("did:web:{}", url.authority().replace(':', "%3A"))
+}
+
+/// One AppView's answer.
+#[derive(Debug)]
+enum Sorted {
+    /// The body of a `200`.
+    Answer(Value),
+    /// Its refusal, to pass on.
+    Refused(XrpcError),
+    /// It does not serve the method.
+    Unserved,
+    /// Anything else.
+    Failed,
+}
+
+fn sort(a: &Answer) -> Sorted {
+    let body: Option<Value> = serde_json::from_slice(&a.body).ok();
+    let name = body
+        .as_ref()
+        .and_then(|b| b.get("error"))
+        .and_then(Value::as_str);
+    match (a.status, &body, name) {
+        (200, Some(b), _) if b.is_object() => Sorted::Answer(b.clone()),
+        (501, ..) | (_, _, Some("MethodNotImplemented")) => Sorted::Unserved,
+        (400 | 404, Some(b), Some(name)) => {
+            let message = b
+                .get("message")
+                .and_then(Value::as_str)
+                .map(|m| m.chars().take(MESSAGE_MAX).collect::<String>());
+            Sorted::Refused(XrpcError::new(
+                StatusCode::from_u16(a.status).unwrap_or(StatusCode::BAD_REQUEST),
+                name.to_owned(),
+                message,
+            ))
+        }
+        _ => Sorted::Failed,
+    }
+}
+
+/// `nsid` with `params` at the `[hydration]` AppViews in order (module
+/// docs): the first answer `usable` accepts.
+async fn ask(
+    st: &AppState,
+    nsid: &'static str,
+    params: &[(&str, &str)],
+    labelers: Option<&HeaderValue>,
+    usable: impl Fn(&Value) -> bool,
+) -> Result<Value, XrpcError> {
+    let client = st.appview.as_ref().ok_or_else(|| {
+        tracing::error!(event = "appview_client_missing");
+        XrpcError::internal()
+    })?;
+    let h = &st.config.hydration;
+    let fallback = Some(&h.fallback_appview_url).filter(|f| h.appview_url.as_ref() != Some(*f));
+    let (mut refused, mut failed) = (None, false);
+    for url in h.appview_url.iter().chain(fallback) {
+        let host = url::Url::parse(url.as_str()).map_err(|_| XrpcError::internal())?;
+        let did = appview_did(st, url).await;
+        let sorted = match client
+            .signed_read(&host, &did, nsid, params, labelers)
+            .await
+        {
+            Ok(a) => {
+                let sorted = sort(&a);
+                if !matches!(sorted, Sorted::Answer(_)) {
+                    tracing::debug!(
+                        event = "appview_read_unanswered",
+                        method = nsid,
+                        host = url.as_str(),
+                        status = a.status
+                    );
+                }
+                sorted
+            }
+            Err(e) => {
+                tracing::debug!(event = "appview_read_failed", method = nsid,
+                                host = url.as_str(), error = %e);
+                Sorted::Failed
+            }
+        };
+        match sorted {
+            Sorted::Answer(v) if usable(&v) => return Ok(v),
+            Sorted::Refused(e) => refused = Some(e),
+            Sorted::Unserved => {}
+            Sorted::Answer(_) | Sorted::Failed => failed = true,
+        }
+    }
+    match refused {
+        Some(e) if !failed => Err(e),
+        _ => Err(XrpcError::new(
+            StatusCode::BAD_GATEWAY,
+            "UpstreamFailure",
+            Some("the AppView did not answer"),
+        )),
+    }
+}
+
+/// `v`, a view an AppView made, with every kryphocron post and everything
+/// of Umbrae in it replaced by the "not found" view. A bare reference
+/// (`uri` and `cid`) stays: it is the public record's own.
+fn close_guarded(v: &mut Value) {
+    match v {
+        Value::Object(m) => {
+            let guarded = m
+                .get("uri")
+                .and_then(Value::as_str)
+                .filter(|u| opened::is_guarded(u))
+                .map(str::to_owned);
+            match guarded {
+                Some(uri)
+                    if m.keys()
+                        .any(|k| !matches!(k.as_str(), "uri" | "cid" | "$type")) =>
+                {
+                    *v = json!({
+                        "$type": "app.bsky.embed.record#viewNotFound",
+                        "uri": uri,
+                        "notFound": true,
+                    });
+                }
+                _ => m.values_mut().for_each(close_guarded),
+            }
+        }
+        Value::Array(a) => a.iter_mut().for_each(close_guarded),
+        _ => {}
+    }
+}
+
+/// Whether `v` is a `getPostVersions` answer about `uri` alone.
+fn versions_of(uri: &str, v: &Value) -> bool {
+    v["uri"].as_str() == Some(uri)
+        && v["versions"].as_array().is_some_and(|a| {
+            a.iter().all(|p| {
+                p["uri"].as_str() == Some(uri) && p["cid"].is_string() && p["record"].is_object()
+            })
+        })
+}
+
+/// `400 NotFound` "Post not found", as an AppView answers for no such post.
+fn post_not_found() -> XrpcError {
+    XrpcError::bad_request("NotFound", "Post not found")
+}
+
+/// The `getPostVersions` answer for `uri`.
+///
+/// # Errors
+///
+/// `400 InvalidRequest` for what is not an AT-URI; `400 NotFound` for
+/// anything but a public post, and as an AppView answers; `502
+/// UpstreamFailure`.
+pub async fn post_versions(st: &AppState, uri: &str) -> Result<Value, XrpcError> {
+    match asked(uri) {
+        Asked::Public(c) if c == POST => {}
+        Asked::NotARecord if proto_blue::syntax::AtUri::new(uri).is_err() => {
+            return Err(XrpcError::invalid_request("uri must be an AT-URI"));
+        }
+        _ => return Err(post_not_found()),
+    }
+    let mut v = ask(st, GET_POST_VERSIONS, &[("uri", uri)], None, |v| {
+        versions_of(uri, v)
+    })
+    .await?;
+    for post in v["versions"].as_array_mut().into_iter().flatten() {
+        let record = compat::compat_value(POST, post["record"].take());
+        close_guarded(post);
+        post["record"] = record;
+    }
+    Ok(v)
+}
+
+/// The version `cid` of the public post `uri` from its history, with the
+/// CID recomputed from the value: its canonical CID and its value as a
+/// compat answer carries it. `None` for anything else, whatever the reason.
+pub(crate) async fn post_version(st: &AppState, uri: &str, cid: &str) -> Option<(String, Value)> {
+    let cid = crate::model::cid::RecordCid::parse(cid).ok()?.canonical();
+    let v = post_versions(st, uri).await.ok()?;
+    let post = v["versions"]
+        .as_array()?
+        .iter()
+        .find(|p| p["cid"].as_str().and_then(canonical_text).as_deref() == Some(&cid))?;
+    let checked = check_version(&post["record"], Some(&cid))
+        .inspect_err(|_| {
+            tracing::warn!(event = "post_version_cid_unverified", uri);
+        })
+        .ok()?;
+    let value = compat::compat_value(POST, value_to_json(&checked.value));
+    Some((cid, value))
+}
+
+/// Whether `v` is a `getAtmosphereRecordView` answer that can be about
+/// `uri` (at `cid`): the record comes first in `associatedRefs`, and the
+/// two associated lists match.
+fn view_of(uri: &str, cid: Option<&str>, v: &Value) -> bool {
+    if v.get("view").is_some_and(|w| !w.is_object()) {
+        return false;
+    }
+    let none = Vec::new();
+    let list = |k: &str| match v.get(k) {
+        None => Some(&none),
+        Some(l) => l.as_array(),
+    };
+    let (Some(refs), Some(records)) = (list("associatedRefs"), list("associatedRecords")) else {
+        return false;
+    };
+    refs.len() == records.len()
+        && refs.iter().all(|r| r["uri"].is_string())
+        && refs.first().is_none_or(|r| {
+            r["uri"].as_str() == Some(uri)
+                && cid.is_none_or(|c| {
+                    r["cid"].as_str().and_then(canonical_text).as_deref() == Some(c)
+                })
+        })
+}
+
+/// The `getAtmosphereRecordView` answer for `uri` (at `cid`), `{}` for a
+/// record that is missing or closed.
+///
+/// # Errors
+///
+/// `400 InvalidRequest` for what is not the address of one record under a
+/// DID, or a `cid` that is not a CID; an AppView's refusal; `502
+/// UpstreamFailure`.
+pub async fn atmosphere_record_view(
+    st: &AppState,
+    uri: &str,
+    cid: Option<&str>,
+    labelers: Option<&HeaderValue>,
+) -> Result<Value, XrpcError> {
+    let cid = cid
+        .map(|c| canonical_text(c).ok_or_else(|| XrpcError::invalid_request("cid must be a CID")))
+        .transpose()?;
+    match asked(uri) {
+        Asked::Public(_) => {}
+        Asked::Closed => return Ok(json!({})),
+        Asked::NotARecord => {
+            return Err(XrpcError::invalid_request(
+                "uri must be a complete DID-based record URI",
+            ));
+        }
+    }
+    let mut params = vec![("uri", uri)];
+    params.extend(cid.as_deref().map(|c| ("cid", c)));
+    let mut v = ask(st, GET_ATMOSPHERE_RECORD_VIEW, &params, labelers, |v| {
+        view_of(uri, cid.as_deref(), v)
+    })
+    .await?;
+    if let Some(view) = v.get_mut("view") {
+        close_guarded(view);
+    }
+    let taken = |v: &mut Value, k: &str| match v[k].take() {
+        Value::Array(a) => a,
+        _ => Vec::new(),
+    };
+    if v.get("associatedRefs").is_some() {
+        let (refs, records) = (
+            taken(&mut v, "associatedRefs"),
+            taken(&mut v, "associatedRecords"),
+        );
+        let (refs, records): (Vec<Value>, Vec<Value>) = refs
+            .into_iter()
+            .zip(records)
+            .filter_map(|(r, record)| match asked(r["uri"].as_str()?) {
+                Asked::Public(c) => Some((r, compat::compat_value(&c, record))),
+                Asked::Closed | Asked::NotARecord => None,
+            })
+            .unzip();
+        v["associatedRefs"] = refs.into();
+        v["associatedRecords"] = records.into();
+    }
+    Ok(v)
+}
+
+/// The caller's `atproto-accept-labelers`, joined as one header.
+fn accept_labelers(headers: &HeaderMap) -> Result<Option<HeaderValue>, XrpcError> {
+    let all: Vec<&[u8]> = headers
+        .get_all(ACCEPT_LABELERS)
+        .iter()
+        .map(HeaderValue::as_bytes)
+        .collect();
+    if all.is_empty() {
+        return Ok(None);
+    }
+    let bad = || XrpcError::invalid_request("the atproto-accept-labelers header is not usable");
+    let joined = all.join(&b", "[..]);
+    if joined.len() > MAX_LABELERS_BYTES {
+        return Err(bad());
+    }
+    HeaderValue::from_bytes(&joined)
+        .map(Some)
+        .map_err(|_| bad())
+}
+
+/// The `uri` and `cid` parameters, neither given empty.
+fn record_params(p: &Params) -> Result<(&str, Option<&str>), XrpcError> {
+    if p.has_empty("cid") {
+        return Err(XrpcError::invalid_request("cid must be a CID"));
+    }
+    let uri = p
+        .one("uri")
+        .ok_or_else(|| XrpcError::invalid_request("uri is required"))?;
+    Ok((uri, p.one("cid")))
+}
+
+fn answer(r: Result<Value, XrpcError>) -> Response {
+    match r {
+        Ok(v) => axum::Json(v).into_response(),
+        Err(e) => e.into_response(),
+    }
+}
+
+/// `GET /xrpc/app.bsky.feed.getPostVersions`.
+async fn get_post_versions(
+    State(st): State<AppState>,
+    headers: HeaderMap,
+    RawQuery(q): RawQuery,
+) -> Response {
+    answer(
+        async {
+            let c = caller(&st, &headers, GET_POST_VERSIONS).await?;
+            require(c.role, Permission::CasesView)?;
+            let p = Params::parse(q.as_deref());
+            post_versions(&st, record_params(&p)?.0).await
+        }
+        .await,
+    )
+}
+
+/// `GET /xrpc/app.bsky.unspecced.getAtmosphereRecordView`.
+async fn get_atmosphere_record_view(
+    State(st): State<AppState>,
+    headers: HeaderMap,
+    RawQuery(q): RawQuery,
+) -> Response {
+    answer(
+        async {
+            let c = caller(&st, &headers, GET_ATMOSPHERE_RECORD_VIEW).await?;
+            require(c.role, Permission::CasesView)?;
+            let p = Params::parse(q.as_deref());
+            let (uri, cid) = record_params(&p)?;
+            let labelers = accept_labelers(&headers)?;
+            atmosphere_record_view(&st, uri, cid, labelers.as_ref()).await
+        }
+        .await,
+    )
+}
+
+/// The two methods' routes.
+pub fn routes() -> Router<AppState> {
+    Router::new()
+        .route(
+            &format!("/xrpc/{GET_POST_VERSIONS}"),
+            get(get_post_versions),
+        )
+        .route(
+            &format!("/xrpc/{GET_ATMOSPHERE_RECORD_VIEW}"),
+            get(get_atmosphere_record_view),
+        )
+}
+
+#[cfg(test)]
+mod tests;

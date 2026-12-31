@@ -12,6 +12,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **`tools.ozone.report.getStatGroupDetails`**: how many reports came in for
   each reason, over up to 120 days, for one queue, one moderator, some
   reasons or everything.
+- **An edited post's earlier versions.** `app.bsky.feed.getPostVersions`
+  lists them, and `getRecord` with a `cid` finds one cairn didn't capture.
+  Public posts only.
+- **`app.bsky.unspecced.getAtmosphereRecordView`**: a preview of a record from
+  another app, such as an article. Public records only.
 
 ## 0.3.4 - 2026-12-31
 
