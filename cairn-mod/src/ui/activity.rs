@@ -503,6 +503,8 @@ pub struct ActivityRowsTemplate<'a> {
     pub next: Option<String>,
     /// The filters in use as the save form carries them; empty when none is.
     pub save: Vec<(&'static str, &'a str)>,
+    /// The member's saved filters; none on a batch's own page.
+    pub saved: Vec<filters::Saved>,
 }
 
 /// The Activity screen.
@@ -557,7 +559,7 @@ pub struct ActivityTemplate<'a> {
     pub next: Option<String>,
     /// The filters in use as the save form carries them; empty when none is.
     pub save: Vec<(&'static str, &'a str)>,
-    /// The member's saved filters.
+    /// The member's saved filters; none on a batch's own page.
     pub saved: Vec<filters::Saved>,
 }
 
@@ -673,6 +675,16 @@ async fn screen(
         .filter(|(_, v)| batch_page.is_empty() && !v.is_empty())
         .copied()
         .collect();
+    // In the part a swap replaces, so "in use" follows the filters.
+    let saved = if batch_page.is_empty() {
+        let now = href("", &pairs);
+        match filters::list(st, &s, now.trim_start_matches('?')).await {
+            Ok(v) => v,
+            Err(e) => return Error::from(e).into_response(),
+        }
+    } else {
+        Vec::new()
+    };
     if is_swap(headers) {
         return no_store(render(
             StatusCode::OK,
@@ -688,14 +700,10 @@ async fn screen(
                 first,
                 next,
                 save,
+                saved,
             },
         ));
     }
-    let now = href("", &pairs);
-    let saved = match filters::list(st, &s, now.trim_start_matches('?')).await {
-        Ok(v) => v,
-        Err(e) => return Error::from(e).into_response(),
-    };
     let status = match StatusView::gather(&st.pool, &st.status).await {
         Ok(v) => v,
         Err(e) => return Error::from(e).into_response(),

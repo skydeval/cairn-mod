@@ -295,8 +295,16 @@ impl HttpDiverter {
         let opened = self
             .media
             .open_following(&Self::get_blob_url(pds, did, cid), None, GET_BLOB_HEADERS)
-            .await
-            .map(|o| o.response);
+            .await;
+        // Object storage's 400 is about the redirect's signature, which the
+        // next attempt asks for anew.
+        if let Ok(o) = &opened
+            && o.redirected
+            && o.response.status().as_u16() == 400
+        {
+            return Attempt::refused(true, "getBlob: status 400 after a redirect".to_owned());
+        }
+        let opened = opened.map(|o| o.response);
         let resp = match opened {
             Ok(r)
                 if r.status().as_u16() == 200

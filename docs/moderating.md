@@ -173,8 +173,9 @@ Activity with the same filters and with reports and hosting changes shown.
 
 **Who is online** lists the members of this labeler's team who were active in
 the last few minutes (five, unless your operator changed it): they acted on
-something, worked on a report, have a report open now, or just signed in. **Tell
-your moderators it exists.**
+something, worked on a report, have a report open now, or just signed in. A takedown they
+scheduled earlier doesn't list them when it runs. **Tell your moderators it
+exists.**
 
 Only the team sees it. It says who, never when, where from, or what someone
 opened, and cairn records nothing extra for it: a member who is only reading
@@ -532,7 +533,7 @@ Workspace, and list and cancel schedules on the **Scheduled** screen.
   notification and any strike. It is attributed to whoever scheduled it.
 - When the box to also close the account's open reports is ticked
   (`acknowledgeAccountSubjects`), they close when the takedown happens, not
-  before. Assigned and escalated ones stay open.
+  before. Assigned, escalated and claimed ones stay open.
 - **Through the API, a schedule can close reports when it is made**
   (`reportAction`; cairn's own screens don't offer it): only reports on the
   account itself, never on its posts or chats, and never an appeal. Until the
@@ -981,7 +982,9 @@ no content, and are never purged.
 - **Moderator history** (it needs `stats.moderators`) lists what one member
   did, newest first: their moderation events and their work on reports,
   with their notes. Choose a period, or a start and an end or length in UTC,
-  and the types to list. Automated work is left out. It never shows what a
+  and the types to list. Automated work is left out. What a schedule of theirs
+  did when it ran is marked "Scheduled earlier". The figures above the list
+  count the reports assigned to the member, whoever closed them. It never shows what a
   post says, or which posts the member opened.
 - **No figures exist for days before statistics were first computed**, or
   for days when the service was stopped. Recompute the days you want.

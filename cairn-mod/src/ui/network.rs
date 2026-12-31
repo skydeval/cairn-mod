@@ -461,8 +461,10 @@ async fn reports_by_version(
 pub struct ProfileLink {
     /// Its title, else its host, else empty.
     pub title: String,
-    /// The address as it was given.
+    /// The address: as it opens, or as it was given when it is no link.
     pub url: String,
+    /// The link's host, or empty.
+    pub host: String,
     /// It as a link, or empty.
     pub href: String,
     /// What to be careful about.
@@ -497,9 +499,14 @@ fn profile_links(did: &str, v: &Value) -> Vec<ProfileLink> {
                 .and_then(|u| u.host_str().map(str::to_owned))
                 .unwrap_or_default();
             let own = format!("at://{did}/app.bsky.actor.link/");
+            let href = app_record::web_link(&url);
             ProfileLink {
-                title: if title.is_empty() { host } else { title },
-                href: app_record::web_link(&url),
+                title: if title.is_empty() {
+                    host.clone()
+                } else {
+                    title
+                },
+                host: if href.is_empty() { String::new() } else { host },
                 warnings: app_record::url_warnings(&url),
                 record: l["uri"]
                     .as_str()
@@ -507,7 +514,8 @@ fn profile_links(did: &str, v: &Value) -> Vec<ProfileLink> {
                     .and_then(super::subject::parse_subject)
                     .map(|s| super::nav::subject_link(&s))
                     .unwrap_or_default(),
-                url,
+                url: if href.is_empty() { url } else { href.clone() },
+                href,
             }
         })
         .collect()

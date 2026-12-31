@@ -25,6 +25,20 @@
 
 pub mod schedule;
 
+/// Whether event `e` (a table alias) was written by a schedule when it ran:
+/// its takedown, or that takedown's email. Its `created_by` is whoever
+/// scheduled it.
+#[must_use]
+pub fn fired_sql(e: &str) -> String {
+    format!(
+        "(({e}.action = 'modEventTakedown' AND EXISTS (
+             SELECT 1 FROM scheduled_action fired WHERE fired.execution_event_id = {e}.id))
+          OR ({e}.action = 'modEventEmail' AND coalesce({e}.comment, '') IN ('{}', '{}')))",
+        crate::workers::scheduler::EMAIL_DELIVERED,
+        crate::workers::scheduler::EMAIL_FAILED,
+    )
+}
+
 #[cfg(test)]
 mod tests;
 

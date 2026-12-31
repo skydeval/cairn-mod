@@ -425,7 +425,7 @@ async fn no_action_subjects(
 const TAGGED_SHOWN: usize = 20;
 
 /// The refusal of a batch that [`no_action_subjects`] stop.
-fn no_action_refusal(tagged: &[String]) -> String {
+fn no_action_refusal(tagged: &[String], continued: bool) -> String {
     let named = tagged
         .iter()
         .take(TAGGED_SHOWN)
@@ -436,8 +436,13 @@ fn no_action_refusal(tagged: &[String]) -> String {
         0 => String::new(),
         n => format!(" and {n} more"),
     };
+    let sent = if continued {
+        "Nothing more was sent."
+    } else {
+        "Nothing was sent."
+    };
     format!(
-        "Nothing more was sent. The workspace holds subjects tagged no-action, or whose account \
+        "{sent} The workspace holds subjects tagged no-action, or whose account \
          is: {named}{more}. Remove them and check the rest of the list, then try again."
     )
 }
@@ -1060,6 +1065,7 @@ async fn run_chunk(
         let mut raw = RawAction {
             kind: Some(TAKEDOWN_TYPE.to_owned()),
             comment: f.text("comment"),
+            acknowledge_account_subjects: f.on("cascade").then_some(true),
             ..RawAction::default()
         };
         if let Err(m) = scheduled_strikes(st, b.labeler, f, &mut raw, start).await? {
@@ -1520,7 +1526,7 @@ async fn submit_chunk(st: UiState, headers: HeaderMap, body: Bytes, email: bool)
                 return no_store(page(
                     StatusCode::BAD_REQUEST,
                     "refused",
-                    &no_action_refusal(&tagged),
+                    &no_action_refusal(&tagged, continued),
                 ));
             }
             Err(e) => return Error::from(e).into_response(),

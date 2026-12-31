@@ -5,7 +5,7 @@
 //! `cases.view` on the labeler: each sees its own team.
 //!
 //! **From what cairn keeps already.** A member is listed for a moderation
-//! event or their own work on a report within `[team] online_window_secs`, a
+//! event (not one a schedule or an automated tool made for them) or their own work on a report within `[team] online_window_secs`, a
 //! report they have open now (the viewers a report's page shows), or a
 //! sign-in as this labeler within that time. Nothing is recorded for this page.
 //! The openings log is not read: what a member opened is never told here.
@@ -55,7 +55,9 @@ async fn members(
     excluded: &[String],
     window_secs: u32,
 ) -> Result<Vec<String>, sqlx::Error> {
-    sqlx::query_scalar(
+    // What a schedule of theirs did when it ran is not them acting now.
+    let fired = crate::model::scheduled::fired_sql("e");
+    sqlx::query_scalar(&format!(
         "WITH now AS (SELECT t.at, t.at - make_interval(secs => $5) AS since
                       FROM (SELECT clock_timestamp() AS at) t)
          SELECT m.did FROM member_effective m CROSS JOIN now
@@ -65,7 +67,9 @@ async fn members(
            AND (m.did = $6
              OR EXISTS (SELECT 1 FROM moderation_event e
                         WHERE e.created_by = m.did AND e.created_at >= now.since
-                          AND e.labeler_id = ANY($2))
+                          AND e.labeler_id = ANY($2)
+                          AND coalesce(e.mod_tool_json #>> '{{meta,isAutomated}}', '') <> 'true'
+                          AND NOT {fired})
              OR EXISTS (SELECT 1 FROM report_activity a
                         WHERE a.created_by = m.did AND NOT a.is_automated
                           AND a.created_at >= now.since AND a.labeler_id = ANY($2))
@@ -75,8 +79,8 @@ async fn members(
              OR EXISTS (SELECT 1 FROM ui_session u
                         WHERE u.did = m.did AND u.created_at >= now.since
                           AND u.expires_at > now.at AND u.labeler_id = ANY($2)))
-         ORDER BY m.did LIMIT $7",
-    )
+         ORDER BY m.did LIMIT $7"
+    ))
     .bind(s.labeler_id)
     .bind(s.row_ids())
     .bind(service)

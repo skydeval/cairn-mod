@@ -163,14 +163,17 @@ impl Lines<'_> {
     }
 
     fn url(&mut self, name: &'static str, s: &str) {
-        self.put(name, s);
+        // The address as it opens: written raw, a direction mark in it could
+        // draw it as another.
+        let href = web_link(s);
+        self.put(name, if href.is_empty() { s } else { &href });
         if let Some(l) = self.out.last_mut().filter(|l| l.name == name) {
-            l.href = web_link(s);
+            l.href = href;
         }
     }
 
-    /// A record this one names, linking to its subject screen when it is a
-    /// public one.
+    /// A record this one names, linking to its subject screen, which decides
+    /// what the member may read.
     fn record(&mut self, name: &'static str, uri: &str) {
         self.put(name, uri);
         if let Some(l) = self.out.last_mut().filter(|l| l.name == name) {

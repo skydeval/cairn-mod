@@ -244,6 +244,8 @@ pub struct Entry {
     pub href: String,
     /// "Report #12", or the subject.
     pub about: String,
+    /// What a schedule of theirs did when it ran.
+    pub scheduled: bool,
     /// The rest.
     pub what: What,
 }
@@ -259,6 +261,7 @@ fn entry(item: &Item, privacy: Privacy) -> Entry {
                 title: line.name.clone(),
                 href: nav::subject_link(&e.key.view_subject(&e.meta)),
                 about: subject.clone(),
+                scheduled: false,
                 what: What::Event(Box::new(line)),
             }
         }
@@ -285,10 +288,40 @@ fn entry(item: &Item, privacy: Privacy) -> Entry {
                 title: kind.map_or_else(|| a.activity_type.clone(), |k| activity_name(k).into()),
                 href: format!("/ui/reports/{}", a.report_id),
                 about: format!("Report #{}", a.report_id),
+                scheduled: false,
                 what: What::Activity(Box::new(line), outcome, action),
             }
         }
     }
+}
+
+/// The page's entries, those a schedule wrote marked.
+async fn entries(
+    pool: &sqlx::PgPool,
+    rows: &[Item],
+    privacy: Privacy,
+) -> Result<Vec<Entry>, sqlx::Error> {
+    let ids: Vec<i64> = rows
+        .iter()
+        .filter_map(|i| match i {
+            Item::Event(e, _) => Some(e.id),
+            Item::Activity(..) => None,
+        })
+        .collect();
+    let fired: Vec<i64> = sqlx::query_scalar(&format!(
+        "SELECT e.id FROM moderation_event e WHERE e.id = ANY($1) AND {}",
+        crate::model::scheduled::fired_sql("e")
+    ))
+    .bind(&ids)
+    .fetch_all(pool)
+    .await?;
+    Ok(rows
+        .iter()
+        .map(|i| Entry {
+            scheduled: matches!(i, Item::Event(e, _) if fired.contains(&e.id)),
+            ..entry(i, privacy)
+        })
+        .collect())
 }
 
 /// A member's summary.
@@ -471,7 +504,7 @@ async fn show(
             sizes: SIZES.map(|n| (n, n == f.limit)).to_vec(),
             totals,
             umbrae: s.umbrae.is_some(),
-            entries: found.rows.iter().map(|i| entry(i, privacy)).collect(),
+            entries: entries(&st.pool, &found.rows, privacy).await?,
             newest: f
                 .cursor
                 .as_ref()
@@ -502,7 +535,7 @@ async fn totals(
     let wanted = ((last.min(now.date_naive()) - first).num_days() + 1).max(0);
     Ok(Totals {
         cards: vec![
-            card("Reports closed", count(t.closed)),
+            card("Assigned reports closed", count(t.closed)),
             card("Actioned", count(t.actioned)),
             card("Action rate", percent(t.action_rate)),
             card("Escalated", count(t.escalated)),

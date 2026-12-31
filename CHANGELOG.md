@@ -71,8 +71,6 @@ backup you made before upgrading. See
   answers with a redirect, cairn follows it, so the media shows and can be
   diverted. At most 5 redirects, to https names at public addresses only, and
   nothing secret is sent along.
-- The stock UI's activity-type filter on a moderator's history
-  found no moderation events.
 
 ### Changed
 
@@ -88,11 +86,13 @@ backup you made before upgrading. See
   the report you are on**, when it is assigned, escalated, claimed or of another type.
 - **`acknowledgeAccountSubjects` closes reports too**, as in Ozone: the
   account's open reports, and those on its posts and chats, close with the
-  acknowledge or takedown. Assigned and escalated ones stay open. In the
+  acknowledge or takedown. Assigned, escalated and claimed ones stay open. In the
   panels it is the box that used to say "Also acknowledge the account's
   records". A scheduled takedown now does it too, when it happens; before, it
-  ignored the box. **Schedules already waiting with the box ticked will do
-  it.** See [Moderating](docs/moderating.md#actions).
+  ignored the box. **A schedule already waiting that was sent with
+  `acknowledgeAccountSubjects`, by the stock UI or the API, will do it. One
+  made in cairn's Workspace never kept the box: cancel it and make it again
+  if you want it.** See [Moderating](docs/moderating.md#actions).
 - **`scheduleAction` now acts on `reportAction`**, which it used to ignore. An
   id that isn't an open report on the account itself, or is an appeal, puts
   that account in `failed`, and nothing is scheduled for it.
@@ -118,6 +118,8 @@ backup you made before upgrading. See
 - **`queryStatuses` gives an account's real hosting status**, and its hosting
   filters work.
 - **Gallery posts show their pictures.**
+- **The stock UI's activity-type filter on a moderator's history** finds
+  moderation events again.
 
 ## 0.3.4 - 2026-12-31
 

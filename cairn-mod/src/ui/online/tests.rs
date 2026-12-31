@@ -12,13 +12,14 @@ const VIEWS: &str = "did:plc:onlineviewszaaaaaaaaaaaa";
 const SIGNED: &str = "did:plc:onlinesignedzaaaaaaaaaaa";
 const LONG_AGO: &str = "did:plc:onlinelongagozaaaaaaaaaa";
 const OPENED: &str = "did:plc:onlineopenedzaaaaaaaaaaa";
+const SCHEDULED: &str = "did:plc:onlinescheduledzaaaaaaaa";
 const OUTSIDER: &str = "did:plc:onlineoutsiderzaaaaaaaaa";
 
 #[crate::testing::cairn_test]
 async fn the_page_lists_the_teams_recent_members(pool: PgPool) {
     let e = env(&pool, false).await;
     let t = signed_in_as(&pool, TRIAGE, Role::Triage).await;
-    for did in [ACTED, VIEWS, SIGNED, LONG_AGO, OPENED] {
+    for did in [ACTED, VIEWS, SIGNED, LONG_AGO, OPENED, SCHEDULED] {
         add_member(&pool, did, Role::Moderator).await.unwrap();
     }
     let (report, event) = ReportFixture::new(&TestSubject::account(OUTSIDER))
@@ -33,6 +34,26 @@ async fn the_page_lists_the_teams_recent_members(pool: PgPool) {
             .insert(&pool)
             .await;
     }
+    // A takedown and its email, scheduled days ago, that ran just now.
+    let ran = EventFixture::new("modEventTakedown", &TestSubject::account(OUTSIDER))
+        .by(SCHEDULED)
+        .insert(&pool)
+        .await;
+    EventFixture::new("modEventEmail", &TestSubject::account(OUTSIDER))
+        .by(SCHEDULED)
+        .comment(crate::workers::scheduler::EMAIL_DELIVERED)
+        .insert(&pool)
+        .await;
+    run(
+        &format!(
+            "INSERT INTO scheduled_action (labeler_id, action, did, execute_at, created_by,
+                                           created_at, updated_at, status, execution_event_id)
+             VALUES (1, 'takedown', '{OUTSIDER}', clock_timestamp(), $1, clock_timestamp(),
+                     clock_timestamp(), 'executed', {ran})"
+        ),
+        SCHEDULED,
+    )
+    .await;
     run(
         "UPDATE moderation_event SET created_at = clock_timestamp() - interval '1 hour'
          WHERE created_by = $1",
@@ -80,7 +101,7 @@ async fn the_page_lists_the_teams_recent_members(pool: PgPool) {
     for did in [TRIAGE, ACTED, VIEWS, SIGNED] {
         assert!(list.contains(did), "{did}: {list}");
     }
-    for did in [LONG_AGO, OPENED, OUTSIDER] {
+    for did in [LONG_AGO, OPENED, OUTSIDER, SCHEDULED] {
         assert!(!list.contains(did), "{did}: {list}");
     }
     assert_eq!(list.matches("<li>").count(), 4);

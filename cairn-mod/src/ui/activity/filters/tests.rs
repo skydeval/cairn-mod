@@ -54,6 +54,16 @@ async fn a_filter_is_saved_opened_and_deleted_by_its_member_alone(pool: PgPool) 
         )),
         "{html}"
     );
+    // Pressing Filter swaps the results alone: "in use" goes with them.
+    for (filters, used) in [(query, true), ("type=modEventTag", false)] {
+        let (_, html) = e.swap(&format!("/ui/activity?{filters}"), &t).await;
+        assert!(
+            html.starts_with("<section id=\"activity-results\""),
+            "{html}"
+        );
+        assert!(html.contains("Spam &"), "{html}");
+        assert_eq!(html.contains("aria-current"), used, "{html}");
+    }
     // The same name again replaces it.
     let again = [csrf, ("name", "Spam & <b>labels</b>"), ("tag", "x")];
     assert_eq!(e.post(SAVE_PATH, &t, &again).await.0, 303);

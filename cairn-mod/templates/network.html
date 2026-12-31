@@ -22,7 +22,7 @@
 {% if !next.is_empty() %}<p class="activity-more"><a class="next" href="{{ next }}">Next page</a></p>{% endif %}
 {% when Body::Links with (links) %}
 {% if links.is_empty() %}<p class="empty">No links on this profile.</p>{% else %}<ul class="profile-links">{% for l in links %}<li><p class="app-title"><strong><bdi>{% if l.title.is_empty() %}No title{% else %}{{ l.title }}{% endif %}</bdi></strong></p>
-<p>{% if l.href.is_empty() %}<bdi>{{ l.url }}</bdi>{% else %}<a href="{{ l.href }}" rel="noopener noreferrer nofollow" target="_blank"><bdi>{{ l.url }}</bdi></a>{% endif %}</p>
+<p>{% if l.href.is_empty() %}<bdi>{{ l.url }}</bdi>{% else %}<a href="{{ l.href }}" rel="noopener noreferrer nofollow" target="_blank"><bdi>{{ l.url }}</bdi></a> <span class="muted">Host: <bdi>{{ l.host }}</bdi></span>{% endif %}</p>
 {% if !l.warnings.is_empty() %}<ul class="app-warnings">{% for w in l.warnings %}<li><strong>Careful:</strong> {{ w }}</li>{% endfor %}</ul>{% endif %}
 {% if !l.record.is_empty() %}<p><a href="{{ l.record }}">Review this link's record</a></p>{% endif %}</li>{% endfor %}</ul>{% endif %}
 {% when Body::Versions with (versions, more) %}

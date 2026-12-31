@@ -389,9 +389,11 @@ async fn chunks_and_scheduled(pool: PgPool) {
     assert!(at <= before + chrono::TimeDelta::hours(24) + chrono::TimeDelta::minutes(1));
     assert_eq!(data["modTool"]["name"], TOOL);
     assert!(data.get("durationInHours").is_none(), "permanent");
+    assert!(data.get("acknowledgeAccountSubjects").is_none(), "unticked");
     // Randomized: an 8-hour window.
     let mut f = sched(&m.csrf, B);
     f.push(("randomize".to_owned(), "on".to_owned()));
+    f.push(("cascade".to_owned(), "on".to_owned()));
     let refs: Vec<(&str, &str)> = f.iter().map(|(k, v)| (k.as_str(), v.as_str())).collect();
     e.post(SUBMIT_PATH, &m, &refs).await;
     let (after, until): (
@@ -403,6 +405,15 @@ async fn chunks_and_scheduled(pool: PgPool) {
         .await
         .unwrap();
     assert_eq!(until.unwrap() - after.unwrap(), chrono::TimeDelta::hours(8));
+    let cascades: bool = sqlx::query_scalar(
+        "SELECT (event_data->>'acknowledgeAccountSubjects')::boolean
+         FROM scheduled_action WHERE did = $1",
+    )
+    .bind(B)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert!(cascades, "the box is kept for when it fires");
 }
 
 /// The screen: Scheduled is offered only when every listed subject is an
