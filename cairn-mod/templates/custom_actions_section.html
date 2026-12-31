@@ -1,0 +1,6 @@
+<section class="card custom-actions">
+<h2>Custom actions</h2>
+<p class="muted">Your team's own steps for a report like this one. Each opens a preview first; nothing runs until you confirm.</p>
+<ul class="item-list">{% for o in offers %}<li class="custom-action"><a class="button secondary" href="{{ o.href }}">{{ o.name }}</a>{% if !o.help.is_empty() %} <span class="muted custom-action-help">{{ o.help }}</span>{% endif %}</li>
+{% endfor %}</ul>
+</section>

@@ -67,7 +67,8 @@
 //! `com.atproto.moderation.createReport` and
 //! `tools.ozone.moderation.emitEvent` are their own routers,
 //! [`create_report::routes`] and [`emit_event::routes`], merged onto this one
-//! by `cairn serve`, since they carry the intake's upstream clients.
+//! by `cairn serve`, since they carry the intake's upstream clients; so is
+//! `emitEvents` ([`emit_events::routes`]).
 //!
 //! **Auth.** A `tools.ozone.*` call carries a PDS-proxied service JWT:
 //! [`caller`] verifies it for the method's NSID and looks the issuer
@@ -86,6 +87,7 @@ pub mod direct_moderation;
 pub mod direct_report;
 pub mod discovery;
 pub mod emit_event;
+pub mod emit_events;
 pub mod get_subjects;
 pub mod hosts;
 pub mod inbox;

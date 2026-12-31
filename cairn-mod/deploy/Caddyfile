@@ -17,12 +17,15 @@
 # - subscribeLabels' WebSocket upgrade passes through reverse_proxy as is.
 # - Long requests (@long) get a 200 s read timeout, set explicitly so the
 #   bound is stated: emitEvent and cairn's email form posts (a send is
-#   bounded at about 146 s plus its transaction), and refreshStats
+#   bounded at about 146 s plus its transaction), emitEvents (up to 100
+#   subjects), and refreshStats
 #   and cairn's stats refresh form (synchronous, slower the older the
-#   days), and the workspace's chunk posts (up to 50 events each).
+#   days), the workspace's chunk posts (up to 50 events each), and a custom
+#   action's run (no step starts after 60 s, and one can take a while).
 #   Every other route keeps Caddy's defaults.
 #   /ui/email/* is the email forms' posts, /ui/analytics/refresh the stats
-#   refresh form and /ui/workspace/run/* the workspace's chunks.
+#   refresh form, /ui/workspace/run/* the workspace's chunks and
+#   /ui/custom-actions/run the custom actions.
 # - The primary labeler's two identities: {$CAIRN_DOMAIN} is its public
 #   identity and cairn's service identity ([service] public_url);
 #   {$CAIRN_KRYPHOCRON_DOMAIN} is its kryphocron twin ([kryphocron_labeler]
@@ -87,7 +90,7 @@
 	log_skip /ui/media/kryphocron/*
 	log_skip /ui/media/umbrae/*
 
-	@long path /xrpc/tools.ozone.moderation.emitEvent /xrpc/tools.ozone.report.refreshStats /ui/email/* /ui/analytics/refresh /ui/workspace/run/*
+	@long path /xrpc/tools.ozone.moderation.emitEvent /xrpc/tools.ozone.moderation.emitEvents /xrpc/tools.ozone.report.refreshStats /ui/email/* /ui/analytics/refresh /ui/workspace/run/* /ui/custom-actions/run
 	handle @long {
 		reverse_proxy cairn:8080 {
 			transport http {
@@ -118,7 +121,7 @@
 # eu.cairn.example {
 #	header Strict-Transport-Security "max-age=31536000; includeSubDomains"
 #
-#	@long path /xrpc/tools.ozone.moderation.emitEvent /xrpc/tools.ozone.report.refreshStats
+#	@long path /xrpc/tools.ozone.moderation.emitEvent /xrpc/tools.ozone.moderation.emitEvents /xrpc/tools.ozone.report.refreshStats
 #	handle @long {
 #		reverse_proxy cairn:8080 {
 #			transport http {

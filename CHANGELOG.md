@@ -45,6 +45,19 @@ backup you made before upgrading. See
   **`closeReports` takes `reportId` and `actionEventId`**: close the report
   you are looking at with the others, and link reports to an action already
   taken.
+- **`tools.ozone.moderation.emitEvents`** takes one action on up to 100
+  subjects, as the stock UI's workspace sends it with "Batch requests" on. If
+  you run your own proxy, give the route 200 seconds as the new templates do.
+  See [Integrations](docs/integrations.md#one-action-on-many-subjects).
+- **Chat messages can be taken down**, as in Ozone: cairn records it, with its
+  reports and strikes, and it can be reversed. The chat service still shows
+  the message. See [Moderating](docs/moderating.md#chat).
+- **Custom actions.** Write your team's own list of steps under Configure, and
+  run it from a report with one confirmation, after a preview of what it will
+  do. Each step runs with your own permissions. They are stored in Ozone's
+  format, so they work in both UIs. If you run your own proxy, give
+  `/ui/custom-actions/run` 200 seconds. See
+  [Moderating](docs/moderating.md#custom-actions).
 - **A divert closes its reports** with the takedown that follows it. Before,
   its `reportAction` did nothing.
 - **A scheduled takedown can close the account's reports when it is made**

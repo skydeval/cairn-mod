@@ -472,6 +472,32 @@ subjectBlobCids?, reportAction?, scheduling?}`. `event` is read as
 Email, diverts, credential revocations and age-assurance overrides stay in
 cairn's own screens.
 
+## One action on many subjects
+
+`tools.ozone.moderation.emitEvents` `{event, subjects, createdBy, modTool?}`
+takes one event on up to 100 subjects. Each entry of `subjects` is `{subject,
+subjectBlobCids?, externalId?, reportAction?}`, and is handled as one
+`emitEvent`: the same checks, and its own success or failure. The answer is
+`{events, failedEvents}`, each in the order you sent them. A failed entry is
+`{error, errorName?, subject}`, and nothing was written for it unless the
+error says so.
+
+- **Types:** takedown, reverseTakedown, acknowledge, label, tag, report,
+  resolveAppeal, email and `revokeAccountCredentialsEvent`. Any other is
+  `UnsupportedEvent`.
+- **The whole request is refused**, with nothing written, for no subjects
+  (`EmptySubjects`), one named twice (`DuplicateSubjects`), a label value with a
+  space, comma, semicolon or quote (`InvalidLabel`), a label from somebody who
+  may not label, a protected tag the caller may not change, and anything else
+  wrong with the event itself. So is a field cairn doesn't act on, such as
+  `isReporterMuted` on a report.
+- **`createdBy`** must be the caller's own DID.
+- **Time.** cairn runs 8 subjects at once, over all these requests together.
+  After about two minutes it starts no more, and the rest come back as
+  `NotAttempted`: send them again. Emails all start in the first few seconds or
+  not at all.
+- Umbrae posts are refused one by one, as on `emitEvent`.
+
 ## Closing reports with an action
 
 `reportAction` on `emitEvent` and `emitDirectEvent` closes reports in the
@@ -776,7 +802,7 @@ What is served:
 |---|---|
 | `com.atproto.moderation` | `createReport` |
 | `com.atproto.label` | `queryLabels`, `subscribeLabels` (on every labeler host) |
-| `tools.ozone.moderation` | `emitEvent`, `queryEvents`, `getEvent`, `queryStatuses`, `getRecord(s)`, `getRepo(s)`, `searchRepos`, `getSubjects`, `scheduleAction`, `listScheduledActions`, `cancelScheduledActions`, `getAccountPreferences`, `getReporterStats`, `getAccountTimeline` |
+| `tools.ozone.moderation` | `emitEvent`, `emitEvents`, `queryEvents`, `getEvent`, `queryStatuses`, `getRecord(s)`, `getRepo(s)`, `searchRepos`, `getSubjects`, `scheduleAction`, `listScheduledActions`, `cancelScheduledActions`, `getAccountPreferences`, `getReporterStats`, `getAccountTimeline` |
 | `tools.ozone.report` | `queryReports`, `getReport`, `getLatestReport`, `createActivity`, `listActivities`, `queryActivities`, `closeReports`, `closeReport`, `queryModeratorActivity`, `assignModerator`, `unassignModerator`, `getAssignments`, `reassignQueue`, `getLiveStats`, `getHistoricalStats`, `getStatGroupDetails`, `refreshStats` |
 | `tools.ozone.queue` | `listQueues`, `createQueue`, `updateQueue`, `deleteQueue`, `routeReports`, `assignModerator`, `unassignModerator`, `getAssignments` |
 | `tools.ozone.inbox` | the reporter's and author's inbox, with `appealActionedSubject`; a push worker's `claimPushNotifications`, `ackPushNotifications` and `getPushPreference` (see [Push notifications](#push-notifications)) |
@@ -840,6 +866,12 @@ Where cairn differs from Ozone:
   field clears it. The exception is the protected tags, the policies and the
   severity levels: only a holder of `settings` can write them, as on the
   Configure screen. Ozone lets any member write one that isn't set yet.
+- **Custom actions** are the setting `tools.ozone.setting.customActions`, in
+  Ozone's format, so both UIs show the same ones. Its `managerRole` must be
+  admin, and cairn refuses a value that isn't valid. cairn runs the steps on
+  the server, and names them in `modTool`: `cairn-ui/custom-action/<id>`, with
+  `batchId`, `workflowId`, `stepId`, `operationId` and `reportId` in `meta`.
+  The stock UI runs its own, in the browser.
 - **Handing over a setting.** No one can hand a setting to a role above
   their own.
 

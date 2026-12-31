@@ -16,6 +16,10 @@
 //!    fold, one `standingChanged` (`standingRef`), source key
 //!    `moderation-event:<id>:standing`.
 //!
+//! A takedown or reversal of a message takes nothing down, so it writes no
+//! action notification; one that carries strikes runs steps 1 and 3, as the
+//! strikes are the account's. A conversation's writes nothing.
+//!
 //! Every notification's `created_at` is its event's. Acknowledge,
 //! escalate, comment, tag, mute on a record, resolveAppeal and report
 //! events write none.
@@ -79,9 +83,17 @@ pub fn subject_union(subject: &Enforceable, cid: Option<&str>) -> Value {
 
 /// The notified subject of `ev`: its account or record; `None` for a
 /// message or a conversation, judged by the input's kind, for which the
-/// inbox writes nothing.
+/// inbox writes no action.
 fn notified(ev: &Event) -> Option<Enforceable> {
     ev.subject.enforceable()
+}
+
+/// Whether `ev` may only change its account's standing: a message's
+/// takedown or reversal that adds or takes away strikes.
+fn standing_only(ev: &Event) -> bool {
+    matches!(ev.subject.kind(), SubjectKind::Message { .. })
+        && matches!(ev.kind, EventType::Takedown | EventType::ReverseTakedown)
+        && ev.strike_count.is_some_and(|n| n != 0)
 }
 
 /// Whether the event's type reads standing before and after (step 1).
@@ -112,7 +124,7 @@ pub async fn standing_before(
     ev: &Event,
     now: DateTime<Utc>,
 ) -> Result<Option<Standing>, sqlx::Error> {
-    if notified(ev).is_none() || !standing_applies(ev) {
+    if !(standing_only(ev) || notified(ev).is_some() && standing_applies(ev)) {
         return Ok(None);
     }
     Ok(Some(
@@ -138,9 +150,10 @@ pub async fn after_event(
 ) -> Result<usize, sqlx::Error> {
     let did = ev.subject.did();
     let mut written = 0;
-    let Some(subject) = notified(ev) else {
+    let subject = notified(ev);
+    if subject.is_none() && before.is_none() {
         return Ok(0);
-    };
+    }
     // An Umbrae labeler notifies no one: no author may learn of its action.
     if umbrae_gate::umbrae_id_of(conn, ev.labeler_id)
         .await?
@@ -152,13 +165,15 @@ pub async fn after_event(
     if !super::start::started_in(conn, now).await? {
         return Ok(0);
     }
-    if let Some(t) = action_type(
-        ev.kind.action(),
-        subject.uri().is_some(),
-        ev.duration_in_hours,
-        &ev.create_label_vals,
-        &ev.negate_label_vals,
-    ) {
+    if let Some(subject) = subject
+        && let Some(t) = action_type(
+            ev.kind.action(),
+            subject.uri().is_some(),
+            ev.duration_in_hours,
+            &ev.create_label_vals,
+            &ev.negate_label_vals,
+        )
+    {
         let n = NewNotification {
             labeler_id: ev.labeler_id,
             recipient: did,

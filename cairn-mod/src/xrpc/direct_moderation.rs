@@ -444,7 +444,8 @@ fn subject_actions(seen: &Seen, p: &ActionPanel) -> Vec<&'static str> {
     let g = seen.grants;
     let mut out = Vec::new();
     if seen.kind != Kind::Moderation {
-        if g.has(Permission::LabelsApply) && !p.is_message {
+        // A message takes no label; one on a conversation is the account's.
+        if g.has(Permission::LabelsApply) && (!p.is_chat || p.labels_account) {
             out.push("label");
         }
         return out;
@@ -465,7 +466,7 @@ fn subject_actions(seen: &Seen, p: &ActionPanel) -> Vec<&'static str> {
             "resolveAppeal",
         ]);
     }
-    if p.can_takedown && !p.is_message {
+    if p.can_takedown {
         out.extend(["takedown", "reverseTakedown"]);
     }
     if p.can_mute {

@@ -79,17 +79,22 @@ pub(super) async fn signed_in_as(pool: &PgPool, did: &str, role: Role) -> Who {
 /// The UI; with `emit`, over the real `emitEvent` route (intake fakes, as
 /// the action panels' tests).
 pub(super) async fn env(pool: &PgPool, emit: bool) -> Env {
-    env_with(pool, emit, None, None).await
+    env_with(pool, emit, None, None, None).await
+}
+
+/// The UI over the real `emitEvent` route, with a verifier.
+pub(super) async fn env_verifying(pool: &PgPool, ui: verification::VerificationUi) -> Env {
+    env_with(pool, true, None, None, Some(ui)).await
 }
 
 /// The UI over `service` in place of the source clients.
 pub(super) async fn env_serving(pool: &PgPool, service: Arc<dyn service::UiService>) -> Env {
-    env_with(pool, false, None, Some(service)).await
+    env_with(pool, false, None, Some(service), None).await
 }
 
 /// The UI without the emit route, its header and screens reading `mode`.
 pub(super) async fn env_in(pool: &PgPool, mode: Mode) -> Env {
-    env_with(pool, false, Some(mode), None).await
+    env_with(pool, false, Some(mode), None, None).await
 }
 
 async fn env_with(
@@ -97,6 +102,7 @@ async fn env_with(
     emit: bool,
     mode: Option<Mode>,
     given: Option<Arc<dyn service::UiService>>,
+    verifying: Option<verification::VerificationUi>,
 ) -> Env {
     let loaded = config_with("postgres://u@h/d", "/k", "");
     let http = HttpClient::with_policy(FetchPolicy {
@@ -161,8 +167,12 @@ async fn env_with(
     };
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
+    let mut app = router(state);
+    if let Some(ui) = verifying {
+        app = app.layer(axum::Extension(Arc::new(ui)));
+    }
     tokio::spawn(async move {
-        let _ = axum::serve(listener, router(state)).await;
+        let _ = axum::serve(listener, app).await;
     });
     Env {
         _xrpc: xrpc,

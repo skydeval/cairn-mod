@@ -21,6 +21,10 @@ pub fn non_blank(vals: &[String]) -> bool {
     vals.iter().any(|v| !v.trim().is_empty())
 }
 
+/// The public action type of a message takedown: a decision was recorded,
+/// and the message is still where it was. Served with no `scope`.
+pub const ACTION_TAKEN: &str = "actionTaken";
+
 /// The public action type of an event (`action` its stored short name) on a
 /// record or account subject; `None` for an event with none. A takedown of
 /// an account is `accountSuspended` only with a positive `durationInHours`
@@ -35,6 +39,7 @@ pub fn action_type(
 ) -> Option<&'static str> {
     action_type_with(
         action,
+        false,
         record,
         record,
         duration_in_hours,
@@ -47,9 +52,11 @@ pub fn action_type(
 /// `removes_content` (a takedown of anything but an account is
 /// `contentRemoved`) and `restores_content` (a reversal with a subject URI
 /// is `contentRestored`), as Ozone's `publicActionType` and
-/// `latestReportAction` test them.
+/// `latestReportAction` test them. On a `message` a takedown is
+/// [`ACTION_TAKEN`] and its reversal nothing.
 pub fn action_type_with(
     action: &str,
+    message: bool,
     removes_content: bool,
     restores_content: bool,
     duration_in_hours: Option<i32>,
@@ -58,6 +65,8 @@ pub fn action_type_with(
 ) -> Option<&'static str> {
     let record = restores_content;
     Some(match action {
+        "modEventTakedown" if message => ACTION_TAKEN,
+        "modEventReverseTakedown" if message => return None,
         "modEventTakedown" if removes_content => "contentRemoved",
         "modEventTakedown" if duration_in_hours.is_some_and(|h| h > 0) => "accountSuspended",
         "modEventTakedown" => "accountTakedown",
@@ -108,6 +117,9 @@ mod tests {
             t("modEventTakedown", false, None, &[], &[]),
             Some("accountTakedown")
         );
+        let m = |a| action_type_with(a, true, true, false, Some(24), &[], &[]);
+        assert_eq!(m("modEventTakedown"), Some(ACTION_TAKEN));
+        assert_eq!(m("modEventReverseTakedown"), None);
         assert_eq!(
             t("modEventReverseTakedown", true, None, &[], &[]),
             Some("contentRestored")

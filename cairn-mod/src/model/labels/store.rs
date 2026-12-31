@@ -466,7 +466,7 @@ pub async fn emit_for_event_to(
     };
     let mut out = Vec::new();
     match ev.kind {
-        // A conversation's takedown and its reversal write no label.
+        // A chat subject's takedown and its reversal write no label.
         EventType::Takedown => {
             // `durationInHours` 0 is permanent: `!takedown`.
             let val = match &enforceable {
