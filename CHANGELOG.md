@@ -23,6 +23,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **The `no-action` tag** now protects a subject: with a tagged post or account
   in the Workspace, only comments and escalations run. Its screens and cases
   show a warning.
+- **Analytics: your own dates.** The overview takes any range of up to 100
+  days, and a detail steps by day, week, month or quarter.
+- **Analytics: a queue's reports by reason**, on the queue's detail.
+- **Moderator history** lists what one member did in a range you choose:
+  their moderation events and their work on reports. It needs
+  `stats.moderators`.
+- **Fixed:** the stock UI's activity-type filter on a moderator's history
+  found no moderation events.
 
 ## 0.3.4 - 2026-12-31
 

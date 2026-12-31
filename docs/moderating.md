@@ -900,6 +900,17 @@ no content, and are never purged.
   up to 31 days from the reports as they are now (it needs
   `stats.refresh`). A recomputed day can differ from its first figures,
   because a closure counts on the day of the report's current close.
+- **Choose your own dates** on the overview or a detail screen, up to 100
+  days. A detail also steps by day, week, month or quarter. Pending and
+  past-target figures on the overview are always as of now.
+- **A queue's detail** counts its reports by reason. These are counted when
+  you open the page, from the reports that are in the queue now, so they can
+  differ from the daily figures.
+- **Moderator history** (it needs `stats.moderators`) lists what one member
+  did, newest first: their moderation events and their work on reports,
+  with their notes. Choose a period, or a start and an end or length in UTC,
+  and the types to list. Automated work is left out. It never shows what a
+  post says, or which posts the member opened.
 - **No figures exist for days before statistics were first computed**, or
   for days when the service was stopped. Recompute the days you want.
 

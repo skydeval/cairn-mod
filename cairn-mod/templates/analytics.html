@@ -7,12 +7,17 @@
 <h1>Analytics</h1>
 <p class="muted">{{ data.window_label }}{% if !data.updated.is_empty() %} · <span class="updated">{{ data.updated }}</span>{% endif %}</p>
 <nav class="tabs periods" aria-label="Period">{% for p in data.periods %}<a href="{{ p.href }}"{% if p.current %} aria-current="page"{% endif %}>{{ p.name }}</a>{% endfor %}</nav>
+<form method="get" action="/ui/analytics" class="filters compact-filters" aria-label="Custom range" hx-get="/ui/analytics"><input type="hidden" name="period" value="custom"><input type="hidden" name="tab" value="{{ data.tab }}">
+<label>From <input type="date" name="start" value="{{ data.range.0 }}"></label>
+<label>Through <input type="date" name="end" value="{{ data.range.1 }}"></label>
+<button class="secondary">Show range</button>
+</form>
 <nav class="tabs" aria-label="Analytics">{% for t in data.tabs %}<a href="{{ t.href }}"{% if t.current %} aria-current="page"{% endif %}>{{ t.name }}</a>{% endfor %}</nav>
 {% if data.tab == "overview" %}
 {% if data.no_data %}<p class="empty">No data for this period.</p>{% endif %}
 <section class="card overview">
 {% for c in data.cards %}<div class="stat"><span class="l">{{ c.label }}</span><span class="n">{{ c.value }}</span></div>
-{% endfor %}<p class="muted">Pending and past-target figures are as of now. <a href="/ui/analytics/detail?group=aggregate">Details</a></p>
+{% endfor %}<p class="muted">Pending and past-target figures are as of now. <a href="{{ data.details }}">Details</a></p>
 </section>
 {% if let Some(c) = data.chart %}<section class="card chart-card">
 <h2>Daily inbound, closed and pending</h2>
@@ -32,7 +37,7 @@
 <tbody>{% for l in data.lines %}<tr><td class="name"><a href="{{ l.href }}">{{ l.name }}</a></td><td class="num">{{ l.closed }}</td><td class="num">{{ l.actioned }}</td><td class="num">{{ l.escalated }}</td><td class="num">{{ l.avg_handling }}</td></tr>
 {% endfor %}</tbody>
 </table></div>
-<p class="muted">By each report's current permanent assignee.</p>
+<p class="muted">By each report's current permanent assignee. <a href="{{ crate::ui::analytics::HISTORY_PATH }}">What a member did, entry by entry</a></p>
 {% else %}
 <div class="scroll"><table class="queues numbers">
 <thead><tr><th>Queue</th><th class="num">Inbound</th><th class="num">Closed</th><th class="num">Actioned</th><th class="num">Action rate</th><th class="num">Escalated</th><th class="num">Avg resolution</th></tr></thead>

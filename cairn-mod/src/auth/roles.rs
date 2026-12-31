@@ -1042,6 +1042,7 @@ pub const CALL_SITES: &[CallSite] = {
             P::ReindexResolve,
         ),
         site("ui/analytics.rs moderator stats", A, P::StatsModerators),
+        site("ui/analytics/history.rs history", A, P::StatsModerators),
         site("ui/analytics.rs refresh", M, P::StatsRefresh),
         site("ui/configure.rs sets tab", M, P::Sets),
         site(

@@ -251,6 +251,26 @@ pub async fn queue_exists(pool: &PgPool, labeler_id: i64, id: i32) -> Result<boo
     .await
 }
 
+/// Labeler `labeler_id`'s live queue `id`: its name and the reasons it takes.
+///
+/// # Errors
+///
+/// A database error.
+pub async fn queue(
+    pool: &PgPool,
+    labeler_id: i64,
+    id: i32,
+) -> Result<Option<(String, Vec<String>)>, sqlx::Error> {
+    sqlx::query_as(
+        "SELECT name, report_types FROM report_queue
+         WHERE id = $1 AND labeler_id = $2 AND deleted_at IS NULL",
+    )
+    .bind(id)
+    .bind(labeler_id)
+    .fetch_optional(pool)
+    .await
+}
+
 /// What [`breakdown`] counts.
 #[derive(Debug, Clone, Copy)]
 pub struct BreakdownQuery<'a> {

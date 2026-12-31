@@ -78,7 +78,7 @@
 //! `claim`, `unclaim`, `view`, `viewers`, `activity`, `reassign`, `action`,
 //! `resolve` and `no-action` routes, `POST /ui/subject/resolve`, `GET /ui/queues` with its `create`, `update`,
 //! `delete`, `route`, `join` and `leave` posts, `GET /ui/analytics`,
-//! `GET /ui/analytics/detail`, `POST /ui/analytics/refresh`,
+//! `GET /ui/analytics/detail`, `GET /ui/analytics/history`, `POST /ui/analytics/refresh`,
 //! `GET /ui/events` and `GET /ui/events/batch/{batch}` (redirects to
 //! Activity), `GET /ui/team`, `POST /ui/team/role`,
 //! `GET /ui/subject`, `GET /ui/subject/refresh`, `GET /ui/subject/chat`,
@@ -721,6 +721,7 @@ fn routes(state: UiState) -> Router {
         .route("/ui/queues/leave", axum::routing::post(queues::leave))
         .route(analytics::ANALYTICS_PATH, get(analytics::analytics))
         .route(analytics::DETAIL_PATH, get(analytics::detail))
+        .route(analytics::HISTORY_PATH, get(analytics::history))
         .route(
             analytics::REFRESH_PATH,
             axum::routing::post(analytics::refresh),

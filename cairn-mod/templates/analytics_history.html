@@ -1,0 +1,51 @@
+{% extends "screen.html" %}
+{% block title %}moderator history{% endblock %}
+{% block nav %}{% let current = "analytics" %}{% include "nav.html" %}{% endblock %}
+{% block banners %}{% include "status.html" %}{% endblock %}
+{% block eyebrow %}<a href="/ui/analytics?tab=moderators">Analytics</a> · Moderator history{% endblock %}
+{% block content %}
+<p class="back"><a href="/ui/analytics?tab=moderators">← Moderators</a></p>
+<h1>Moderator history</h1>
+<p class="muted">What one member did: their moderation events and their work on reports, newest first. Automated work is left out. Times are UTC.</p>
+<nav class="tabs periods" aria-label="Period">{% for p in periods %}<a href="{{ p.href }}"{% if p.current %} aria-current="page"{% endif %}>{{ p.name }}</a>{% endfor %}</nav>
+<form method="get" action="/ui/analytics/history" class="filters compact-filters" hx-get="/ui/analytics/history"><input type="hidden" name="period" value="custom">
+<label>Member <select name="member" required><option value="">Choose a member</option>
+{% for m in members %}<option value="{{ m.value }}"{% if m.selected %} selected{% endif %}>{{ m.words }}</option>
+{% endfor %}</select></label>
+<label>Start (UTC) <input type="datetime-local" step="any" name="start" value="{{ start }}" required></label>
+<label>End (UTC) <input type="datetime-local" step="any" name="end" value="{{ end }}"></label>
+<label>Or lasting <input type="number" name="duration" min="0" step="any" inputmode="decimal" aria-describedby="history-lasting"></label>
+<label>Unit <select name="unit"><option value="minutes">minutes</option><option value="hours" selected>hours</option><option value="days">days</option></select></label>
+<label>Entries per page <select name="limit">{% for n in sizes %}<option{% if n.1 %} selected{% endif %}>{{ n.0 }}</option>{% endfor %}</select></label>
+<details class="more-filters"{% if chosen > 0 %} open{% endif %}><summary>Types: {% if chosen > 0 %}{{ chosen }} chosen{% else %}all{% endif %}</summary>
+<div class="more-filters-body">
+<fieldset><legend>Work on reports</legend>{% for t in types[0] %}<label><input type="checkbox" name="types" value="{{ t.value }}"{% if t.on %} checked{% endif %}> {{ t.name }}</label>
+{% endfor %}</fieldset>
+<fieldset><legend>Moderation events</legend>{% for t in types[1] %}<label><input type="checkbox" name="types" value="{{ t.value }}"{% if t.on %} checked{% endif %}> {{ t.name }}</label>
+{% endfor %}</fieldset>
+</div></details>
+<button>Show</button>
+</form>
+<p class="hint" id="history-lasting">A length, when given, sets the end from the start. A range is at most 100 days.</p>
+{% if member.is_empty() %}<p class="empty">Choose a member.</p>{% else %}
+<h2>Summary of <code class="did">{{ member }}</code></h2>
+{% if let Some(t) = totals %}<section class="card overview">
+{% for c in t.cards %}<div class="stat"><span class="l">{{ c.label }}</span><span class="n">{{ c.value }}</span></div>
+{% endfor %}<p class="muted">Whole UTC days, {{ t.days }}, whatever the types.{% if umbrae %} Umbrae reports are in the history, not in these figures.{% endif %}{% if !t.partial.is_empty() %} {{ t.partial }}{% endif %}</p>
+</section>{% endif %}
+<h2>History</h2>
+{% if !newest.is_empty() %}<p><a href="{{ newest }}">Newest entries</a></p>{% endif %}
+{% if entries.is_empty() %}<p class="empty">Nothing in this range{% if chosen > 0 %} of these types{% endif %}.</p>
+{% else %}<ol class="event-list history">{% for e in entries %}
+<li><article class="card event-card">
+<p class="event-chips"><span class="chip action">{{ e.title }}</span>{% match e.what %}{% when crate::ui::analytics::What::Event with (l) %}{% if l.client %} <span class="chip client">from a client</span>{% endif %}{% for ch in l.changes %} <span class="chip {{ ch.class }}">{{ ch.text }}</span>{% endfor %}{% if !l.batch.is_empty() %} <a class="chip batch" href="{{ l.batch }}">batch</a>{% endif %}{% when crate::ui::analytics::What::Activity with (l, outcome, _) %}{% if !l.change.is_empty() %} <span class="chip">{{ l.change }}</span>{% endif %}{% if !outcome.is_empty() %} <span class="chip">{{ outcome }}</span>{% endif %}{% endmatch %}</p>
+<p class="event-by"><time datetime="{{ e.at }}">{{ e.shown }}</time> · {% match e.what %}{% when crate::ui::analytics::What::Event with (_) %}Moderation event{% when crate::ui::analytics::What::Activity with (_, _, _) %}Work on a report{% endmatch %} · <a href="{{ e.href }}">{{ e.about }}</a></p>
+{% match e.what %}{% when crate::ui::analytics::What::Event with (l) %}{% if !l.comment.is_empty() %}<p class="event-comment">{{ l.comment }}</p>
+{% endif %}{% match l.email %}{% when Some with (m) %}{% include "email_event.html" %}{% when None %}{% endmatch %}{% when crate::ui::analytics::What::Activity with (l, _, action) %}{% if !l.internal_note.is_empty() %}<p class="event-by">Internal note</p><p class="event-comment">{{ l.internal_note }}</p>
+{% endif %}{% if !l.public_note.is_empty() %}<p class="event-by">Public note</p><p class="event-comment">{{ l.public_note }}</p>
+{% endif %}{% if let Some(id) = action %}<p class="event-by">Linked action #{{ id }}</p>{% endif %}{% endmatch %}
+</article></li>
+{% endfor %}</ol>{% endif %}
+{% if !older.is_empty() %}<p class="activity-more"><a class="next" href="{{ older }}">Older entries</a></p>{% endif %}
+{% endif %}
+{% endblock %}

@@ -5,7 +5,7 @@ use chrono::{DateTime, NaiveDate, TimeDelta, Utc};
 use sqlx::PgPool;
 
 use super::analytics::*;
-use super::reports_tests::{ADMIN, MODERATOR, TRIAGE, env, queue, signed_in_as};
+use super::reports_tests::{ADMIN, MODERATOR, TRIAGE, env, queue, signed_in_as, unescape};
 use crate::auth::roles::Role;
 use crate::stats::groups::{Group, report_type_groups};
 use crate::stats::testkit::{R, db_now, db_today};
@@ -142,9 +142,10 @@ fn other_reasons_are_derived_from_consistent_days_only() {
         }
     }
     let w = Window {
-        period: Period::Week,
+        period: Some(Period::Week),
         start: d("2026-05-01"),
         end: d("2026-05-02"),
+        today: d("2026-05-02"),
         days: vec![d("2026-05-01"), d("2026-05-02")],
         label: String::new(),
     };
@@ -159,9 +160,10 @@ fn other_reasons_are_derived_from_consistent_days_only() {
     assert_eq!(other.avg_resolution, "not available");
     assert_eq!(other.note, "1 of 2 days");
     let today = Window {
-        period: Period::Today,
+        period: Some(Period::Today),
         start: d("2026-05-02"),
         end: d("2026-05-02"),
+        today: d("2026-05-02"),
         days: vec![d("2026-05-02")],
         label: String::new(),
     };
@@ -471,4 +473,233 @@ async fn the_account_screen_panels(pool: PgPool) {
         )
         .await;
     assert!(!html.contains("Reporter stats"));
+}
+
+/// A custom range keeps itself in every link, and its pending figures are
+/// today's, not its last day's.
+#[crate::testing::cairn_test]
+async fn a_custom_range_on_the_overview(pool: PgPool) {
+    let e = env(&pool, false).await;
+    let t = signed_in_as(&pool, TRIAGE, Role::Triage).await;
+    R::new(
+        &TestSubject::account("did:plc:szaaaaaaaaaaaaaaaaaaaaaa"),
+        "tools.ozone.report.defs#reasonOther",
+        db_now(&pool).await,
+    )
+    .insert(&pool)
+    .await;
+    refresh_today(&pool).await;
+    let today = db_today(&pool).await;
+    let (a, b) = (today - TimeDelta::days(9), today - TimeDelta::days(2));
+    let range = format!("start={a}&end={b}");
+    for tab in ["overview", "queues", "categories"] {
+        let url = format!("{ANALYTICS_PATH}?period=custom&{range}&tab={tab}");
+        let (s, html) = e.get(&url, &t).await;
+        assert_eq!(s, 200, "{html}");
+        let html = unescape(&html);
+        assert!(html.contains(&format!("Custom range ({a} to {b})")));
+        assert!(
+            html.contains(&format!("?period=custom&{range}&tab=queues")),
+            "{html}"
+        );
+        if tab == "overview" {
+            assert!(html.contains("No data for this period."));
+            assert!(html.contains("<span class=\"l\">Pending</span><span class=\"n\">1</span>"));
+        } else {
+            assert!(html.contains(&format!("&{range}\">")), "{html}");
+        }
+    }
+    let (s, html) = e
+        .get(
+            &format!("{ANALYTICS_PATH}?period=custom&start=yesterday"),
+            &t,
+        )
+        .await;
+    assert!(s == 400 && html.contains("is not a date"), "{html}");
+}
+
+/// A queue's reports by reason: the queue's own reasons at 0 too, no other
+/// queue's reports; a queue that is hidden or missing reads the same.
+#[crate::testing::cairn_test]
+async fn a_queue_detail_counts_its_reasons(pool: PgPool) {
+    let e = env(&pool, false).await;
+    let open = crate::stats::testkit::queue(&pool, "Open queue").await;
+    let strict = queue(&pool, "Strict queue", true).await;
+    let s = TestSubject::account("did:plc:szaaaaaaaaaaaaaaaaaaaaaa");
+    let now = db_now(&pool).await;
+    let report = |reason: &'static str| R::new(&s, reason, now);
+    for _ in 0..2 {
+        report("tools.ozone.report.defs#reasonMisleadingSpam")
+            .queue(open)
+            .insert(&pool)
+            .await;
+    }
+    report("com.example.custom#reason")
+        .queue(open)
+        .insert(&pool)
+        .await;
+    report("com.example.elsewhere#reason")
+        .queue(strict)
+        .insert(&pool)
+        .await;
+    let t = signed_in_as(&pool, TRIAGE, Role::Triage).await;
+    let page = |q: i32| format!("{DETAIL_PATH}?group=queue&queue={q}");
+    let (code, html) = e.get(&page(open), &t).await;
+    assert_eq!(code, 200, "{html}");
+    assert!(html.contains("<h1>Open queue</h1>"), "{html}");
+    let rows = &html[html.find("id=\"reasons\"").expect("reasons")..];
+    let at = |token: &str, cells: &str| {
+        let i = rows
+            .find(token)
+            .unwrap_or_else(|| panic!("{token}: {rows}"));
+        assert!(
+            rows[i..].lines().next().is_some_and(|l| l.contains(cells)),
+            "{token}: {rows}"
+        );
+        i
+    };
+    let two = at(
+        "#reasonMisleadingSpam",
+        "<td class=\"num\">2</td><td class=\"num\">66.7%</td>",
+    );
+    let one = at(
+        "com.example.custom#reason",
+        "<td class=\"num\">1</td><td class=\"num\">33.3%</td>",
+    );
+    let none = at(
+        "#reasonHarassmentTargeted",
+        "<td class=\"num\">0</td><td class=\"num\">0.0%</td>",
+    );
+    assert!(two < one && one < none);
+    assert!(!rows.contains("elsewhere"));
+    let hidden = e.get(&page(strict), &t).await;
+    assert_eq!(hidden.0, 404);
+    assert_eq!(hidden, e.get(&page(999_999), &t).await);
+    let a = signed_in_as(&pool, ADMIN, Role::Admin).await;
+    let (code, html) = e.get(&page(strict), &a).await;
+    assert!(code == 200 && html.contains("elsewhere"), "{html}");
+}
+
+/// A member's history: admins only; their events and work on reports, newest
+/// first, paged; nothing of another member's, nothing automated, and nothing
+/// of the openings log.
+#[crate::testing::cairn_test]
+async fn a_members_history(pool: PgPool) {
+    use crate::testing::fixtures::EventFixture;
+    let e = env(&pool, false).await;
+    let a = signed_in_as(&pool, ADMIN, Role::Admin).await;
+    let m = signed_in_as(&pool, MODERATOR, Role::Moderator).await;
+    let t = signed_in_as(&pool, TRIAGE, Role::Triage).await;
+    let me = format!("{HISTORY_PATH}?member={MODERATOR}&period=today");
+    for who in [&m, &t] {
+        assert_eq!(e.get(&me, who).await.0, 403);
+    }
+    let s = TestSubject::account("did:plc:szaaaaaaaaaaaaaaaaaaaaaa");
+    let id = R::new(
+        &s,
+        "tools.ozone.report.defs#reasonOther",
+        db_now(&pool).await,
+    )
+    .insert(&pool)
+    .await;
+    for (by, note) in [(MODERATOR, "MY-COMMENT"), (TRIAGE, "THEIR-COMMENT")] {
+        let ev = EventFixture::new("modEventComment", &s)
+            .comment(note)
+            .insert(&pool)
+            .await;
+        sqlx::query(
+            "UPDATE moderation_event SET created_by = $2, created_at = clock_timestamp()
+             WHERE id = $1",
+        )
+        .bind(ev)
+        .bind(by)
+        .execute(&pool)
+        .await
+        .unwrap();
+    }
+    for (kind, auto, meta, note) in [
+        ("noteActivity", false, "null", "MY-NOTE"),
+        ("noteActivity", true, "null", "AUTOMATED-NOTE"),
+        (
+            "closeActivity",
+            false,
+            r#"{"resolution": "noAction"}"#,
+            "CLOSED-NOTE",
+        ),
+    ] {
+        sqlx::query(
+            "INSERT INTO report_activity (report_id, activity_type, is_automated, meta,
+                                          internal_note, created_by, created_at)
+             VALUES ($1, $2, $3, $4::text::jsonb, $5, $6, clock_timestamp())",
+        )
+        .bind(id)
+        .bind(kind)
+        .bind(auto)
+        .bind(meta)
+        .bind(note)
+        .bind(MODERATOR)
+        .execute(&pool)
+        .await
+        .unwrap();
+    }
+    let opened = "at://did:plc:openedzaaaaaaaaaaaaaaaaa/tools.kryphocron.feed.postPrivate/1";
+    sqlx::query(
+        "INSERT INTO post_opening (opened_at, member_did, uri, how, own_report)
+         VALUES (clock_timestamp(), $1, $2, 'case', false)",
+    )
+    .bind(MODERATOR)
+    .bind(opened)
+    .execute(&pool)
+    .await
+    .unwrap();
+    let (code, html) = e.get(&me, &a).await;
+    assert_eq!(code, 200, "{html}");
+    let at = |w: &str| html.find(w).unwrap_or_else(|| panic!("{w}: {html}"));
+    assert!(at("CLOSED-NOTE") < at("MY-NOTE") && at("MY-NOTE") < at("MY-COMMENT"));
+    at("<span class=\"chip\">No action</span>");
+    at(&format!("<a href=\"/ui/reports/{id}\">Report #{id}</a>"));
+    for absent in [
+        "THEIR-COMMENT",
+        "AUTOMATED-NOTE",
+        "did:plc:openedzaaaaaaaaaaaaaaaaa",
+        "Older entries",
+    ] {
+        assert!(!html.contains(absent), "{absent}: {html}");
+    }
+    let (_, html) = e
+        .get(
+            &format!("{me}&types=modEventComment&types=closeActivity"),
+            &a,
+        )
+        .await;
+    assert!(html.contains("MY-COMMENT") && html.contains("CLOSED-NOTE"));
+    assert!(
+        !html.contains("MY-NOTE") && html.contains("2 chosen"),
+        "{html}"
+    );
+    // A second page.
+    sqlx::query(
+        "INSERT INTO report_activity (report_id, activity_type, is_automated, internal_note,
+                                      created_by, created_at)
+         SELECT $1, 'noteActivity', false, 'MANY', $2, clock_timestamp()
+         FROM generate_series(1, 24)",
+    )
+    .bind(id)
+    .bind(MODERATOR)
+    .execute(&pool)
+    .await
+    .unwrap();
+    let (_, html) = e.get(&me, &a).await;
+    assert_eq!(html.matches("<li><article").count(), 25);
+    let html = unescape(&html);
+    let link = &html[html.find("class=\"next\" href=\"").expect("older") + 19..];
+    let (code, html) = e.get(link.split('"').next().unwrap(), &a).await;
+    assert_eq!(code, 200);
+    assert_eq!(html.matches("<li><article").count(), 2, "{html}");
+    assert!(html.contains("MY-COMMENT") && html.contains("Newest entries"));
+    let (code, _) = e.get(&format!("{me}&cursor=nonsense"), &a).await;
+    assert_eq!(code, 400);
+    // No member yet, and no figures for anyone.
+    let (code, html) = e.get(HISTORY_PATH, &a).await;
+    assert!(code == 200 && html.contains("Choose a member."), "{html}");
 }
