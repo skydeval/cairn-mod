@@ -608,12 +608,14 @@ fn load_inbox(mut s: Section, out: &mut Vec<SetAside>) -> Result<InboxConfig, Co
             .map_err(|_| "expected an RFC 3339 time".to_owned())
     })?;
     let appealable_tags = load_appealable_tags(&mut s)?;
+    let push_enabled = s.strict_bool("push_enabled")?.unwrap_or(false);
     s.finish(out);
     Ok(InboxConfig {
         appeal_window_months: u32::try_from(months).unwrap_or(6),
         policy_default_url,
         start_at,
         appealable_tags,
+        push_enabled,
     })
 }
 

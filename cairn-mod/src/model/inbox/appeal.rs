@@ -368,10 +368,10 @@ pub async fn resolution_of(
         return Ok(None);
     }
     let row: Option<(String, Vec<String>)> = sqlx::query_as(&same_subject_sql("negate_label_vals"))
-    .bind(id)
-    .bind(t.event_id)
-    .fetch_optional(conn)
-    .await?;
+        .bind(id)
+        .bind(t.event_id)
+        .fetch_optional(conn)
+        .await?;
     Ok(row.map(|(action, negate)| {
         let did = match action.as_str() {
             "modEventReverseTakedown" => "takedownReversed",

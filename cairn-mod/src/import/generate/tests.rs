@@ -117,6 +117,7 @@ fn a_full_env_generates_a_config_that_loads_with_nothing_set_aside() {
                 "https://example.com/policy",
             ),
             ("OZONE_INBOX_APPEALABLE_TAGS", "limited, watched"),
+            ("OZONE_INBOX_PUSH_ENABLED", "true"),
             ("NEXT_PUBLIC_STRIKE_SUSPENSION_CONFIG", "3:24,5:Infinity"),
             ("OZONE_STATS_COMPUTER_INTERVAL_MINUTES", "-1"),
             ("OZONE_REPORTER_STATS_WINDOW_DAYS", "90"),
@@ -176,6 +177,7 @@ fn a_full_env_generates_a_config_that_loads_with_nothing_set_aside() {
     assert_eq!(c.inbox.appeal_window_months, 12);
     assert!(c.inbox.start_at.is_some());
     assert_eq!(c.inbox.appealable_tags, ["limited", "watched"]);
+    assert!(c.inbox.push_enabled);
     assert_eq!(c.stats.computer_interval_minutes, 0, "-1 is cairn's off");
     assert_eq!(c.stats.reporter_window_days, 90);
     assert!(c.relays.hosting_events);

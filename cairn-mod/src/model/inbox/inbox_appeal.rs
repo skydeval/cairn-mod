@@ -469,7 +469,11 @@ async fn held_tags(
         .fetch_optional(conn)
         .await?;
     let held = held.unwrap_or_default();
-    Ok(listed.iter().filter(|t| held.contains(t)).cloned().collect())
+    Ok(listed
+        .iter()
+        .filter(|t| held.contains(t))
+        .cloned()
+        .collect())
 }
 
 /// The newest tag event of labeler `labeler_id` on `subject` after `after`

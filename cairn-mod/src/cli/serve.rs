@@ -870,6 +870,14 @@ where
         tracing::error!(event = "database_unreachable", error = %crate::error::Error::from(e));
         return ExitCode::from(exit::DATABASE);
     }
+    // `[inbox] push_enabled`, where the notification writer reads it; off, the
+    // queue is emptied.
+    if let Err(e) =
+        crate::model::inbox::push::publish(&pool, loaded.config.inbox.push_enabled).await
+    {
+        tracing::error!(event = "database_unreachable", error = %crate::error::Error::from(e));
+        return ExitCode::from(exit::DATABASE);
+    }
     // `[relays] hosting_events`: the switch's start step, which marks the
     // hosting-event cursor off, or starts it at the relay log's head on the
     // first start with it on.

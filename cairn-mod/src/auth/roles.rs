@@ -353,6 +353,9 @@ permissions! {
     /// Read messages around a reported one.
     ChatContext = "chat.context", Labeler,
         "read the messages around a reported chat message (getMessageContext)";
+    /// A push worker's methods.
+    InboxPush = "inbox.push", Labeler,
+        "collect inbox notifications to push: for a push worker's account";
 }
 
 impl Permission {
@@ -485,6 +488,7 @@ pub const MODERATOR_PERMS: Perms = Perms::of(&[
     Permission::ChatContext,
     Permission::PrivacyView,
     Permission::HorizonUmbraePosts,
+    Permission::InboxPush,
 ]);
 
 /// The built-in `triage`: every permission a triage gate checks.
@@ -1098,6 +1102,11 @@ pub const CALL_SITES: &[CallSite] = {
             "ui/openings.rs edit, delete, clear and export",
             &[],
             P::OpeningsManage,
+        ),
+        held(
+            "xrpc/inbox/push.rs claimPushNotifications, ackPushNotifications, getPushPreference",
+            &[A, M],
+            P::InboxPush,
         ),
         site("every ui page (signed_in)", T, P::CasesView),
     ]

@@ -20,7 +20,8 @@
 //!   admin_pds` (default the first PDS target), or `400 InvalidRequest`
 //!   "PDS not configured" without targets;
 //! - `tools.ozone.server.getCapabilities`, unauthenticated as in Ozone:
-//!   `{notifications: {channels: ["inApp"]}}`.
+//!   `{notifications: {channels: ["inApp"]}}`, with `push` while `[inbox]
+//!   push_enabled` is on.
 //!
 //! Every PDS call goes through the target's client, so its `headers_file`
 //! entries go with it. A PDS's own XRPC error is answered as it came (its
@@ -204,10 +205,14 @@ async fn proxied(
     }
 }
 
-/// `GET /xrpc/tools.ozone.server.getCapabilities`: Ozone's constant, with no
-/// auth.
-async fn get_capabilities() -> Response {
-    axum::Json(json!({"notifications": {"channels": ["inApp"]}})).into_response()
+/// `GET /xrpc/tools.ozone.server.getCapabilities`, with no auth.
+async fn get_capabilities(State(st): State<AppState>) -> Response {
+    let channels: &[&str] = if st.config.inbox.push_enabled {
+        &["inApp", "push"]
+    } else {
+        &["inApp"]
+    };
+    axum::Json(json!({"notifications": {"channels": channels}})).into_response()
 }
 
 /// The routes, on a moderation labeler's origin.

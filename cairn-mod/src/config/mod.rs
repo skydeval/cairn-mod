@@ -694,6 +694,10 @@ pub struct InboxConfig {
     /// holder may appeal with nothing else to appeal; none by default. Not a
     /// list of strings is exit 78.
     pub appealable_tags: Vec<String>,
+    /// `push_enabled` (Ozone's `OZONE_INBOX_PUSH_ENABLED`): queue each new
+    /// notification for an outside push worker to collect. Off by default.
+    /// Not a boolean is exit 78.
+    pub push_enabled: bool,
 }
 
 /// `[team]`: the online-members window. Never set aside (Ozone asserts
@@ -727,6 +731,7 @@ impl Default for InboxConfig {
             policy_default_url: NormalizedUrl::https(DEFAULT_POLICY_URL).expect("default"),
             start_at: None,
             appealable_tags: Vec::new(),
+            push_enabled: false,
         }
     }
 }

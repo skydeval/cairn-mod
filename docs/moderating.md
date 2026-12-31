@@ -706,7 +706,7 @@ and instance-wide.
 |---|---|---|
 | `owner` | 0 | everything, always; can't be edited or deleted |
 | `admin` | 1 | everything except creating labelers, editing roles, the openings log, and Reveal in a client |
-| `moderator` | 2 | view and triage cases, manage queues, labels and system labels, takedowns, re-index notes, mutes, divert, scheduled actions, email, sets, link-safety rules, statistics, age-assurance override and purge, chat context, sensitive details, Umbrae posts in the client |
+| `moderator` | 2 | view and triage cases, manage queues, labels and system labels, takedowns, re-index notes, mutes, divert, scheduled actions, email, sets, link-safety rules, statistics, age-assurance override and purge, chat context, sensitive details, Umbrae posts in the client, collecting push notifications |
 | `triage` | 3 | view and triage cases, send email through the API, statistics, Umbrae posts in the client |
 | `verifier` | 4 | view cases, and grant and revoke verifications |
 
@@ -752,6 +752,7 @@ Per labeler:
 | `privacy.view` | read age-assurance IPs and user agents, email text, and the account details a PDS gives its moderators (emails, account history, IP matches) |
 | `age_assurance.override`, `age_assurance.purge` | override or purge an account's age assurance |
 | `chat.context` | read the messages around a reported chat message |
+| `inbox.push` | collect inbox notifications to push: for a [push worker](integrations.md#push-notifications)'s account |
 | `verification.manage` | grant and revoke verifications |
 | `team.assign` | assign and remove roles on this labeler |
 | `labeler.definitions` | edit the labeler's label definitions and reasons |

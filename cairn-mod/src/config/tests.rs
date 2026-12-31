@@ -1437,6 +1437,14 @@ fn the_appview_headers_team_and_inbox_keys_load() {
     ))
     .config;
     assert_eq!(c.inbox.appealable_tags, ["limited", "b"]);
+    assert!(!c.inbox.push_enabled, "off by default");
+    assert!(
+        ok(&set("inbox", "push_enabled = true"))
+            .config
+            .inbox
+            .push_enabled
+    );
+    err(&set("inbox", r#"push_enabled = "true""#));
     for bad in [r#"appealable_tags = "limited""#, "appealable_tags = [1]"] {
         let e = err(&set("inbox", bad));
         assert!(

@@ -9,7 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 Closing the gaps with current Ozone.
 
-There is one database migration. To go back to an older version, restore the
+There are two database migrations. To go back to an older version, restore the
 backup you made before upgrading. See
 [Running cairn](docs/running.md#upgrading).
 
@@ -25,6 +25,13 @@ backup you made before upgrading. See
 - **Appealable tags.** `[inbox] appealable_tags` lists tags whose holder may
   appeal with no takedown or label, as Ozone's `OZONE_INBOX_APPEALABLE_TAGS`
   does. The importer brings that setting over.
+- **Push notifications, through a worker you run.** With
+  `[inbox] push_enabled` on, a push worker can collect inbox notifications
+  with Ozone's `claimPushNotifications`, `ackPushNotifications` and
+  `getPushPreference`. It is off by default. The new permission `inbox.push`
+  allows it; owners, admins and moderators have it. A notification about a
+  kryphocron or Umbrae post is never handed out. See
+  [Integrations](docs/integrations.md#push-notifications).
 - **An action on an account can close the reports on its posts and chats
   too.** `reportAction` takes `allOwned`, `subjects` and `subjectTypes`, and
   the ids of reports on the account's records, as Ozone's does. Before, cairn

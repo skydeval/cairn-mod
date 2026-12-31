@@ -28,6 +28,7 @@ Contents:
 - [PDS targets](#pds-targets)
 - [Aurora Locus](#aurora-locus)
 - [Link services](#link-services)
+- [Push notifications](#push-notifications)
 - [The Ozone-compatible API](#the-ozone-compatible-api)
 - [cairn's own methods](#cairns-own-methods)
 
@@ -727,6 +728,39 @@ UI never puts a rule URL in a request line.
 **After a database restore**, link services are ahead of cairn's rule
 history. See [Restoring the database](restoring.md#link-services).
 
+## Push notifications
+
+cairn can hand its inbox notifications to a **push worker**: a separate
+program that sends them to people's phones. cairn sends no push itself. Which
+devices an account has, and how to reach the push service, is the worker's
+business.
+
+It is off at first. Turn it on only when you run a worker; otherwise the
+waiting work just builds up. Set `push_enabled = true` under `[inbox]` and
+restart. `getCapabilities` then lists `push`. Turning it off again empties the
+queue at the next start.
+
+Give the worker an account on the team, with a role that holds `inbox.push`
+and nothing else. It works for the labeler whose host it calls. All three
+methods need `inbox.push`:
+
+| Method | What it does |
+|---|---|
+| `tools.ozone.inbox.claimPushNotifications` | gives up to `limit` (1 to 100, default 50) waiting notifications, oldest first, each with a `leaseToken` good for 60 seconds |
+| `tools.ozone.inbox.ackPushNotifications` | marks up to 100 as sent, by `id` and `leaseToken`; answers with the ids that counted |
+| `tools.ozone.inbox.getPushPreference` | whether `recipientDid` wants `reports`, `account` or `labels` |
+
+- **The same one can come twice**, when the worker stops between sending and
+  acknowledging. It should remember the ids it has sent.
+- **Work over an hour old is dropped**, not sent late.
+- **People turn pushes off** with the inbox preferences they already have.
+- A notification says what the account's own inbox says: which report, or
+  which post or account and what was done. It never has a post's text, a
+  moderator's name or a note.
+- **A notification about a kryphocron or Umbrae post is never handed out**,
+  not even its address. The one about a kryphocron post is still in the
+  account's inbox.
+
 ## The Ozone-compatible API
 
 For compatibility, each moderation labeler also serves Ozone's moderation
@@ -745,7 +779,7 @@ What is served:
 | `tools.ozone.moderation` | `emitEvent`, `queryEvents`, `getEvent`, `queryStatuses`, `getRecord(s)`, `getRepo(s)`, `searchRepos`, `getSubjects`, `scheduleAction`, `listScheduledActions`, `cancelScheduledActions`, `getAccountPreferences`, `getReporterStats`, `getAccountTimeline` |
 | `tools.ozone.report` | `queryReports`, `getReport`, `getLatestReport`, `createActivity`, `listActivities`, `queryActivities`, `closeReports`, `closeReport`, `queryModeratorActivity`, `assignModerator`, `unassignModerator`, `getAssignments`, `reassignQueue`, `getLiveStats`, `getHistoricalStats`, `getStatGroupDetails`, `refreshStats` |
 | `tools.ozone.queue` | `listQueues`, `createQueue`, `updateQueue`, `deleteQueue`, `routeReports`, `assignModerator`, `unassignModerator`, `getAssignments` |
-| `tools.ozone.inbox` | the reporter's and author's inbox, with `appealActionedSubject` |
+| `tools.ozone.inbox` | the reporter's and author's inbox, with `appealActionedSubject`; a push worker's `claimPushNotifications`, `ackPushNotifications` and `getPushPreference` (see [Push notifications](#push-notifications)) |
 | `tools.ozone.setting`, `tools.ozone.set` | instance settings and sets |
 | `tools.ozone.team` | `listMembers`, `listOnlineMembers`, `addMember`, `updateMember`, `deleteMember` |
 | `tools.ozone.communication` | the email templates |

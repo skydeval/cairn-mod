@@ -1279,11 +1279,7 @@ async fn a_report_shows_its_subjects_state(pool: PgPool) {
     );
     assert!(get(on_account).await.get("subjectStatus").is_none());
     hosting(post_path, "active").await.unwrap();
-    write(
-        &pool,
-        &Event::new(EventType::ReverseTakedown, post(1), MOD),
-    )
-    .await;
+    write(&pool, &Event::new(EventType::ReverseTakedown, post(1), MOD)).await;
     assert_eq!(
         get(on_post).await["subjectStatus"],
         json!({"takendown": false, "deleted": false})
@@ -1306,9 +1302,7 @@ async fn a_report_shows_its_subjects_state(pool: PgPool) {
     assert!(g.get("subjectStatus").is_none(), "{g}");
     assert_eq!(g["accountStatus"]["enforcement"], "suspended");
     let author = e.issuer(AUTHOR);
-    let (_, g) = e
-        .get(GET_REPORT, &format!("id={own}"), Some(&author))
-        .await;
+    let (_, g) = e.get(GET_REPORT, &format!("id={own}"), Some(&author)).await;
     assert_eq!(
         g["report"]["subjectStatus"],
         json!({"takendown": true, "deleted": true})
