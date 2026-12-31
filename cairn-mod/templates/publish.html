@@ -48,6 +48,6 @@
 {% endfor %}
 <section class="card history"><h2>Publish history</h2>
 {% if view.history.is_empty() %}<p class="empty">None.</p>{% endif %}
-<ul>{% for h in view.history %}<li class="history-row">{{ h.at }} · {{ h.actor }} · {{ h.kind }} · <code>{{ h.body }}</code></li>
+<ul>{% for h in view.history %}<li class="history-row">{{ crate::ui::times::html(h.at)|safe }} · {{ h.actor }} · {{ h.kind }} · <code>{{ h.body }}</code></li>
 {% endfor %}</ul></section>
 {% endblock %}

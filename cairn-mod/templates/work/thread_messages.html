@@ -5,7 +5,7 @@
 {% endif %}{% if !sec.note.is_empty() %}<p class="thread-note muted">{{ sec.note }}</p>
 {% endif %}{% if !sec.rows.is_empty() %}<ol class="thread-msgs">
 {% for (m, actions) in sec.rows %}<li class="thread-msg level-{{ m.level }}{% if m.above %} above{% endif %}{% if m.reported %} reported{% endif %}" data-uri="{{ m.uri }}"{% if m.reported %} aria-current="true"{% endif %}>
-<p class="thread-meta"><span class="thread-who">{{ m.did }}</span>{% if !m.when.is_empty() %} <span class="muted thread-when">{{ m.when }}</span>{% endif %}{% if m.reported %} <span class="chip reported">The reported post</span>{% endif %}</p>
+<p class="thread-meta"><span class="thread-who">{{ m.did }}</span>{% if !m.when.is_empty() %} <span class="muted thread-when">{{ crate::ui::times::html(m.when)|safe }}</span>{% endif %}{% if m.reported %} <span class="chip reported">The reported post</span>{% endif %}</p>
 {% if !m.text.is_empty() %}<p class="thread-text">{{ m.text }}</p>
 {% endif %}{% if !m.note.is_empty() %}<p class="thread-text muted">{{ m.note }}</p>
 {% endif %}{% include "work/actions.html" %}

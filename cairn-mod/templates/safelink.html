@@ -34,7 +34,7 @@
 <ol class="item-list safelink-rules">{% for r in rules %}<li class="item-card list-card rule">
 <p class="item-title"><code class="rule-url" id="rule-url-{{ r.id }}">{{ r.url }}</code> <button type="button" class="copy" data-copy-from="rule-url-{{ r.id }}">Copy</button></p>
 <p class="card-chips"><span class="pill action action-{{ r.action }}">{{ r.action_label }}</span><span class="pill reason">{{ r.reason_label }}</span><span class="chip pattern">{{ r.pattern_label }}</span><span class="chip source">{{ r.source }}</span></p>
-<p class="card-facts">by <span class="fact name">{{ r.created_by }}</span> · created <span class="fact when">{{ r.created_at }}</span>{% if r.updated_at != r.created_at %} · updated <span class="fact when">{{ r.updated_at }}</span>{% endif %}</p>
+<p class="card-facts">by <span class="fact name">{{ r.created_by }}</span> · created <span class="fact when">{{ crate::ui::times::html(r.created_at)|safe }}</span>{% if r.updated_at != r.created_at %} · updated <span class="fact when">{{ crate::ui::times::html(r.updated_at)|safe }}</span>{% endif %}</p>
 {% if !r.comment.is_empty() %}<p class="event-comment comment">{{ r.comment }}</p>{% endif %}
 <div class="item-actions"><a href="/ui/configure/safelink/rules/{{ r.id }}">{% if edit %}Edit{% else %}View{% endif %}</a>
 <form method="post" action="/ui/configure/safelink/events" class="rule-events">{% call csrf_input() %}<input type="hidden" name="url" value="{{ r.url }}"><input type="hidden" name="pattern" value="{{ r.pattern }}"><button class="secondary">Events</button></form></div>
@@ -67,7 +67,7 @@
 <ol class="item-list safelink-events">{% for e in events %}<li class="item-card list-card event">
 <div class="item-head"><span class="pill info kind">{{ e.kind }}</span><span class="pill action action-{{ e.action }}">{{ e.action_label }}</span><span class="pill reason">{{ e.reason_label }}</span><span class="chip pattern">{{ e.pattern_label }}</span></div>
 <p class="item-title"><code class="rule-url" id="event-url-{{ e.id }}">{{ e.url }}</code> <button type="button" class="copy" data-copy-from="event-url-{{ e.id }}">Copy</button></p>
-<p class="card-facts">by <span class="fact name">{{ e.created_by }}</span> · <span class="fact when">{{ e.created_at }}</span> · source <span class="fact source">{{ e.source }}</span></p>
+<p class="card-facts">by <span class="fact name">{{ e.created_by }}</span> · <span class="fact when">{{ crate::ui::times::html(e.created_at)|safe }}</span> · source <span class="fact source">{{ e.source }}</span></p>
 {% if !e.comment.is_empty() %}<p class="event-comment comment">{{ e.comment }}</p>{% endif %}
 </li>
 {% endfor %}</ol>{% endif %}

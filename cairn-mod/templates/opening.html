@@ -11,7 +11,7 @@
 {% if !error.is_empty() %}<div class="banner bad" role="alert">{{ error }}</div>{% endif %}
 <form method="post" action="/ui/openings/{{ id }}/edit" class="stack">
 <input type="hidden" name="csrf" value="{{ csrf }}">
-<label>When (UTC) <input type="datetime-local" step="1" name="at" value="{{ form.at }}" required></label>
+<label>When (UTC) <input data-utc type="datetime-local" step="1" name="at" value="{{ form.at }}" required></label>
 <label>Member's DID <input name="member" value="{{ form.member }}" required></label>
 <label>Post's address <input name="post" value="{{ form.post }}" required></label>
 <label>Report number <input name="report" inputmode="numeric" value="{{ form.report }}"></label>

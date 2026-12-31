@@ -3,7 +3,7 @@
 {% macro card_body(r) %}<div class="item-head"><span class="setting-name">{{ r.title }}</span>{% if r.title != r.key && (tab == "policies" || tab == "priority-levels") %}<code class="setting-key">{{ r.key }}</code>{% endif %}{% if !r.pills.is_empty() %}<span class="card-chips">{% for p in r.pills %}<span class="pill {{ p.tone }}">{{ p.text }}</span>{% endfor %}</span>{% endif %}</div>
 {% if !r.note.is_empty() %}<p class="setting-note">{{ r.note }}</p>{% endif %}
 {% for f in r.fields %}<p class="card-chips setting-field"><span class="field-label">{{ f.label }}</span>{% for v in f.values %}<span class="chip">{{ v }}</span>{% endfor %}</p>
-{% endfor %}{% if !r.facts.is_empty() %}<p class="card-facts">{{ r.facts }}</p>{% endif %}{% endmacro %}
+{% endfor %}{% if !r.facts.is_empty() %}<p class="card-facts">{{ crate::ui::times::html(r.facts)|safe }}</p>{% endif %}{% endmacro %}
 {% block title %}configure{% endblock %}
 {% block nav %}{% let current = "configure" %}{% include "nav.html" %}{% endblock %}
 {% block banners %}{% include "status.html" %}{% endblock %}

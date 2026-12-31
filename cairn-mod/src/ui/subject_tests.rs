@@ -188,6 +188,11 @@ async fn status_row(pool: &PgPool, s: &TestSubject, takendown: bool) {
     .unwrap();
 }
 
+/// A time as the screen writes it.
+fn time(t: &str) -> String {
+    super::times::html(t)
+}
+
 /// The history of what cairn captured carries no gated field, in
 /// either stored form; the clear fields are shown, marked encoder-asserted,
 /// with the fallback and reported marks. The screen's Post card shows the
@@ -384,10 +389,14 @@ async fn each_report_status_is_stated_in_its_words(pool: PgPool) {
         .unwrap();
     let (_, _, body) = e.get("/ui/subject", &uri).await;
     assert!(body.contains("The post was deleted before cairn captured any version of it."));
-    assert!(body.contains("Found deleted at the author's PDS at 2026-03-04T05:06:07Z."));
-    assert!(body.contains(
-        "Live state: deleted (found deleted at the author's PDS at 2026-03-04T05:06:07Z)"
-    ));
+    assert!(body.contains(&format!(
+        "Found deleted at the author's PDS at {}.",
+        time("2026-03-04T05:06:07Z")
+    )));
+    assert!(body.contains(&format!(
+        "Live state: deleted (found deleted at the author's PDS at {})",
+        time("2026-03-04T05:06:07Z")
+    )));
 }
 
 /// Each label marked by its labeler; prism's latest answer, the failing
@@ -461,16 +470,22 @@ async fn labels_restore_state_notes_purge_and_account_events(pool: PgPool) {
         !body.contains("gone-label"),
         "a negated label is not current"
     );
-    assert!(body.contains(
-        "prism: restoring since 2026-05-06T07:08:09Z, last answer “failed”, next attempt 2026-05-06T08:00:00Z"
-    ));
+    assert!(body.contains(&format!(
+        "prism: restoring since {}, last answer “failed”, next attempt {}",
+        time("2026-05-06T07:08:09Z"),
+        time("2026-05-06T08:00:00Z")
+    )));
     assert!(body.contains(reindex_failing()));
     assert!(body.contains("prism gave up re-fetching this subject"));
     assert!(body.contains("prism's last answer “takedown”"));
-    assert!(body.contains(
-        "The account's data was purged on 2026-07-08T09:10:11Z after the account was deleted."
-    ));
-    assert!(body.contains("account deleted (active: no) at 2026-07-01T00:00:00Z (frame time)"));
+    assert!(body.contains(&format!(
+        "The account's data was purged on {} after the account was deleted.",
+        time("2026-07-08T09:10:11Z")
+    )));
+    assert!(body.contains(&format!(
+        "account deleted (active: no) at {} (frame time)",
+        time("2026-07-01T00:00:00Z")
+    )));
 
     // prism could not be asked: asked after the last read, no answer yet.
     exec(
@@ -601,7 +616,8 @@ async fn the_screen_says_which_reread_limit_was_reached(pool: PgPool) {
             let (_, _, body) = e.get(path, &uri).await;
             assert!(
                 body.contains(&format!(
-                    "The E5 re-read stopped at 2026-05-06T07:08:09Z: {words}."
+                    "The E5 re-read stopped at {}: {words}.",
+                    time("2026-05-06T07:08:09Z")
                 )),
                 "{state:?} {path}: {body}"
             );

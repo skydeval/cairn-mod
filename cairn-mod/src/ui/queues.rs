@@ -125,7 +125,7 @@ pub struct QueueFigures {
     pub inbound: String,
     /// Closed today.
     pub closed: String,
-    /// "Updated hh:mm UTC".
+    /// "Updated", then the time in UTC.
     pub updated: String,
 }
 
@@ -138,7 +138,7 @@ impl QueueFigures {
             overdue: count(r.closure_target_overdue_count),
             inbound: count(r.inbound_count),
             closed: count(r.closed_count),
-            updated: format!("Updated {} UTC", r.computed_at.format("%H:%M")),
+            updated: format!("Updated {}", r.computed_at.format("%Y-%m-%d %H:%M UTC")),
         }
     }
 }

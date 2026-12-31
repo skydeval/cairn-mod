@@ -1,6 +1,6 @@
 {% extends "screen.html" %}
 {% macro row_card(r, state, tone) %}<li class="item-card list-card outbox-item" id="row-{{ r.id }}">
-<div class="item-head"><span class="pill info kind">{{ r.kind }}</span><span class="pill {{ tone }} state">{{ state }}</span>{% if !r.mark.is_empty() %}<strong class="pill amber released">{{ r.mark }}</strong>{% endif %}<span class="muted item-id">#{{ r.id }}</span></div>
+<div class="item-head"><span class="pill info kind">{{ r.kind }}</span><span class="pill {{ tone }} state">{{ state }}</span>{% if !r.mark.is_empty() %}<strong class="pill amber released">{{ crate::ui::times::html(r.mark)|safe }}</strong>{% endif %}<span class="muted item-id">#{{ r.id }}</span></div>
 <p class="item-title"><code class="item-subject">{{ r.subject }}</code></p>
 <p class="card-facts">cairn wants it <span class="fact wants">{{ r.wants }}</span> · at <span class="fact target">{{ r.target }}</span></p>
 {% if !r.hint.is_empty() %}<p class="card-facts hint">Operator: <code>{{ r.hint }}</code></p>{% endif %}
@@ -50,14 +50,14 @@
 {% endfor %}</ol>{% endif %}</section>
 <section class="card unmatched"><h2>Label-only takedowns</h2>
 <p class="unmatched-count">{{ view.unmatched_count }} takedowns had no matching PDS target (label only).</p>
-{% if !view.unmatched.is_empty() %}<ul class="item-sub">{% for u in view.unmatched %}<li>{{ u }}</li>{% endfor %}</ul>{% endif %}</section>
+{% if !view.unmatched.is_empty() %}<ul class="item-sub">{% for u in view.unmatched %}<li>{{ crate::ui::times::html(u)|safe }}</li>{% endfor %}</ul>{% endif %}</section>
 <section class="card joined"><h2>Media joined to takedowns</h2>
 <p class="joined-count">{{ view.joined_count }} blobs joined a takedown from a version stored later.</p>
-{% if !view.joined.is_empty() %}<ul class="item-sub">{% for j in view.joined %}<li>{{ j }}</li>{% endfor %}</ul>{% endif %}</section>
+{% if !view.joined.is_empty() %}<ul class="item-sub">{% for j in view.joined %}<li>{{ crate::ui::times::html(j)|safe }}</li>{% endfor %}</ul>{% endif %}</section>
 <section class="card reindex-notes"><h2>Re-index notes</h2>
 {% if view.notes.is_empty() %}<p class="empty">None.</p>{% else %}
 <ol class="item-list">{% for n in view.notes %}<li class="item-card list-card note" id="note-{{ n.id }}">
-<div class="item-head"><span class="pill amber kind">re-index note</span><span class="muted">{{ n.at }}</span><span class="muted item-id">#{{ n.id }}</span></div>
+<div class="item-head"><span class="pill amber kind">re-index note</span><span class="muted">{{ crate::ui::times::html(n.at)|safe }}</span><span class="muted item-id">#{{ n.id }}</span></div>
 <p class="item-title"><code class="item-subject">{{ n.subject }}</code></p>
 <p class="event-comment">{{ n.text }}</p>
 {% if !n.prism_last_answer.is_empty() %}<p class="card-facts">prism's last answer “<span class="fact">{{ n.prism_last_answer }}</span>”</p>{% endif %}

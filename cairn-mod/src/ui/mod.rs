@@ -177,6 +177,7 @@ pub mod subject;
 pub mod subject_cards;
 pub mod team;
 #[cfg(feature = "umbrae")]
+pub mod times;
 pub mod umbrae_audiences;
 #[cfg(feature = "umbrae")]
 pub mod umbrae_twin;
@@ -949,6 +950,7 @@ fn routes(state: UiState) -> Router {
         .route(live::SCRIPT_PATH, get(live::script))
         .route(sort::SCRIPT_PATH, get(sort::script))
         .route(moment::SCRIPT_PATH, get(moment::script))
+        .route(times::SCRIPT_PATH, get(times::script))
         .route(assets::css_href(), get(assets::css))
         .route("/ui/static/fonts/{name}", get(assets::font))
         .route(

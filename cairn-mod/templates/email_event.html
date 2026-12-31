@@ -1,7 +1,7 @@
 <div class="email-event">{% if m.logged_only %}<span class="pill">Logged only; nothing was sent by cairn</span>{% else if m.delivered %}<span class="pill on">Delivered</span>{% else %}<span class="pill off">Not delivered</span>{% endif %}
 <p class="email-subject">Subject: {{ m.subject_line }}</p>
 {% if !m.policies.is_empty() %}<p>Policies: {{ m.policies }}</p>{% endif %}
-{% if !m.strikes.is_empty() %}<p>Strikes: {{ m.strikes }}</p>{% endif %}
+{% if !m.strikes.is_empty() %}<p>Strikes: {{ crate::ui::times::html(m.strikes)|safe }}</p>{% endif %}
 {% match m.content %}{% when Some with (c) %}<pre class="email-content">{{ c }}</pre>{% when None %}{% endmatch %}
 {% if !m.hidden.is_empty() %}<p class="email-hidden">Body: {{ m.hidden }}</p>{% endif %}
 </div>

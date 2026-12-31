@@ -23,7 +23,7 @@
     {% if status.connections.is_empty() %}<p>none</p>{% else %}
     <ul>
     {% for c in status.connections %}
-      <li>{{ c.labeler }} labeler, {{ c.at }}: cursor {{ c.cursor }}{% if c.future_cursor %} (answered FutureCursor){% endif %}</li>
+      <li>{{ c.labeler }} labeler, {{ crate::ui::times::html(c.at)|safe }}: cursor {{ c.cursor }}{% if c.future_cursor %} (answered FutureCursor){% endif %}</li>
     {% endfor %}
     </ul>
     {% endif %}
@@ -39,7 +39,7 @@
   <p class="banner write-unrequested bad">The PDS {{ pds }} reports a write to the managed labeler account {{ did }} ({{ what }}) that this cairn did not make; its Locus key may be misused.</p>
 {% endfor %}
 {% for (who, did, at) in status.released %}
-  <p class="banner account-released">The labeler account {{ who }}{% if who != did %} ({{ did }}){% endif %} is no longer locked to this cairn: its PDS released it{% if !at.is_empty() %} at {{ at }}{% endif %}. Publishing it now signs in as the account.</p>
+  <p class="banner account-released">The labeler account {{ who }}{% if who != did %} ({{ did }}){% endif %} is no longer locked to this cairn: its PDS released it{% if !at.is_empty() %} at {{ crate::ui::times::html(at)|safe }}{% endif %}. Publishing it now signs in as the account.</p>
 {% endfor %}
 {% for (did, why) in status.keys.unable %}
   <p class="banner unable-to-sign bad">Unable to sign: {{ did }} writes no label until this is fixed ({{ why }}). Its labels will not verify at consumers while its key and its DID document disagree.</p>

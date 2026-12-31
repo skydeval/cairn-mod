@@ -347,8 +347,9 @@ pub fn inbox_link(did: &str) -> String {
     format!("{INBOX_PATH}?{}", s.finish())
 }
 
+/// A time in a list of choices, where only plain text fits.
 fn when(t: DateTime<Utc>) -> String {
-    crate::xrpc::inbox::time::serve(t)
+    t.format("%Y-%m-%d %H:%M UTC").to_string()
 }
 
 fn action_line(a: &Value) -> ActionLine {

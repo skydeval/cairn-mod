@@ -528,7 +528,10 @@ async fn the_screen_offers(pool: PgPool) {
     .await
     .unwrap();
     let (_, body) = e.get(WORKSPACE_PATH, &m).await;
-    assert!(body.contains("scheduled takedown at 2099-01-01"), "{body}");
+    assert!(
+        body.contains("scheduled takedown at <time datetime=\"2099-01-01"),
+        "{body}"
+    );
 }
 
 /// The form offers a role exactly the event types the server takes from it,

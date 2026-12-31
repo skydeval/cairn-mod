@@ -12,7 +12,7 @@
 {% for r in runs %}
 <section class="card" id="run-{{ r.id }}">
 <h2>Import run {{ r.id }}</h2>
-<dl class="facts"><dt>Ozone version</dt><dd>{{ r.source_version }}</dd><dt>Read at</dt><dd>{{ r.snapshot_at }}</dd><dt>Committed at</dt><dd>{{ r.finished_at }}</dd><dt>Report sha256</dt><dd><code>{{ r.report_sha256 }}</code></dd></dl>
+<dl class="facts"><dt>Ozone version</dt><dd>{{ r.source_version }}</dd><dt>Read at</dt><dd>{{ crate::ui::times::html(r.snapshot_at)|safe }}</dd><dt>Committed at</dt><dd>{{ crate::ui::times::html(r.finished_at)|safe }}</dd><dt>Report sha256</dt><dd><code>{{ r.report_sha256 }}</code></dd></dl>
 <h3>Rows</h3>
 <div class="scroll"><table class="numbers import-counts"><thead><tr><th>Table</th><th class="num">Read</th><th class="num">Written</th><th class="num">Held back or skipped</th></tr></thead><tbody>
 {% for (t, read, written, skipped) in r.counts %}<tr><td>{{ t }}</td><td class="num">{{ read }}</td><td class="num">{{ written }}</td><td class="num">{{ skipped }}</td></tr>{% endfor %}

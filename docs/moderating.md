@@ -87,6 +87,13 @@ quiet line.
 
 Your team can hide menu items it doesn't use (Configure → Team defaults).
 
+**Times** are in your own time zone, as your browser has it, with the zone's
+name on each: "Nov 3, 2026, 14:31 EST". Point at one for the exact UTC time.
+Where cairn needs UTC it says so: a field labelled "(UTC)" is typed in UTC,
+and one with a clock shows the same moment in your time below it. Statistics
+count whole UTC days, and so do the openings log's date filters. Exports are
+in UTC. With JavaScript off, every time is in UTC and says so.
+
 ## Labelers and layers
 
 One cairn can run several labelers, and you work as one of them at a time.

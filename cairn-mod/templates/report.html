@@ -23,7 +23,7 @@
 {% else if c.key == "summary" %}<div class="layout-card" data-sort-item data-sort-id="summary" data-sort-label="{{ c.label }}"><section class="card report-summary">
 <h2>{% include "layout_grip.html" %}Summary</h2>
 <p class="badges"><span class="badge reason">{{ r.reason }}</span> <span class="badge status">{{ r.status }}</span> <span class="badge priority">priority {{ r.priority }}</span>{% if r.muted %} <span class="badge muted">muted</span>{% endif %}{% if r.automated %} <span class="badge automated">automated</span>{% endif %} <span class="badge queue">{{ r.queue }}</span></p>
-<p class="reporter">Reported by {{ r.reporter }} at {{ r.created }}; updated {{ r.updated }}.</p>
+<p class="reporter">Reported by {{ r.reporter }} at {{ crate::ui::times::html(r.created)|safe }}; updated {{ crate::ui::times::html(r.updated)|safe }}.</p>
 {% if !r.sees.is_empty() %}<p class="reporter-sees">{{ r.sees }}</p>{% endif %}
 {% if !r.comment.is_empty() %}<blockquote class="reporter-comment">{{ r.comment }}</blockquote>{% endif %}{% if let Some(m) = r.moment %}{% include "video_moment.html" %}{% endif %}
 {% if !r.action_note.is_empty() %}<p class="action-note">Note sent with the linked action: {{ r.action_note }}</p>{% endif %}
@@ -70,7 +70,7 @@
 <button>No-action</button></form></details>{% endif %}
 </div>{% endif %}
 {% if r.activities.is_empty() %}<p class="empty">No activity.</p>{% endif %}
-<ol class="timeline">{% for a in r.activities %}<li class="activity">{{ a.at }} <strong>{{ a.kind }}</strong>{% if !a.change.is_empty() %} ({{ a.change }}){% endif %} by {{ a.by }}{% if a.automated %} (automated){% endif %}
+<ol class="timeline">{% for a in r.activities %}<li class="activity">{{ crate::ui::times::html(a.at)|safe }} <strong>{{ a.kind }}</strong>{% if !a.change.is_empty() %} ({{ a.change }}){% endif %} by {{ a.by }}{% if a.automated %} (automated){% endif %}
 {% if !a.internal_note.is_empty() %}<p class="internal-note">Internal: {{ a.internal_note }}</p>{% endif %}
 {% if !a.public_note.is_empty() %}<p class="public-note">Public: {{ a.public_note }}</p>{% endif %}
 {% if !a.meta.is_empty() %}<p class="meta">{{ a.meta }}</p>{% endif %}</li>

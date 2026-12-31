@@ -225,8 +225,8 @@ pub struct PostCard {
     pub cid: String,
     /// `createdAt` as the record gives it, or empty.
     pub created: String,
-    /// `createdAt` as a client shows it on a focused post ("5:31 PM · Nov
-    /// 13, 2026 UTC"), or empty.
+    /// `createdAt` as a client shows it on a focused post ("2026-11-13
+    /// 17:31 UTC"), or empty.
     pub created_long: String,
     /// `createdAt` relative to now ("3h"), or empty.
     pub created_ago: String,
@@ -545,7 +545,7 @@ pub fn long_time(created: &str) -> String {
         |_| String::new(),
         |t| {
             t.with_timezone(&Utc)
-                .format("%-I:%M %p · %b %-d, %Y UTC")
+                .format("%Y-%m-%d %H:%M UTC")
                 .to_string()
         },
     )
@@ -563,7 +563,7 @@ pub fn ago(created: &str, now: DateTime<Utc>) -> String {
         s if s < 3600 => format!("{}m", s / 60),
         s if s < 86_400 => format!("{}h", s / 3600),
         s if s < 30 * 86_400 => format!("{}d", s / 86_400),
-        _ => t.format("%b %-d, %Y").to_string(),
+        _ => t.format("%b %-d, %Y UTC").to_string(),
     }
 }
 
@@ -1563,13 +1563,13 @@ mod tests {
             .with_timezone(&Utc);
         assert_eq!(
             long_time("2026-11-13T17:31:00.000Z"),
-            "5:31 PM · Nov 13, 2026 UTC"
+            "2026-11-13 17:31 UTC"
         );
         assert_eq!(ago("2026-11-13T19:59:30Z", now), "now");
         assert_eq!(ago("2026-11-13T19:15:00Z", now), "45m");
         assert_eq!(ago("2026-11-13T17:31:00Z", now), "2h");
         assert_eq!(ago("2026-11-10T20:00:00Z", now), "3d");
-        assert_eq!(ago("2025-01-02T00:00:00Z", now), "Jan 2, 2025");
+        assert_eq!(ago("2025-01-02T00:00:00Z", now), "Jan 2, 2025 UTC");
         assert_eq!(ago("not a time", now), "");
     }
 }

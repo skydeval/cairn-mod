@@ -1005,7 +1005,7 @@ async fn an_entry_is_edited_and_deleted(pool: PgPool) {
         "a time left alone keeps its fraction"
     );
     let html = e.get(&o.0, OPENINGS_PATH, &[("lists", "on")]).await.1;
-    assert!(html.contains("edited 20"), "{html}");
+    assert!(html.contains("edited <time datetime=\"20"), "{html}");
 
     let (status, to, _) = posted(&e, &o, &format!("{own}/delete"), &[]).await;
     assert_eq!((status, to.as_str()), (303, "/ui/openings?outcome=deleted"));

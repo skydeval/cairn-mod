@@ -842,7 +842,7 @@ pub fn event_line(r: &EventRow, privacy: Privacy) -> EventLine {
             .unwrap_or(&r.action)
             .to_owned(),
         name: super::case::story::action_name(&r.action).to_owned(),
-        at_short: r.created_at.format("%b %-d, %H:%M").to_string(),
+        at_short: r.created_at.format("%b %-d, %H:%M UTC").to_string(),
         changes: changes(r),
         client: r.from_client == Some(true),
         subject: r.key.view_subject(&r.meta).to_param(),

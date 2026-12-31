@@ -5,7 +5,7 @@
 {% block eyebrow %}Moderation · Analytics{% endblock %}
 {% block content %}
 <h1>Analytics</h1>
-<p class="muted">{{ data.window_label }}{% if !data.updated.is_empty() %} · <span class="updated">{{ data.updated }}</span>{% endif %}</p>
+<p class="muted">{{ data.window_label }}{% if !data.updated.is_empty() %} · <span class="updated">{{ crate::ui::times::html(data.updated)|safe }}</span>{% endif %}</p>
 <nav class="tabs periods" aria-label="Period">{% for p in data.periods %}<a href="{{ p.href }}"{% if p.current %} aria-current="page"{% endif %}>{{ p.name }}</a>{% endfor %}</nav>
 <form method="get" action="/ui/analytics" class="filters compact-filters" aria-label="Custom range" hx-get="/ui/analytics"><input type="hidden" name="period" value="custom"><input type="hidden" name="tab" value="{{ data.tab }}">
 <label>From <input type="date" name="start" value="{{ data.range.0 }}"></label>

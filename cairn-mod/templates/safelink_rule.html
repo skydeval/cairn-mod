@@ -13,7 +13,7 @@
 <h2>Rule</h2>
 <p class="item-title"><code class="rule-url" id="rule-url">{{ r.url }}</code> <button type="button" class="copy" data-copy-from="rule-url">Copy</button></p>
 <p class="card-chips"><span class="pill action action-{{ r.action }}">{{ r.action_label }}</span><span class="pill reason">{{ r.reason_label }}</span><span class="chip pattern">{{ r.pattern_label }}</span><span class="chip source">{{ r.source }}</span></p>
-<p class="card-facts">by <span class="fact name">{{ r.created_by }}</span> · created <span class="fact when">{{ r.created_at }}</span> · updated <span class="fact when">{{ r.updated_at }}</span></p>
+<p class="card-facts">by <span class="fact name">{{ r.created_by }}</span> · created <span class="fact when">{{ crate::ui::times::html(r.created_at)|safe }}</span> · updated <span class="fact when">{{ crate::ui::times::html(r.updated_at)|safe }}</span></p>
 {% if r.comment.is_empty() %}<p class="card-facts comment">No comment.</p>{% else %}<p class="event-comment comment">{{ r.comment }}</p>{% endif %}
 <div class="item-actions"><form method="post" action="/ui/configure/safelink/events" class="rule-events">{% call csrf_input() %}<input type="hidden" name="url" value="{{ r.url }}"><input type="hidden" name="pattern" value="{{ r.pattern }}"><button class="secondary">Events</button></form></div>
 </section>

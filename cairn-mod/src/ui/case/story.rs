@@ -1,5 +1,5 @@
 //! A case's history in plain sentences: "did:plc:… took the post down for
-//! 7 days (policy: spam)", "Reported 3 times for harassment since Tuesday".
+//! 7 days (policy: spam)", "Reported 3 times for harassment since Tuesday (UTC)".
 //!
 //! Each sentence names the member by DID; [`crate::ui::handles`] shows it
 //! as their handle on the way out. Notes and comments are not quoted: the
@@ -252,22 +252,23 @@ pub fn activity_sentence(a: &ActivityRow) -> String {
     }
 }
 
-/// "today", "since Tuesday" (within the week), "since Nov 3".
+/// "today (UTC)", "since Tuesday (UTC)" (within the week), "since Nov 3
+/// (UTC)": the days are UTC, beside times in the reader's zone.
 fn since(t: DateTime<Utc>, now: DateTime<Utc>) -> String {
     if t.date_naive() == now.date_naive() {
-        return "today".to_owned();
+        return "today (UTC)".to_owned();
     }
     if now - t < Duration::days(7) {
-        return format!("since {}", t.format("%A"));
+        return format!("since {} (UTC)", t.format("%A"));
     }
     if t.year() == now.year() {
-        format!("since {}", t.format("%b %-d"))
+        format!("since {} (UTC)", t.format("%b %-d"))
     } else {
-        format!("since {}", t.format("%b %-d, %Y"))
+        format!("since {} (UTC)", t.format("%b %-d, %Y"))
     }
 }
 
-/// "Reported 3 times for harassment since Tuesday": `count` reports, the
+/// "Reported 3 times for harassment since Tuesday (UTC)": `count` reports, the
 /// most common `reason`, the oldest at `oldest`.
 pub fn reported_line(
     count: u32,

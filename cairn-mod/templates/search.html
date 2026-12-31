@@ -18,7 +18,7 @@
 <form method="post" action="{{ ADD_PATH }}" hx-post="{{ ADD_PATH }}" class="people">
 <input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="back" value="{{ here }}">
 <ul class="people-list found-posts">{% for p in posts %}<li><input type="checkbox" name="subject" value="{{ p.uri }}" checked aria-label="Pick the post by {% if p.author.handle.is_empty() %}{{ p.author.did }}{% else %}{{ p.author.handle }}{% endif %}"> <div class="person">
-<p><a href="{{ crate::ui::nav::subject_href(p.author.did) }}"><bdi>{% if !p.author.name.is_empty() %}{{ p.author.name }}{% else if !p.author.handle.is_empty() %}{{ p.author.handle }}{% else %}{{ p.author.did }}{% endif %}</bdi></a>{% if !p.author.handle.is_empty() && !p.author.name.is_empty() %} <span class="muted"><bdi>@{{ p.author.handle }}</bdi></span>{% endif %}{% if !p.when.is_empty() %} <span class="muted">· {{ p.when }}</span>{% endif %}</p>
+<p><a href="{{ crate::ui::nav::subject_href(p.author.did) }}"><bdi>{% if !p.author.name.is_empty() %}{{ p.author.name }}{% else if !p.author.handle.is_empty() %}{{ p.author.handle }}{% else %}{{ p.author.did }}{% endif %}</bdi></a>{% if !p.author.handle.is_empty() && !p.author.name.is_empty() %} <span class="muted"><bdi>@{{ p.author.handle }}</bdi></span>{% endif %}{% if !p.when.is_empty() %} <span class="muted">· {{ crate::ui::times::html(p.when)|safe }}</span>{% endif %}</p>
 {% if p.text.is_empty() %}<p class="muted">No text.</p>{% else %}<p class="post-text"><bdi>{{ p.text }}</bdi></p>{% endif %}
 {% if !p.media.is_empty() %}<p class="muted">With {{ p.media }}.</p>{% endif %}
 {% for a in p.alts %}<p class="alt"><span class="alt-badge">ALT</span> <bdi>{{ a }}</bdi></p>{% endfor %}
