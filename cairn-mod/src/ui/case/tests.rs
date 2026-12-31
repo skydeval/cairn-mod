@@ -597,8 +597,11 @@ async fn a_gallery_posts_case_carries_its_pictures(pool: PgPool) {
             .value(block)
             .insert(&pool)
             .await;
+        if layer == "kryphocron" {
+            crate::ui::kryphocron_tests::file_report(&pool, &subject.uri().unwrap()).await;
+        }
         let s = Subject::record(&subject.uri().unwrap()).unwrap();
-        let (_, _, media) = content(&mut c, &s, on).await.unwrap();
+        let (_, _, media, _) = content(&mut c, &s, on).await.unwrap();
         let got: Vec<(String, String, bool)> = media
             .into_iter()
             .map(|m| (m.src, m.alt, m.veiled))
@@ -615,7 +618,7 @@ async fn a_gallery_posts_case_carries_its_pictures(pool: PgPool) {
             })
             .collect();
         assert_eq!(got, want, "{layer}");
-        let (_, _, media) = content(&mut c, &s, off).await.unwrap();
+        let (_, _, media, _) = content(&mut c, &s, off).await.unwrap();
         assert_eq!(media.is_empty(), layer == "kryphocron", "{layer}");
     }
     // The public media path's own check knows the gallery's blobs, and only
