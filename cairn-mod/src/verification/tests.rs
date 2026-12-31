@@ -643,7 +643,10 @@ fn create_frame(issuer: &str, rkey: &str, t: i64, subject: &str) -> Value {
 /// create and a delete from an issuer that is neither the verifier nor
 /// listed index a row and then revoke it (`revoked_by` the issuer), the
 /// `#identity` and `#account` frames between write nothing, and the cursor
-/// follows the verification commits. A restart resumes from the cursor.
+/// follows the verification commits. The first connection starts just before
+/// the listener did, and a reconnect just before the cursor: the replay of
+/// both frames changes nothing, and an event another server stamped a little
+/// before the cursor is read.
 #[crate::testing::cairn_test]
 async fn the_listener_indexes_every_issuer(pool: PgPool) {
     let did = crate::testing::plc("listenverifier");
@@ -671,6 +674,7 @@ async fn the_listener_indexes_every_issuer(pool: PgPool) {
         allow_http: true,
         allow_private: true,
     };
+    let t0 = Utc::now().timestamp_micros();
     let task = tokio::spawn(listener::run(v.clone(), base.clone(), policy));
     let c = &ctl;
     until(
@@ -688,14 +692,24 @@ async fn the_listener_indexes_every_issuer(pool: PgPool) {
         "{q}"
     );
     assert!(!q.contains("wantedDids"), "every issuer: {q}");
-    assert!(!q.contains("cursor"), "live on the first start: {q}");
+    let started = store::cursor(&pool).await.unwrap().expect("saved first");
+    assert!(started >= t0, "{started} {t0}");
+    assert!(
+        q.ends_with(&format!("cursor={}", started - listener::OVERLAP_US)),
+        "{q}"
+    );
 
     let issuer = crate::testing::plc("otherissuer");
     let rkey = record::next_tid();
     let uri = record::uri(&issuer, &rkey);
     crate::stubs::jetstream::push(
         &ctl,
-        create_frame(&issuer, &rkey, 100, "did:plc:szaaaaaaaaaaaaaaaaaaaaaa"),
+        create_frame(
+            &issuer,
+            &rkey,
+            started + 100,
+            "did:plc:szaaaaaaaaaaaaaaaaaaaaaa",
+        ),
     );
     let (p, u) = (&pool, uri.as_str());
     until("the create is indexed", || async move {
@@ -704,15 +718,15 @@ async fn the_listener_indexes_every_issuer(pool: PgPool) {
     .await;
     crate::stubs::jetstream::push(
         &ctl,
-        json!({"did": issuer, "time_us": 101, "kind": "identity", "identity": {}}),
+        json!({"did": issuer, "time_us": started + 101, "kind": "identity", "identity": {}}),
     );
     crate::stubs::jetstream::push(
         &ctl,
-        json!({"did": issuer, "time_us": 102, "kind": "account", "account": {"active": true}}),
+        json!({"did": issuer, "time_us": started + 102, "kind": "account", "account": {"active": true}}),
     );
     crate::stubs::jetstream::push(
         &ctl,
-        json!({"did": issuer, "time_us": 103, "kind": "commit",
+        json!({"did": issuer, "time_us": started + 103, "kind": "commit",
                "commit": {"rev": "3l", "operation": "delete", "collection": COLLECTION, "rkey": rkey}}),
     );
     until("the delete revokes the row", || async move {
@@ -728,14 +742,14 @@ async fn the_listener_indexes_every_issuer(pool: PgPool) {
     assert_eq!(rows(&pool).await.len(), 1, "the other frames wrote nothing");
     // The cursor moves after the row is written.
     until("the cursor follows the delete", || async move {
-        store::cursor(p).await.unwrap() == Some(103)
+        store::cursor(p).await.unwrap() == Some(started + 103)
     })
     .await;
     // An invalid create is skipped and does not move the cursor.
     let mut bad = create_frame(
         &issuer,
         &record::next_tid(),
-        200,
+        started + 200,
         "did:plc:szaaaaaaaaaaaaaaaaaaaaaa",
     );
     bad["commit"]["record"]
@@ -746,9 +760,20 @@ async fn the_listener_indexes_every_issuer(pool: PgPool) {
         listener::apply(&v, &bad.to_string()).await.unwrap(),
         listener::Applied::Invalid
     );
-    assert_eq!(store::cursor(&pool).await.unwrap(), Some(103));
+    assert_eq!(store::cursor(&pool).await.unwrap(), Some(started + 103));
 
     // A dropped connection resumes from the stored cursor.
+    let before = rows(&pool).await;
+    let late = record::next_tid();
+    crate::stubs::jetstream::push(
+        &ctl,
+        create_frame(
+            &issuer,
+            &late,
+            started - 2_000_000,
+            "did:plc:szaaaaaaaaaaaaaaaaaaaaaa",
+        ),
+    );
     ctl.update(|s| s["generation"] = json!(1));
     until(
         "the listener reconnects",
@@ -759,8 +784,135 @@ async fn the_listener_indexes_every_issuer(pool: PgPool) {
         .as_str()
         .unwrap_or_default()
         .to_owned();
-    assert!(q.contains("cursor=103"), "{q}");
+    assert!(
+        q.ends_with(&format!("cursor={}", started + 103 - listener::OVERLAP_US)),
+        "{q}"
+    );
+    // The late frame follows the replayed ones in the stub's order, so once
+    // it is indexed they have been read again.
+    let (p, u) = (&pool, record::uri(&issuer, &late));
+    let u = u.as_str();
+    until("the late frame is indexed", || async move {
+        store::by_uri(p, u).await.unwrap().is_some()
+    })
+    .await;
     task.abort();
+    let mut after = rows(&pool).await;
+    after.retain(|r| r.uri != u);
+    assert_eq!(after, before, "the replay changed nothing");
+    assert_eq!(store::cursor(&pool).await.unwrap(), Some(started + 103));
+}
+
+/// The jetstream refuses every connection until after the listener has gone:
+/// what an issuer cairn never saw published meanwhile is read by the next
+/// one, from the position saved before the first attempt.
+#[crate::testing::cairn_test]
+async fn an_outage_before_the_first_commit_loses_nothing(pool: PgPool) {
+    let id = Identity::start().await;
+    let ctl = Ctl::new(crate::stubs::jetstream::initial());
+    ctl.update(|s| s["refuse"] = json!(503));
+    let (addr, _) = crate::stubs::spawn(
+        crate::stubs::jetstream::router(ctl.clone()),
+        "127.0.0.1:0".parse().unwrap(),
+    )
+    .await;
+    let base = url::Url::parse(&format!(
+        "ws://{addr}{}",
+        crate::stubs::jetstream::SUBSCRIBE
+    ))
+    .unwrap();
+    let v = verifier(
+        &pool,
+        &id,
+        config(
+            &crate::testing::plc("outageverifier"),
+            "https://login.example",
+        ),
+        None,
+        None,
+        Arc::new(Fixed::default()),
+    );
+    let policy = FetchPolicy {
+        allow_http: true,
+        allow_private: true,
+    };
+    let c = &ctl;
+    let first = tokio::spawn(listener::run(v.clone(), base.clone(), policy));
+    until("the first attempt", || async move { !c.log().is_empty() }).await;
+    first.abort();
+    let saved = store::cursor(&pool).await.unwrap().expect("saved first");
+    let issuer = crate::testing::plc("outageissuer");
+    let rkey = record::next_tid();
+    crate::stubs::jetstream::push(
+        &ctl,
+        create_frame(
+            &issuer,
+            &rkey,
+            saved + 1,
+            "did:plc:szaaaaaaaaaaaaaaaaaaaaaa",
+        ),
+    );
+    ctl.update(|s| s["refuse"] = Value::Null);
+    let second = tokio::spawn(listener::run(v.clone(), base, policy));
+    let (p, uri) = (&pool, record::uri(&issuer, &rkey));
+    let u = uri.as_str();
+    until("the missed create is indexed", || async move {
+        store::by_uri(p, u).await.unwrap().is_some()
+    })
+    .await;
+    second.abort();
+    assert_eq!(store::cursor(&pool).await.unwrap(), Some(saved + 1));
+}
+
+/// A stored cursor is never replaced by a start, and a value that is no
+/// cursor is; a replay of a create and its delete over a row a member
+/// revoked keeps the member and the reason.
+#[crate::testing::cairn_test]
+async fn a_start_and_a_replay_keep_what_is_stored(pool: PgPool) {
+    assert_eq!(store::cursor(&pool).await.unwrap(), None);
+    store::set_state(&pool, store::CURSOR_KEY, &Value::Null)
+        .await
+        .unwrap();
+    assert_eq!(store::cursor_or_start(&pool, 500).await.unwrap(), 500);
+    assert_eq!(store::cursor_or_start(&pool, 900).await.unwrap(), 500);
+    assert_eq!(store::cursor_or_start(&pool, 100).await.unwrap(), 500);
+    assert_eq!(store::cursor(&pool).await.unwrap(), Some(500));
+
+    let id = Identity::start().await;
+    let v = verifier(
+        &pool,
+        &id,
+        config(
+            &crate::testing::plc("replayverifier"),
+            "https://login.example",
+        ),
+        None,
+        None,
+        Arc::new(Fixed::default()),
+    );
+    let issuer = crate::testing::plc("replayissuer");
+    let rkey = record::next_tid();
+    let create = create_frame(&issuer, &rkey, 501, "did:plc:szaaaaaaaaaaaaaaaaaaaaaa");
+    let delete = json!({"did": issuer, "time_us": 502, "kind": "commit",
+        "commit": {"rev": "3l", "operation": "delete", "collection": COLLECTION, "rkey": rkey}});
+    listener::apply(&v, &create.to_string()).await.unwrap();
+    store::record_revocation(
+        &pool,
+        &record::uri(&issuer, &rkey),
+        MEMBER,
+        Some("impersonation"),
+        1,
+    )
+    .await
+    .unwrap();
+    listener::apply(&v, &delete.to_string()).await.unwrap();
+    let before = rows(&pool).await;
+    assert_eq!(before[0].revoked_by.as_deref(), Some(MEMBER));
+    for frame in [&create, &delete, &create] {
+        listener::apply(&v, &frame.to_string()).await.unwrap();
+    }
+    assert_eq!(rows(&pool).await, before);
+    assert_eq!(store::cursor(&pool).await.unwrap(), Some(502));
 }
 
 /// Listed mode: `wantedDids` is the list plus the verifier.
@@ -776,7 +928,7 @@ async fn the_listed_mode_subscribes_to_the_list_and_the_verifier() {
     c.issuers_to_index = vec![Did::parse(issuer).unwrap()];
     let v = verifier(&pool, &id, c, None, None, Arc::new(Fixed::default()));
     let base = url::Url::parse("wss://jetstream.example/subscribe").unwrap();
-    let u = listener::subscribe_url(&v, &base, Some(42));
+    let u = listener::subscribe_url(&v, &base, 5_000_042);
     let pairs: Vec<(String, String)> = u.query_pairs().into_owned().collect();
     let wanted: Vec<&str> = pairs
         .iter()

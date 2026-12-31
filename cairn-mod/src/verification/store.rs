@@ -11,7 +11,7 @@
 //!   `{uri, subject}`) on the acting labeler's chain, in one transaction.
 //!   Rows the listener or the reconcile write carry no audit row.
 //! - **The keys:** `verification_cursor` (the jetstream `time_us`, a JSON
-//!   integer, moved forward only), `verification_write_route` (the write
+//!   integer, set when the listener first starts and moved forward only), `verification_write_route` (the write
 //!   path last found to work, or not), `verification_reconcile_after` (the
 //!   last issuer whose listing a reconcile run completed),
 //!   `verification_reconcile` (the last run and the repos it could not
@@ -516,6 +516,29 @@ pub async fn set_state(pool: &PgPool, key: &str, value: &Value) -> Result<(), sq
 /// A database error.
 pub async fn cursor(pool: &PgPool) -> Result<Option<i64>, sqlx::Error> {
     Ok(state(pool, CURSOR_KEY).await?.and_then(|v| v.as_i64()))
+}
+
+/// The stored jetstream cursor, `start` stored as it first when there is
+/// none.
+///
+/// # Errors
+///
+/// A database error.
+pub async fn cursor_or_start(pool: &PgPool, start: i64) -> Result<i64, sqlx::Error> {
+    if let Some(c) = cursor(pool).await? {
+        return Ok(c);
+    }
+    sqlx::query(
+        "INSERT INTO service_state (key, value, updated_at) VALUES ($1, $2, clock_timestamp())
+         ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value, updated_at = EXCLUDED.updated_at
+         WHERE jsonb_typeof(service_state.value) <> 'number'",
+    )
+    .bind(CURSOR_KEY)
+    .bind(json!(start))
+    .execute(pool)
+    .await?;
+    // Another cairn may have stored one first: its position is the one kept.
+    Ok(cursor(pool).await?.unwrap_or(start))
 }
 
 /// Move the jetstream cursor to `time_us`, never back.

@@ -6,8 +6,19 @@
 //!   in every-issuer mode no `wantedDids` (the network's verification
 //!   commits, and every `#identity` and `#account` frame, which a jetstream
 //!   does not filter by collection); in listed mode `wantedDids` = the list
-//!   plus the verifier. From the stored cursor (`verification_cursor`, a
-//!   jetstream `time_us`), live on the first start.
+//!   plus the verifier. Always from the stored cursor
+//!   (`verification_cursor`, a jetstream `time_us`) less [`OVERLAP_US`],
+//!   since jetstream servers stamp the same event with different times.
+//! - **The first start** stores the time the listener started as the cursor
+//!   before it connects, so what happens before the first verification
+//!   commit is read, whatever fails until then. A cursor already stored is
+//!   never replaced.
+//! - **Replays** change nothing: a create whose URI is held and a delete of
+//!   a revoked row write nothing, and the cursor never moves back. The one
+//!   exception is a record key deleted and used again within a replay, where
+//!   cairn never held the first record: the replayed delete names only the
+//!   URI, so it revokes the second. Record keys are timestamps, so issuers
+//!   do not use one twice.
 //! - **Frames:** only commit frames of the two collections are read; every other
 //!   frame is dropped after reading its `kind`. A create whose record passes
 //!   the record checks and whose URI is a strict AT-URI is inserted unless
@@ -51,9 +62,13 @@ pub const PING_EVERY: Duration = Duration::from_secs(30);
 /// Nothing at all for this long, pongs included, is a stall.
 pub const STALL: Duration = Duration::from_secs(90);
 
+/// How far before the stored cursor a connection starts, in microseconds.
+pub const OVERLAP_US: i64 = 5_000_000;
+
 /// The subscription URL: the configured jetstream URL with the collection,
-/// the mode's `wantedDids` and the cursor.
-pub fn subscribe_url(v: &Verifier, base: &Url, cursor: Option<i64>) -> Url {
+/// the mode's `wantedDids` and the stored cursor `cursor` less
+/// [`OVERLAP_US`].
+pub fn subscribe_url(v: &Verifier, base: &Url, cursor: i64) -> Url {
     let mut url = base.clone();
     {
         let mut q = url.query_pairs_mut();
@@ -73,9 +88,8 @@ pub fn subscribe_url(v: &Verifier, base: &Url, cursor: Option<i64>) -> Url {
                 q.append_pair("wantedDids", v.did());
             }
         }
-        if let Some(c) = cursor {
-            q.append_pair("cursor", &c.to_string());
-        }
+        let from = cursor.saturating_sub(OVERLAP_US).max(0);
+        q.append_pair("cursor", &from.to_string());
     }
     url
 }
@@ -162,15 +176,17 @@ pub async fn apply(v: &Verifier, text: &str) -> Result<Applied, sqlx::Error> {
     Ok(Applied::Applied)
 }
 
-/// One connection: until it ends. `got` is set once it has delivered a
-/// frame that was dealt with, however it ends.
+/// One connection, from the stored cursor (`start` when none is stored yet),
+/// until it ends. `got` is set once it has delivered a frame that was dealt
+/// with, however it ends.
 async fn session(
     v: &Verifier,
     base: &Url,
     policy: FetchPolicy,
+    start: i64,
     got: &mut bool,
 ) -> Result<(), String> {
-    let cursor = store::cursor(v.pool()).await.map_err(|e| {
+    let cursor = store::cursor_or_start(v.pool(), start).await.map_err(|e| {
         format!(
             "the cursor could not be read: {}",
             crate::error::Error::from(e)
@@ -184,7 +200,7 @@ async fn session(
     .await
     .map_err(|_| "the connect timed out".to_owned())?
     .map_err(|e| e.to_string())?;
-    tracing::info!(event = "verification_listener_connected", cursor = ?cursor);
+    tracing::info!(event = "verification_listener_connected", cursor);
     v.note(|h| {
         h.jetstream_connected = true;
         h.jetstream_error = None;
@@ -222,10 +238,11 @@ async fn session(
 
 /// Run the listener for good.
 pub async fn run(v: Arc<Verifier>, base: Url, policy: FetchPolicy) {
+    let start = Utc::now().timestamp_micros();
     let mut backoff = BACKOFF_START;
     loop {
         let mut got = false;
-        let why = match session(&v, &base, policy, &mut got).await {
+        let why = match session(&v, &base, policy, start, &mut got).await {
             Ok(()) => "the jetstream closed the connection".to_owned(),
             Err(e) => e,
         };

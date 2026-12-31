@@ -820,7 +820,9 @@ cairn keeps an index of verifications so that an account's screen can show
 them. It indexes either **every issuer** on the network (the default) or a
 **list of issuers** plus your verifier.
 
-With a jetstream, the index follows new records live. A **daily
+With a jetstream, the index follows new records live. After an outage it
+carries on from just before where it stopped, even if the jetstream could
+not be reached since cairn's first start. A **daily
 reconcile** lists each known issuer's repo, adds what is missing and marks
 as revoked what is gone; it also runs with no jetstream at all. It can't
 discover an issuer it has never seen, so in every-issuer mode without a

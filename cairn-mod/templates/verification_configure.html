@@ -44,7 +44,7 @@
 <dt>Issuers indexed</dt><dd>{% if v.every_issuer %}Every issuer on the network{% else %}{% for d in v.listed %}{{ d }}{% if !loop.last %}, {% endif %}{% endfor %}, and the verifier{% endif %}</dd>
 <dt>Issuers with a verification here</dt><dd>{{ v.issuer_count }}{% if v.every_issuer %} <span class="muted">(each is listed again at least every {{ v.cycle_days }} day{% if v.cycle_days != 1 %}s{% endif %})</span>{% endif %}</dd>
 <dt>Jetstream</dt><dd>{% if v.jetstream.is_empty() %}<span class="muted">none: only the daily reconcile keeps the index</span>{% else %}<code>{{ v.jetstream }}</code>. {{ v.jetstream_state }}{% endif %}</dd>
-{% if !v.cursor_age.is_empty() %}<dt>Last verification read</dt><dd>{{ v.cursor_age }}</dd>{% endif %}
+{% if !v.cursor_age.is_empty() %}<dt>Read up to</dt><dd>{{ v.cursor_age }}</dd>{% endif %}
 <dt>Last reconcile</dt><dd>{% if v.reconcile.is_empty() %}<span class="muted">not run yet</span>{% else %}{{ v.reconcile }}{% endif %}</dd>
 {% if !v.reconcile_failed.is_empty() %}<dt>Could not list</dt><dd>{% for d in v.reconcile_failed %}{{ d }}{% if !loop.last %}, {% endif %}{% endfor %} <span class="muted">(listed again on a later run)</span></dd>{% endif %}
 </dl>
