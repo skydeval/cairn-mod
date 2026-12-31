@@ -89,6 +89,7 @@ const MAPPED: &[&str] = &[
     "OZONE_ONLINE_MEMBERS_EXCLUDED_DIDS",
     "OZONE_ONLINE_MEMBERS_ACTIVE_WINDOW_MS",
     "OZONE_REPORT_TAGS_DISABLED",
+    "OZONE_LANGUAGE_TAG_RECORD_TYPES",
     "OZONE_ASSIGNMENT_REPORT_DURATION_MS",
     "OZONE_INBOX_APPEAL_WINDOW_MONTHS",
     "OZONE_INBOX_START_AT",
@@ -273,6 +274,8 @@ pub struct EnvPlan {
     pub strike_suspension: Option<String>,
     /// `[tags] report_tags_disabled`.
     pub report_tags_disabled: Option<bool>,
+    /// `[tags] language_tag_record_types`.
+    pub language_tag_record_types: Option<Vec<String>>,
     /// `[stats] computer_interval_minutes`.
     pub stats_interval: Option<i64>,
     /// `[stats] reporter_window_days`.
@@ -374,6 +377,22 @@ pub fn js_bool(s: Option<&str>) -> Option<bool> {
 pub fn js_list(s: Option<&str>) -> Vec<String> {
     s.map(|v| v.split(',').map(str::to_owned).collect())
         .unwrap_or_default()
+}
+
+/// Ozone's `OZONE_LANGUAGE_TAG_RECORD_TYPES`: blank is unset; a JSON array
+/// of strings, or a comma-separated list. A malformed array is kept whole as
+/// one entry, which cairn's loader refuses as Ozone does.
+fn record_types(s: Option<&str>) -> Option<Vec<String>> {
+    let v = s?.trim();
+    if v.is_empty() {
+        return None;
+    }
+    let list = if v.starts_with('[') {
+        serde_json::from_str(v).unwrap_or_else(|_| vec![v.to_owned()])
+    } else {
+        js_list(Some(v))
+    };
+    Some(list)
 }
 
 fn https(rules: UrlRules<'_>, var: &str, value: &str) -> Result<NormalizedUrl, Refusal> {
@@ -850,6 +869,7 @@ pub(crate) fn check(env: &EnvFile, ctx: Context<'_>) -> Result<EnvPlan, Refusal>
             .get("NEXT_PUBLIC_STRIKE_SUSPENSION_CONFIG")
             .map(str::to_owned),
         report_tags_disabled: js_bool(env.get("OZONE_REPORT_TAGS_DISABLED")),
+        language_tag_record_types: record_types(env.get("OZONE_LANGUAGE_TAG_RECORD_TYPES")),
         stats_interval,
         stats_window: env
             .get("OZONE_REPORTER_STATS_WINDOW_DAYS")
@@ -1203,9 +1223,15 @@ pub fn render(plan: &EnvPlan, r: &Render<'_>) -> String {
         s.push_str("\n[strikes]\n");
         let _ = writeln!(s, "suspension = {}", quote(v));
     }
-    if let Some(b) = plan.report_tags_disabled {
+    if plan.report_tags_disabled.is_some() || plan.language_tag_record_types.is_some() {
         s.push_str("\n[tags]\n");
-        let _ = writeln!(s, "report_tags_disabled = {b}");
+        if let Some(b) = plan.report_tags_disabled {
+            let _ = writeln!(s, "report_tags_disabled = {b}");
+        }
+        if let Some(types) = &plan.language_tag_record_types {
+            let list: Vec<String> = types.iter().map(|t| quote(t)).collect();
+            let _ = writeln!(s, "language_tag_record_types = [{}]", list.join(", "));
+        }
     }
     if plan.stats_interval.is_some() || plan.stats_window.is_some() {
         s.push_str("\n[stats]\n");
@@ -1338,6 +1364,10 @@ pub fn variable_of(key: &str) -> &'static str {
         ("inbox.policy_default_url", "OZONE_INBOX_POLICY_DEFAULT_URL"),
         ("strikes.suspension", "NEXT_PUBLIC_STRIKE_SUSPENSION_CONFIG"),
         ("tags.report_tags_disabled", "OZONE_REPORT_TAGS_DISABLED"),
+        (
+            "tags.language_tag_record_types",
+            "OZONE_LANGUAGE_TAG_RECORD_TYPES",
+        ),
         (
             "stats.computer_interval_minutes",
             "OZONE_STATS_COMPUTER_INTERVAL_MINUTES",

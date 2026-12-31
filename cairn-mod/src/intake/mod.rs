@@ -323,7 +323,8 @@ where
 
     /// The author feed for the language tagger, fetched
     /// with no lock held, after the scope check and the reads: only for an
-    /// account or its `app.bsky.actor.profile/self` whose status row (read
+    /// account or its `app.bsky.actor.profile/self` (while `[tags]
+    /// language_tag_record_types` takes profiles) whose status row (read
     /// unlocked) has no `lang:` tag, or when the event removes one
     /// (`removes_lang`). Through the hydration appviews in order, `[hydration]
     /// appview_url` (prism) then `fallback_appview_url`, the first answer
@@ -339,7 +340,7 @@ where
         subject: &Subject,
         removes_lang: bool,
     ) -> Result<crate::model::autotag::Feed, XrpcError> {
-        use crate::model::autotag::LANG;
+        use crate::model::autotag::{LANG, lang_subject};
         // The account and its profile only: a chat subject gets no
         // author-feed read.
         let feed_subject = match subject.kind() {
@@ -349,7 +350,8 @@ where
                 false
             }
         };
-        if !feed_subject {
+        let types = self.config.tags.language_tag_record_types.as_ref();
+        if !feed_subject || !lang_subject(subject, types) {
             return Ok(None);
         }
         if !removes_lang {

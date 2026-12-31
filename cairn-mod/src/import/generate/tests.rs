@@ -108,6 +108,7 @@ fn a_full_env_generates_a_config_that_loads_with_nothing_set_aside() {
             ),
             ("OZONE_ONLINE_MEMBERS_ACTIVE_WINDOW_MS", "1500"),
             ("OZONE_REPORT_TAGS_DISABLED", "1"),
+            ("OZONE_LANGUAGE_TAG_RECORD_TYPES", "app.bsky.*, a.b.c"),
             ("OZONE_ASSIGNMENT_REPORT_DURATION_MS", "90000"),
             ("OZONE_INBOX_APPEAL_WINDOW_MONTHS", "12"),
             ("OZONE_INBOX_START_AT", "2025-01-01T00:00:00Z"),
@@ -168,6 +169,8 @@ fn a_full_env_generates_a_config_that_loads_with_nothing_set_aside() {
         "trimmed and deduplicated"
     );
     assert!(c.tags.report_tags_disabled);
+    let types = c.tags.language_tag_record_types.as_ref().unwrap();
+    assert!(types.takes("app.bsky.feed.post") && types.takes("a.b.c") && !types.takes("a.b.d"));
     assert_eq!(c.assignments.report_claim_minutes, 2);
     assert_eq!(c.inbox.appeal_window_months, 12);
     assert!(c.inbox.start_at.is_some());
@@ -467,5 +470,27 @@ fn the_claim_length_is_rounded_up_and_clamped() {
             item,
             "{ms}"
         );
+    }
+}
+
+/// `OZONE_LANGUAGE_TAG_RECORD_TYPES` as a JSON array; blank is unset; a
+/// malformed value does not load, as Ozone would not start with it.
+#[test]
+fn the_language_tag_record_types_are_ozones() {
+    let of = |v: &str| {
+        let env = with(base(), &[("OZONE_LANGUAGE_TAG_RECORD_TYPES", v)]);
+        rendered(&plan(&env).unwrap()).1
+    };
+    let types = of(r#"["app.bsky.*","a.b.c"]"#)
+        .unwrap()
+        .config
+        .tags
+        .language_tag_record_types
+        .unwrap();
+    assert!(types.takes("app.bsky.feed.post") && types.takes("a.b.c"));
+    let blank = of("  ").unwrap().config;
+    assert_eq!(blank.tags.language_tag_record_types, None);
+    for bad in [r#"["app.bsky.*""#, "[1]", "app.bsky.*,,a.b.c", "nope"] {
+        assert!(of(bad).is_err(), "{bad}");
     }
 }

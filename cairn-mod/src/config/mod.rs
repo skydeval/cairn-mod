@@ -32,7 +32,8 @@
 //! - a `[team] online_window_secs` that is not a positive integer, or an
 //!   `online_excluded_dids` entry that is not a DID;
 //! - a malformed `[strikes] suspension`, an `[inbox] policy_default_url` that
-//!   is not https, or a `[tags] report_tags_disabled` that is not a boolean;
+//!   is not https, a `[tags] report_tags_disabled` that is not a boolean, or
+//!   a `language_tag_record_types` that is not a list of record types;
 //! - a `[stats]` key that is not an integer, a `computer_interval_minutes`
 //!   above 2147483647, a `reporter_window_days` below 1, or a `finalize_after_minutes` outside 0 to 1439 (an
 //!   exception to setting bad optional keys aside, following Ozone's
@@ -739,6 +740,11 @@ pub struct TagsConfig {
     /// `report_tags_disabled` (Ozone's `OZONE_REPORT_TAGS_DISABLED`):
     /// disables the `report:*` auto-tags only.
     pub report_tags_disabled: bool,
+    /// `language_tag_record_types` (Ozone's
+    /// `OZONE_LANGUAGE_TAG_RECORD_TYPES`): the record types that get an
+    /// automatic `lang:` tag, each an NSID, `ns.*` or `*`; absent, all. A
+    /// malformed entry fails the load (exit 78).
+    pub language_tag_record_types: Option<crate::model::autotag::RecordTypes>,
 }
 
 /// `[stats]`. Unlike most optional keys, a bad value in any

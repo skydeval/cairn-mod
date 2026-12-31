@@ -881,3 +881,80 @@ async fn account_lang_from_the_author_feed(pool: PgPool) {
     assert_eq!(status_of(&err).0, 400);
     assert_eq!(calls(&r).len(), 8, "no feed call for a refused request");
 }
+
+/// With `[tags] language_tag_record_types` set, a record of another type
+/// gets no `lang:` tag and keeps its other automatic tags; a record of a
+/// listed type and an account are tagged as before; an excluded profile
+/// costs no author-feed read.
+#[crate::testing::cairn_test]
+async fn language_tags_only_on_the_configured_types(pool: PgPool) {
+    let e = env(&pool).await;
+    let t = e.member(TRIAGE, Role::Triage).await;
+    let with_types = |types: &[&str]| {
+        let mut r = route(e.state.clone(), &pool, Mode::Community, true);
+        let i = Arc::get_mut(&mut r.intake).unwrap();
+        let mut c = (*i.config).clone();
+        c.tags.language_tag_record_types =
+            Some(crate::model::autotag::RecordTypes::parse(types.iter().copied()).unwrap());
+        i.config = Arc::new(c);
+        r
+    };
+    let mut v = post_with_image(&blob(7));
+    v["langs"] = json!(["en-US"]);
+    let cid = cid_of(&v);
+    let report = event("modEventReport", json!({"reportType": SPAM}));
+    let last = || async {
+        sqlx::query_scalar::<_, Vec<String>>(
+            "SELECT added_tags FROM moderation_event WHERE action = 'modEventTag'
+             ORDER BY id DESC LIMIT 1",
+        )
+        .fetch_one(&pool)
+        .await
+        .unwrap()
+    };
+    let reported = crate::model::autotag::report_tag(SPAM);
+    let uri = |rkey: &str| format!("at://{AUTHOR}/app.bsky.feed.post/{rkey}");
+
+    let excluded = with_types(&["site.standard.document", "app.bsky.graph.*"]);
+    *excluded.intake.index.answer.lock().unwrap() = Some(e5_version(&v));
+    ok(
+        &excluded,
+        &t,
+        &body(report.clone(), record(&uri("3kexcluded"), &cid)),
+    )
+    .await;
+    assert_eq!(last().await, [reported.clone(), "embed:image".to_owned()]);
+    let profile = crate::model::subject::Subject::record(&format!(
+        "at://{AUTHOR}/app.bsky.actor.profile/self"
+    ))
+    .unwrap();
+    let feeds = || excluded.intake.appview.feed_calls.lock().unwrap().len();
+    let before = feeds();
+    let feed = excluded
+        .intake
+        .prefetch_feed(crate::model::labeler::PRIMARY, &profile, false)
+        .await
+        .unwrap();
+    assert_eq!((feed, feeds()), (None, before));
+    let fallback = url::Url::parse(
+        excluded
+            .intake
+            .config
+            .hydration
+            .fallback_appview_url
+            .as_str(),
+    )
+    .unwrap()
+    .to_string();
+    *excluded.intake.appview.feeds.lock().unwrap() = vec![(fallback, vec![vec!["fr".into()]])];
+    ok(&excluded, &t, &body(report.clone(), account(AUTHOR))).await;
+    assert_eq!(last().await, [reported.clone(), "lang:fr".to_owned()]);
+
+    let listed = with_types(&["app.bsky.*"]);
+    *listed.intake.index.answer.lock().unwrap() = Some(e5_version(&v));
+    ok(&listed, &t, &body(report, record(&uri("3klisted"), &cid))).await;
+    assert_eq!(
+        last().await,
+        [reported, "lang:en".to_owned(), "embed:image".to_owned()]
+    );
+}

@@ -661,7 +661,8 @@ fn load_strikes(mut s: Section, out: &mut Vec<SetAside>) -> Result<StrikesConfig
     Ok(StrikesConfig { suspension })
 }
 
-/// `[tags]`: `report_tags_disabled`, a boolean, never set
+/// `[tags]`: `report_tags_disabled`, a boolean, and
+/// `language_tag_record_types`, a list of NSIDs, `ns.*` or `*`; never set
 /// aside.
 fn load_tags(mut s: Section, out: &mut Vec<SetAside>) -> Result<TagsConfig, ConfigError> {
     let report_tags_disabled = match s.raw("report_tags_disabled") {
@@ -674,9 +675,34 @@ fn load_tags(mut s: Section, out: &mut Vec<SetAside>) -> Result<TagsConfig, Conf
             ));
         }
     };
+    let language_tag_record_types = match s.raw("language_tag_record_types") {
+        None => None,
+        Some(toml::Value::Array(items)) => {
+            let key = s.path("language_tag_record_types");
+            let bad = |i: usize| {
+                ConfigError::invalid(
+                    format!("{key}[{i}]"),
+                    "expected a record type: an NSID, a namespace like \"app.bsky.*\", or \"*\"",
+                )
+            };
+            let entries: Vec<&str> = items
+                .iter()
+                .enumerate()
+                .map(|(i, v)| v.as_str().ok_or_else(|| bad(i)))
+                .collect::<Result<_, _>>()?;
+            Some(crate::model::autotag::RecordTypes::parse(entries).map_err(bad)?)
+        }
+        Some(_) => {
+            return Err(ConfigError::invalid(
+                s.path("language_tag_record_types"),
+                "expected a list of record types",
+            ));
+        }
+    };
     s.finish(out);
     Ok(TagsConfig {
         report_tags_disabled,
+        language_tag_record_types,
     })
 }
 

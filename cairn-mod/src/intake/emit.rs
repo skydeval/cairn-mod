@@ -439,16 +439,10 @@ pub(crate) async fn autotag(
     config: &crate::config::Config,
     feed: &Feed,
 ) -> Result<(), XrpcError> {
-    crate::model::autotag::run(
-        tx,
-        ev,
-        config.service.did.as_str(),
-        config.tags.report_tags_disabled,
-        feed,
-    )
-    .await
-    .map(|_| ())
-    .map_err(event_error)
+    crate::model::autotag::run(tx, ev, config.service.did.as_str(), &config.tags, feed)
+        .await
+        .map(|_| ())
+        .map_err(event_error)
 }
 
 /// What the prelude learned that the event's own path uses.

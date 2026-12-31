@@ -599,6 +599,21 @@ fn strikes_tags_and_inbox_policy_keys() {
             .tags
             .report_tags_disabled
     );
+    assert_eq!(ok(MINIMAL).config.tags.language_tag_record_types, None);
+    for (list, taken, not) in [
+        (
+            r#"[" app.bsky.* ", "site.standard.document"]"#,
+            &["app.bsky.feed.post", "site.standard.document"][..],
+            &["app.bskyextra.feed.post", "site.standard.documents"][..],
+        ),
+        (r#"["*"]"#, &["app.bsky.feed.post"], &[]),
+        ("[]", &[], &["app.bsky.feed.post"]),
+    ] {
+        let c = ok(&set("tags", &format!("language_tag_record_types = {list}"))).config;
+        let types = c.tags.language_tag_record_types.unwrap();
+        assert!(taken.iter().all(|t| types.takes(t)), "{list}");
+        assert!(!not.iter().any(|t| types.takes(t)), "{list}");
+    }
     let c = ok(&set(
         "inbox",
         r#"policy_default_url = "https://guide.example/rules""#,
@@ -621,6 +636,36 @@ fn strikes_tags_and_inbox_policy_keys() {
             "tags",
             r#"report_tags_disabled = "yes""#,
             "tags.report_tags_disabled",
+        ),
+        (
+            "tags",
+            r#"language_tag_record_types = "app.bsky.*""#,
+            "tags.language_tag_record_types",
+        ),
+        (
+            "tags",
+            r#"language_tag_record_types = ["*", "app.*"]"#,
+            "tags.language_tag_record_types[1]",
+        ),
+        (
+            "tags",
+            r#"language_tag_record_types = ["app.bsky.feed.post,x"]"#,
+            "tags.language_tag_record_types[0]",
+        ),
+        (
+            "tags",
+            r#"language_tag_record_types = ["app.*.post"]"#,
+            "tags.language_tag_record_types[0]",
+        ),
+        (
+            "tags",
+            r#"language_tag_record_types = [""]"#,
+            "tags.language_tag_record_types[0]",
+        ),
+        (
+            "tags",
+            "language_tag_record_types = [1]",
+            "tags.language_tag_record_types[0]",
         ),
     ] {
         let e = err(&set(section, line));

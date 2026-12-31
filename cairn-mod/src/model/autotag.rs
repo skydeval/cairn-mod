@@ -4,7 +4,9 @@
 //! `createReport` and of every `emitEvent` type, after the triggering fold
 //! and the `reportAction` step: the initial `report:` tag of a report, then
 //! the language tagger (`lang:`) and the embed tagger (`embed:`), each only
-//! when the subject's status row exists and has no tag with its prefix;
+//! when the subject's status row exists and has no tag with its prefix
+//! (and `lang:` only on the subjects [`lang_subject`] takes: never a message
+//! or conversation, and a record only of the configured types);
 //! tags already present are dropped, and what remains is one `modEventTag`
 //! by the service DID with no comment or duration, through the common event
 //! path (it may create the status row). It passes no protected-tag check and
@@ -33,14 +35,16 @@
 
 use std::sync::OnceLock;
 
+use proto_blue::syntax::Nsid;
 use serde_json::Value;
 use sqlx::PgConnection;
 
+use crate::config::TagsConfig;
 use crate::db::{OrderedTx, TxError};
 use crate::model::events::{Event, EventError, EventType, read_status, write_event};
 use crate::model::opened::{self, Reader};
 use crate::model::record::{decode_block, value_to_json};
-use crate::model::subject::{RecordPath, SubjectKind};
+use crate::model::subject::{RecordPath, Subject, SubjectKind};
 use crate::xrpc::compat::{compat_value, split_uri};
 
 /// The `lang:` prefix.
@@ -264,8 +268,62 @@ fn record_of(ev: &Event) -> Option<&RecordPath> {
     }
 }
 
-/// Whether the subject is an account or its `app.bsky.actor.profile/self`;
-/// a chat subject gets no author-feed read and no `lang:` tag.
+/// `[tags] language_tag_record_types`: the record types that get an
+/// automatic `lang:` tag. Each entry is an NSID, a namespace (`ns.*`) or `*`;
+/// no entry is no record type.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct RecordTypes(Vec<String>);
+
+impl RecordTypes {
+    /// The checked entries, each trimmed; the index of the first malformed
+    /// one otherwise.
+    ///
+    /// # Errors
+    ///
+    /// An entry that is no NSID, `ns.*` or `*`.
+    pub fn parse<'a>(entries: impl IntoIterator<Item = &'a str>) -> Result<Self, usize> {
+        entries
+            .into_iter()
+            .enumerate()
+            .map(|(i, e)| {
+                let e = e.trim();
+                // A namespace is one if an NSID can be made in it.
+                let ok = e == "*"
+                    || match e.strip_suffix(".*") {
+                        Some(ns) => Nsid::new(&format!("{ns}.record")).is_ok(),
+                        None => Nsid::new(e).is_ok(),
+                    };
+                if ok { Ok(e.to_owned()) } else { Err(i) }
+            })
+            .collect::<Result<_, _>>()
+            .map(Self)
+    }
+
+    /// Whether `collection` is one of them.
+    pub fn takes(&self, collection: &str) -> bool {
+        self.0.iter().any(|p| match p.strip_suffix('*') {
+            // `*`, or `ns.` with its dot, so `a.b.*` does not take `a.bc.d`.
+            Some(prefix) => collection.starts_with(prefix),
+            None => collection == p,
+        })
+    }
+}
+
+/// Whether `subject` may get an automatic `lang:` tag: an account always, a
+/// record (an Umbrae post included) when `types` is unset or takes its
+/// collection, a message or conversation never.
+pub fn lang_subject(subject: &Subject, types: Option<&RecordTypes>) -> bool {
+    let takes = |collection: &str| types.is_none_or(|t| t.takes(collection));
+    match subject.kind() {
+        SubjectKind::Account => true,
+        SubjectKind::Record(r) => takes(r.collection()),
+        SubjectKind::Umbrae(h) => takes(h.collection()),
+        SubjectKind::Message { .. } | SubjectKind::Convo { .. } => false,
+    }
+}
+
+/// Whether the subject is an account or its `app.bsky.actor.profile/self`,
+/// whose language comes from the author feed.
 pub fn feed_subject(ev: &Event) -> bool {
     match ev.subject.kind() {
         SubjectKind::Account => true,
@@ -280,12 +338,12 @@ async fn build(
     conn: &mut PgConnection,
     ev: &Event,
     tags: Option<&[String]>,
-    report_tags_disabled: bool,
+    cfg: &TagsConfig,
     feed: &Feed,
 ) -> Result<Vec<String>, sqlx::Error> {
     let mut out = Vec::new();
     if ev.kind == EventType::Report
-        && !report_tags_disabled
+        && !cfg.report_tags_disabled
         && let Some(r) = &ev.report_type
     {
         out.push(report_tag(r));
@@ -295,7 +353,9 @@ async fn build(
     };
     let lacks = |p: &str| !tags.iter().any(|t| t.starts_with(p));
     let lang_applies =
-        lacks(LANG) && opened::may_read(&mut *conn, Reader::Worker, &ev.subject).await?;
+        lacks(LANG)
+            && lang_subject(&ev.subject, cfg.language_tag_record_types.as_ref())
+            && opened::may_read(&mut *conn, Reader::Worker, &ev.subject).await?;
     let embed_applies =
         lacks(EMBED) && record_of(ev).is_some_and(|r| r.collection() == "app.bsky.feed.post");
     if !lang_applies && !embed_applies {
@@ -349,11 +409,11 @@ pub async fn run(
     tx: &mut OrderedTx,
     ev: &Event,
     service_did: &str,
-    report_tags_disabled: bool,
+    cfg: &TagsConfig,
     feed: &Feed,
 ) -> Result<Option<i64>, EventError> {
     tx.savepoint(SAVEPOINT).await?;
-    let error = match tag(tx, ev, service_did, report_tags_disabled, feed).await {
+    let error = match tag(tx, ev, service_did, cfg, feed).await {
         Ok(id) => {
             tx.release_savepoint(SAVEPOINT).await?;
             return Ok(id);
@@ -372,7 +432,7 @@ async fn tag(
     tx: &mut OrderedTx,
     ev: &Event,
     service_did: &str,
-    report_tags_disabled: bool,
+    cfg: &TagsConfig,
     feed: &Feed,
 ) -> Result<Option<i64>, EventError> {
     let conn = tx.after_chain_tip()?;
@@ -382,7 +442,7 @@ async fn tag(
         conn,
         ev,
         status.as_ref().map(|s| s.tags.as_slice()),
-        report_tags_disabled,
+        cfg,
         feed,
     )
     .await?;
@@ -555,9 +615,15 @@ mod tests {
         ev.subject_cid = Some(cid);
         ev.report_type = Some("com.atproto.moderation.defs#reasonSpam".to_owned());
         let written = write_event(&mut tx, &ev).await.unwrap();
-        run(&mut tx, &ev, "did:web:mod.example", false, &None)
-            .await
-            .unwrap();
+        run(
+            &mut tx,
+            &ev,
+            "did:web:mod.example",
+            &TagsConfig::default(),
+            &None,
+        )
+        .await
+        .unwrap();
         tx.commit().await.unwrap();
         let kept: bool =
             sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM moderation_event WHERE id = $1)")

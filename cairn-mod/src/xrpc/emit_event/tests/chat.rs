@@ -611,3 +611,45 @@ async fn a_content_less_email_on_a_message_is_logged_only(pool: PgPool) {
         (400, Some(crate::model::events::EMAIL_REPO_ONLY))
     );
 }
+
+/// A message or conversation gets its `report:` tag and never an automatic
+/// `lang:` one, by a report or by any later event; a moderator's own `lang:`
+/// tag stands.
+#[crate::testing::cairn_test]
+async fn chat_subjects_get_no_automatic_language(pool: PgPool) {
+    crate::testing::labelers::contract_uniqueness(&pool).await;
+    let e = env(&pool).await;
+    let r = route(e.state.clone(), &pool, Mode::Community, false);
+    let t = e.member(TRIAGE, Role::Triage).await;
+    for (subject, convo_id) in [(convo("c1"), "c1"), (message("c2", "m1"), "c2")] {
+        let tags = || async {
+            let mut t: Vec<String> = sqlx::query_scalar(
+                "SELECT unnest(tags) FROM moderation_subject_status WHERE convo_id = $1",
+            )
+            .bind(convo_id)
+            .fetch_all(&pool)
+            .await
+            .unwrap();
+            t.sort();
+            t
+        };
+        let tag = |add: &[&str], remove: &[&str]| {
+            body(
+                event("modEventTag", json!({"add": add, "remove": remove})),
+                subject.clone(),
+            )
+        };
+        let reported = crate::model::autotag::report_tag(REASON);
+        ok(&r, &t, &body(report(), subject.clone())).await;
+        assert_eq!(tags().await, std::slice::from_ref(&reported), "{subject}");
+        ok(&r, &t, &tag(&["mine"], &[])).await;
+        assert_eq!(
+            tags().await,
+            ["mine".to_owned(), reported.clone()],
+            "{subject}"
+        );
+        ok(&r, &t, &tag(&["lang:fr"], &[])).await;
+        ok(&r, &t, &tag(&[], &["lang:fr"])).await;
+        assert_eq!(tags().await, ["mine".to_owned(), reported], "{subject}");
+    }
+}

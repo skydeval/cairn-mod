@@ -667,6 +667,7 @@ also a startup error, because keys must be files.
 | | `online_excluded_dids` | `[]` | Accounts never listed as online. Strict. |
 | `[strikes]` | `suspension` | none | Strike thresholds, `"count:hours,…"`. See [Moderating](moderating.md#strikes-and-standing). Strict. |
 | `[tags]` | `report_tags_disabled` | `false` | Turns off the `report:*` auto-tags. Strict. |
+| | `language_tag_record_types` | all | A list of the record types that get an automatic `lang:*` tag, each a type (`app.bsky.feed.post`), a namespace (`app.bsky.*`) or `*`. An empty list is none. Accounts are always tagged; chat messages and conversations never are. Strict. |
 | `[stats]` | `computer_interval_minutes` | 15 | How often report statistics are computed; 0 or less turns the computer off; at most 2147483647. Strict. |
 | | `reporter_window_days` | 180 | The window for a reporter's statistics; at least 1. Strict. |
 | | `finalize_after_minutes` | 5 | Yesterday's figures become final no earlier than this long after midnight UTC; 0 to 1439. Strict. |
