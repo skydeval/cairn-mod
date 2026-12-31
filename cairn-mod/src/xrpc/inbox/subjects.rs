@@ -514,7 +514,6 @@ async fn compute(
         ctx.labeler.id,
         &status.key,
         ctx.window_months,
-        ctx.labeler.reason_listed,
         ctx.now,
     )
     .await?;

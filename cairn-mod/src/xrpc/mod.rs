@@ -197,9 +197,8 @@ pub struct AppState {
     pub sequencer: Sequencer,
     /// The labeler DID-document check's last verdicts.
     pub doc_check: Arc<discovery::DocCheck>,
-    /// The accepted report reasons: the inbox offers appeals only
-    /// while `tools.ozone.report.defs#reasonAppeal` is one.
-    /// The primary's, live.
+    /// The accepted report reasons (an appeal needs none): the primary's,
+    /// live.
     pub reasons: crate::model::labeler::Live<crate::model::reasons::ReasonList>,
     /// Whether chat subjects may be written ([`ChatGate`]).
     pub chat_gate: ChatGate,

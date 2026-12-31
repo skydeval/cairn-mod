@@ -62,6 +62,32 @@ fn unlisted_reasons_are_invalid_reason_type() {
         .unwrap();
 }
 
+/// Both appeal tokens pass whatever the list, an empty one included; a token
+/// that only looks like one does not.
+#[test]
+fn appeals_always_pass() {
+    let empty = ReasonList::from_toml("").unwrap();
+    for token in [
+        "tools.ozone.report.defs#reasonAppeal",
+        "com.atproto.moderation.defs#reasonAppeal",
+    ] {
+        empty.check(token).unwrap();
+        assert!(!empty.accepts(token), "still not listed");
+    }
+    for token in [
+        SPAM,
+        "appeal",
+        "org.example.defs#reasonAppeal",
+        "tools.ozone.report.defs#reasonAppeals",
+    ] {
+        assert_eq!(
+            empty.check(token).unwrap_err().body().error,
+            "InvalidReasonType",
+            "{token}"
+        );
+    }
+}
+
 #[test]
 fn a_reasons_file_lists_custom_and_legacy_tokens() {
     let text = r#"

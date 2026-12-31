@@ -523,7 +523,7 @@ async fn a_community_only_labeler_takes_reports_only_with_an_accepted_claim(pool
 }
 
 #[crate::testing::cairn_test]
-async fn a_third_partys_appeal_is_forbidden_before_the_reason_check(pool: PgPool) {
+async fn an_appeal_needs_its_own_subject_and_no_listed_reason(pool: PgPool) {
     let e = env(&pool).await;
     let r = route(e.state.clone(), &pool);
     let who = e.issuer(REPORTER);
@@ -536,18 +536,15 @@ async fn a_third_partys_appeal_is_forbidden_before_the_reason_check(pool: PgPool
         (err.status().as_u16(), &*err.body().error),
         (403, "Forbidden")
     );
-    // The reporter check comes before the reason check: an unlisted appeal
-    // reason is still Forbidden for a third party.
+    // With no appeal reason listed: still Forbidden for a third party, and
+    // taken from the subject itself, while another unlisted reason is not.
     let list = ReasonList::from_toml(
         "[[groups]]\nid = \"other\"\nlocales = [{ lang = \"en\", name = \"Other\" }]\n\
          [[reasons]]\ntoken = \"tools.ozone.report.defs#reasonOther\"\ngroup = \"other\"\n\
          locales = [{ lang = \"en\", name = \"Other\" }]\n",
     )
     .unwrap();
-    assert!(
-        list.check(APPEAL).is_err(),
-        "the appeal reason is not listed"
-    );
+    assert!(!list.accepts(APPEAL), "the appeal reason is not listed");
     let r = ReportRoute {
         reasons: list.into(),
         ..r
@@ -559,6 +556,19 @@ async fn a_third_partys_appeal_is_forbidden_before_the_reason_check(pool: PgPool
     assert_eq!(&*err.body().error, "Forbidden");
     assert_eq!(*r.intake.index.calls.lock().unwrap(), 0);
     no_rows(&pool).await;
+    let mine = json!({"$type": REPO_REF, "did": REPORTER});
+    let headers = || bearer(&who.token(|_, c| c.lxm = CREATE_REPORT.into()));
+    let spam = "tools.ozone.report.defs#reasonMisleadingSpam";
+    let err = handle(&r, &headers(), &body(spam, mine.clone()))
+        .await
+        .unwrap_err();
+    assert_eq!(
+        (err.status().as_u16(), &*err.body().error),
+        (400, "InvalidReasonType")
+    );
+    no_rows(&pool).await;
+    let out = handle(&r, &headers(), &body(APPEAL, mine)).await.unwrap();
+    assert_eq!(out["reasonType"], APPEAL);
 }
 
 /// Until the contract step has dropped the old status uniquenesses, a chat

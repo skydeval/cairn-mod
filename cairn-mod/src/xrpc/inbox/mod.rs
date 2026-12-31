@@ -38,7 +38,6 @@ use sqlx::PgConnection;
 
 use super::AppState;
 use crate::error::Error;
-use crate::model::inbox::appeal::INBOX_APPEAL_REASON;
 use crate::model::labeler::PRIMARY;
 use crate::model::labeler::registry::{Kind, Side};
 use crate::model::labels::identity::kind_for_uri;
@@ -77,9 +76,6 @@ pub struct InboxLabeler {
     pub public: String,
     /// Its twin's DID, when it has one.
     pub kryphocron: Option<String>,
-    /// Whether `tools.ozone.report.defs#reasonAppeal` is one of its reasons
-    /// (per labeler).
-    pub reason_listed: bool,
 }
 
 impl InboxLabeler {
@@ -89,7 +85,6 @@ impl InboxLabeler {
             id: st.origin.labeler_id,
             public: st.origin.did.clone(),
             kryphocron: st.origin.twin.clone(),
-            reason_listed: st.reasons.get().accepts(INBOX_APPEAL_REASON),
         }
     }
 
@@ -141,10 +136,6 @@ pub fn moderation_labelers(st: &AppState) -> Vec<InboxLabeler> {
             id: l.id,
             public: public.did.clone(),
             kryphocron: l.identity(Side::Kryphocron).map(|i| i.did.clone()),
-            reason_listed: st
-                .registry
-                .entry(l.id)
-                .is_some_and(|e| e.reasons.get().accepts(INBOX_APPEAL_REASON)),
         });
     }
     out.sort_by_key(|l| l.id);

@@ -279,33 +279,31 @@ async fn refusals_write_nothing(pool: PgPool) {
         .unwrap();
 }
 
-/// With `reasonAppeal` removed from the list, `NotAppealable` and no
-/// `availableActions`.
+/// With no appeal reason in the list, an action is still offered for appeal
+/// and the appeal is taken.
 #[crate::testing::cairn_test]
-async fn without_the_reason_nothing_is_appealable(pool: PgPool) {
+async fn an_appeal_needs_no_listed_reason(pool: PgPool) {
     let e = env(&pool).await;
     let mut app = e.state.clone();
     let mut list = (*app.reasons.get()).clone();
-    list.reasons
-        .retain(|x| x.token != "tools.ozone.report.defs#reasonAppeal");
+    list.reasons.clear();
     app.reasons = list.into();
     let r = route(&app, Mode::Community, &pool);
     let td = suspend(&pool).await;
-    let err = appeal_as(&r, AUTHOR, false, &body(repo(), Some(action_ref(td)), None))
-        .await
-        .unwrap_err();
-    assert_eq!(code(&err), (403, "NotAppealable".into()));
     let now = crate::xrpc::compat::db_now(&pool).await.unwrap();
-    let ctx = Ctx::of(&app, now);
     let s = full_subject(
         &pool,
-        &ctx,
+        &Ctx::of(&app, now),
         &crate::model::subject::StatusKey::new(AUTHOR, "", ""),
     )
     .await
     .unwrap()
     .unwrap();
-    assert_eq!(s.appeal.available_actions(), Vec::<&str>::new());
+    assert_eq!(s.appeal.available_actions(), ["appeal"]);
+    let v = appeal_as(&r, AUTHOR, false, &body(repo(), Some(action_ref(td)), None))
+        .await
+        .unwrap();
+    assert_eq!(v["appeal"]["state"], "pending");
 }
 
 /// On behalf. The account is a public subject, so
@@ -455,7 +453,6 @@ async fn a_reversal_between_the_checks_and_the_lock(pool: PgPool) {
         &input,
         AUTHOR,
         false,
-        &e.state.reasons.get(),
         6,
         now,
     )

@@ -1486,3 +1486,29 @@ fn the_newer_types_are_gated_by_their_own_permissions() {
         }
     }
 }
+
+/// A report event's appeal reason passes a list that has none; every other
+/// unlisted reason is refused with nothing written.
+#[crate::testing::cairn_test]
+async fn an_unlisted_appeal_reason_is_taken(pool: PgPool) {
+    let e = env(&pool).await;
+    let mut r = route(e.state.clone(), &pool, Mode::Community, false);
+    r.reasons = ReasonList::from_toml("").unwrap().into();
+    let t = e.member(TRIAGE, Role::Triage).await;
+    let report = |reason: &str| {
+        body(
+            event("modEventReport", json!({"reportType": reason})),
+            account(AUTHOR),
+        )
+    };
+    let err = emit(&r, &t, &report("tools.ozone.report.defs#reasonOther"))
+        .await
+        .unwrap_err();
+    assert_eq!(status_of(&err), (400, "InvalidReasonType".into()));
+    assert_eq!(
+        count(&pool, "SELECT count(*) FROM moderation_event").await,
+        0
+    );
+    let v = ok(&r, &t, &report(APPEAL)).await;
+    assert_eq!(v["event"]["reportType"], APPEAL);
+}

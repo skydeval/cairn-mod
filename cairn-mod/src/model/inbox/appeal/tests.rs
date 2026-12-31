@@ -84,7 +84,7 @@ async fn now(pool: &PgPool) -> DateTime<Utc> {
     crate::xrpc::compat::db_now(pool).await.unwrap()
 }
 
-async fn state(pool: &PgPool, listed: bool) -> AppealState {
+async fn state(pool: &PgPool) -> AppealState {
     let n = now(pool).await;
     let mut c = pool.acquire().await.unwrap();
     derive(
@@ -92,7 +92,6 @@ async fn state(pool: &PgPool, listed: bool) -> AppealState {
         1,
         &crate::model::subject::StatusKey::new(AUTHOR, PATH, ""),
         6,
-        listed,
         n,
     )
     .await
@@ -152,11 +151,11 @@ fn exhaustion() {
 #[crate::testing::cairn_test]
 async fn offered_with_an_open_window(pool: PgPool) {
     label(&pool, &[""], &[]).await;
-    let s = state(&pool, true).await;
+    let s = state(&pool).await;
     assert_eq!((s.state(), s.available_actions()), ("none", vec![]));
     assert_eq!(s.appealable_until, None);
     let id = label(&pool, &["spam"], &[]).await;
-    let s = state(&pool, true).await;
+    let s = state(&pool).await;
     assert_eq!((s.state(), s.available_actions()), ("none", vec!["appeal"]));
     let at: DateTime<Utc> =
         sqlx::query_scalar("SELECT created_at FROM moderation_event WHERE id = $1")
@@ -165,11 +164,6 @@ async fn offered_with_an_open_window(pool: PgPool) {
             .await
             .unwrap();
     assert_eq!(s.appealable_until, Some(window_end(at, 6)));
-    // Without the token in the reason list, nothing is offered.
-    assert_eq!(
-        state(&pool, false).await.available_actions(),
-        Vec::<&str>::new()
-    );
 }
 
 /// The window on the database clock: a back-dated action reads `expired`.
@@ -184,7 +178,7 @@ async fn an_old_action_is_expired(pool: PgPool) {
     .execute(&pool)
     .await
     .unwrap();
-    let s = state(&pool, true).await;
+    let s = state(&pool).await;
     assert_eq!((s.state(), s.available_actions()), ("expired", vec![]));
 }
 
@@ -194,17 +188,17 @@ async fn an_old_action_is_expired(pool: PgPool) {
 async fn ticket_selection(pool: PgPool) {
     label(&pool, &["spam"], &[]).await;
     let (a, _) = ticket_row(&pool, LEGACY, "closed").await;
-    let s = state(&pool, true).await;
+    let s = state(&pool).await;
     assert_eq!(s.ticket.as_ref().map(|t| t.id), Some(a), "legacy token");
     assert_eq!(s.state(), "resolved");
     let (b, _) = ticket_row(&pool, INBOX_APPEAL_REASON, "closed").await;
-    assert_eq!(state(&pool, true).await.ticket.map(|t| t.id), Some(b));
+    assert_eq!(state(&pool).await.ticket.map(|t| t.id), Some(b));
     sqlx::query("UPDATE report SET closed_at = NULL WHERE id = $1")
         .bind(a)
         .execute(&pool)
         .await
         .unwrap();
-    let s = state(&pool, true).await;
+    let s = state(&pool).await;
     assert_eq!(
         s.ticket.as_ref().map(|t| t.id),
         Some(a),
@@ -213,7 +207,7 @@ async fn ticket_selection(pool: PgPool) {
     assert!(s.eligibility.unknown_closure);
     let (c, _) = ticket_row(&pool, INBOX_APPEAL_REASON, "queued").await;
     let (d, _) = ticket_row(&pool, LEGACY, "open").await;
-    let s = state(&pool, true).await;
+    let s = state(&pool).await;
     assert_eq!(
         s.ticket.as_ref().map(|t| t.id),
         Some(d),
@@ -230,7 +224,7 @@ async fn ticket_and_flag_disagree(pool: PgPool) {
     label(&pool, &["spam"], &[]).await;
     let (t, _) = ticket_row(&pool, INBOX_APPEAL_REASON, "closed").await;
     let id = label(&pool, &["rude"], &[]).await;
-    let s = state(&pool, true).await;
+    let s = state(&pool).await;
     assert_eq!(
         (s.state(), s.available_actions()),
         ("resolved", vec!["appeal"])
@@ -240,7 +234,7 @@ async fn ticket_and_flag_disagree(pool: PgPool) {
         .execute(&pool)
         .await
         .unwrap();
-    let s = state(&pool, true).await;
+    let s = state(&pool).await;
     assert_eq!((s.state(), s.available_actions()), ("resolved", vec![]));
     sqlx::query("UPDATE moderation_subject_status SET appealed = false WHERE record_path = $1")
         .bind(PATH)
@@ -251,7 +245,7 @@ async fn ticket_and_flag_disagree(pool: PgPool) {
     let mut acct = Event::new(EventType::Report, Subject::account(AUTHOR).unwrap(), AUTHOR);
     acct.report_type = Some(INBOX_APPEAL_REASON.to_owned());
     write(&pool, &acct).await;
-    let s = state(&pool, true).await;
+    let s = state(&pool).await;
     assert!(s.flag_pending);
     assert_eq!(s.available_actions(), Vec::<&str>::new());
     assert!(t > 0 && id > 0);
@@ -287,7 +281,7 @@ async fn the_closing_activity_and_its_outcome(pool: PgPool) {
         base,
     )
     .await;
-    assert_eq!(state(&pool, true).await.outcome, Some(Outcome::Approved));
+    assert_eq!(state(&pool).await.outcome, Some(Outcome::Approved));
     let mut c = pool.acquire().await.unwrap();
     let ticket = ticket(
         &mut c,

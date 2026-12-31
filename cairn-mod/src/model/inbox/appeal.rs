@@ -20,12 +20,11 @@
 //!   `approved` for a reverseTakedown or a label with a non-blank
 //!   `negateLabelVals`, else `denied`; else none.
 //! - **The combined predicate** ([`AppealState::offered`], used by
-//!   `availableActions` and the inbox appeal's checks under the chain-tip
-//!   lock): the window open,
-//!   appeals not exhausted for the latest appealable event, the
-//!   `tools.ozone.report.defs#reasonAppeal` token in the configured reason
-//!   list, and neither pending flag set (the subject's status row, and for a
-//!   record its author's account row).
+//!   `availableActions` and matched by the inbox appeal's checks): an account
+//!   or record, the window open, appeals not exhausted for the latest
+//!   appealable event, and neither pending flag set (the subject's status
+//!   row, and for a record its author's account row). The configured reason
+//!   list has no part in it: an appeal is always accepted.
 //!
 //! Every read here is a plain read on the caller's connection: a pool
 //! connection on the read path, the event transaction's under its
@@ -40,8 +39,7 @@ use sqlx::PgConnection;
 use crate::model::subject::sql::account_status_sql;
 use crate::model::subject::{EventMatch, ReportKey, StatusKey, SubjectType};
 
-/// The token an inbox appeal files, and the one `availableActions` needs in
-/// the reason list.
+/// The token an inbox appeal files.
 pub const INBOX_APPEAL_REASON: &str = "tools.ozone.report.defs#reasonAppeal";
 
 /// The SQL test, on a `report` row, for an appeal report.
@@ -361,8 +359,8 @@ pub struct AppealState {
     pub window_open: bool,
     /// A pending flag is set.
     pub flag_pending: bool,
-    /// The inbox token is in the reason list.
-    pub reason_listed: bool,
+    /// The subject is one an inbox appeal takes: an account or a record.
+    pub appealable_kind: bool,
     /// The ticket's outcome (a closed ticket's closing activity).
     pub outcome: Option<Outcome>,
     /// The status row's `last_appealed_at`.
@@ -385,7 +383,7 @@ impl AppealState {
     pub fn offered(&self) -> bool {
         self.window_open
             && !self.eligibility.exhausted(self.latest_appealable_at)
-            && self.reason_listed
+            && self.appealable_kind
             && !self.flag_pending
     }
 
@@ -426,7 +424,6 @@ pub async fn derive(
     labeler_id: i64,
     key: &StatusKey,
     window_months: u32,
-    reason_listed: bool,
     now: DateTime<Utc>,
 ) -> Result<AppealState, sqlx::Error> {
     let subject = key.to_subject();
@@ -449,11 +446,10 @@ pub async fn derive(
         _ => None,
     };
     let flag = flag_pending(conn, labeler_id, key).await?;
-    let chat = match key.kind() {
-        SubjectType::Message | SubjectType::Convo => true,
-        SubjectType::Account | SubjectType::Record => false,
+    let appealable_kind = match key.kind() {
+        SubjectType::Account | SubjectType::Record => true,
+        SubjectType::Message | SubjectType::Convo => false,
     };
-    let reason_listed = reason_listed && !chat;
     let p = key.pred("");
     let last_appealed_at: Option<DateTime<Utc>> = p
         .bind(
@@ -486,7 +482,7 @@ pub async fn derive(
         appealable_until: shown_until,
         window_open: until.is_some_and(|u| u > now),
         flag_pending: flag,
-        reason_listed,
+        appealable_kind,
         outcome,
         last_appealed_at,
     })

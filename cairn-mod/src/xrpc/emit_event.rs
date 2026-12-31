@@ -26,7 +26,7 @@
 //! 4. the values: a label event naming `!takedown` or `!suspend` is `400
 //!    UseTakedownEvent`, a created value must be configured or a system
 //!    value, label values carry no space, comma, semicolon or quote; a
-//!    report's `reportType` must be listed (`400
+//!    report's `reportType` must be listed or an appeal (`400
 //!    InvalidReasonType`); a non-empty `subjectBlobCids` only on a record's
 //!    label, takedown, mute or unmute; no U+0000 in any string; a
 //!    well-formed `modTool`; a hosting event's subject and fields

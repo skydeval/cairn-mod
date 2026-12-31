@@ -19,8 +19,9 @@
 //!    [`crate::model::events::mod_tool::parse_wire`], stored on the event);
 //! 3. for an appeal reason, the reporter is the subject's DID (`403
 //!    Forbidden`); then the reason against the configured
-//!    list, not via an appview lookup: `400 InvalidReasonType`. An
-//!    appeal's pending check runs in the event transaction;
+//!    list, not via an appview lookup: `400 InvalidReasonType` (an appeal
+//!    reason passes unlisted). An appeal's pending check runs in the event
+//!    transaction;
 //! 4. a reporter whose account status row is taken down may file only
 //!    appeals: `403 AccountTakedown` (as Ozone's `createReport`);
 //! 5. the intake ([`crate::intake::Intake::file_report`]): scope, the
@@ -321,8 +322,8 @@ where
         .map(mod_tool::parse_wire)
         .transpose()?
         .map_or((None, None), mod_tool::Wire::into_columns);
-    // The order for an appeal: the reporter is the subject's DID, then
-    // the reason is listed, then (in the transaction) none is pending.
+    // The order for an appeal: the reporter is the subject's DID, then (in
+    // the transaction) none is pending. Its reason needs no listing.
     let appeal = APPEAL_REASONS.contains(&input.reason_type.as_str());
     if appeal {
         check_reporter(&caller.did, &subject)?;

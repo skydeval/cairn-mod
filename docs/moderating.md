@@ -583,8 +583,9 @@ A team member can preview any account's inbox from the account's screen
 after it (the operator can change the window). An appeal becomes a ticket
 at once, in the queue of the reports the action closed, or wherever the
 queue rules send appeals. One appeal at a time: a second is refused while
-one is waiting. A team member can appeal on an author's behalf. Removing
-the appeal reason from a labeler's reasons turns appeals off.
+one is waiting. A team member can appeal on an author's behalf. A
+labeler's list of report reasons doesn't affect appeals: they are always
+taken, whether or not the list has the appeal reason.
 
 ## Roles and permissions
 

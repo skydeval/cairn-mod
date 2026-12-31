@@ -270,7 +270,6 @@ async fn report_action_closes_and_the_appeal_outcome(pool: PgPool) {
         1,
         &crate::model::subject::StatusKey::new(AUTHOR, "app.bsky.feed.post/1", ""),
         6,
-        true,
         now,
     )
     .await

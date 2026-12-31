@@ -33,7 +33,6 @@ use crate::model::inbox::inbox_appeal::{
     ActionRef, AppealInput, AppealPlan, check, not_appealable, resolve,
 };
 use crate::model::labeler::PRIMARY;
-use crate::model::reasons::ReasonList;
 use crate::model::scope::MembershipSource;
 use crate::model::snapshot::chain::{AppviewSource, IndexSource};
 use crate::model::snapshot::e5::RequestBudget;
@@ -73,14 +72,6 @@ where
             post(appeal::<M, I, R, A, D>),
         )
         .with_state(route)
-}
-
-/// The reasons of labeler `id`: the origin's own, or the registry's.
-fn reasons_of(app: &AppState, id: i64) -> Option<Arc<ReasonList>> {
-    if id == app.origin.labeler_id {
-        return Some(app.reasons.get());
-    }
-    app.registry.entry(id).map(|e| e.reasons.get())
 }
 
 /// The labelers an appeal is filed in. On the primary's
@@ -207,11 +198,7 @@ where
     let mut filed: Option<(AppealPlan, InboxLabeler)> = None;
     let mut refused: Option<XrpcError> = None;
     for l in &labelers {
-        let Some(reasons) = reasons_of(&st.app, l.id) else {
-            refused.get_or_insert_with(not_appealable);
-            continue;
-        };
-        let plan = match check(pool, l, &input, caller, member, &reasons, window, now).await {
+        let plan = match check(pool, l, &input, caller, member, window, now).await {
             Ok(p) => p,
             Err(e) => {
                 refused.get_or_insert(e);

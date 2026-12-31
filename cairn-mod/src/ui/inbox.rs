@@ -48,7 +48,7 @@ use super::status::StatusView;
 use super::subject::{FieldLine, version_fields};
 use super::{UiState, csrf_field, csrf_refusal, no_store, page, render, see_other, signed_in};
 use crate::error::{Error, XrpcError};
-use crate::model::inbox::appeal::{APPEALABLE_SQL, INBOX_APPEAL_REASON};
+use crate::model::inbox::appeal::APPEALABLE_SQL;
 use crate::model::inbox::inbox_appeal::NSID as APPEAL_NSID;
 use crate::model::opened::{self, Reader};
 use crate::model::subject::Subject;
@@ -433,7 +433,6 @@ async fn inbox_labeler(st: &UiState, labeler_id: i64) -> Result<InboxLabeler, sq
             id: labeler_id,
             public: st.service_did.clone(),
             kryphocron: Some(st.kryphocron_labeler_did.clone()),
-            reason_listed: st.reasons.get().accepts(INBOX_APPEAL_REASON),
         });
     }
     let rows: Vec<(String, String)> =
@@ -442,19 +441,10 @@ async fn inbox_labeler(st: &UiState, labeler_id: i64) -> Result<InboxLabeler, sq
             .fetch_all(&st.pool)
             .await?;
     let did_of = |side: &str| rows.iter().find(|(s, _)| s == side).map(|(_, d)| d.clone());
-    let reason_listed: bool = sqlx::query_scalar(
-        "SELECT EXISTS (SELECT 1 FROM report_reason
-                        WHERE labeler_id = $1 AND token = $2 AND state = 'active')",
-    )
-    .bind(labeler_id)
-    .bind(INBOX_APPEAL_REASON)
-    .fetch_one(&st.pool)
-    .await?;
     Ok(InboxLabeler {
         id: labeler_id,
         public: did_of("public").unwrap_or_default(),
         kryphocron: did_of("kryphocron"),
-        reason_listed,
     })
 }
 

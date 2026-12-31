@@ -11,28 +11,27 @@
 //!
 //! **Checks**, in order, each refusing with no row ([`check`]), once the
 //! inbox has started ([`super::start`], which bounds what the inbox shows and
-//! not what may be appealed): (1) the
-//! `tools.ozone.report.defs#reasonAppeal` token is a configured reason; (2)
-//! the subject parses and its collection is moderable; (3) the action
-//! resolves (an `actionRef`'s event; a `labelRef`'s newest label event on
-//! the subject creating `val`, never `!takedown`/`!suspend`; a
-//! `takedownRef`'s newest takedown, only while in force: the status row
-//! `takendown` and no later reversal), an unresolved reference being `403
-//! NotAppealable`; (4) a non-member must be the event's subject DID,
-//! the event must be appealable, and its window open (`403
-//! AppealWindowExpired`); (5) the subjects agree, and a non-member is the
-//! subject's DID; (6) the subject has a status row and, with no action
+//! not what may be appealed); the configured reason list is not asked, since
+//! an appeal is always accepted: (1) the subject parses and its collection is
+//! moderable; (2) the action resolves (an `actionRef`'s event; a `labelRef`'s
+//! newest label event on the subject creating `val`, never
+//! `!takedown`/`!suspend`; a `takedownRef`'s newest takedown, only while in
+//! force: the status row `takendown` and no later reversal), an unresolved
+//! reference being `403 NotAppealable`; (3) a non-member must be the event's
+//! subject DID, the event must be appealable, and its window open (`403
+//! AppealWindowExpired`); (4) the subjects agree, and a non-member is the
+//! subject's DID; (5) the subject has a status row and, with no action
 //! named, something to appeal: an appealable event, a public action the inbox
-//! shows, or an older public action and active enforcement;
-//! (7) the queue ([`select_queue`], outside any transaction); (7a) a
-//! lock-free pre-check of the eligibility decided under the chain-tip lock.
+//! shows, or an older public action and active enforcement; (6) the queue
+//! ([`select_queue`], outside any transaction); (6a) a lock-free pre-check of
+//! the eligibility decided under the chain-tip lock.
 //!
 //! **Under the chain-tip lock** ([`under_lock`]): a `takedownRef`'s
 //! takedown is re-checked in force; Ozone's ticket history
 //! ([`super::appeal::Eligibility::exhausted`]) and the pending flags
 //! decide `403 AlreadyAppealed`. Then the caller writes the
 //! `modEventReport` with the appeal columns, and [`insert_ticket`] the
-//! report row at once: queue and status from step 7, `action_event_ids`
+//! report row at once: queue and status from step 6, `action_event_ids`
 //! the resolved event, `created_at`/`updated_at` the event's, `queued_at` a
 //! clock read, and the router's routing note.
 
@@ -51,7 +50,6 @@ use super::appeal::{
 use crate::db::OrderedTx;
 use crate::error::XrpcError;
 use crate::model::events::{AppealColumns, mod_tool};
-use crate::model::reasons::ReasonList;
 use crate::model::reports::check_no_nul;
 use crate::model::reports::router::{
     Assignment, enabled_queues, insert_routing_note, load_account_tags, resolve_assignment,
@@ -128,7 +126,7 @@ impl ActionRef {
 #[derive(Debug, Clone)]
 pub struct AppealInput {
     /// The input subject and its CID; `None` for a well-formed subject
-    /// outside the moderable collections (step 2 refuses it).
+    /// outside the moderable collections (step 1 refuses it).
     pub subject: Option<(Subject, Option<String>)>,
     /// The action reference.
     pub action: Option<ActionRef>,
@@ -151,7 +149,7 @@ impl AppealInput {
             .ok_or_else(|| bad("the body must be an object"))?;
         let subject_v = o.get("subject").ok_or_else(|| bad("subject is required"))?;
         // A subject outside the moderable collections, and a message or a
-        // conversation (chat subjects take no inbox appeal), reach step 2's
+        // conversation (chat subjects take no inbox appeal), reach step 1's
         // refusal.
         let subject = match crate::xrpc::create_report::parse_subject(subject_v) {
             Ok(s) if appealable_kind(&s.0) => Some(s),
@@ -237,7 +235,7 @@ pub fn appealable_kind(s: &Subject) -> bool {
     }
 }
 
-/// The resolved event of step 3.
+/// The resolved event of step 2.
 #[derive(Debug, Clone, PartialEq, Eq, sqlx::FromRow)]
 pub struct Resolved {
     /// The event id.
@@ -299,7 +297,7 @@ pub async fn in_force(
     events.bind(q).fetch_one(conn).await
 }
 
-/// Step 3: resolve `action` on the input subject `(did, path)` in labeler
+/// Step 2: resolve `action` on the input subject `(did, path)` in labeler
 /// `labeler_id`'s case space (another labeler's event resolves to nothing).
 /// "Newest" is the highest id: ids are drawn under the chain-tip lock, so
 /// they follow the one database clock's order.
@@ -398,7 +396,7 @@ impl AppealPlan {
     }
 }
 
-/// Step 6 with no action named: whether `subject` has something to appeal in
+/// Step 5 with no action named: whether `subject` has something to appeal in
 /// `labeler`'s case space (Ozone's rule): an appealable event of any date, a
 /// public action the inbox shows, or an older public action while the subject
 /// is `enforced` or carries a label.
@@ -441,9 +439,8 @@ async fn has_something_to_appeal(
             .is_empty())
 }
 
-/// Steps 1–7a (module docs), in `labeler`'s case space with its
-/// `reasons`. `member` is whether the caller is an active member; `now` the
-/// request's database clock read.
+/// Steps 1–6a (module docs), in `labeler`'s case space. `member` is whether
+/// the caller is an active member; `now` the request's database clock read.
 ///
 /// # Errors
 ///
@@ -456,7 +453,6 @@ pub async fn check(
     input: &AppealInput,
     caller: &str,
     member: bool,
-    reasons: &ReasonList,
     window_months: u32,
     now: DateTime<Utc>,
 ) -> Result<AppealPlan, XrpcError> {
@@ -467,13 +463,9 @@ pub async fn check(
     if !super::start::started_in(&mut c, now).await.map_err(db)? {
         return Err(super::start::not_started());
     }
-    // 1. The token the inbox files is a configured reason.
-    if !reasons.accepts(INBOX_APPEAL_REASON) {
-        return Err(not_appealable());
-    }
-    // 2. The subject, in a moderable collection.
+    // 1. The subject, in a moderable collection.
     let (input_subject, input_cid) = input.subject.clone().ok_or_else(not_appealable)?;
-    // 3. Resolve.
+    // 2. Resolve.
     let resolved = match &input.action {
         Some(a) => Some(
             resolve(&mut c, labeler_id, a, &input_subject)
@@ -483,7 +475,7 @@ pub async fn check(
         ),
         None => None,
     };
-    // 4. The resolved event.
+    // 3. The resolved event.
     if let Some(r) = &resolved {
         if !member && r.key.did() != caller {
             return Err(not_appealable());
@@ -495,7 +487,7 @@ pub async fn check(
             return Err(window_expired());
         }
     }
-    // 5. The appealed subject.
+    // 4. The appealed subject.
     let (subject, cid) = match &resolved {
         Some(r) => {
             // The resolved event is on the input subject: its type, path
@@ -513,7 +505,7 @@ pub async fn check(
     if !member && subject.did() != caller {
         return Err(not_appealable());
     }
-    // 6. A status row, and with no action named something to appeal.
+    // 5. A status row, and with no action named something to appeal.
     let status = subject.status_key().pred("");
     let enforced: Option<bool> = status
         .bind(
@@ -536,7 +528,7 @@ pub async fn check(
     {
         return Err(not_appealable());
     }
-    // 7. The queue, outside any transaction.
+    // 6. The queue, outside any transaction.
     let assignment = select_queue(
         &mut c,
         labeler_id,
@@ -546,7 +538,7 @@ pub async fn check(
     )
     .await
     .map_err(db)?;
-    // 7a. The lock-free pre-check of the eligibility decided under the
+    // 6a. The lock-free pre-check of the eligibility decided under the
     // chain-tip lock.
     eligible(
         &mut c,
@@ -569,7 +561,7 @@ pub async fn check(
     })
 }
 
-/// An appeal's eligibility on `conn` (lock-free in step 7a, then again
+/// An appeal's eligibility on `conn` (lock-free in step 6a, then again
 /// under the chain-tip lock): Ozone's ticket history for the resolved
 /// action's time, or with no action the newest appealable event after the
 /// last close still in its window; then the pending flags.
@@ -612,7 +604,7 @@ pub async fn eligible(
     Ok(())
 }
 
-/// Step 7 (module docs), as Ozone's.
+/// Step 6 (module docs), as Ozone's.
 ///
 /// # Errors
 ///
@@ -835,7 +827,7 @@ mod tests {
             let e = AppealInput::parse(&bad).unwrap_err();
             assert_eq!(e.status(), StatusCode::BAD_REQUEST, "{bad}");
         }
-        // A collection outside the moderable set reaches step 2's refusal.
+        // A collection outside the moderable set reaches step 1's refusal.
         let other = AppealInput::parse(&json!({"subject": {
             "$type": "com.atproto.repo.strongRef",
             "uri": "at://did:plc:azaaaaaaaaaaaaaaaaaaaaaa/app.nearhorizon.feed.post/1",

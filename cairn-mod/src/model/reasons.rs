@@ -7,7 +7,9 @@
 //! `createReport` and `emitEvent` `modEventReport` accept only listed,
 //! well-formed tokens ([`ReasonList::check`], `400 InvalidReasonType`) and
 //! store the token verbatim. A legacy `com.atproto.moderation.defs#reason*`
-//! token is accepted only if listed.
+//! token is accepted only if listed. An appeal
+//! ([`crate::model::reports::is_appeal`]) always passes, listed or not: the
+//! list says what may be reported, not whether an action may be appealed.
 //!
 //! **The reasons file** (`[reports] reasons_file`, TOML):
 //!
@@ -33,6 +35,7 @@ use std::path::Path;
 use serde::{Deserialize, Serialize};
 
 use crate::error::XrpcError;
+use crate::model::reports::is_appeal;
 
 /// A name in one language.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -469,19 +472,20 @@ impl ReasonList {
         }
     }
 
-    /// Whether `token` is listed and well-formed.
+    /// Whether `token` is listed and well-formed (what a reason picker
+    /// shows; a report's check is [`ReasonList::check`]).
     pub fn accepts(&self, token: &str) -> bool {
         well_formed_token(token) && self.reasons.iter().any(|r| r.token == token)
     }
 
-    /// Check a report's reason.
+    /// Check a report's reason: listed, or either appeal token.
     ///
     /// # Errors
     ///
-    /// `400 InvalidReasonType` for a token that is not listed (or not
-    /// well-formed).
+    /// `400 InvalidReasonType` for any other token that is not listed (or
+    /// not well-formed).
     pub fn check(&self, token: &str) -> Result<(), XrpcError> {
-        if self.accepts(token) {
+        if is_appeal(token) || self.accepts(token) {
             Ok(())
         } else {
             Err(XrpcError::bad_request(

@@ -86,7 +86,6 @@ async fn state(pool: &PgPool) -> appeal::AppealState {
         1,
         &crate::model::subject::StatusKey::new(AUTHOR, PATH, ""),
         6,
-        true,
         now,
     )
     .await
