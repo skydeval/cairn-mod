@@ -189,17 +189,16 @@ impl Fetcher {
 
     async fn hash_one(&self, req: &MediaRequest, s: &Source) -> Result<Proved, Failure> {
         let inner = &self.inner;
-        let mut resp = inner
+        let opened = inner
             .http
-            .open(
-                &s.url,
-                reqwest::header::HeaderMap::new(),
-                super::fetch::FIRST_BYTE,
-            )
+            .open_following(&s.url, None, super::fetch::FIRST_BYTE)
             .await
             .map_err(|_| Failure::Unavailable)?;
+        let mut resp = opened.response;
         match resp.status().as_u16() {
             200 => {}
+            // Object storage's 400 is about the redirect's signature.
+            400 if opened.redirected => return Err(Failure::Unavailable),
             400 | 404 | 410 => return Err(Failure::Gone),
             _ => return Err(Failure::Unavailable),
         }
