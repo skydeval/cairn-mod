@@ -14,6 +14,9 @@
 # - /ui/media/kryphocron/* and /ui/media/umbrae/* are never written to an
 #   access log (log_skip, Caddy 2.8+): each path names a kryphocron or
 #   Umbrae post's blob and a response's size is that blob's size.
+# - /ui/search isn't either: its address holds the words searched. If you add
+#   an access log, leave the Referer header out of it too: the next page
+#   opened from a search sends that address there.
 # - subscribeLabels' WebSocket upgrade passes through reverse_proxy as is.
 # - Long requests (@long) get a 200 s read timeout, set explicitly so the
 #   bound is stated: emitEvent and cairn's email form posts (a send is
@@ -89,6 +92,7 @@
 
 	log_skip /ui/media/kryphocron/*
 	log_skip /ui/media/umbrae/*
+	log_skip /ui/search
 
 	@long path /xrpc/tools.ozone.moderation.emitEvent /xrpc/tools.ozone.moderation.emitEvents /xrpc/tools.ozone.report.refreshStats /ui/email/* /ui/analytics/refresh /ui/workspace/run/* /ui/custom-actions/run
 	handle @long {

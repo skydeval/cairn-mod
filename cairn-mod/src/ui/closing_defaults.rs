@@ -13,6 +13,13 @@
 //! showed, nothing is sent. A form without a key (no rule matched, or no
 //! script ran) closes what it always did.
 //!
+//! **What will close is said** beside the choices: where the reports are (the
+//! post, the account, its other posts and chats), and for which reasons the
+//! others close. Choices that contradict each other are refused with nothing
+//! sent: the box that closes all of an account's reports
+//! ([`super::actions::CASCADE_CLOSES`]) with one that keeps some open, and a
+//! note to a reporter whose report stays open.
+//!
 //! The rules choose; the server's own checks on `reportAction` and
 //! `closeReports` decide.
 
@@ -47,7 +54,18 @@ pub const KEY: &str = "closing_key";
 pub const OTHERS: &str = "close_others";
 /// The refusal when the rule a form showed no longer applies.
 pub const CHANGED: &str = "What this closes changed while the form was open, so nothing was sent. \
-     Check the reports it closes and submit again. If they look wrong, reload the page.";
+     The choices below are filled in again: check the reports they close and submit again.";
+/// What makes the forms ask for their fields again: an `HX-Trigger` event of
+/// the [`CHANGED`] refusal, which `hx-trigger` of the fields waits for.
+pub const ASK_AGAIN: &str = "closing-changed";
+/// The refusal of the box that closes all of the account's reports beside a
+/// choice that leaves some open or closes them as no action.
+pub const CONTRADICTS: &str = "The box to also close the account's open reports closes them all \
+     with the action, appeals included. Untick it, or pick \"this report\" or \"reports of these \
+     types\" and leave the other reports' box unticked.";
+/// The refusal of a note with no report to go with.
+pub const NOTE_ALONE: &str = "Every report stays open, so the note to the reporter would not be \
+     sent. Pick which reports close, or clear the note.";
 
 /// An action on a report, as a rule reads it.
 #[derive(Debug, Clone, Copy)]
@@ -71,6 +89,11 @@ pub(crate) struct Offer {
     on_account: bool,
     /// The report is about something else of the account's.
     to_account: bool,
+    /// What the report is about, in words ("the post").
+    what: &'static str,
+    /// The report's own subject is reached by reason too, in an account's
+    /// event.
+    subject_too: bool,
     /// The rule picks the reasons to close with the action (a takedown's
     /// only); else they are the form's usual ones.
     configured: bool,
@@ -223,6 +246,11 @@ fn offer_of(
         key: hex::encode(&sha2::Sha256::digest(how.as_bytes())[..8]),
         on_account,
         to_account: act.to_account,
+        what: super::case::what(subject),
+        // With the rule's own reasons, a record's report goes by its id
+        // alone: the rule says which of the account's subjects are reached.
+        subject_too: act.to_account
+            && (actioned.is_none() || !matches!(subject.kind(), SubjectKind::Record(_))),
         configured: actioned.is_some(),
         scope: if act.kind == EventType::ReverseTakedown {
             "this"
@@ -268,7 +296,14 @@ async fn offer(
         let list = crate::model::labeler::store::reasons(&mut c, s.labeler_id).await?;
         report_closure::eligible(list.reasons.into_iter().map(|r| r.token))
     };
-    let usual = default_report_types(&r.report_type, &queue_types(&st.pool, r).await?);
+    // A queue may take appeals too; their reasons are never filled in.
+    let mut usual = report_closure::eligible(default_report_types(
+        &r.report_type,
+        &queue_types(&st.pool, r).await?,
+    ));
+    if usual.is_empty() {
+        usual.push(r.report_type.clone());
+    }
     Ok(offer_of(
         &rule,
         act,
@@ -348,6 +383,9 @@ impl Offer {
                 "An appeal is answered on its own report: take its reason out of the list.",
             );
         }
+        if self.on_account && f.on("cascade") && (scope == "none" || f.on(OTHERS)) {
+            return Err(CONTRADICTS);
+        }
         let account_only = self.on_account && self.configured;
         let mut spec = ReportActionSpec {
             ids: vec![id],
@@ -358,15 +396,22 @@ impl Offer {
             spec.subjects = vec![subject.clone()];
         }
         match scope {
-            "none" if self.to_account || account_only => return Ok(Choice::default()),
+            "none" if self.to_account || account_only => {
+                return if spec.note.is_some() {
+                    Err(NOTE_ALONE)
+                } else {
+                    Ok(Choice::default())
+                };
+            }
             "this" => {}
             "all" if !self.to_account && !account_only => spec.all = true,
             "types" => {
                 spec.types.clone_from(&types);
                 spec.subject_types.clone_from(&self.kinds);
                 // The report itself goes by its id; its subject is named only
-                // where an id alone doesn't reach it.
-                if account_only && matches!(subject.kind(), SubjectKind::Record(_)) {
+                // where its other reports close too, or an id alone doesn't
+                // reach it.
+                if !self.subject_too {
                     spec.subjects = Vec::new();
                 }
             }
@@ -417,44 +462,76 @@ pub(crate) async fn choice(
 struct FieldsTemplate {
     /// [`KEY`]'s value, or empty: no rule applies.
     key: String,
+    /// The form asking: its action, or `resolve`. The line that says the
+    /// fields changed is its own.
+    form: &'static str,
     /// The scopes offered: value, words, preselected.
     scopes: Vec<(&'static str, &'static str, bool)>,
     /// The reasons preselected.
     types: String,
-    /// The account's subjects a takedown reaches, in words, or empty.
+    /// Where the reports of those reasons are, in words, or empty.
     reach: String,
-    /// The others' box is shown.
-    others: bool,
-    /// On everything the account owns.
-    all_owned: bool,
-    /// On the account.
-    on_account: bool,
+    /// "The post" when only this report of its closes, or empty.
+    only_this: &'static str,
+    /// What the others are on, in words, or empty: their box is not shown.
+    others_on: String,
+    /// The reasons the others close for.
+    reasons: Vec<String>,
+    /// The report's own reason.
+    own: String,
     /// The reasons left open by the settings.
     never: Vec<String>,
 }
 
 const NONE: (&str, &str) = ("none", "keep every report open");
 const THIS: (&str, &str) = ("this", "this report");
-const ALL: (&str, &str) = ("all", "all eligible reports on the subject");
+const ALL: (&str, &str) = (
+    "all",
+    "all eligible reports on the subject, appeals included",
+);
 const TYPES: (&str, &str) = ("types", "reports of these types");
 
+/// The reasons listed without a click, at most.
+const LISTED_OPEN: usize = 12;
+
+/// `v` as a list in a sentence.
+fn joined(v: &[&str]) -> String {
+    match v {
+        [] => String::new(),
+        [one] => (*one).to_owned(),
+        [first @ .., last] => format!("{} and {last}", first.join(", ")),
+    }
+}
+
+impl Offer {
+    /// Where the reports of the reasons picked close: what
+    /// [`Offer::pick`] names, in words.
+    fn reach(&self) -> String {
+        if !self.on_account {
+            return self.what.to_owned();
+        }
+        let mut on = vec!["the account"];
+        if self.subject_too {
+            on.insert(0, self.what);
+        }
+        on.extend(self.kinds.iter().filter_map(|k| match k {
+            // An account's event always reaches the account's own.
+            SubjectType::Account => None,
+            SubjectType::Record => Some("its posts and other records"),
+            SubjectType::Message => Some("its chat messages"),
+            SubjectType::Convo => Some("its conversations"),
+        }));
+        joined(&on)
+    }
+}
+
 impl FieldsTemplate {
-    fn of(o: &Offer, reason: &str) -> Self {
+    fn of(o: &Offer, reason: &str, form: &'static str) -> Self {
         let scopes: &[_] = if o.to_account || (o.on_account && o.configured) {
             &[NONE, THIS, TYPES]
         } else {
             &[THIS, ALL, TYPES]
         };
-        let reach: Vec<&str> = o
-            .kinds
-            .iter()
-            .map(|k| match k {
-                SubjectType::Account => "the account",
-                SubjectType::Record => "its posts and other records",
-                SubjectType::Message => "its chat messages",
-                SubjectType::Convo => "its conversations",
-            })
-            .collect();
         // Shown only when it would close something as preselected.
         let left = o.others.as_ref().filter(|x| {
             x.reasons
@@ -463,15 +540,39 @@ impl FieldsTemplate {
         });
         Self {
             key: o.key.clone(),
+            form,
             scopes: scopes
                 .iter()
                 .map(|(v, w)| (*v, *w, *v == o.scope))
                 .collect(),
             types: o.types.join(", "),
-            reach: reach.join(", "),
-            others: left.is_some(),
-            all_owned: left.is_some_and(|x| x.all_owned),
-            on_account: o.on_account,
+            reach: o.reach(),
+            only_this: if o.to_account && !o.subject_too && !o.kinds.contains(&SubjectType::Record)
+            {
+                o.what
+            } else {
+                ""
+            },
+            others_on: left
+                .map(|x| {
+                    if x.all_owned {
+                        "the account and everything it owns"
+                    } else if o.on_account {
+                        "the account"
+                    } else {
+                        o.what
+                    }
+                    .to_owned()
+                })
+                .unwrap_or_default(),
+            // What `Others::request` never closes is not in the list.
+            reasons: left
+                .iter()
+                .flat_map(|x| &x.reasons)
+                .filter(|r| *r != reason)
+                .cloned()
+                .collect(),
+            own: reason.to_owned(),
             never: left.map(|x| x.never.clone()).unwrap_or_default(),
         }
     }
@@ -485,18 +586,42 @@ impl FieldsTemplate {
         };
         Self {
             key: String::new(),
+            form: kind.action(),
             scopes: [THIS, ALL, TYPES]
                 .iter()
                 .map(|(v, w)| (*v, *w, *v == scope))
                 .collect(),
             types: types.join(", "),
             reach: String::new(),
-            others: false,
-            all_owned: false,
-            on_account: false,
+            only_this: "",
+            others_on: String::new(),
+            reasons: Vec::new(),
+            own: String::new(),
             never: Vec::new(),
         }
     }
+}
+
+/// The Resolve card's answer once no rule applies: nothing to pick, and its
+/// line says so.
+#[derive(Template)]
+#[template(
+    source = "<p id=\"closing-said-resolve\" hx-swap-oob=\"innerHTML\">Only this report closes.</p>",
+    ext = "html"
+)]
+struct NoFields;
+
+/// The refusal `m` of a submitted form; [`CHANGED`] has the form ask for its
+/// fields again.
+pub(crate) fn refusal(m: &'static str) -> Response {
+    let mut r = no_store(page(StatusCode::BAD_REQUEST, "refused", m));
+    if m == CHANGED {
+        r.headers_mut().insert(
+            "hx-trigger",
+            axum::http::HeaderValue::from_static(ASK_AGAIN),
+        );
+    }
+    r
 }
 
 /// The action the form's own fields name, and whether it is the Resolve
@@ -583,10 +708,18 @@ pub async fn fields(
             None if shown.is_empty() => None,
             Some(o) => Some(render(
                 StatusCode::OK,
-                &FieldsTemplate::of(&o, &r.report_type),
+                &FieldsTemplate::of(
+                    &o,
+                    &r.report_type,
+                    if resolve {
+                        "resolve"
+                    } else {
+                        act.map_or("", |a| a.kind.action())
+                    },
+                ),
             )),
             // The Resolve card closes its own report, with nothing to pick.
-            None if resolve => Some(axum::response::Html("").into_response()),
+            None if resolve => Some(render(StatusCode::OK, &NoFields)),
             None => {
                 let usual = default_report_types(&r.report_type, &queue_types(&st.pool, &r).await?);
                 let kind = EventType::from_action(f.get("action")).unwrap_or(EventType::Label);

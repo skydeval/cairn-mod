@@ -66,16 +66,18 @@ backup you made before upgrading. See
   the reports open again with a note that says why. See
   [Moderating](docs/moderating.md#scheduled-takedowns-and-batches).
 - **The moment of a video a reporter pointed at** is shown with the report,
-  with a button that plays the video from there. See
+  with a button that plays the reported version's video from there. See
   [Moderating](docs/moderating.md#a-reported-moment-in-a-video).
 - **Search posts** by their words, and add what you find to the Workspace. Public
-  posts only. It is off until you name an AppView that allows it, with
+  posts only: a search that names a kryphocron or Umbrae post is sent to nobody.
+  It is off until you name an AppView that allows it, with
   `search_appview_url`. See
   [Moderating](docs/moderating.md#searching-posts).
 - **Choose which reports close by default.** Configure → Report closing holds
   rules, shared with Ozone's UI, that fill in which reports a label, a takedown
-  or its reversal closes, and which others close as no action. You can always
-  change it before you send. Never for appeals. See
+  or its reversal closes, and which others close as no action. The form says
+  where those reports are and for which reasons. You can always change it
+  before you send. Never for appeals. See
   [Moderating](docs/moderating.md#which-reports-close-by-default).
 - **`tools.ozone.report.getStatGroupDetails`**: how many reports came in for
   each reason, over up to 120 days, for one queue, one moderator, some
@@ -137,7 +139,7 @@ backup you made before upgrading. See
   the report you are on**, when it is assigned, escalated, claimed or of another type.
 - **`acknowledgeAccountSubjects` closes reports too**, as in Ozone: the
   account's open reports, and those on its posts and chats, close with the
-  acknowledge or takedown. Assigned, escalated and claimed ones stay open. In the
+  acknowledge or takedown, appeals included. Assigned, escalated and claimed ones stay open. In the
   panels it is the box that used to say "Also acknowledge the account's
   records". A scheduled takedown now does it too, when it happens; before, it
   ignored the box. **A schedule already waiting that was sent with

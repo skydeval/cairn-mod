@@ -3,8 +3,9 @@
 //! **The action form** is the subject screen's action panel
 //! ([`super::actions::ActionPanelTemplate`]) posting to `POST
 //! /ui/reports/{id}/action`, with, in every report-status event's form, a
-//! scope ("this report", "all eligible reports on the subject", "reports of
-//! these types" with their types), a "note to the reporter"
+//! scope ("this report", "all eligible reports on the subject, appeals
+//! included", "reports of these types" with their types), a "note to the
+//! reporter"
 //! (`reportAction.note`), and, on a record report, "apply to the account"
 //! in every form. It is shown for `open`, `assigned` and `escalated` reports
 //! only. The event goes through the same service layer as `emitEvent`
@@ -104,6 +105,10 @@ pub const RESOLVING_APPEAL: &str = "[RESOLVING_APPEAL]";
 /// (Ozone's), before the event's id.
 pub const ACCOUNT_LEVEL_NOTE: &str =
     "Account-level actions were taken as a result of actioning this report.";
+
+/// Said when the strike follow-ups of a written action stop on an error.
+pub const FOLLOW_UP_FAILED: &str = "The action was applied, but what its strikes bring about was \
+     not finished. Look at the account's strikes and standing before you act on it again.";
 
 /// What the report's forms add to the subject screen's action panel; plain data.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -474,7 +479,7 @@ pub(crate) async fn perform(
                 ev.report_action = c.action;
                 others = c.others;
             }
-            Ok(Err(m)) => return no_store(page(StatusCode::BAD_REQUEST, "refused", m)),
+            Ok(Err(m)) => return closing_defaults::refusal(m),
             Err(e) => return crate::error::Error::from(e).into_response(),
         }
     } else if status_event && !to_account && closes {
@@ -555,48 +560,45 @@ pub(crate) async fn perform(
         svc: svc.as_ref(),
         role: s.role,
     };
-    let steps = match super::strikes::follow_up(&st, &emitter, &sent, follow).await {
+    let mut steps = match super::strikes::follow_up(&st, &emitter, &sent, follow).await {
         Ok(mut steps) => {
             super::strikes::cancel_scheduled_with(&st.pool, s.role, &s.did, &f, &sent, &mut steps)
                 .await;
-            Ok(steps)
+            steps
         }
-        Err(e) => Err(e),
+        Err(e) => {
+            crate::labeler_log!(umbrae, ERROR, event = "ui_strike_follow_up_failed", report = id, error = %e);
+            let mut steps = super::strikes::Steps::default();
+            steps.say(FOLLOW_UP_FAILED);
+            steps.failed = true;
+            steps
+        }
     };
     // The event stands whatever becomes of the others, and the page says so.
     let mut closed_others = 0;
-    let steps = match (steps, others) {
-        (Ok(mut steps), Some(req)) => {
-            match close_reports_as(&st.pool, s.labeler_id, &req, &s.did).await {
-                Ok(ids) => {
-                    closed_others = ids.len();
-                    if !steps.lines.is_empty() {
-                        steps.say(format!(
-                            "Other reports closed as no action: {closed_others}."
-                        ));
-                    }
-                }
-                Err(e) => {
-                    let b = e.body();
+    if let Some(req) = others {
+        match close_reports_as(&st.pool, s.labeler_id, &req, &s.did).await {
+            Ok(ids) => {
+                closed_others = ids.len();
+                if !steps.lines.is_empty() {
                     steps.say(format!(
-                        "The action was applied. Closing the other reports as no action failed: {}",
-                        b.message.as_deref().unwrap_or(b.error.as_ref())
+                        "Other reports closed as no action: {closed_others}."
                     ));
-                    steps.failed = true;
                 }
             }
-            Ok(steps)
+            Err(e) => {
+                let b = e.body();
+                steps.say(format!(
+                    "The action was applied. Closing the other reports as no action failed: {}",
+                    b.message.as_deref().unwrap_or(b.error.as_ref())
+                ));
+                steps.failed = true;
+            }
         }
-        (steps, _) => steps,
-    };
-    match steps {
-        Ok(steps) if steps.lines.is_empty() => {}
-        Ok(steps) => {
-            let back =
-                super::registry::advance_of(&f).unwrap_or_else(|| format!("/ui/reports/{id}"));
-            return super::strikes::steps_page(event_id, &steps, &s.csrf, &back);
-        }
-        Err(e) => return crate::error::Error::from(e).into_response(),
+    }
+    if !steps.lines.is_empty() {
+        let back = super::registry::advance_of(&f).unwrap_or_else(|| format!("/ui/reports/{id}"));
+        return super::strikes::steps_page(event_id, &steps, &s.csrf, &back);
     }
     let notice = match (kind, to_account) {
         (EventType::ResolveAppeal, false) => Some("resolved"),
@@ -606,6 +608,9 @@ pub(crate) async fn perform(
     // A resolveAppeal from the form leaves the report as it was, and its
     // notice says what is left to do, so it stays on the report.
     match (notice, super::registry::advance_of(&f)) {
+        (None, Some(to)) if closed_others > 0 => no_store(super::see_other(
+            &super::nav::with_outcome(&to, &super::nav::others_closed(closed_others)),
+        )),
         (None, Some(to)) => super::registry::advance_to(&to),
         (None, None) if closed_others > 0 => {
             back_with(id, f.get("back"), Some("others"), Some(closed_others))

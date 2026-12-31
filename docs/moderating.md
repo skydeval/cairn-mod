@@ -311,8 +311,13 @@ the post to see them.
 - The menu shows it only when your operator has named an AppView for it
   (`search_appview_url`, see [Running cairn](running.md)).
 - Your words go to that AppView. cairn keeps neither them nor what it finds.
-- Kryphocron and Umbrae posts are never searched, and a search that holds the
-  address of one is refused.
+  A proxy in front of cairn may log them: see
+  [Running cairn](running.md).
+- Kryphocron and Umbrae posts are never searched. A search that holds the
+  address of one, or a link to one, is refused and sent to nobody, whether or
+  not it is in capitals or percent-encoded.
+- If the AppView doesn't let cairn search, the page says so. Trying again
+  won't help: your operator has to name another one.
 
 **Media is blurred** until you press **Show media** on it. You can turn
 that off in Preferences. Avatars are never blurred.
@@ -338,9 +343,13 @@ aren't offered. Appeals have their own flow.
 ### A reported moment in a video
 
 When the reporter's app says which moment of a video they mean, the report
-shows it, such as "at 1:23", on its page, in its case and in the subject's
-events. **Go to 1:23** shows the video on the page and plays it from there. An
-app sends it with the report as `modTool.meta.videoTimestampSeconds`.
+shows it, such as "at 1:23", on its page, in its case in the Focus and
+Thumb-zone layouts, and in the subject's events. The other layouts don't show
+it. **Go to 1:23** plays the video of the version that was reported, from
+there, and never another post's. The button is missing when that video isn't
+on the page: the post has none, you may not see its media, or cairn doesn't
+hold that version. An app sends the time with the report as
+`modTool.meta.videoTimestampSeconds`.
 
 ### Which reports close by default
 
@@ -359,15 +368,30 @@ shares them.
   everything the account owns for a permanent takedown of an account. Reasons
   listed under **Never closed as no action** always stay open. This part needs
   `cases.triage`.
-- **It only fills in the form.** The form says so, shows what will close, and
-  you can change it. If a rule changed since you opened the page, nothing is
-  sent and cairn asks you to look again.
-- It reaches only the reasons on your labeler's list. Reports for a reason you
-  have taken off the list stay open.
-- An appeal is never closed by a rule, and its page uses none. Assigned,
+- **It only fills in the form.** The form says so, says where the reports it
+  closes are and for which reasons the others close, and you can change it. If
+  a rule changed since you opened the page, nothing is sent, and the form is
+  filled in again for you to check.
+- **Applied to the account** from a report on a post, a rule can close reports
+  on the account itself too. The form says which: on the post and the account,
+  or on the account and only this report.
+- Other reports for the reason of the report you are on are never closed as no
+  action. They close with the action when you pick "reports of these types".
+- "Keep every report open" can't go with a note to the reporter. Neither it
+  nor closing the others as no action can go with the box that closes all of the
+  account's open reports. cairn says so and does nothing.
+- The reasons a rule lists, and the others it closes, are only ever those on
+  your labeler's list: reports for a reason you have taken off it stay open.
+  The form's usual reasons, used where a rule lists none for that action, are
+  the queue's.
+- If settings made in Ozone's UI hold a list of reasons shared by all rules, a
+  rule with an empty list uses that one. The rule's form shows it.
+- An appeal is never closed by a rule, and its page uses none. You can still
+  close appeals yourself with "all eligible reports". Assigned,
   escalated and claimed reports stay open, except the report you are on.
 - Without a rule that fits, the forms close what they always did. The Resolve
-  card on a subject's screen and the one-press layouts don't use the rules.
+  card on a subject's screen, the one-press layouts and custom actions don't
+  use the rules. Neither does a browser without script: nothing is filled in.
 - A suspension or takedown that strikes bring about uses no rule of its own.
 
 ## Actions
@@ -651,12 +675,14 @@ Workspace, and list and cancel schedules on the **Scheduled** screen.
   notification and any strike. It is attributed to whoever scheduled it.
 - When the box to also close the account's open reports is ticked
   (`acknowledgeAccountSubjects`), they close when the takedown happens, not
-  before. Assigned, escalated and claimed ones stay open.
+  before: every one on the account, its posts and its chats, appeals included.
+  Assigned, escalated and claimed ones stay open.
 - **A schedule can close reports when it is made**: pick them under Scheduled
   in the Workspace, all of the account's open reports or those with the
   reasons you list, with a note to the reporters. Through the API it is
   `reportAction`. It closes only reports on the account itself, never on its
-  posts or chats, and never an appeal. Until the takedown happens, their
+  posts or chats, and never an appeal; the box above closes the rest later, if
+  you tick it too. The result says how many it closed. Until the takedown happens, their
   reporters still see them as pending. Then they hear the outcome.
 - **If the takedown is cancelled or fails, those reports open again**, with
   a note that says why. That includes an account someone took down by hand in

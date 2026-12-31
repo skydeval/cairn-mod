@@ -9,8 +9,8 @@
 //!
 //! **Public posts only.** An answer's kryphocron, Umbrae and unknown
 //! addresses are left out ([`crate::xrpc::appview_reads::search_posts`]), and
-//! a search that names such a post is refused before anyone is asked. The
-//! results are drawn as text, with their media named and not shown: a post's
+//! a search that names such a post, however it is spelled, is refused before
+//! anyone is asked. The results are drawn as text, with their media named and not shown: a post's
 //! own screen shows it.
 //!
 //! **Into the workspace.** `POST /ui/search/add` (CSRF) adds the ticked posts,
@@ -31,7 +31,9 @@ use super::status::StatusView;
 use super::{UiState, csrf_field, csrf_refusal, no_store, page, render, see_other, signed_in};
 use crate::auth::roles::Permission;
 use crate::error::Error;
-use crate::xrpc::appview_reads::{FoundPost, Order, SEARCH_PAGE, is_public_post};
+use crate::xrpc::appview_reads::{
+    FoundPost, Order, SEARCH_NOT_ALLOWED, SEARCH_PAGE, is_public_post,
+};
 
 /// The screen.
 pub const SEARCH_PATH: &str = "/ui/search";
@@ -39,6 +41,9 @@ pub const SEARCH_PATH: &str = "/ui/search";
 pub const ADD_PATH: &str = "/ui/search/add";
 /// The line when the AppView can't be read.
 pub const UNREAD: &str = "The search could not be read just now. Try again in a moment.";
+/// The line when the AppView takes no search from this cairn.
+pub const NOT_ALLOWED: &str = "The AppView named for the search does not let this cairn search. \
+     Trying again won't help: ask your operator to name another one (search_appview_url).";
 
 tokio::task_local! {
     static OFFERED: bool;
@@ -78,6 +83,8 @@ struct SearchTemplate<'a> {
     latest: bool,
     /// The two orders' links: address, name, whether it is this one.
     tabs: Vec<(String, &'static str, bool)>,
+    /// The AppView answered this search.
+    read: bool,
     /// A line in place of the results, or empty.
     note: String,
     posts: Vec<FoundPost>,
@@ -132,11 +139,13 @@ pub async fn screen(
     let cursor = Some(query.cursor.as_str()).filter(|c| !c.is_empty());
     let r = async {
         let status = StatusView::gather(&st.pool, &st.status).await?;
+        let mut read = false;
         let (posts, next, note) = if q.is_empty() {
             (Vec::new(), String::new(), String::new())
         } else {
             match svc.search_posts(q, order, cursor).await {
                 Ok(f) => {
+                    read = true;
                     let note = if f.posts.is_empty() {
                         "No public posts on this page.".to_owned()
                     } else {
@@ -154,6 +163,9 @@ pub async fn screen(
                         format!("The search was refused: {why}"),
                     )
                 }
+                Err(e) if e.body().error == SEARCH_NOT_ALLOWED => {
+                    (Vec::new(), String::new(), NOT_ALLOWED.to_owned())
+                }
                 Err(_) => (Vec::new(), String::new(), UNREAD.to_owned()),
             }
         };
@@ -170,6 +182,7 @@ pub async fn screen(
                     .into_iter()
                     .map(|(o, name)| (link(q, o, ""), name, o == order))
                     .collect(),
+                read,
                 note,
                 posts,
                 next,

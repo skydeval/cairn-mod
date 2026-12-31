@@ -13,7 +13,8 @@
 //! anyone signed out may, with no token at all.
 //!
 //! The post search screen asks its own AppView, `search_appview_url`, and no
-//! other ([`search_posts`]).
+//! other ([`search_posts`]). A search that names a kryphocron or Umbrae post
+//! is asked of nobody, and one the AppView does not take from cairn says so.
 //!
 //! **Where.** The rest ask only the two `[hydration]` AppViews, `appview_url` then
 //! `fallback_appview_url`, the second when the first gives no usable
@@ -44,6 +45,8 @@
 
 #![deny(clippy::wildcard_enum_match_arm)]
 
+use std::sync::atomic::{AtomicBool, Ordering};
+
 use axum::Router;
 use axum::extract::{RawQuery, State};
 use axum::http::{HeaderMap, HeaderValue, StatusCode};
@@ -62,9 +65,10 @@ use crate::clients::http::Answer;
 use crate::config::{NormalizedUrl, normalize_url};
 use crate::error::XrpcError;
 use crate::model::cid::canonical_text;
+use crate::model::labeler::umbrae_gate;
 use crate::model::opened;
 use crate::model::record::{check_version, value_to_json};
-use crate::model::subject::{CollectionTier, Subject, SubjectKind};
+use crate::model::subject::{CollectionTier, Subject, SubjectKind, umbrae_uri};
 
 /// `app.bsky.feed.getPostVersions`.
 pub const GET_POST_VERSIONS: &str = "app.bsky.feed.getPostVersions";
@@ -83,6 +87,8 @@ const MESSAGE_MAX: usize = 300;
 const MAX_CURSOR: usize = 1024;
 /// The accounts one page of [`people`] asks for.
 pub const PEOPLE_PAGE: usize = 50;
+/// The error of a search whose AppView takes none from this cairn.
+pub const SEARCH_NOT_ALLOWED: &str = "SearchNotAllowed";
 /// The post collection.
 const POST: &str = "app.bsky.feed.post";
 
@@ -163,6 +169,8 @@ enum Sorted {
     Refused(XrpcError),
     /// It does not serve the method.
     Unserved,
+    /// It does not take the call from cairn: `401` or `403`.
+    Barred,
     /// Anything else.
     Failed,
 }
@@ -181,6 +189,7 @@ fn sort(a: &Answer) -> Sorted {
     match (a.status, &body, name) {
         (200, Some(b), _) if b.is_object() => Sorted::Answer(b.clone()),
         (501, ..) | (_, _, Some("MethodNotImplemented")) => Sorted::Unserved,
+        (401 | 403, ..) => Sorted::Barred,
         (400 | 404, Some(b), Some(name)) if is_error_name(name) => {
             let message = b
                 .get("message")
@@ -253,8 +262,8 @@ async fn ask_one(client: &AppviewClient, host: &url::Url, did: &str, r: Read<'_>
     let (status, first) = sorted(r.nsid, host, signed);
     let hidden = match &first {
         Sorted::Refused(e) => e.body().error == "NotFound",
-        Sorted::Failed => status == 401,
-        Sorted::Answer(_) | Sorted::Unserved => false,
+        Sorted::Barred => status == 401,
+        Sorted::Answer(_) | Sorted::Unserved | Sorted::Failed => false,
     };
     if !(r.token == Token::SignedThenNone && hidden) {
         return first;
@@ -285,35 +294,45 @@ async fn ask_of(
     r: Read<'_>,
     usable: impl Fn(&Value) -> bool,
 ) -> Result<Value, XrpcError> {
-    let client = st.appview.as_ref().ok_or_else(|| {
-        tracing::error!(event = "appview_client_missing");
-        XrpcError::internal()
-    })?;
     let (mut refused, mut failed) = (None, false);
     for url in urls {
-        let host = url::Url::parse(url.as_str()).map_err(|_| XrpcError::internal())?;
-        let did = match r.token {
-            Token::None => String::new(),
-            Token::Signed | Token::SignedThenNone => appview_did(st, url).await,
-        };
-        let answer = tokio::time::timeout(SIGNED_LIMITS.timeout, ask_one(client, &host, &did, r))
-            .await
-            .unwrap_or(Sorted::Failed);
-        match answer {
+        match ask_host(st, url, r).await? {
             Sorted::Answer(v) if usable(&v) => return Ok(v),
             Sorted::Refused(e) => refused = Some(e),
             Sorted::Unserved => {}
-            Sorted::Answer(_) | Sorted::Failed => failed = true,
+            Sorted::Answer(_) | Sorted::Barred | Sorted::Failed => failed = true,
         }
     }
     match refused {
         Some(e) if !failed => Err(e),
-        Some(_) | None => Err(XrpcError::new(
-            StatusCode::BAD_GATEWAY,
-            "UpstreamFailure",
-            Some("the AppView did not answer"),
-        )),
+        Some(_) | None => Err(no_answer()),
     }
+}
+
+/// `502 UpstreamFailure`.
+fn no_answer() -> XrpcError {
+    XrpcError::new(
+        StatusCode::BAD_GATEWAY,
+        "UpstreamFailure",
+        Some("the AppView did not answer"),
+    )
+}
+
+/// `r` at the one AppView `url`, in the time it has.
+async fn ask_host(st: &AppState, url: &NormalizedUrl, r: Read<'_>) -> Result<Sorted, XrpcError> {
+    let client = st.appview.as_ref().ok_or_else(|| {
+        tracing::error!(event = "appview_client_missing");
+        XrpcError::internal()
+    })?;
+    let host = url::Url::parse(url.as_str()).map_err(|_| XrpcError::internal())?;
+    let did = match r.token {
+        Token::None => String::new(),
+        Token::Signed | Token::SignedThenNone => appview_did(st, url).await,
+    };
+    let one = ask_one(client, &host, &did, r);
+    Ok(tokio::time::timeout(SIGNED_LIMITS.timeout, one)
+        .await
+        .unwrap_or(Sorted::Failed))
 }
 
 /// `v`, a view an AppView made, with every kryphocron post and everything
@@ -692,6 +711,15 @@ pub struct FoundPost {
     pub alts: Vec<String>,
 }
 
+impl FoundPost {
+    /// Its first words, to tell it from the author's others.
+    #[must_use]
+    pub fn first_words(&self) -> String {
+        let words: Vec<&str> = self.text.split_whitespace().take(8).collect();
+        words.join(" ").chars().take(80).collect()
+    }
+}
+
 /// One page of a search.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Found {
@@ -743,7 +771,8 @@ fn media_words(record: &Value) -> String {
 ///
 /// `400 InvalidRequest` for a search or a cursor of another shape, or one
 /// that names a kryphocron or Umbrae post, asked of nobody; `501
-/// MethodNotImplemented` without a source; the AppView's refusal; `502
+/// MethodNotImplemented` without a source; the AppView's refusal; `502`
+/// [`SEARCH_NOT_ALLOWED`] from one that takes no search from cairn; `502
 /// UpstreamFailure`.
 pub async fn search_posts(
     st: &AppState,
@@ -766,7 +795,9 @@ pub async fn search_posts(
             "a search can't name a kryphocron or Umbrae post",
         ));
     }
-    if cursor.is_some_and(|c| c.len() > MAX_CURSOR || c.chars().any(char::is_control)) {
+    if cursor.is_some_and(|c| {
+        c.len() > MAX_CURSOR || c.chars().any(char::is_control) || guarded_words(c)
+    }) {
         return Err(XrpcError::invalid_request("cursor is not usable"));
     }
     let limit = SEARCH_PAGE.to_string();
@@ -782,7 +813,15 @@ pub async fn search_posts(
         labelers: None,
         token: Token::SignedThenNone,
     };
-    let v = ask_of(st, std::iter::once(source), read, |v| v["posts"].is_array()).await?;
+    let v = match ask_host(st, source, read).await? {
+        Sorted::Answer(v) if v["posts"].is_array() => v,
+        Sorted::Refused(e) if e.body().error != "XRPCNotSupported" => return Err(e),
+        Sorted::Barred | Sorted::Unserved | Sorted::Refused(_) => {
+            return Err(search_barred(source));
+        }
+        Sorted::Answer(_) | Sorted::Failed => return Err(no_answer()),
+    };
+    SEARCH_BARRED.store(false, Ordering::Relaxed);
     let posts = v["posts"]
         .as_array()
         .into_iter()
@@ -814,15 +853,87 @@ pub async fn search_posts(
     })
 }
 
-/// Whether `q` names a kryphocron or Umbrae post anywhere in it.
+/// The search's AppView refused the last search: logged once, until one is
+/// answered.
+static SEARCH_BARRED: AtomicBool = AtomicBool::new(false);
+
+/// `502` [`SEARCH_NOT_ALLOWED`], said once in the log, without the search.
+fn search_barred(source: &NormalizedUrl) -> XrpcError {
+    if !SEARCH_BARRED.swap(true, Ordering::Relaxed) {
+        tracing::warn!(
+            event = "search_appview_refuses",
+            appview = source.as_str(),
+            "the AppView in [hydration] search_appview_url takes no post search from this cairn; \
+             name another"
+        );
+    }
+    XrpcError::new(
+        StatusCode::BAD_GATEWAY,
+        SEARCH_NOT_ALLOWED,
+        Some("the AppView named for the search does not let this cairn search"),
+    )
+}
+
+/// Whether `q` names a kryphocron or Umbrae post anywhere in it, in any case
+/// and however often it is percent-encoded: by an Umbrae address
+/// ([`umbrae_gate::contains_umbrae_uri`], the check notes have), by a
+/// collection of either family as part of a path, with or without its
+/// `at://`, or by a client's link to one. Errs towards yes.
 fn guarded_words(q: &str) -> bool {
-    q.match_indices("at:").any(|(i, _)| {
-        let word = q[i..]
-            .split(|c: char| c.is_whitespace() || matches!(c, '"' | '\'' | ')' | ','))
-            .next()
-            .unwrap_or_default();
-        opened::is_guarded(word)
-    })
+    let mut text = q.to_ascii_lowercase();
+    loop {
+        if names_guarded(&text) {
+            return true;
+        }
+        // Each decoding uses up escapes, so this ends.
+        let next = percent_encoding_off(&text).to_ascii_lowercase();
+        if next == text {
+            return false;
+        }
+        text = next;
+    }
+}
+
+/// The kryphocron and Umbrae collections begin with these.
+const GUARDED_FAMILIES: [&str; 2] = ["tools.kryphocron.", "tools.umbrae."];
+/// A client's links to a kryphocron and an Umbrae post have one of these
+/// after the author ([`crate::ui::manual`]).
+const GUARDED_LINKS: [&str; 2] = ["/ppost/", "/hpost/"];
+
+/// [`guarded_words`] of the lower-case `text` as it stands.
+fn names_guarded(text: &str) -> bool {
+    let in_a_path = |family: &str| {
+        text.match_indices(family).any(|(i, _)| {
+            let rest = text[i..]
+                .trim_start_matches(|c: char| c.is_ascii_alphanumeric() || matches!(c, '.' | '-'));
+            text[..i].ends_with('/') || rest.starts_with('/')
+        })
+    };
+    umbrae_uri::contains_umbrae_uri(text)
+        || umbrae_gate::contains_umbrae_uri(text)
+        || GUARDED_FAMILIES.into_iter().any(in_a_path)
+        || GUARDED_LINKS.iter().any(|l| text.contains(l))
+}
+
+/// `text` with its `%XX` escapes decoded once, an invalid one kept.
+fn percent_encoding_off(text: &str) -> String {
+    let b = text.as_bytes();
+    let digit = |i: usize| b.get(i).and_then(|c| char::from(*c).to_digit(16));
+    let mut out = Vec::with_capacity(b.len());
+    let mut i = 0;
+    while i < b.len() {
+        match (b[i], digit(i + 1), digit(i + 2)) {
+            (b'%', Some(hi), Some(lo)) => {
+                out.push(u8::try_from(hi * 16 + lo).unwrap_or(b'%'));
+                i += 3;
+            }
+            (c, ..) => {
+                out.push(c);
+                i += 1;
+            }
+        }
+    }
+    String::from_utf8_lossy(&out).into_owned()
 }
 
 /// The caller's `atproto-accept-labelers`, joined as one header.

@@ -109,7 +109,7 @@ async fn a_rule_fills_in_and_closes_what_the_form_shows(pool: PgPool) {
     let key = key_in(&html);
     assert!(!key.is_empty(), "{html}");
     assert!(
-        html.contains("the account, its posts and other records")
+        html.contains("closes the ones on the account and its posts and other records")
             && html.contains("name=\"close_others\" checked")
             && html.contains(LEGAL)
             && html.contains(&format!("name=\"types\" value=\"{SPAM}\"")),
@@ -209,4 +209,205 @@ async fn appeals_and_labelers_without_rules_keep_the_usual_forms(pool: PgPool) {
     .await;
     assert_eq!(s, 400, "{body}");
     assert_eq!(statuses(&pool, &[id, appeal]).await, ["open", "open"]);
+}
+
+/// A rule for actions of `event` on `subject`, with `blocks`.
+fn rule(event: Value, subject: &str, blocks: Value) -> Value {
+    let mut r = json!({
+        "when": {"event": event, "subject": {"$type": subject}, "reportTypes": "all"},
+    });
+    for (k, v) in blocks.as_object().unwrap() {
+        r[k] = v.clone();
+    }
+    json!({"version": 1, "global": {}, "defaults": [r]})
+}
+
+fn hours(h: u32) -> Value {
+    json!({"$type": report_closure::TAKEDOWN, "durationInHours": h})
+}
+
+/// Applied to the account from a post's report, the fields say the reports on
+/// the post and on the account close, and both do. The others' reasons are
+/// listed, without the report's own.
+#[crate::testing::cairn_test]
+async fn an_account_action_from_a_post_says_where_it_closes(pool: PgPool) {
+    let e = env(&pool, true).await;
+    let m = signed_in_as(&pool, MODERATOR, Role::Moderator).await;
+    let others = json!({"no-actioned": {"reportTypes": [SPAM, OTHER]}});
+    set(&pool, rule(hours(24), report_closure::ACCOUNT, others)).await;
+    let acct = TestSubject::account(AUTHOR);
+    let post = TestSubject::public_post(AUTHOR, "1");
+    let mut ids = Vec::new();
+    for (s, reason) in [
+        (&post, SPAM),
+        (&post, SPAM),
+        (&acct, SPAM),
+        (&acct, OTHER),
+        (&acct, SEXUAL),
+    ] {
+        ids.push(ReportFixture::new(s).reason(reason).insert(&pool).await.0);
+    }
+    let id = ids[0];
+    let url =
+        format!("/ui/reports/{id}/closing?action=modEventTakedown&duration=24&apply_account=on");
+    let (s, html) = e.get(&url, &m).await;
+    assert_eq!(s, 200);
+    assert!(
+        html.contains("closes the ones on the post and the account, and this report."),
+        "{html}"
+    );
+    assert!(html.contains("Only for these reasons (1)"), "{html}");
+    assert!(html.contains(&format!("<li><code>{OTHER}</code></li>")));
+    assert!(html.contains(&format!("own reason (<code>{SPAM}</code>)")));
+    assert!(!html.contains(SEXUAL), "not one that closes: {html}");
+    assert!(html.contains("id=\"closing-said-modEventTakedown\" hx-swap-oob"));
+    let key = key_in(&html);
+    *e.index().answer.lock().unwrap() = Some(e5_version(&json!({
+        "$type": "app.bsky.actor.profile", "displayName": "a"
+    })));
+    let form = [
+        ("action", "modEventTakedown"),
+        ("duration", "24"),
+        ("apply_account", "on"),
+        ("scope", "types"),
+        ("types", SPAM),
+        ("close_others", "on"),
+        ("closing_key", key.as_str()),
+    ];
+    let (s, _, body) = act(&e, &m, id, &form).await;
+    assert_eq!(s, 303, "{body}");
+    assert_eq!(
+        statuses(&pool, &ids).await,
+        ["closed", "closed", "closed", "closed", "open"]
+    );
+}
+
+/// A permanent takedown's rule that names no other subjects reaches the
+/// account's own reports, and of the post's only the one it was sent from.
+#[crate::testing::cairn_test]
+async fn a_permanent_takedown_from_a_post_says_what_stays_open(pool: PgPool) {
+    let e = env(&pool, true).await;
+    let m = signed_in_as(&pool, MODERATOR, Role::Moderator).await;
+    set(
+        &pool,
+        rule(hours(0), report_closure::ACCOUNT, json!({"actioned": {}})),
+    )
+    .await;
+    let post = TestSubject::public_post(AUTHOR, "1");
+    let (id, _) = ReportFixture::new(&post).insert(&pool).await;
+    let (_, html) = e
+        .get(
+            &format!(
+                "/ui/reports/{id}/closing?action=modEventTakedown&duration=0&apply_account=on"
+            ),
+            &m,
+        )
+        .await;
+    assert!(
+        html.contains(
+            "closes the ones on the account, and this report. Other reports on the post stay open."
+        ),
+        "{html}"
+    );
+}
+
+/// The box that closes everything is refused beside a choice that keeps
+/// reports open or closes them as no action, and so is a note with no report
+/// to go with. A refusal for a changed rule has the form ask again.
+#[crate::testing::cairn_test]
+async fn choices_that_contradict_are_refused(pool: PgPool) {
+    let e = env(&pool, true).await;
+    let m = signed_in_as(&pool, MODERATOR, Role::Moderator).await;
+    set(&pool, permanent_account()).await;
+    let acct = TestSubject::account(AUTHOR);
+    let (id, _) = ReportFixture::new(&acct).insert(&pool).await;
+    let (_, page) = e.get(&format!("/ui/reports/{id}"), &m).await;
+    assert!(
+        page.contains("closing-changed from:closest form")
+            && page.contains("id=\"closing-said-modEventTakedown\" aria-live=\"polite\"")
+            && page.contains("id=\"closing-said-resolve\" aria-live=\"polite\""),
+        "{page}"
+    );
+    let url = format!("/ui/reports/{id}/closing?action=modEventTakedown&duration=0");
+    let (_, html) = e.get(&url, &m).await;
+    let key = key_in(&html);
+    let send = async |more: &[(&str, &str)], key: &str| {
+        let mut f = vec![
+            ("action", "modEventTakedown"),
+            ("duration", "0"),
+            ("types", SPAM),
+            ("closing_key", key),
+        ];
+        f.extend_from_slice(more);
+        let (s, _, body) = act(&e, &m, id, &f).await;
+        assert_eq!(s, 400, "{more:?}");
+        body
+    };
+    for more in [
+        [("scope", "none"), ("cascade", "on")].as_slice(),
+        &[
+            ("scope", "types"),
+            ("cascade", "on"),
+            ("close_others", "on"),
+        ],
+    ] {
+        let body = send(more, &key).await;
+        assert!(body.contains("closes them all"), "{body}");
+    }
+    let body = send(&[("scope", "none"), ("reporter_note", "Thanks.")], &key).await;
+    assert!(body.contains("would not be sent"), "{body}");
+    let events: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM moderation_event WHERE action = 'modEventTakedown'",
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(events, 0);
+    assert_eq!(statuses(&pool, &[id]).await, ["open"]);
+    let live = e
+        .http
+        .post(e.url(&format!("/ui/reports/{id}/action")))
+        .header("cookie", &m.cookie)
+        .header("hx-request", "true")
+        .header(crate::ui::live::LIVE_HEADER, "1")
+        .form(&[
+            ("csrf", m.csrf.as_str()),
+            ("action", "modEventTakedown"),
+            ("scope", "this"),
+            ("closing_key", "old"),
+        ])
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(live.headers()["hx-trigger"], ASK_AGAIN);
+    assert!(live.text().await.unwrap().contains("so nothing was sent"));
+}
+
+/// An appeal reason in the queue's list is never filled in.
+#[crate::testing::cairn_test]
+async fn a_queues_appeal_reason_is_left_out(pool: PgPool) {
+    let e = env(&pool, true).await;
+    let m = signed_in_as(&pool, MODERATOR, Role::Moderator).await;
+    let label = json!({"$type": report_closure::LABEL});
+    let others = json!({"no-actioned": {}});
+    set(&pool, rule(label, report_closure::RECORD, others)).await;
+    let q = crate::ui::reports_tests::queue(&pool, "Both", false).await;
+    sqlx::query("UPDATE report_queue SET report_types = $2 WHERE id = $1")
+        .bind(q)
+        .bind(vec![SPAM, APPEAL])
+        .execute(&pool)
+        .await
+        .unwrap();
+    let post = TestSubject::public_post(AUTHOR, "1");
+    let (id, _) = ReportFixture::new(&post).queue(q).insert(&pool).await;
+    let (_, html) = e
+        .get(
+            &format!("/ui/reports/{id}/closing?action=modEventLabel"),
+            &m,
+        )
+        .await;
+    assert!(
+        html.contains(&format!("name=\"types\" value=\"{SPAM}\"")),
+        "{html}"
+    );
 }
