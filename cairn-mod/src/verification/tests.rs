@@ -860,8 +860,12 @@ async fn an_outage_before_the_first_commit_loses_nothing(pool: PgPool) {
         store::by_uri(p, u).await.unwrap().is_some()
     })
     .await;
+    // The position is saved after the row.
+    until("the position moves on", || async move {
+        store::cursor(p).await.unwrap() == Some(saved + 1)
+    })
+    .await;
     second.abort();
-    assert_eq!(store::cursor(&pool).await.unwrap(), Some(saved + 1));
 }
 
 /// A stored cursor is never replaced by a start, and a value that is no
