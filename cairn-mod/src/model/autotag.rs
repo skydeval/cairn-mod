@@ -352,10 +352,9 @@ async fn build(
         return Ok(out);
     };
     let lacks = |p: &str| !tags.iter().any(|t| t.starts_with(p));
-    let lang_applies =
-        lacks(LANG)
-            && lang_subject(&ev.subject, cfg.language_tag_record_types.as_ref())
-            && opened::may_read(&mut *conn, Reader::Worker, &ev.subject).await?;
+    let lang_applies = lacks(LANG)
+        && lang_subject(&ev.subject, cfg.language_tag_record_types.as_ref())
+        && opened::may_read(&mut *conn, Reader::Worker, &ev.subject).await?;
     let embed_applies =
         lacks(EMBED) && record_of(ev).is_some_and(|r| r.collection() == "app.bsky.feed.post");
     if !lang_applies && !embed_applies {
