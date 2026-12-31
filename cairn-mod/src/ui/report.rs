@@ -919,6 +919,7 @@ fn clean_back(back: &str) -> String {
                 "reason" => f.reason = v,
                 "subject_type" => f.subject_type = v,
                 "collection" => f.collection = v,
+                "account" => f.account = v,
                 "mine" => f.mine = v,
                 "muted" => f.muted = v,
                 "sort" => f.sort = v,

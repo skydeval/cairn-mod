@@ -1,0 +1,45 @@
+{% extends "screen.html" %}
+{% block title %}{{ title }}{% endblock %}
+{% block nav %}{% let current = "subject" %}{% include "nav.html" %}{% endblock %}
+{% block banners %}{% include "status.html" %}{% endblock %}
+{% block eyebrow %}<a href="{{ subject_link }}">{{ account }}</a> · {{ title }}{% endblock %}
+{% block content %}
+<p class="back"><a href="{{ subject_link }}">← Subject</a></p>
+<h1>{{ title }}</h1>
+<p class="muted network-of"><code data-did-raw>{{ subject }}</code></p>
+<nav class="tabs" aria-label="From the network"><a href="{{ subject_link }}">Subject</a>{% for t in tabs %}<a href="{{ t.0 }}"{% if t.2 %} aria-current="page"{% endif %}>{{ t.1 }}</a>{% endfor %}</nav>
+<section class="card network">
+<p class="muted">Read from the AppView just now. cairn keeps none of it.</p>
+{% match body %}
+{% when Body::Note with (n) %}<p class="empty network-note" role="status">{{ n }}</p>
+{% when Body::People with (people, next) %}
+{% if people.is_empty() %}<p class="empty">No accounts on this page.</p>{% else %}
+<form method="post" action="{{ ADD_PATH }}" hx-post="{{ ADD_PATH }}" class="people">
+<input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="back" value="{{ here }}">
+<ul class="people-list">{% for p in people %}<li><input type="checkbox" name="subject" value="{{ p.did }}" checked aria-label="Add {% if p.handle.is_empty() %}{{ p.did }}{% else %}{{ p.handle }}{% endif %} to the workspace"> <span class="person"><a href="{{ crate::ui::nav::subject_href(p.did) }}"><bdi>{% if !p.name.is_empty() %}{{ p.name }}{% else if !p.handle.is_empty() %}{{ p.handle }}{% else %}{{ p.did }}{% endif %}</bdi></a>{% if !p.handle.is_empty() && !p.name.is_empty() %} <span class="muted"><bdi>@{{ p.handle }}</bdi></span>{% endif %} <code class="muted" data-did-raw>{{ p.did }}</code></span></li>{% endfor %}</ul>
+<button class="secondary">Add the ticked to the workspace</button>
+</form>{% endif %}
+{% if !next.is_empty() %}<p class="activity-more"><a class="next" href="{{ next }}">Next page</a></p>{% endif %}
+{% when Body::Links with (links) %}
+{% if links.is_empty() %}<p class="empty">No links on this profile.</p>{% else %}<ul class="profile-links">{% for l in links %}<li><p class="app-title"><strong><bdi>{% if l.title.is_empty() %}No title{% else %}{{ l.title }}{% endif %}</bdi></strong></p>
+<p>{% if l.href.is_empty() %}<bdi>{{ l.url }}</bdi>{% else %}<a href="{{ l.href }}" rel="noopener noreferrer nofollow" target="_blank"><bdi>{{ l.url }}</bdi></a>{% endif %}</p>
+{% if !l.warnings.is_empty() %}<ul class="app-warnings">{% for w in l.warnings %}<li><strong>Careful:</strong> {{ w }}</li>{% endfor %}</ul>{% endif %}
+{% if !l.record.is_empty() %}<p><a href="{{ l.record }}">Review this link's record</a></p>{% endif %}</li>{% endfor %}</ul>{% endif %}
+{% when Body::Versions with (versions, more) %}
+<p>{% if versions.len() < 2 %}This post was never edited.{% else %}{{ versions.len() }} versions, newest first. <ins>Underlined</ins> words were added and <del>struck-out</del> words removed since the version before.{% endif %}{% if !more.is_empty() %} {{ more }}{% endif %}</p>
+<ol class="post-versions">{% for v in versions %}<li class="post-version">
+<h2>{{ v.label }}{% if v.current %} <span class="badge muted">current</span>{% endif %}</h2>
+<p class="muted">{% if !v.when.is_empty() %}{{ v.when }} · {% endif %}{{ v.reports }} {% if v.reports == 1 %}report{% else %}reports{% endif %} of this version</p>
+{% if !v.changed.is_empty() %}<p>Changed: {{ v.changed }}</p>{% endif %}
+{% if v.text.is_empty() %}<p class="muted">No text.</p>{% else %}<p class="post-text version-text"><bdi>{% for p in v.text %}{% if p.kind == "ins" %}<ins>{{ p.text }}</ins>{% else if p.kind == "del" %}<del>{{ p.text }}</del>{% else %}{{ p.text }}{% endif %}{% endfor %}</bdi></p>{% endif %}
+{% for a in v.alts %}<p class="alt"><span class="alt-badge">ALT</span> <bdi>{{ a }}</bdi></p>{% endfor %}
+<p class="post-meta muted">{% if !v.langs.is_empty() %}Languages: {{ v.langs }} · {% endif %}{% if !v.labels.is_empty() %}Self-labels: {{ v.labels }} · {% endif %}CID {{ v.cid }}</p>
+</li>{% endfor %}</ol>
+{% when Body::View with (record, lines, note) %}
+<h2>From the AppView</h2>
+{% if !note.is_empty() %}<p class="empty network-note" role="status">{{ note }}</p>{% else %}{% include "app_lines.html" %}{% endif %}
+{% if let Some(a) = record %}<h2>As cairn captured it</h2>
+{% include "app_record.html" %}{% endif %}
+{% endmatch %}
+</section>
+{% endblock %}

@@ -1474,6 +1474,8 @@ pub struct SubjectTemplate<'a> {
     /// The action panel's Email form on an account, moderator+
     /// ([`super::compose::panel_for`]), rendered, or empty.
     pub email_panel: &'a str,
+    /// Reports received and the network pages ([`super::network::links`]).
+    pub more: Vec<super::network::MoreLink>,
     /// The Post card ([`super::preview`]), rendered.
     pub preview: &'a str,
     /// An account's Verification card ([`super::verification::card_for`]),
@@ -1764,6 +1766,7 @@ pub(crate) async fn screen_of(
             appeal: &appeal,
             communication: &communication,
             email_panel: &email_panel,
+            more: super::network::links(&subject),
             preview: &preview,
             verification: &verification,
             age_assurance: &age_assurance,

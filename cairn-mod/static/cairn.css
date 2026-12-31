@@ -1233,5 +1233,18 @@ html.mode-dark .swatch { --accent: var(--s-accent-d); }
   --font-sans: "IBM Plex Sans", system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
   --font-mono: "IBM Plex Mono", ui-monospace, "SF Mono", "Cascadia Code", "Liberation Mono", Menlo, Consolas, monospace;
 }
+/* The network pages and another app's record. */
+.app-record, .network { overflow-wrap: anywhere; }
+.app-record .app-title { margin: 0.35rem 0; }
+.app-body { white-space: pre-wrap; max-height: 20rem; overflow: auto; border: 1px solid var(--line); border-radius: var(--radius-sm); padding: 0.6rem 0.8rem; margin: 0.5rem 0; }
+ul.app-warnings { color: var(--warn); }
+.card ul.people-list, .card ul.profile-links, .card ol.post-versions { list-style: none; padding: 0; margin: 0.5rem 0; }
+.people-list li { display: flex; align-items: flex-start; gap: 0.6rem; padding: 0.4rem 0; border-bottom: 1px solid var(--line); }
+.people-list .person { min-width: 0; }
+.profile-links > li, .post-versions > li { padding: 0.6rem 0; border-bottom: 1px solid var(--line); }
+.network-of { overflow-wrap: anywhere; }
+.version-text { white-space: pre-wrap; }
+.network ins { text-decoration: underline; text-decoration-thickness: 2px; font-weight: 600; }
+.network del { text-decoration: line-through; color: var(--muted); }
 /* The Look section draws each font's label in that font. */
 .font-sample { font-family: var(--font-sans); }

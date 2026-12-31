@@ -617,7 +617,10 @@ fn excerpt_of(card: &preview::PostCard) -> String {
         return "A repost of an Umbrae post.".to_owned();
     }
     let text: String = card.text.iter().map(|s| s.text.as_str()).collect();
-    let text = text.trim();
+    let text = match &card.app {
+        Some(a) if !a.title.is_empty() => a.title.as_str(),
+        _ => text.trim(),
+    };
     if text.chars().count() <= EXCERPT_CHARS {
         return text.to_owned();
     }

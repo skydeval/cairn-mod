@@ -8,6 +8,10 @@
 //!
 //! and `post_version`, one earlier version of a post for `getRecord`.
 //!
+//! The subject screen's network pages also read a profile, an account's
+//! followers and follows and a post's likes ([`profile`], [`people`]), as
+//! anyone signed out may, with no token at all.
+//!
 //! **Where.** Only the two `[hydration]` AppViews, `appview_url` then
 //! `fallback_appview_url`, the second when the first gives no usable
 //! answer: a caller chooses the record, never the host. Each call is
@@ -45,7 +49,9 @@ use serde_json::{Value, json};
 use super::moderation::Params;
 use super::{AppState, caller, compat};
 use crate::auth::roles::{Permission, require};
-use crate::clients::appview::{AppviewClient, SIGNED_LIMITS};
+use crate::clients::appview::{
+    AppviewClient, GET_FOLLOWERS, GET_FOLLOWS, GET_LIKES, GET_PROFILE, SIGNED_LIMITS,
+};
 use crate::clients::did::Freshness;
 use crate::clients::http::Answer;
 use crate::config::{NormalizedUrl, normalize_url};
@@ -68,6 +74,10 @@ const MAX_LABELERS_BYTES: usize = 4096;
 const NAME_MAX: usize = 100;
 /// The longest refusal message passed on, in characters.
 const MESSAGE_MAX: usize = 300;
+/// The longest page cursor sent on, in bytes.
+const MAX_CURSOR: usize = 1024;
+/// The accounts one page of [`people`] asks for.
+pub const PEOPLE_PAGE: usize = 50;
 /// The post collection.
 const POST: &str = "app.bsky.feed.post";
 
@@ -201,20 +211,34 @@ fn sorted(nsid: &str, host: &url::Url, r: Result<Answer, String>) -> (u16, Sorte
     }
 }
 
+/// How a read is asked.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Token {
+    /// Signed only.
+    Signed,
+    /// Signed, then unsigned when the answer is hidden (module docs).
+    SignedThenNone,
+    /// Unsigned only.
+    None,
+}
+
 /// One read to pass to the AppViews.
 #[derive(Debug, Clone, Copy)]
 struct Read<'a> {
     nsid: &'static str,
     params: &'a [(&'a str, &'a str)],
     labelers: Option<&'a HeaderValue>,
-    /// The method takes unsigned calls (module docs).
-    unsigned: bool,
+    token: Token,
 }
 
 /// `r` at the AppView `host`, whose DID is `did`, asked again unsigned as
 /// the module docs say. An AppView that takes no unsigned call leaves its
 /// signed answer standing.
 async fn ask_one(client: &AppviewClient, host: &url::Url, did: &str, r: Read<'_>) -> Sorted {
+    if r.token == Token::None {
+        let open = client.unsigned_read(host, r.nsid, r.params).await;
+        return sorted(r.nsid, host, open).1;
+    }
     let signed = client
         .signed_read(host, did, r.nsid, r.params, r.labelers)
         .await;
@@ -224,7 +248,7 @@ async fn ask_one(client: &AppviewClient, host: &url::Url, did: &str, r: Read<'_>
         Sorted::Failed => status == 401,
         Sorted::Answer(_) | Sorted::Unserved => false,
     };
-    if !(r.unsigned && hidden) {
+    if !(r.token == Token::SignedThenNone && hidden) {
         return first;
     }
     let unsigned = client.unsigned_read(host, r.nsid, r.params).await;
@@ -250,7 +274,10 @@ async fn ask(
     let (mut refused, mut failed) = (None, false);
     for url in h.appview_url.iter().chain(fallback) {
         let host = url::Url::parse(url.as_str()).map_err(|_| XrpcError::internal())?;
-        let did = appview_did(st, url).await;
+        let did = match r.token {
+            Token::None => String::new(),
+            Token::Signed | Token::SignedThenNone => appview_did(st, url).await,
+        };
         let answer = tokio::time::timeout(SIGNED_LIMITS.timeout, ask_one(client, &host, &did, r))
             .await
             .unwrap_or(Sorted::Failed);
@@ -335,7 +362,7 @@ pub async fn post_versions(st: &AppState, uri: &str) -> Result<Value, XrpcError>
         nsid: GET_POST_VERSIONS,
         params: &[("uri", uri)],
         labelers: None,
-        unsigned: true,
+        token: Token::SignedThenNone,
     };
     let mut v = ask(st, read, |v| versions_of(uri, v)).await?;
     for post in v["versions"].as_array_mut().into_iter().flatten() {
@@ -425,7 +452,7 @@ pub async fn atmosphere_record_view(
         nsid: GET_ATMOSPHERE_RECORD_VIEW,
         params: &params,
         labelers,
-        unsigned: false,
+        token: Token::Signed,
     };
     let mut v = ask(st, read, |v| view_of(uri, cid.as_deref(), v)).await?;
     if let Some(view) = v.get_mut("view") {
@@ -452,6 +479,143 @@ pub async fn atmosphere_record_view(
         v["associatedRecords"] = records.into();
     }
     Ok(v)
+}
+
+/// The AppView's profile of the account `did`.
+///
+/// # Errors
+///
+/// `400 InvalidRequest` for what is not a DID; an AppView's refusal; `502
+/// UpstreamFailure`.
+pub async fn profile(st: &AppState, did: &str) -> Result<Value, XrpcError> {
+    account(did)?;
+    let read = Read {
+        nsid: GET_PROFILE,
+        params: &[("actor", did)],
+        labelers: None,
+        token: Token::None,
+    };
+    ask(st, read, |v| v["did"].as_str() == Some(did)).await
+}
+
+/// `400 InvalidRequest` unless `did` names an account.
+fn account(did: &str) -> Result<(), XrpcError> {
+    match Subject::parse_live(did, None) {
+        Ok(s) if matches!(s.kind(), SubjectKind::Account) && s.to_param() == did => Ok(()),
+        _ => Err(XrpcError::invalid_request("actor must be a DID")),
+    }
+}
+
+/// A list of accounts an AppView keeps.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum List {
+    /// Who follows an account.
+    Followers,
+    /// Whom an account follows.
+    Follows,
+    /// Who liked a public post.
+    Likes,
+}
+
+/// One account in a [`People`] page, in the AppView's words.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Person {
+    /// The account.
+    pub did: String,
+    /// Its handle, or empty.
+    pub handle: String,
+    /// Its display name, or empty.
+    pub name: String,
+}
+
+/// One page of a [`List`].
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct People {
+    /// The accounts, at most [`PEOPLE_PAGE`].
+    pub people: Vec<Person>,
+    /// The next page's cursor.
+    pub cursor: Option<String>,
+}
+
+/// `v[key]` cut to `max` characters, or empty.
+fn cut(v: &Value, key: &str, max: usize) -> String {
+    v[key]
+        .as_str()
+        .unwrap_or_default()
+        .chars()
+        .take(max)
+        .collect()
+}
+
+/// One page of `list` of `subject`: a DID, or a public post's address for
+/// [`List::Likes`].
+///
+/// # Errors
+///
+/// `400 InvalidRequest` for a subject or a cursor of another shape; `400
+/// NotFound` for a post that is not public, asked of nobody; an AppView's
+/// refusal; `502 UpstreamFailure`.
+pub async fn people(
+    st: &AppState,
+    list: List,
+    subject: &str,
+    cursor: Option<&str>,
+) -> Result<People, XrpcError> {
+    let (nsid, param, key) = match list {
+        List::Followers => (GET_FOLLOWERS, "actor", "followers"),
+        List::Follows => (GET_FOLLOWS, "actor", "follows"),
+        List::Likes => (GET_LIKES, "uri", "likes"),
+    };
+    match list {
+        List::Followers | List::Follows => account(subject)?,
+        List::Likes if asked(subject) != Asked::Public(POST.to_owned()) => {
+            return Err(post_not_found());
+        }
+        List::Likes => {}
+    }
+    if cursor.is_some_and(|c| c.len() > MAX_CURSOR || c.chars().any(char::is_control)) {
+        return Err(XrpcError::invalid_request("cursor is not usable"));
+    }
+    let limit = PEOPLE_PAGE.to_string();
+    let mut params = vec![(param, subject), ("limit", limit.as_str())];
+    params.extend(cursor.map(|c| ("cursor", c)));
+    let read = Read {
+        nsid,
+        params: &params,
+        labelers: None,
+        token: Token::None,
+    };
+    let v = ask(st, read, |v| {
+        let about = match list {
+            List::Followers | List::Follows => &v["subject"]["did"],
+            List::Likes => &v["uri"],
+        };
+        about.as_str() == Some(subject) && v[key].is_array()
+    })
+    .await?;
+    let people = v[key]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .map(|p| match list {
+            List::Followers | List::Follows => p,
+            List::Likes => &p["actor"],
+        })
+        .filter(|p| p["did"].as_str().is_some_and(|d| account(d).is_ok()))
+        .take(PEOPLE_PAGE)
+        .map(|p| Person {
+            did: cut(p, "did", usize::MAX),
+            handle: Some(cut(p, "handle", 253))
+                .filter(|h| h != "handle.invalid")
+                .unwrap_or_default(),
+            name: cut(p, "displayName", 200),
+        })
+        .collect();
+    let cursor = v["cursor"]
+        .as_str()
+        .filter(|c| !c.is_empty() && c.len() <= MAX_CURSOR)
+        .map(str::to_owned);
+    Ok(People { people, cursor })
 }
 
 /// The caller's `atproto-accept-labelers`, joined as one header.

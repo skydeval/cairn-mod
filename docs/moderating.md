@@ -105,6 +105,10 @@ doesn't have that layer, the action is refused and the screen says why
 
 ## Reports and the lists
 
+The Reports list filters by queue, reason, "assigned to me" and, under **More
+filters**, subject type, record type, order, muted reports and **Received by**:
+a handle or DID, for the reports that account and its records received.
+
 ### From report to ticket
 
 Someone reports an account or a post from their app. cairn captures the
@@ -242,6 +246,32 @@ known about it:
 - **Resolve**, **Actions**, **Email**: what you can do.
 - For an account: its standing, a preview of its inbox, its verification,
   age assurance, and its history as a reporter.
+- **Look further**: links to what the network says about it (below), and for
+  an account **Reports received**, the Reports list with only the reports on
+  it and its records.
+
+**A record from another app** (an article, a publication, a gallery, a photo,
+a livestream) and a link on a profile show as text and links on the Post card.
+cairn draws no pictures from them and never opens an address it finds in one.
+
+#### What the network says
+
+Each of these is a page of its own. cairn asks the AppView only when you open
+one, keeps nothing it reads, and says so when the AppView can't be read.
+
+| Page | For | What it shows |
+|---|---|---|
+| **Followers**, **Follows** | an account | 50 accounts a page. |
+| **Profile links** | an account | Each link with its full address and a warning when the address is unusual, such as one that isn't encrypted. |
+| **Who liked it** | a public post | 50 accounts a page. |
+| **Every version** | a public post | Each version, what changed since the one before, and how many reports named it. |
+| **App preview** | a record from another app | What cairn captured, and the web address the AppView gives for it. |
+
+On a page of accounts, **Add the ticked to the workspace** puts them in your
+Workspace. All are ticked at first.
+
+Kryphocron and Umbrae posts have none of these pages: cairn never sends the
+address of one to an AppView.
 
 **Media is blurred** until you press **Show media** on it. You can turn
 that off in Preferences. Avatars are never blurred.

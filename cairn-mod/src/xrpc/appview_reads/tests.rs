@@ -35,6 +35,7 @@ struct Rig {
     first: StubServer,
     second: StubServer,
     member: Issuer,
+    state: AppState,
 }
 
 async fn rig(pool: &PgPool) -> Rig {
@@ -69,10 +70,11 @@ async fn rig(pool: &PgPool) -> Rig {
         ),
         ..env.state.clone()
     };
+    let served = state.clone();
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
     tokio::spawn(async move {
-        let _ = axum::serve(listener, crate::xrpc::router(state)).await;
+        let _ = axum::serve(listener, crate::xrpc::router(served)).await;
     });
     Rig {
         env,
@@ -80,6 +82,7 @@ async fn rig(pool: &PgPool) -> Rig {
         first,
         second,
         member,
+        state,
     }
 }
 
@@ -526,4 +529,95 @@ async fn get_record_answers_an_older_version(pool: PgPool) {
     r.first.script("GET", &p, [Reply::status(503)]);
     r.second.script("GET", &p, [Reply::status(503)]);
     assert_eq!(r.ask(GET_RECORD, &q).await, (400, missing));
+}
+
+/// A page of accounts and a profile are asked with no token, a bad entry is
+/// left out, and an answer about someone else is not used.
+#[crate::testing::cairn_test]
+async fn lists_and_profiles_are_read_signed_out(pool: PgPool) {
+    const DID: &str = "did:plc:authorzaaaaaaaaaaaaaaaaa";
+    const FAN: &str = "did:plc:fanzaaaaaaaaaaaaaaaaaaaa";
+    let r = rig(&pool).await;
+    r.first.script(
+        "GET",
+        &path(GET_FOLLOWERS),
+        [Reply::json(
+            200,
+            &json!({"subject": {"did": "did:plc:otherzaaaaaaaaaaaaaaaaaa"}, "followers": []}),
+        )],
+    );
+    r.second.script(
+        "GET",
+        &path(GET_FOLLOWERS),
+        [Reply::json(
+            200,
+            &json!({"subject": {"did": DID}, "cursor": "next", "followers": [
+                {"did": FAN, "handle": "handle.invalid", "displayName": "Fan"},
+                {"did": "https://evil.example"}, {"handle": "x.example"}, 4]}),
+        )],
+    );
+    let page = people(&r.state, List::Followers, DID, Some("c1"))
+        .await
+        .unwrap();
+    let fan = Person {
+        did: FAN.to_owned(),
+        handle: String::new(),
+        name: "Fan".to_owned(),
+    };
+    assert_eq!(
+        (page.people, page.cursor.as_deref()),
+        (vec![fan], Some("next"))
+    );
+    r.first.script(
+        "GET",
+        &path(GET_LIKES),
+        [Reply::json(
+            200,
+            &json!({"uri": URI, "likes": [{"actor": {"did": FAN, "handle": "fan.example"}}]}),
+        )],
+    );
+    let page = people(&r.state, List::Likes, URI, None).await.unwrap();
+    assert_eq!(page.people[0].handle, "fan.example");
+    assert_eq!(page.cursor, None);
+    r.first.script(
+        "GET",
+        &path(GET_PROFILE),
+        [Reply::json(200, &json!({"did": DID, "links": []}))],
+    );
+    assert_eq!(profile(&r.state, DID).await.unwrap()["did"], DID);
+    for stub in [&r.first, &r.second] {
+        for call in stub.requests() {
+            assert!(!call.headers.contains_key("authorization"));
+        }
+    }
+}
+
+/// A kryphocron or Umbrae post's address, and anything else that is not what
+/// a list is of, is asked of nobody.
+#[crate::testing::cairn_test]
+async fn a_guarded_posts_likes_are_asked_of_nobody(pool: PgPool) {
+    let r = rig(&pool).await;
+    let mut said = Vec::new();
+    for uri in [
+        KRYPHOCRON,
+        UMBRAE,
+        "at://did:plc:authorzaaaaaaaaaaaaaaaaa/app.bsky.graph.list/3k1",
+    ] {
+        let e = people(&r.state, List::Likes, uri, None).await.unwrap_err();
+        said.push((e.status(), e.body().error.clone()));
+        assert!(
+            people(&r.state, List::Follows, uri, None).await.is_err(),
+            "{uri}"
+        );
+        assert!(profile(&r.state, uri).await.is_err(), "{uri}");
+    }
+    said.dedup();
+    assert_eq!(said.len(), 1, "one answer for all of them");
+    let long = "c".repeat(MAX_CURSOR + 1);
+    assert!(
+        people(&r.state, List::Likes, URI, Some(&long))
+            .await
+            .is_err()
+    );
+    assert_eq!(r.calls(), 0);
 }

@@ -29,6 +29,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Moderator history** lists what one member did in a range you choose:
   their moderation events and their work on reports. It needs
   `stats.moderators`.
+- **Look further, on a subject's screen.** An account's followers, follows and
+  profile links, who liked a public post, and every version of one with what
+  changed and how many reports named it. Each is read from the AppView when
+  you open it, and a page of accounts can go to your workspace. Never for
+  kryphocron or Umbrae posts.
+- **Records from other apps** (articles, publications, galleries, photos,
+  livestreams) and profile links show as text and links on the Post card.
+- **Reports received.** The Reports list filters by the account that was
+  reported, linked from its screen.
 - **Fixed:** the stock UI's activity-type filter on a moderator's history
   found no moderation events.
 

@@ -43,7 +43,7 @@ pub const OUTCOME: &str = "outcome";
 pub const MAX_RETURN: usize = 2048;
 
 /// The sentences [`outcome`] shows, by word.
-const OUTCOMES: [(&str, &str); 17] = [
+const OUTCOMES: [(&str, &str); 18] = [
     (
         "umbrae-layer-on",
         "The Umbrae layer is on: this labeler's labels and reports on Umbrae posts go to it, \
@@ -73,6 +73,7 @@ const OUTCOMES: [(&str, &str); 17] = [
         "Signed out of the verifier: the session was revoked.",
     ),
     ("done", "Done."),
+    ("in-workspace", "Added to your workspace."),
     ("deleted", "Deleted."),
     ("removed", "Removed."),
     ("created", "Created."),
@@ -269,10 +270,11 @@ pub struct Back {
 
 /// The screens of one subject (its own views, which never count as where it
 /// was opened from).
-const SUBJECT_VIEWS: [&str; 5] = [
+const SUBJECT_VIEWS: [&str; 6] = [
     "/ui/subject",
     "/ui/inbox",
     "/ui/subject/standing",
+    super::network::NETWORK_PATH,
     "/ui/capture",
     super::context::ABOVE_PATH,
 ];

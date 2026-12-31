@@ -79,15 +79,25 @@ pub(super) async fn signed_in_as(pool: &PgPool, did: &str, role: Role) -> Who {
 /// The UI; with `emit`, over the real `emitEvent` route (intake fakes, as
 /// the action panels' tests).
 pub(super) async fn env(pool: &PgPool, emit: bool) -> Env {
-    env_with(pool, emit, None).await
+    env_with(pool, emit, None, None).await
+}
+
+/// The UI over `service` in place of the source clients.
+pub(super) async fn env_serving(pool: &PgPool, service: Arc<dyn service::UiService>) -> Env {
+    env_with(pool, false, None, Some(service)).await
 }
 
 /// The UI without the emit route, its header and screens reading `mode`.
 pub(super) async fn env_in(pool: &PgPool, mode: Mode) -> Env {
-    env_with(pool, false, Some(mode)).await
+    env_with(pool, false, Some(mode), None).await
 }
 
-async fn env_with(pool: &PgPool, emit: bool, mode: Option<Mode>) -> Env {
+async fn env_with(
+    pool: &PgPool,
+    emit: bool,
+    mode: Option<Mode>,
+    given: Option<Arc<dyn service::UiService>>,
+) -> Env {
     let loaded = config_with("postgres://u@h/d", "/k", "");
     let http = HttpClient::with_policy(FetchPolicy {
         allow_http: true,
@@ -144,7 +154,7 @@ async fn env_with(pool: &PgPool, emit: bool, mode: Option<Mode>) -> Env {
         service_did: loaded.config.service.did.as_str().to_owned(),
         kryphocron_labeler_did: loaded.config.kryphocron_labeler.did.as_str().to_owned(),
         public_sources: Arc::new(loaded.config.snapshot.public_sources.clone()),
-        service,
+        service: given.or(service),
         refresh_gate: Arc::default(),
         panel: Arc::default(),
         media: crate::media::Media::default(),
@@ -411,6 +421,13 @@ async fn each_filter_and_tab_lists_what_it_should(pool: PgPool) {
         list("?collection=tools.kryphocron.feed.postPrivate".into()).await,
         [p2]
     );
+    // The reports an account and its records received.
+    assert_eq!(list(format!("?account={}", post.did)).await, [p1]);
+    assert_eq!(list(format!("?account={}", acct.did)).await, [a1]);
+    assert_eq!(
+        list(format!("?status=closed&account={}", acct.did)).await,
+        [closed]
+    );
     assert_eq!(list("?status=assigned&mine=on".into()).await, [mine]);
     assert_eq!(list("?muted=on".into()).await, [muted]);
     assert!(
@@ -460,6 +477,8 @@ async fn each_filter_and_tab_lists_what_it_should(pool: PgPool) {
     let (_, html) = e.get("/ui/reports?subject_type=account", &t).await;
     assert!(html.contains("href=\"/ui/reports?status=closed&subject_type=account\""));
     assert!(html.contains("value=\"account\" selected"));
+    let (status, _) = e.get("/ui/reports?account=not-an-account", &t).await;
+    assert_eq!(status, 400);
     // A bad filter is the member's error.
     let (status, _) = e.get("/ui/reports?status=open&cursor=junk", &t).await;
     assert_eq!(status, 400);

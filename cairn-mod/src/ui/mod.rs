@@ -14,6 +14,9 @@
 //! - [`analytics`]: the analytics overview, detail and recompute form
 //!   (`/ui/analytics`);
 //! - [`subject`]: the Subject screen;
+//! - [`network`]: an account's or a public record's network pages (its
+//!   followers, a post's versions), each read when it is opened;
+//! - [`app_record`]: another app's record as text and links;
 //! - [`actions`]: the Subject screen's action panels;
 //! - [`capture`]: capturing a kryphocron post cairn does not hold yet;
 //! - [`context`]: the Context section and the pages of an open post's
@@ -81,7 +84,8 @@
 //! `GET /ui/analytics/detail`, `GET /ui/analytics/history`, `POST /ui/analytics/refresh`,
 //! `GET /ui/events` and `GET /ui/events/batch/{batch}` (redirects to
 //! Activity), `GET /ui/team`, `POST /ui/team/role`,
-//! `GET /ui/subject`, `GET /ui/subject/refresh`, `GET /ui/subject/chat`,
+//! `GET /ui/subject`, `GET /ui/subject/network`,
+//! `POST /ui/subject/network/add`, `GET /ui/subject/refresh`, `GET /ui/subject/chat`,
 //! `POST /ui/subject/action`,
 //! `GET /ui/subject/suspension-warning`, `GET /ui/subject/strike-preview`,
 //! `POST /ui/subject/strike-retry`, `POST /ui/subject/reread`,
@@ -103,6 +107,7 @@ pub mod actions;
 pub mod activity;
 pub mod age_assurance;
 pub mod analytics;
+pub mod app_record;
 pub mod appearance;
 pub mod assets;
 pub mod automated;
@@ -131,6 +136,7 @@ pub mod lifecycle;
 pub mod live;
 pub mod manual;
 pub mod nav;
+pub mod network;
 pub mod oauth;
 pub mod openings;
 pub mod outbox;
@@ -736,6 +742,8 @@ fn routes(state: UiState) -> Router {
             scheduled::CANCEL_PATH,
             axum::routing::post(scheduled::cancel),
         )
+        .route(network::NETWORK_PATH, get(network::screen))
+        .route(network::ADD_PATH, axum::routing::post(network::add))
         .route(workspace::WORKSPACE_PATH, get(workspace::screen))
         .route(
             workspace::ADD_PATH,

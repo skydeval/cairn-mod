@@ -66,6 +66,12 @@ pub const GET_LIST: &str = "app.bsky.graph.getList";
 pub const GET_FEED_GENERATOR: &str = "app.bsky.feed.getFeedGenerator";
 /// `app.bsky.actor.getProfile`.
 pub const GET_PROFILE: &str = "app.bsky.actor.getProfile";
+/// `app.bsky.graph.getFollowers`.
+pub const GET_FOLLOWERS: &str = "app.bsky.graph.getFollowers";
+/// `app.bsky.graph.getFollows`.
+pub const GET_FOLLOWS: &str = "app.bsky.graph.getFollows";
+/// `app.bsky.feed.getLikes`.
+pub const GET_LIKES: &str = "app.bsky.feed.getLikes";
 /// `app.bsky.feed.getAuthorFeed` (the account `lang:` tag, and the Thread
 /// lens's author replies).
 pub const GET_AUTHOR_FEED: &str = "app.bsky.feed.getAuthorFeed";
