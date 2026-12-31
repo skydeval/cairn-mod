@@ -21,9 +21,13 @@
 //! `comment`, `ignoreSubjects`, `queueCount`/`queueIndex`/`queueSeed`,
 //! `sortField` (`lastReportedAt`, `lastReviewedAt`, `priorityScore`; the
 //! count sorts fall back to `lastReportedAt`), `sortDirection`, `limit`,
-//! `cursor`, `minPriorityScore`, `minStrikeCount` and `ageAssuranceState`;
-//! `onlyMuted` takes a muted reporter too. The stats minimums and hosting
-//! filters are accepted and ignored (cairn keeps none of those facts).
+//! `cursor`, `minPriorityScore`, `minStrikeCount`, `ageAssuranceState`,
+//! `hostingStatuses` (any of them), `hostingUpdatedAfter`/`Before` and
+//! `hostingDeletedAfter`/`Before`; `onlyMuted` takes a muted reporter too.
+//! The hosting filters and each status's `hosting` read the columns the
+//! hosting events fold into ([`crate::model::hosting`]): a subject with no
+//! such event is `unknown`, with no times, so no time filter matches it. The
+//! stats minimums are accepted and ignored.
 //! `queryEvents` supports `subject` (+ `includeAllUserRecords`), `subjectType`,
 //! `collections`, `types`, `createdBy`, `createdAfter`/`Before`,
 //! `sortDirection`, `hasComment`, `comment` (`||` = or), `addedLabels`,
@@ -677,10 +681,20 @@ pub async fn query_status_rows(
         ("reportedBefore", "<", "s.last_reported_at"),
         ("reviewedAfter", ">", "s.last_reviewed_at"),
         ("reviewedBefore", "<", "s.last_reviewed_at"),
+        ("hostingUpdatedAfter", ">", "s.hosting_updated_at"),
+        ("hostingUpdatedBefore", "<", "s.hosting_updated_at"),
+        ("hostingDeletedAfter", ">", "s.hosting_deleted_at"),
+        ("hostingDeletedBefore", "<", "s.hosting_deleted_at"),
     ] {
         if let Some(t) = p.time(key)? {
             qb.push(format!(" AND {col} {op} ")).push_bind(t);
         }
+    }
+    let hosting = p.all("hostingStatuses");
+    if !hosting.is_empty() {
+        qb.push(" AND s.hosting_status = ANY(")
+            .push_bind(hosting)
+            .push(")");
     }
     if p.bool("takendown")? == Some(true) {
         qb.push(" AND s.takendown");

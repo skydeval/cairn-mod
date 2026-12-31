@@ -701,6 +701,10 @@ Where cairn differs from Ozone:
   role's default on the Roles screen.
 - **Label-only takedowns.** A takedown of a subject whose PDS isn't one of
   cairn's targets is a label and nothing more, as with Ozone.
+- **Hosting status.** `queryStatuses` serves and filters on the hosting
+  status and times that hosting events have reported (see
+  [Hosting events](running.md#hosting-events)). A subject with none yet is
+  `unknown`.
 - **A new report shows in `queryReports` within about a minute**, once it
   has become a ticket.
 - **Sensitive details.** Age-assurance IPs and user agents are served only

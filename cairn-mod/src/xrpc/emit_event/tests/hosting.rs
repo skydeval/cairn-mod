@@ -99,6 +99,139 @@ async fn hosting_events_fold_into_the_hosting_columns(pool: PgPool) {
     }
 }
 
+/// `queryStatuses` serves each status's hosting facts, an account's with its
+/// deactivation times, and filters on them: any of the statuses, and
+/// strictly after or before the times, together with the other filters. A
+/// subject with no hosting event is `unknown` and matches no time; a time
+/// that is none is refused.
+#[crate::testing::cairn_test]
+async fn statuses_serve_and_filter_on_hosting(pool: PgPool) {
+    let e = env(&pool).await;
+    let r = route(e.state.clone(), &pool, Mode::Community, false);
+    let t = e.member(TRIAGE, Role::Triage).await;
+    let day = |d: u8| format!("2026-11-{d:02}T10:00:00.000Z");
+    let gone = "did:plc:hostgonezaaaaaaaaaaaaaaa";
+    let back = "did:plc:hostbackzaaaaaaaaaaaaaaa";
+    let plain = "did:plc:hostplainzaaaaaaaaaaaaaa";
+    let post = format!("at://{plain}/app.bsky.feed.post/1");
+    let post_cid = cid_of(&json!({"$type": "app.bsky.feed.post", "n": 1}));
+    for did in [gone, back, plain] {
+        let comment = event("modEventComment", json!({"comment": "seen"}));
+        ok(&r, &t, &body(comment, account(did))).await;
+    }
+    for (did, detail) in [
+        (
+            gone,
+            json!({"active": false, "status": "deleted", "timestamp": day(10)}),
+        ),
+        (
+            back,
+            json!({"active": false, "status": "deactivated", "timestamp": day(11)}),
+        ),
+        (back, json!({"active": true, "timestamp": day(12)})),
+    ] {
+        ok(&r, &t, &body(event("accountEvent", detail), account(did))).await;
+    }
+    let on_post = |op: &str, d: u8| {
+        body(
+            event("recordEvent", json!({"op": op, "timestamp": day(d)})),
+            record(&post, &post_cid),
+        )
+    };
+    ok(&r, &t, &on_post("delete", 14)).await;
+
+    let query = async |q: &str| {
+        let (status, v) = e
+            .get(crate::xrpc::moderation::QUERY_STATUSES, q, Some(&t))
+            .await;
+        assert_eq!(status, 200, "{q}: {v}");
+        v["subjectStatuses"].as_array().unwrap().clone()
+    };
+    let found = async |q: &str| {
+        let mut out: Vec<String> = query(q)
+            .await
+            .iter()
+            .map(|s| {
+                let s = &s["subject"];
+                let id = s["did"].as_str().or(s["uri"].as_str());
+                id.unwrap().to_owned()
+            })
+            .collect();
+        out.sort();
+        out
+    };
+    let hosting =
+        async |subject: &str| query(&format!("subject={subject}")).await[0]["hosting"].clone();
+    let defs = "tools.ozone.moderation.defs";
+    assert_eq!(
+        hosting(gone).await,
+        json!({"$type": format!("{defs}#accountHosting"), "status": "deleted",
+               "updatedAt": day(10), "deletedAt": day(10)})
+    );
+    assert_eq!(
+        hosting(back).await,
+        json!({"$type": format!("{defs}#accountHosting"), "status": "active",
+               "updatedAt": day(12), "deactivatedAt": day(11), "reactivatedAt": day(12)})
+    );
+    assert_eq!(
+        hosting(plain).await,
+        json!({"$type": format!("{defs}#accountHosting"), "status": "unknown"})
+    );
+    assert_eq!(
+        hosting(&post).await,
+        json!({"$type": format!("{defs}#recordHosting"), "status": "deleted",
+               "deletedAt": day(14)})
+    );
+
+    // Sorted: `did:` after `at:`.
+    let (d10, d11) = (day(10), day(11));
+    for (q, want) in [
+        (
+            "hostingStatuses=deleted".to_owned(),
+            vec![post.as_str(), gone],
+        ),
+        (
+            "hostingStatuses=active&hostingStatuses=unknown".to_owned(),
+            vec![back, plain],
+        ),
+        ("hostingStatuses=suspended".to_owned(), vec![]),
+        (format!("hostingUpdatedAfter={d10}"), vec![back]),
+        (format!("hostingUpdatedBefore={d11}"), vec![gone]),
+        (format!("hostingUpdatedBefore={d10}"), vec![]),
+        (format!("hostingDeletedAfter={d10}"), vec![post.as_str()]),
+        (format!("hostingDeletedBefore={d11}"), vec![gone]),
+        (
+            "hostingStatuses=deleted&subjectType=account".to_owned(),
+            vec![gone],
+        ),
+    ] {
+        assert_eq!(found(&q).await, want, "{q}");
+    }
+    for k in [
+        "hostingUpdatedAfter",
+        "hostingUpdatedBefore",
+        "hostingDeletedAfter",
+        "hostingDeletedBefore",
+    ] {
+        let (status, v) = e
+            .get(
+                crate::xrpc::moderation::QUERY_STATUSES,
+                &format!("{k}=yesterday"),
+                Some(&t),
+            )
+            .await;
+        assert_eq!((status, v["error"].clone()), (400, json!("InvalidRequest")));
+    }
+
+    // Made again, the record is active; a create of one not deleted changes
+    // nothing.
+    ok(&r, &t, &on_post("create", 15)).await;
+    ok(&r, &t, &on_post("create", 16)).await;
+    let again = hosting(&post).await;
+    assert_eq!(again["status"], "active");
+    assert_eq!(again["updatedAt"], day(15));
+}
+
 fn appview_target() -> PdsTarget {
     PdsTarget {
         current: PdsIdentity {

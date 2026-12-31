@@ -10,8 +10,9 @@
 //!   64 bytes.
 //! - **Fold** ([`apply`], after the status row is written): the time is
 //!   `meta.timestamp`, else the event's own time. A record `delete` sets
-//!   `deleted` and `hosting_deleted_at`, an `update` `active` and
-//!   `hosting_updated_at`, a `create` nothing. An `accountEvent` sets
+//!   `deleted` and `hosting_deleted_at`; an `update`, or the `create` of a
+//!   record held as `deleted`, `active` and `hosting_updated_at`; any other
+//!   `create` nothing. An `accountEvent` sets
 //!   `hosting_updated_at`, its `status` when given, `hosting_deleted_at` for
 //!   `deleted`, `hosting_deactivated_at` for `deactivated`, and otherwise,
 //!   when the status was `deactivated` and the event is `active`, `active`
@@ -157,6 +158,13 @@ pub async fn apply(
         match h.op.as_deref() {
             Some("delete") => "hosting_status = 'deleted', hosting_deleted_at = $2",
             Some("update") => "hosting_status = 'active', hosting_updated_at = $2",
+            // A record made again after its deletion.
+            Some("create") => {
+                "hosting_updated_at = CASE WHEN hosting_status = 'deleted' THEN $2
+                                           ELSE hosting_updated_at END,
+                 hosting_status = CASE WHEN hosting_status = 'deleted' THEN 'active'
+                                       ELSE hosting_status END"
+            }
             Some(_) | None => return Ok(()),
         }
     } else if ev.kind == EventType::Account {

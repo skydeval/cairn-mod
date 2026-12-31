@@ -213,6 +213,17 @@ pub struct StatusRow {
     pub age_assurance_state: String,
     /// Who set it.
     pub age_assurance_updated_by: Option<String>,
+    /// The hosting status the subject's hosting events fold to, `unknown`
+    /// before any.
+    pub hosting_status: String,
+    /// The last hosting change.
+    pub hosting_updated_at: Option<DateTime<Utc>>,
+    /// When its host deleted it.
+    pub hosting_deleted_at: Option<DateTime<Utc>>,
+    /// When its host deactivated it.
+    pub hosting_deactivated_at: Option<DateTime<Utc>>,
+    /// When it was last reactivated.
+    pub hosting_reactivated_at: Option<DateTime<Utc>>,
     /// The status key.
     #[sqlx(flatten)]
     pub key: crate::model::subject::StatusKey,
@@ -224,7 +235,9 @@ pub const STATUS_COLUMNS: &str = "s.id, s.did, s.record_path, s.record_cid, s.bl
      s.last_reviewed_at, s.last_reported_at, s.last_appealed_at, s.takendown, s.appealed, \
      s.tags, s.created_at, s.updated_at, d.handle, s.mute_reporting_until, s.priority_score, \
      ast.active_strike_count, ast.total_strike_count, ast.first_strike_at, ast.last_strike_at, \
-     s.age_assurance_state, s.age_assurance_updated_by, s.convo_id";
+     s.age_assurance_state, s.age_assurance_updated_by, s.hosting_status, \
+     s.hosting_updated_at, s.hosting_deleted_at, s.hosting_deactivated_at, \
+     s.hosting_reactivated_at, s.convo_id";
 
 /// The status table with the stored handle and the DID's strike totals
 /// (joined on DID only, on record and account rows alike, as Ozone), the
@@ -239,15 +252,27 @@ pub const STATUS_FROM: &str = "moderation_subject_status s \
 /// as a takedown's list is read from the post cairn holds.
 pub fn status_view(r: &StatusRow, open: bool) -> Value {
     // Ozone's rule: a status whose path is empty (an account or a
-    // conversation) hosts as an account, every other as a record.
-    let hosting = match r.key.kind() {
-        SubjectType::Account | SubjectType::Convo => {
-            json!({"$type": format!("{DEFS}#accountHosting"), "status": "unknown"})
-        }
-        SubjectType::Record | SubjectType::Message => {
-            json!({"$type": format!("{DEFS}#recordHosting"), "status": "unknown"})
-        }
+    // conversation) hosts as an account, every other as a record. Only an
+    // account's hosting has deactivation times.
+    let (def, deactivated, reactivated) = match r.key.kind() {
+        SubjectType::Account | SubjectType::Convo => (
+            "accountHosting",
+            r.hosting_deactivated_at,
+            r.hosting_reactivated_at,
+        ),
+        SubjectType::Record | SubjectType::Message => ("recordHosting", None, None),
     };
+    let mut hosting = json!({"$type": format!("{DEFS}#{def}"), "status": r.hosting_status});
+    for (k, t) in [
+        ("updatedAt", r.hosting_updated_at),
+        ("deletedAt", r.hosting_deleted_at),
+        ("deactivatedAt", deactivated),
+        ("reactivatedAt", reactivated),
+    ] {
+        if let Some(t) = t {
+            hosting[k] = time(t).into();
+        }
+    }
     let mut v = json!({
         "id": r.id,
         "subject": subject_ref(&r.key, r.record_cid.as_deref()),
