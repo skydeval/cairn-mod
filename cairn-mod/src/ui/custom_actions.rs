@@ -2,7 +2,7 @@
 //! ([`crate::model::custom_actions`]), offered on the reports they fit,
 //! previewed, and run in order by the server.
 //!
-//! - **The section** ([`section`]) lists the actions offered to this member
+//! - **The section** (`section`) lists the actions offered to this member
 //!   on this report, each a link to its preview.
 //! - **The preview** (`GET /ui/reports/{id}/custom-action?action=<id>`) says
 //!   for every step whether it will run or be skipped and what it does, and

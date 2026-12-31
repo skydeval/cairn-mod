@@ -176,8 +176,8 @@ pub mod strikes;
 pub mod subject;
 pub mod subject_cards;
 pub mod team;
-#[cfg(feature = "umbrae")]
 pub mod times;
+#[cfg(feature = "umbrae")]
 pub mod umbrae_audiences;
 #[cfg(feature = "umbrae")]
 pub mod umbrae_twin;

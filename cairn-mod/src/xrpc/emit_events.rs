@@ -9,7 +9,7 @@
 //! and membership; a body over the limit; an unknown field; a `createdBy`
 //! that is not the caller; no subject, more than [`MAX_SUBJECTS`], or one
 //! named twice (its CID is not compared, and an entry that does not parse is
-//! left for its own turn); a type outside [`keys_of`]; then what the event
+//! left for its own turn); a type outside `keys_of`; then what the event
 //! alone decides, checked on a stand-in account: the permission (but a
 //! takedown's, a reversal's, an email's and a credential revocation's, which
 //! are judged per subject), a label value's characters, a protected tag, and

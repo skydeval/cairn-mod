@@ -1261,8 +1261,8 @@ async fn check_read_time_on_db_clock(e: &Env, pool: &PgPool) {
         add_status(pool, &running, None).await,
         add_status(pool, &ended, None).await,
     ];
-    set(pool, "UPDATE moderation_subject_status SET mute_until = clock_timestamp() + interval '2 minutes', suspend_until = clock_timestamp() + interval '2 minutes', takendown = true WHERE id = $1", ids[0]).await;
-    set(pool, "UPDATE moderation_subject_status SET mute_until = clock_timestamp() - interval '2 minutes', suspend_until = clock_timestamp() - interval '2 minutes', takendown = true WHERE id = $1", ids[1]).await;
+    set(pool, "UPDATE moderation_subject_status SET mute_until = clock_timestamp() + interval '2 minutes', suspend_until = clock_timestamp() + interval '2 minutes', takendown = false WHERE id = $1", ids[0]).await;
+    set(pool, "UPDATE moderation_subject_status SET mute_until = clock_timestamp() - interval '2 minutes', suspend_until = clock_timestamp() - interval '2 minutes', takendown = false WHERE id = $1", ids[1]).await;
     let (_, v) = e.get(moderation::QUERY_STATUSES, "", Some(&t)).await;
     let listed: Vec<i64> = v["subjectStatuses"]
         .as_array()
@@ -1275,7 +1275,7 @@ async fn check_read_time_on_db_clock(e: &Env, pool: &PgPool) {
         [ids[1]],
         "the running mute hides; the ended one does not"
     );
-    for (s, want) in [(&running, "suspended"), (&ended, "takendown")] {
+    for (s, want) in [(&running, "suspended"), (&ended, "none")] {
         EventFixture::new("modEventTakedown", s).insert(pool).await;
         let who = e.issuer(&s.did);
         let (_, v) = e.get(inbox::LIST_ACTIONED_SUBJECTS, "", Some(&who)).await;

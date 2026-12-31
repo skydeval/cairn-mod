@@ -142,9 +142,9 @@ backup you made before upgrading. See
   the report you are on**, when it is assigned, escalated, claimed or of another type.
 - **`acknowledgeAccountSubjects` closes reports too**, as in Ozone: the
   account's open reports, and those on its posts and chats, close with the
-  acknowledge or takedown, appeals included. Assigned, escalated and claimed ones stay open. In the
-  panels it is the box that used to say "Also acknowledge the account's
-  records". A scheduled takedown now does it too, when it happens; before, it
+  acknowledge or takedown, appeals included. Assigned, escalated and claimed
+  ones stay open. In the panels it is the box that used to say "Also
+  acknowledge the account's records". A scheduled takedown now does it too, when it happens; before, it
   ignored the box. **A schedule already waiting that was sent with
   `acknowledgeAccountSubjects`, by the stock UI or the API, will do it. One
   made in cairn's Workspace never kept the box: cancel it and make it again

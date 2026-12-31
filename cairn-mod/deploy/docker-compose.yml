@@ -46,7 +46,7 @@ services:
   cairn:
     # The published image, with Umbrae support. To build from source
     # instead, comment out `image` and uncomment `build`.
-    image: ghcr.io/skydeval/cairn-mod:0.3
+    image: ghcr.io/skydeval/cairn-mod:0.4
     # build:
     #   context: ..
     #   dockerfile: deploy/Dockerfile
