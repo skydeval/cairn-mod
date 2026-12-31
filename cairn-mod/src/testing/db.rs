@@ -7,7 +7,8 @@
 //! ([`template_name`]), so a changed migration makes a new one. It is built
 //! once per run: the first test of each test binary to need it takes a
 //! session advisory lock on the server, builds it unless it is already
-//! there, drops templates of other migration sets, and releases the lock.
+//! there, drops its own namespace's templates of other migration sets, and
+//! releases the lock.
 //! Copying a template is a file copy, much cheaper than applying every
 //! migration.
 //!
@@ -37,8 +38,22 @@ use tokio::sync::OnceCell;
 /// `DATABASE_URL` database: 8 ASCII bytes, `cairntpl`.
 const TEMPLATE_LOCK: i64 = 0x6361_6972_6e74_706c;
 
-/// The prefix of every template's name.
-const TEMPLATE_PREFIX: &str = "cairn_tmpl_";
+/// The prefix of the templates of runs with `namespace`. Runs of two source
+/// trees side by side have different migrations, so each keeps its own.
+fn template_prefix(namespace: Option<&str>) -> String {
+    match namespace.filter(|ns| !ns.is_empty()) {
+        Some(ns) => format!(
+            "cairn_tmplns_{}_",
+            hex::encode(&Sha256::digest(ns.as_bytes())[..8])
+        ),
+        None => "cairn_tmpl_".to_owned(),
+    }
+}
+
+/// The run's namespace, `CAIRN_TEST_DB_NAMESPACE`.
+fn namespace() -> Option<String> {
+    std::env::var("CAIRN_TEST_DB_NAMESPACE").ok()
+}
 
 /// A test's outcome: whether its database is dropped.
 pub trait Termination {
@@ -155,8 +170,7 @@ async fn admin() -> PgConnection {
 /// sets `CAIRN_TEST_DB_NAMESPACE` hashes that in first, so runs with
 /// different namespaces (two feature sets tested side by side) keep apart.
 fn db_name(test_path: &str) -> String {
-    let namespace = std::env::var("CAIRN_TEST_DB_NAMESPACE").ok();
-    namespaced_db_name(namespace.as_deref(), test_path)
+    namespaced_db_name(namespace().as_deref(), test_path)
 }
 
 fn namespaced_db_name(namespace: Option<&str>, test_path: &str) -> String {
@@ -169,8 +183,8 @@ fn namespaced_db_name(namespace: Option<&str>, test_path: &str) -> String {
     format!("_cairn_test_{}", hex::encode(&h.finalize()[..20]))
 }
 
-/// The template's name: a hash of every migration's version, description
-/// and checksum.
+/// The template's name: the namespace's prefix and a hash of every
+/// migration's version, description and checksum.
 pub fn template_name() -> String {
     let mut h = Sha256::new();
     for m in crate::db::MIGRATOR.iter() {
@@ -178,7 +192,8 @@ pub fn template_name() -> String {
         h.update(m.description.as_bytes());
         h.update(&*m.checksum);
     }
-    format!("{TEMPLATE_PREFIX}{}", hex::encode(&h.finalize()[..8]))
+    let prefix = template_prefix(namespace().as_deref());
+    format!("{prefix}{}", hex::encode(&h.finalize()[..8]))
 }
 
 /// The template, built once per process (and once per server, under the
@@ -223,7 +238,8 @@ async fn drop_db(conn: &mut PgConnection, name: &str) -> Result<(), sqlx::Error>
         .map(|_| ())
 }
 
-/// Build the template unless the server has it, and drop other templates.
+/// Build the template unless the server has it, and drop the namespace's
+/// other templates.
 /// A finished template is marked a template that allows no connections; one
 /// without the mark is a build that did not finish, and is rebuilt.
 async fn build_template() -> String {
@@ -270,7 +286,7 @@ async fn build_template() -> String {
         "SELECT datname::text FROM pg_database
          WHERE starts_with(datname::text, $1) AND datname <> $2",
     )
-    .bind(TEMPLATE_PREFIX)
+    .bind(template_prefix(namespace().as_deref()))
     .bind(&name)
     .fetch_all(&mut conn)
     .await
@@ -302,7 +318,7 @@ async fn unmark_and_drop(conn: &mut PgConnection, name: &str) -> Result<(), sqlx
 
 #[cfg(test)]
 mod tests {
-    use super::namespaced_db_name;
+    use super::{namespaced_db_name, template_prefix};
 
     #[test]
     fn a_namespace_gives_the_same_test_another_database() {
@@ -312,5 +328,18 @@ mod tests {
         assert_ne!(plain, one);
         assert_ne!(one, namespaced_db_name(Some("two"), "a::b"));
         assert!(one.len() <= 63);
+    }
+
+    /// A run drops the templates its own prefix starts, so no prefix may start
+    /// another's.
+    #[test]
+    fn a_namespace_keeps_its_own_templates() {
+        let all = [None, Some("one"), Some("two")].map(template_prefix);
+        assert_eq!(all[0], template_prefix(Some("")));
+        for (i, a) in all.iter().enumerate() {
+            for (j, b) in all.iter().enumerate() {
+                assert_eq!(i == j, b.starts_with(a.as_str()), "{a} {b}");
+            }
+        }
     }
 }
