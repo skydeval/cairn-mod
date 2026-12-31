@@ -372,3 +372,54 @@ async fn report_action_writes_in_batches(pool: PgPool) {
     .unwrap();
     assert_eq!(noted, 1200);
 }
+
+/// A named report that someone closes after the first check and before the
+/// event's locks refuses the event; it is never left out in silence.
+#[crate::testing::cairn_test]
+async fn a_named_report_closed_meanwhile_refuses_the_event(pool: PgPool) {
+    let account = TestSubject::account(DID);
+    let (kept, _) = ReportFixture::new(&account).insert(&pool).await;
+    let (taken, _) = ReportFixture::new(&account).insert(&pool).await;
+    let ev = crate::model::events::Event {
+        report_action: Some(ReportActionSpec {
+            ids: vec![kept, taken],
+            ..Default::default()
+        }),
+        ..crate::model::events::Event::new(
+            crate::model::events::EventType::Acknowledge,
+            crate::model::subject::Subject::account(DID).unwrap(),
+            MOD,
+        )
+    };
+    crate::model::reports::action::precheck(&pool, &ev)
+        .await
+        .unwrap();
+    let mut tx = OrderedTx::begin(&pool).await.unwrap();
+    let w = crate::model::events::write_event(&mut tx, &ev)
+        .await
+        .unwrap();
+    let req = ActivityRequest {
+        report: ReportRef::Id(taken),
+        activity: ActivityType::Close,
+        internal_note: None,
+        public_note: None,
+        is_automated: false,
+        meta: None,
+    };
+    create_activity_as(&pool, 1, &req, MOD).await.unwrap();
+    let err = crate::model::reports::action::apply(&mut tx, &ev, w.event_id)
+        .await
+        .unwrap_err();
+    assert_eq!(err.status(), 400);
+    let text = err.body().message.clone().unwrap();
+    assert!(
+        text.starts_with(&format!("Report IDs {taken} do not exist")),
+        "{text}"
+    );
+    tx.rollback().await.unwrap();
+    let open: Vec<i64> = sqlx::query_scalar("SELECT id FROM report WHERE status <> 'closed'")
+        .fetch_all(&pool)
+        .await
+        .unwrap();
+    assert_eq!(open, [kept]);
+}
