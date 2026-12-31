@@ -494,8 +494,7 @@ escalation escalates them instead. It needs at least one of:
 - `acknowledgeAccountSubjects` on an acknowledge or takedown of an account
   closes every report `allOwned` would, in the same step, without a note. A
   report that `reportAction` names as well keeps its note. On an Umbrae
-  labeler it closes none, and a scheduled takedown stores it without acting
-  on it.
+  labeler it closes none. A scheduled takedown does this when it happens.
 - A report takes up to a minute to reach a queue. Until then it has no id and
   nothing closes it.
 - `note` goes to the reporters. `isAutomated` marks the entries in the

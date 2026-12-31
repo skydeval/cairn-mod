@@ -44,7 +44,9 @@ backup you made before upgrading. See
   account's open reports, and those on its posts and chats, close with the
   acknowledge or takedown. Assigned and escalated ones stay open. In the
   panels it is the box that used to say "Also acknowledge the account's
-  records". See [Moderating](docs/moderating.md#actions).
+  records". A scheduled takedown now does it too, when it happens; before, it
+  ignored the box. **Schedules already waiting with the box ticked will do
+  it.** See [Moderating](docs/moderating.md#actions).
 - `reportAction`, `closeReports` and `scheduleAction` refuse a key they don't
   know, instead of ignoring it.
 - **A `closeReports` note, and the comment on a schedule or its cancel, can't

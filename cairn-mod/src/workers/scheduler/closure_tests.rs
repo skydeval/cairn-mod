@@ -831,7 +831,7 @@ async fn a_large_fire_links_and_closes_in_batches(pool: PgPool) {
     large_fire(&pool, true).await;
 }
 
-/// The same fire without the cascade, as `cairn serve` runs it today.
+/// The same fire of a schedule that doesn't ask for the cascade.
 #[crate::testing::cairn_test]
 async fn a_large_fire_without_the_cascade(pool: PgPool) {
     large_fire(&pool, false).await;
@@ -843,14 +843,13 @@ async fn large_fire(pool: &PgPool, cascade: bool) {
     let log = Statements::default();
     let guard = log.install();
     let mut b = closing(&[AUTHOR], PAST, json!({"all": true}));
-    b["action"]["acknowledgeAccountSubjects"] = true.into();
+    b["action"]["acknowledgeAccountSubjects"] = cascade.into();
     let start = std::time::Instant::now();
     assert_eq!(schedule(&r, &m, &b).await.unwrap().succeeded, [AUTHOR]);
     let scheduling = start.elapsed();
     let posts = bulk_reports(pool, AUTHOR, 5000, true).await;
     open_reported_records(pool, AUTHOR).await;
-    let mut s = scheduler(&r);
-    s.cascade = cascade;
+    let s = scheduler(&r);
     let start = std::time::Instant::now();
     let fired = s.pass().await.unwrap().fired;
     let total = start.elapsed();

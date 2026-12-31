@@ -481,8 +481,9 @@ Workspace, and list and cancel schedules on the **Scheduled** screen.
 - A scheduled takedown fires through the same path as one you make by
   hand: the capture, the label, the push to the PDS, the author's
   notification and any strike. It is attributed to whoever scheduled it.
-- It doesn't close the account's other open reports, even when the schedule
-  asks for it (`acknowledgeAccountSubjects`).
+- When the box to also close the account's open reports is ticked
+  (`acknowledgeAccountSubjects`), they close when the takedown happens, not
+  before. Assigned and escalated ones stay open.
 - **Through the API, a schedule can close reports when it is made**
   (`reportAction`; cairn's own screens don't offer it): only reports on the
   account itself, never on its posts or chats, and never an appeal. Until the

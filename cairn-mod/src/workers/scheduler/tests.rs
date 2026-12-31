@@ -70,7 +70,6 @@ pub(super) fn scheduler(
         route: r.clone(),
         draw: || 0.999,
         background: r.background.clone(),
-        cascade: FIRE_CASCADES,
     }
 }
 
@@ -307,7 +306,7 @@ async fn takedowns(pool: &PgPool) -> i64 {
 /// the scheduling moderator with the prefixed comment and the stored
 /// fields; the row executed with its event; a permanent `!takedown` on the
 /// public labeler, no `suspend_until`; the author notified; the tag still
-/// there; `acknowledgeAccountSubjects` stored, not cascaded; a strike
+/// there; `acknowledgeAccountSubjects` acknowledges the author's post; a strike
 /// recompute; the email sent and recorded.
 #[crate::testing::cairn_test]
 async fn an_exact_fire(pool: PgPool) {
@@ -325,7 +324,7 @@ async fn an_exact_fire(pool: PgPool) {
         json!({"executeAt": PAST}),
     )
     .await;
-    // An open record subject of the author's, which no cascade closes.
+    // An open record subject of the author's, which the cascade acknowledges.
     let post =
         crate::model::subject::Subject::record(&format!("at://{AUTHOR}/app.bsky.feed.post/1"))
             .unwrap();
@@ -417,8 +416,8 @@ async fn an_exact_fire(pool: PgPool) {
             "SELECT count(*) FROM moderation_event WHERE action = 'modEventAcknowledge'"
         )
         .await,
-        0,
-        "no cascade"
+        1,
+        "the cascade"
     );
     assert_eq!(
         count(
@@ -434,11 +433,11 @@ async fn an_exact_fire(pool: PgPool) {
             &pool,
             "SELECT count(*) FROM moderation_event WHERE action NOT IN \
              ('modEventTakedown', 'scheduleTakedownEvent', 'modEventTag', 'modEventReport', \
-              'modEventEmail')"
+              'modEventEmail', 'modEventAcknowledge')"
         )
         .await,
         0,
-        "the takedown and its email only"
+        "the takedown, its cascade and its email only"
     );
     // The email: one send with the scheduler's slot wait,
     // after the takedown, then its event by the row's creator.
@@ -482,8 +481,8 @@ async fn an_exact_fire(pool: PgPool) {
 }
 
 /// A fire that cascades closes the account's open reports with its takedown,
-/// marked automated, and leaves those under review; without the flag, or
-/// with the cascade off, it closes none.
+/// marked automated, and leaves those under review; without the flag it
+/// closes none.
 #[crate::testing::cairn_test]
 async fn a_fire_cascades(pool: PgPool) {
     use crate::testing::fixtures::{ReportFixture, TestSubject};
@@ -512,15 +511,8 @@ async fn a_fire_cascades(pool: PgPool) {
     let flag = json!({"acknowledgeAccountSubjects": true});
     sched(&r, AUTHOR, flag, json!({"executeAt": PAST})).await;
     sched(&r, OTHER, json!({}), json!({"executeAt": PAST})).await;
-    let mut s = scheduler(&r);
-    s.cascade = true;
-    let fired = s.pass().await.unwrap().fired;
-    // The cascade is off unless asked for.
-    let third = crate::testing::plc("third");
-    let off = on(&third, "open").await;
-    let flag = json!({"acknowledgeAccountSubjects": true});
-    sched(&r, &third, flag, json!({"executeAt": PAST})).await;
-    assert_eq!(scheduler(&r).pass().await.unwrap().fired.len(), 1);
+    let fired = scheduler(&r).pass().await.unwrap().fired;
+    assert_eq!(fired.len(), 2);
     let closed: Vec<(i64, Vec<i64>, bool, String)> = sqlx::query_as(
         "SELECT r.id, r.action_event_ids, a.is_automated, a.created_by FROM report r
          JOIN report_activity a ON a.report_id = r.id
@@ -530,7 +522,7 @@ async fn a_fire_cascades(pool: PgPool) {
     .await
     .unwrap();
     let want = open.map(|id| (id, vec![fired[0].1], true, MODERATOR.to_owned()));
-    assert_eq!(closed, want, "not {assigned:?}, {kept:?} or {off:?}");
+    assert_eq!(closed, want, "not {assigned:?} or {kept:?}");
 }
 
 /// A duration fires `!suspend` until the fire plus 1 h.
