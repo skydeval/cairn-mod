@@ -206,6 +206,7 @@ async fn an_umbrae_gallery_shows_its_pictures(pool: PgPool) {
         {"$type": "app.bsky.embed.gallery#image", "alt": "a gallery alt", "image": image,
          "aspectRatio": {"width": 1, "height": 1}}]});
     store(&pool, uri, AUTHOR, &v).await;
+    file_report(&pool, uri).await;
     add_member(&pool, TRIAGE, Role::Triage).await.unwrap();
     let subject = Subject::umbrae(uri).unwrap();
     let team = card_html(&pool, &subject, TRIAGE).await;

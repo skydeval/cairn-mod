@@ -597,6 +597,9 @@ async fn a_gallery_posts_case_carries_its_pictures(pool: PgPool) {
             .value(block)
             .insert(&pool)
             .await;
+        if layer == "kryphocron" {
+            crate::ui::kryphocron_tests::file_report(&pool, &subject.uri().unwrap()).await;
+        }
         let s = Subject::record(&subject.uri().unwrap()).unwrap();
         let (_, _, media, _) = content(&mut c, &s, on).await.unwrap();
         let got: Vec<(String, String, bool)> = media
