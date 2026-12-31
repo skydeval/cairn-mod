@@ -4,7 +4,7 @@
 //! `admin:<password>`), as Ozone's diverter does.
 //!
 //! - **Download**: `com.atproto.sync.getBlob` through the media client (its
-//!   address rules), a [`GET_BLOB_HEADERS`] headers timeout and a
+//!   address rules, following a redirect to where the PDS keeps its blobs), a [`GET_BLOB_HEADERS`] headers timeout and a
 //!   [`GET_BLOB_IDLE`] idle timer between chunks, capped at `max_bytes`,
 //!   the bytes hashed as they arrive. Nothing is buffered whole or written
 //!   anywhere.
@@ -294,12 +294,9 @@ impl HttpDiverter {
     ) -> Attempt {
         let opened = self
             .media
-            .open(
-                &Self::get_blob_url(pds, did, cid),
-                HeaderMap::new(),
-                GET_BLOB_HEADERS,
-            )
-            .await;
+            .open_following(&Self::get_blob_url(pds, did, cid), None, GET_BLOB_HEADERS)
+            .await
+            .map(|o| o.response);
         let resp = match opened {
             Ok(r)
                 if r.status().as_u16() == 200

@@ -4,9 +4,10 @@
 //! the `#atproto_pds` of the DID document: fresh, else cached, else the one
 //! stored with a snapshot), then each `[media] sources` template with
 //! `{did}` and `{cid}`. Every request goes through the SSRF-hardened client
-//! ([`HttpClient::for_media`]): https only, no redirects, HTTP/1.1 only,
-//! 30 s to connect and to the answer's first byte, 30 s between any two
-//! body bytes (a stall).
+//! ([`HttpClient::for_media`]): https only, HTTP/1.1 only, 30 s to connect
+//! and to the answer's first byte, 30 s between any two body bytes (a
+//! stall). A redirect is followed ([`HttpClient::open_following`]), since a
+//! PDS may keep its blobs in object storage; those 30 s cover it.
 //!
 //! **A whole response** (no `Range`, a `Range` that is not one well-formed
 //! `bytes` range, or any request for a blob known to be an image): the
@@ -1139,14 +1140,18 @@ impl Inner {
         s: &Source,
         range: Option<&str>,
     ) -> Result<reqwest::Response, Failure> {
-        let mut h = reqwest::header::HeaderMap::new();
-        if let Some(r) = range.and_then(|r| reqwest::header::HeaderValue::from_str(r).ok()) {
-            h.insert(reqwest::header::RANGE, r);
-        }
-        self.http
-            .open(&s.url, h, FIRST_BYTE)
+        let range = range.and_then(|r| HeaderValue::from_str(r).ok());
+        let opened = self
+            .http
+            .open_following(&s.url, range.as_ref(), FIRST_BYTE)
             .await
-            .map_err(|e| fetch_failed(req, s, &e))
+            .map_err(|e| fetch_failed(req, s, &e))?;
+        // Object storage answers a bad or expired signature with 400, which
+        // says nothing of the blob.
+        if opened.redirected && opened.response.status().as_u16() == 400 {
+            return Err(Failure::Unavailable);
+        }
+        Ok(opened.response)
     }
 
     /// A whole request to `s`: a known image takes its whole grant first;

@@ -44,8 +44,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Who is online**, in the menu: which of the labeler's team were active in
   the last few minutes. Only the team sees it, and it never says what anyone
   opened. **Tell your moderators it exists.**
+- **Media kept in object storage.** When an author's PDS or a media source
+  answers with a redirect, cairn follows it, so the media shows and can be
+  diverted. At most 5 redirects, to https names at public addresses only, and
+  nothing secret is sent along.
 - **Fixed:** the stock UI's activity-type filter on a moderator's history
   found no moderation events.
+
+### Changed
+
+- **cairn no longer uses a proxy named in the environment.** `HTTPS_PROXY`,
+  `HTTP_PROXY` and `ALL_PROXY` are ignored, because a proxy got round the check
+  that keeps cairn's requests off internal networks. If cairn could reach the
+  network only through one, give its host direct outgoing https before you
+  upgrade.
 
 ## 0.3.4 - 2026-12-31
 

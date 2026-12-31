@@ -9,8 +9,14 @@
 //!   public addresses are ever connected to (this also closes the
 //!   two-record DNS trick); a URL whose host is an IP literal is checked
 //!   before sending.
-//! - **No redirects.** A `3xx` answer is never followed; it is a failed read
-//!   ([`FetchError::Redirect`]).
+//! - **No redirects**, but for a public blob. A `3xx` answer is a failed read
+//!   ([`FetchError::Redirect`]). [`HttpClient::open_following`] alone goes on
+//!   to where one points, up to [`MAX_REDIRECTS`] times: a server may keep
+//!   its blobs in object storage. It takes no headers, so there is nothing
+//!   to leak to the next host, and each hop passes every rule here.
+//! - **No proxy.** The proxy variables of the environment (`HTTPS_PROXY` and
+//!   the like) are ignored: a proxy looks names up itself, past the address
+//!   check above.
 //! - **Per-call caps.** Each call has its own timeout (the whole exchange,
 //!   body included) and a byte cap on the body; a larger body is a failed
 //!   read.
@@ -25,8 +31,11 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use reqwest::dns::{Addrs, Name, Resolve, Resolving};
-use reqwest::header::HeaderMap;
+use reqwest::header::{HeaderMap, HeaderValue, LOCATION, RANGE};
 use url::Url;
+
+/// The most redirects [`HttpClient::open_following`] follows.
+pub const MAX_REDIRECTS: usize = 5;
 
 /// Whether `ip` may never be connected to: loopback, private, link-local
 /// (cloud metadata included), CGNAT, documentation, broadcast, unspecified,
@@ -177,7 +186,7 @@ pub enum FetchError {
     /// The connection failed after the request may have been sent.
     #[error("the connection failed after sending")]
     AfterSend,
-    /// The server answered with a redirect, which is never followed.
+    /// The server answered with a redirect that is not followed.
     #[error("redirect refused (status {0})")]
     Redirect(u16),
     /// The body was larger than the call's cap.
@@ -233,6 +242,15 @@ impl Answer {
     pub fn header(&self, name: &str) -> Option<&str> {
         self.headers.get(name).and_then(|v| v.to_str().ok())
     }
+}
+
+/// What [`HttpClient::open_following`] reached.
+#[derive(Debug)]
+pub struct Opened {
+    /// The answer, its body unread.
+    pub response: reqwest::Response,
+    /// Whether a redirect led to it.
+    pub redirected: bool,
 }
 
 /// One call's limits.
@@ -299,6 +317,7 @@ impl HttpClient {
         let mut builder = reqwest::Client::builder()
             .use_rustls_tls()
             .redirect(reqwest::redirect::Policy::none())
+            .no_proxy()
             .user_agent(concat!("cairn/", env!("CARGO_PKG_VERSION")));
         builder = if media {
             builder
@@ -355,6 +374,70 @@ impl HttpClient {
             "https" => true,
             "http" => self.policy.allow_http,
             _ => false,
+        }
+    }
+
+    /// Whether `url` is at a configured stub origin (a `stubs` build only).
+    fn is_stub(&self, url: &Url) -> bool {
+        #[cfg(feature = "stubs")]
+        if let Some(o) = &self.stub_origins {
+            return o.admits_fetch(url);
+        }
+        let _ = url;
+        false
+    }
+
+    /// Whether the DNS step resolves `url`'s host without the address
+    /// filter (a stub origin's name, in a `stubs` build only).
+    fn is_stub_name(&self, url: &Url) -> bool {
+        #[cfg(feature = "stubs")]
+        if let (Some(o), Some(url::Host::Domain(d))) = (&self.stub_origins, url.host()) {
+            return o.names_host(d);
+        }
+        let _ = url;
+        false
+    }
+
+    /// Where the redirect `status` with `headers`, answered at `current` in
+    /// a chain that began at `first`, leads: exactly one `Location`, which
+    /// names no user or password, at an https name (an IP address or plain
+    /// http only under a policy that allows it). A stub origin is taken only
+    /// in a chain that began at one.
+    pub(super) fn redirect_target(
+        &self,
+        first: &Url,
+        current: &Url,
+        status: u16,
+        headers: &HeaderMap,
+    ) -> Result<Url, FetchError> {
+        let refused = FetchError::Redirect(status);
+        let mut places = headers.get_all(LOCATION).iter();
+        let (Some(place), None) = (places.next(), places.next()) else {
+            return Err(refused);
+        };
+        let Some(mut next) = place.to_str().ok().and_then(|p| current.join(p).ok()) else {
+            return Err(refused);
+        };
+        next.set_fragment(None);
+        if !next.username().is_empty() || next.password().is_some() {
+            return Err(refused);
+        }
+        if self.is_stub(first) && self.is_stub(&next) {
+            return Ok(next);
+        }
+        match next.scheme() {
+            "https" => {}
+            "http" if self.policy.allow_http => {}
+            _ => return Err(FetchError::NotHttps),
+        }
+        match next.host() {
+            Some(url::Host::Domain(_)) if self.is_stub_name(&next) => {
+                Err(FetchError::BlockedAddress)
+            }
+            Some(url::Host::Domain(_)) => Ok(next),
+            Some(url::Host::Ipv4(_) | url::Host::Ipv6(_)) if self.policy.allow_private => Ok(next),
+            Some(url::Host::Ipv4(_) | url::Host::Ipv6(_)) => Err(FetchError::BlockedAddress),
+            None => Err(refused),
         }
     }
 
@@ -548,6 +631,55 @@ impl HttpClient {
             return Err(FetchError::Redirect(status));
         }
         Ok(resp)
+    }
+
+    /// `GET` the public blob at `url`, or `range` of it, for a streamed body,
+    /// following at most [`MAX_REDIRECTS`] redirects (`301`, `302`, `303`,
+    /// `307`, `308`). Every hop passes this client's address rules and
+    /// carries the range and no other header of the caller's, so nothing
+    /// secret can be sent on. `first_byte` covers the whole chain, up to the
+    /// last answer's headers; the body is the caller's to read (and to
+    /// bound).
+    ///
+    /// # Errors
+    ///
+    /// Any [`FetchError`]: a redirect refused is [`FetchError::Redirect`],
+    /// [`FetchError::NotHttps`] or [`FetchError::BlockedAddress`].
+    pub async fn open_following(
+        &self,
+        url: &Url,
+        range: Option<&HeaderValue>,
+        first_byte: Duration,
+    ) -> Result<Opened, FetchError> {
+        tokio::time::timeout(first_byte, self.follow(url, range))
+            .await
+            .map_err(|_| FetchError::Timeout)?
+    }
+
+    async fn follow(&self, first: &Url, range: Option<&HeaderValue>) -> Result<Opened, FetchError> {
+        let mut current = first.clone();
+        let mut followed = 0;
+        loop {
+            self.check_url(&current)?;
+            let mut req = self.client.get(current.clone());
+            if let Some(r) = range {
+                req = req.header(RANGE, r.clone());
+            }
+            let response = req.send().await.map_err(|e| FetchError::from_reqwest(&e))?;
+            let status = response.status().as_u16();
+            if !(300..400).contains(&status) {
+                return Ok(Opened {
+                    response,
+                    redirected: followed > 0,
+                });
+            }
+            if !matches!(status, 301 | 302 | 303 | 307 | 308) || followed == MAX_REDIRECTS {
+                return Err(FetchError::Redirect(status));
+            }
+            // The redirect's own body is never read.
+            current = self.redirect_target(first, &current, status, response.headers())?;
+            followed += 1;
+        }
     }
 
     /// `POST url` with `headers` and a streamed `body`, with no time bound
@@ -780,6 +912,275 @@ mod tests {
             .unwrap_err();
         assert!(matches!(err, FetchError::Redirect(302)), "{err}");
         assert!(stub.requests_to("/target").is_empty(), "not followed");
+    }
+
+    fn at(stub: &StubServer, path: &str) -> Url {
+        Url::parse(&format!("{}{path}", stub.url())).unwrap()
+    }
+
+    /// `client`'s [`HttpClient::open_following`] with a 5 s deadline.
+    async fn follow(client: &HttpClient, url: &Url) -> Result<Opened, FetchError> {
+        client
+            .open_following(url, None, Duration::from_secs(5))
+            .await
+    }
+
+    #[tokio::test]
+    async fn each_redirect_code_is_followed_to_a_relative_or_absolute_target() {
+        let stub = StubServer::start().await;
+        let other = StubServer::start().await;
+        let client = HttpClient::with_policy(STUB);
+        stub.script("GET", "/a/blob", [Reply::status(200).body("near")]);
+        other.script("GET", "/blob", [Reply::status(200).body("far")]);
+        let far = format!("{}/blob#part", other.url());
+        for code in [301, 302, 303, 307, 308] {
+            for (to, want) in [("blob", "near"), ("/a/blob", "near"), (&far, "far")] {
+                stub.script(
+                    "GET",
+                    "/a/start",
+                    [Reply::status(code).header("location", to)],
+                );
+                let got = follow(&client, &at(&stub, "/a/start")).await.unwrap();
+                assert!(got.redirected, "{code} {to}");
+                assert_eq!(got.response.text().await.unwrap(), want, "{code} {to}");
+            }
+        }
+        // No redirect, and the 3xx answers that name no other place.
+        let got = follow(&client, &at(&stub, "/a/blob")).await.unwrap();
+        assert!(!got.redirected);
+        for code in [300, 304, 305] {
+            stub.script(
+                "GET",
+                "/a/start",
+                [Reply::status(code).header("location", "blob")],
+            );
+            let err = follow(&client, &at(&stub, "/a/start")).await.unwrap_err();
+            assert!(
+                matches!(err, FetchError::Redirect(s) if s == code),
+                "{code}: {err}"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn five_redirects_are_followed_and_not_a_sixth() {
+        let stub = StubServer::start().await;
+        let client = HttpClient::with_policy(STUB);
+        for n in 1..=6 {
+            let next = format!("/{}", n - 1);
+            stub.script(
+                "GET",
+                &format!("/{n}"),
+                [Reply::status(307).header("location", &next)],
+            );
+        }
+        stub.script("GET", "/0", [Reply::status(200).body("end")]);
+        let got = follow(&client, &at(&stub, "/5")).await.unwrap();
+        assert_eq!(got.response.text().await.unwrap(), "end");
+        assert_eq!(stub.requests_to("/0").len(), 1);
+        let err = follow(&client, &at(&stub, "/6")).await.unwrap_err();
+        assert!(matches!(err, FetchError::Redirect(307)), "{err}");
+        assert_eq!(stub.requests_to("/0").len(), 1, "the sixth was not");
+    }
+
+    #[tokio::test]
+    async fn a_redirect_names_one_place_and_no_user() {
+        let stub = StubServer::start().await;
+        let client = HttpClient::with_policy(STUB);
+        stub.script("GET", "/blob", [Reply::status(200)]);
+        let user = format!("http://user@{}/blob", stub.addr());
+        let password = format!("http://:pw@{}/blob", stub.addr());
+        for places in [
+            vec![],
+            vec!["/blob", "/blob"],
+            vec!["http://[bad/"],
+            vec![user.as_str()],
+            vec![password.as_str()],
+        ] {
+            let reply = places
+                .iter()
+                .fold(Reply::status(302), |r, p| r.header("location", p));
+            stub.script("GET", "/start", [reply]);
+            let err = follow(&client, &at(&stub, "/start")).await.unwrap_err();
+            assert!(
+                matches!(err, FetchError::Redirect(302)),
+                "{places:?}: {err}"
+            );
+        }
+        assert!(stub.requests_to("/blob").is_empty());
+    }
+
+    /// The live policy's targets: https, and never an IP address, a public
+    /// one included.
+    #[test]
+    fn a_strict_client_is_redirected_only_to_an_https_name() {
+        let client = HttpClient::new();
+        let from = Url::parse("https://pds.example/xrpc/x?cid=c").unwrap();
+        let next = |to: &str| {
+            let mut h = HeaderMap::new();
+            h.insert(LOCATION, HeaderValue::from_str(to).unwrap());
+            client.redirect_target(&from, &from, 302, &h)
+        };
+        assert_eq!(
+            next("https://store.example/b?sig=1#x").unwrap().as_str(),
+            "https://store.example/b?sig=1"
+        );
+        assert_eq!(next("/b").unwrap().as_str(), "https://pds.example/b");
+        for to in [
+            "http://store.example/b",
+            "file:///etc/passwd",
+            "ftp://store.example/b",
+        ] {
+            let err = next(to).unwrap_err();
+            assert!(matches!(err, FetchError::NotHttps), "{to}: {err}");
+        }
+        for to in [
+            "https://127.0.0.1/b",
+            "https://10.0.0.1/b",
+            "https://169.254.169.254/latest",
+            "https://8.8.8.8/b",
+            "https://0x7f000001/b",
+            "https://[::1]/b",
+            "https://[2606:4700:4700::1111]/b",
+            "//192.168.0.1/b",
+        ] {
+            let err = next(to).unwrap_err();
+            assert!(matches!(err, FetchError::BlockedAddress), "{to}: {err}");
+        }
+    }
+
+    /// A target whose name leads only to loopback is stopped by the DNS
+    /// step of its own hop.
+    #[tokio::test]
+    async fn a_redirect_target_name_goes_through_the_address_filter() {
+        let stub = StubServer::start().await;
+        let client = HttpClient::with_policy(FetchPolicy {
+            allow_http: true,
+            allow_private: false,
+        });
+        let from = Url::parse("http://pds.example/x").unwrap();
+        let to = format!("http://localhost:{}/blob", stub.addr().port());
+        let mut h = HeaderMap::new();
+        h.insert(LOCATION, HeaderValue::from_str(&to).unwrap());
+        let next = client.redirect_target(&from, &from, 302, &h).unwrap();
+        let err = follow(&client, &next).await.unwrap_err();
+        assert!(matches!(err, FetchError::BlockedAddress), "{err}");
+        assert!(stub.requests().is_empty());
+    }
+
+    #[tokio::test]
+    async fn the_deadline_covers_every_hop() {
+        let stub = StubServer::start().await;
+        let slow = Duration::from_millis(400);
+        for n in 1..=4 {
+            let next = format!("/{}", n - 1);
+            stub.script(
+                "GET",
+                &format!("/{n}"),
+                [Reply::status(302).header("location", &next).delay(slow)],
+            );
+        }
+        stub.script("GET", "/0", [Reply::status(200)]);
+        let err = HttpClient::with_policy(STUB)
+            .open_following(&at(&stub, "/4"), None, Duration::from_secs(1))
+            .await
+            .unwrap_err();
+        assert!(matches!(err, FetchError::Timeout), "{err}");
+        assert!(stub.requests_to("/0").is_empty());
+    }
+
+    #[tokio::test]
+    async fn every_hop_carries_the_range_and_nothing_else() {
+        let stub = StubServer::start().await;
+        let other = StubServer::start().await;
+        let to = format!("{}/blob", other.url());
+        stub.script(
+            "GET",
+            "/start",
+            [Reply::status(302)
+                .header("location", "/next")
+                .header("set-cookie", "a=b")],
+        );
+        stub.script("GET", "/next", [Reply::status(302).header("location", &to)]);
+        other.script("GET", "/blob", [Reply::status(206)]);
+        let range = HeaderValue::from_static("bytes=0-4095");
+        HttpClient::with_policy(STUB)
+            .open_following(&at(&stub, "/start"), Some(&range), Duration::from_secs(5))
+            .await
+            .unwrap();
+        let seen: Vec<_> = stub
+            .requests()
+            .into_iter()
+            .chain(other.requests())
+            .collect();
+        assert_eq!(seen.len(), 3);
+        for r in seen {
+            assert_eq!(r.headers["range"], "bytes=0-4095", "{}", r.path);
+            for name in r.headers.keys() {
+                assert!(
+                    matches!(
+                        name.as_str(),
+                        "accept" | "accept-encoding" | "host" | "range" | "user-agent"
+                    ),
+                    "{}: {name}",
+                    r.path
+                );
+            }
+        }
+    }
+
+    /// The variables that name a proxy.
+    const PROXY_VARS: [&str; 6] = [
+        "HTTP_PROXY",
+        "http_proxy",
+        "HTTPS_PROXY",
+        "https_proxy",
+        "ALL_PROXY",
+        "all_proxy",
+    ];
+    /// Set for the run below that has them: the address to fetch.
+    const PROXIED_RUN: &str = "CAIRN_TEST_PROXIED_RUN";
+
+    /// A proxy looks a host's name up itself, so one named in the
+    /// environment would step round the address filter: no guarded client
+    /// uses it. The test runs itself again with the variables set, where an
+    /// ordinary client does go to the proxy.
+    #[tokio::test]
+    async fn a_proxy_in_the_environment_is_not_used() {
+        if let Ok(url) = std::env::var(PROXIED_RUN) {
+            let url = Url::parse(&url).unwrap();
+            let plain = reqwest::Client::new().get(url.clone()).send().await;
+            assert_eq!(plain.unwrap().status().as_u16(), 418, "the proxy is set");
+            let client = HttpClient::with_policy(STUB);
+            for client in [client.for_media(), client] {
+                let got = client.get(&url, HeaderMap::new(), LIMITS).await.unwrap();
+                assert_eq!(got.status, 200);
+            }
+            return;
+        }
+        let (stub, proxy) = (StubServer::start().await, StubServer::start().await);
+        stub.script("GET", "/x", [Reply::status(200)]);
+        proxy.script("GET", "/x", [Reply::status(418)]);
+        let mut run = std::process::Command::new(std::env::current_exe().unwrap());
+        run.args([
+            "--exact",
+            "clients::http::tests::a_proxy_in_the_environment_is_not_used",
+        ])
+        .env(PROXIED_RUN, format!("{}/x", stub.url()))
+        .env_remove("NO_PROXY")
+        .env_remove("no_proxy")
+        .envs(PROXY_VARS.map(|v| (v, proxy.url())));
+        let out = tokio::task::spawn_blocking(move || run.output())
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(
+            out.status.success(),
+            "{}",
+            String::from_utf8_lossy(&out.stdout)
+        );
+        assert_eq!(proxy.requests().len(), 1, "the ordinary client's alone");
+        assert_eq!(stub.requests_to("/x").len(), 2);
     }
 
     #[tokio::test]

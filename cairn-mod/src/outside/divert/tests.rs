@@ -4,6 +4,7 @@ use super::*;
 use crate::clients::http::FetchPolicy;
 use crate::config::NormalizedUrl;
 use crate::stubs::Ctl;
+use crate::testing::{Reply, StubServer};
 
 fn answer(status: u16) -> Result<Answer, FetchError> {
     Ok(Answer {
@@ -215,4 +216,55 @@ async fn bytes_of_another_cid_never_reach_the_service_whole() {
     assert_eq!(got.end, BlobEnd::Refused);
     assert_eq!(got.attempts.len(), 1);
     assert_eq!(upload_calls(&r.divert), 0);
+}
+
+/// A PDS that keeps its blobs in object storage answers `getBlob` with a
+/// redirect to them.
+#[tokio::test]
+async fn a_blob_behind_a_redirect_arrives_and_another_cid_there_is_refused() {
+    let blob = vec![3u8; 50_000];
+    let (r, cid) = rig(&blob).await;
+    let (pds, store) = (StubServer::start().await, StubServer::start().await);
+    pds.script(
+        "GET",
+        "/xrpc/com.atproto.sync.getBlob",
+        [Reply::status(302).header("location", &format!("{}/b?sig=1", store.url()))],
+    );
+    let pds_url = Url::parse(&pds.url()).unwrap();
+    store.script("GET", "/b", [Reply::status(200).body(blob.clone())]);
+    let got = r.diverter.divert_blob(&pds_url, DID, URI, &cid).await;
+    assert_eq!(got.end, BlobEnd::Uploaded, "{got:?}");
+    let up = uploads(&r.divert);
+    assert_eq!(up.len(), 1);
+    assert_eq!(up[0]["cid"], json!(cid));
+    assert!(
+        store.requests()[0].headers.get("authorization").is_none(),
+        "the divert password goes to the divert service alone"
+    );
+
+    store.script("GET", "/b", [Reply::status(200).body(vec![4u8; 50_000])]);
+    let got = r.diverter.divert_blob(&pds_url, DID, URI, &cid).await;
+    assert_eq!(got.end, BlobEnd::Refused, "{got:?}");
+    assert_eq!(uploads(&r.divert).len(), 1, "only the first");
+}
+
+/// The upload carries the password, so its redirect is never followed.
+#[tokio::test]
+async fn an_upload_is_never_redirected() {
+    let blob = b"a blob for a service that moved";
+    let (r, cid) = rig(blob).await;
+    let (service, moved) = (StubServer::start().await, StubServer::start().await);
+    service.script(
+        "POST",
+        REPORT_BLOB,
+        [Reply::status(307).header("location", &format!("{}{REPORT_BLOB}", moved.url()))],
+    );
+    let diverter = HttpDiverter {
+        url: Url::parse(&service.url()).unwrap(),
+        ..r.diverter
+    };
+    let got = diverter.divert_blob(&r.pds_url, DID, URI, &cid).await;
+    assert_eq!(got.end, BlobEnd::Unknown, "{got:?}");
+    assert_eq!(service.requests().len(), ATTEMPTS);
+    assert!(moved.requests().is_empty());
 }
