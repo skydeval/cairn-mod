@@ -347,6 +347,14 @@ pub struct LabelChoice {
     pub severity: String,
 }
 
+/// What the box on an acknowledge or takedown says where it closes reports: on
+/// an account, on a public labeler ([`crate::model::reports::action`]).
+pub const CASCADE_CLOSES: &str = "Also close the account's open reports and acknowledge its \
+     records and chats. Assigned, escalated and claimed reports stay open.";
+/// What it says elsewhere, where it closes none.
+pub const CASCADE_ACKNOWLEDGES: &str =
+    "Also acknowledge the account's records. Its reports stay open.";
+
 /// Everything the action panels show; plain data.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct ActionPanel {
@@ -601,6 +609,15 @@ pub struct AudienceChoice {
 }
 
 impl ActionPanel {
+    /// The words of the panel's `acknowledgeAccountSubjects` box.
+    pub fn cascade_words(&self) -> &'static str {
+        if self.account && !self.umbrae {
+            CASCADE_CLOSES
+        } else {
+            CASCADE_ACKNOWLEDGES
+        }
+    }
+
     /// The permission part of the panel, from plain data: the subject's
     /// fields, the role's flags (`labels.apply`, `mutes`, the takedown
     /// check) and the selected labeler's gates: an Umbrae labeler takes

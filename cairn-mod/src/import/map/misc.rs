@@ -1186,6 +1186,23 @@ mod tests {
     }
 
     #[test]
+    fn a_schedules_closing_event_is_read_and_is_no_unknown_key() {
+        let v = json!({"$type": "tools.ozone.moderation.scheduleAction#takedown",
+                       "comment": "c", "reportEventId": 42});
+        assert_eq!(report_event_id(&v), Some(42));
+        let (rebuilt, _, unknown) = rebuild_event_data(&v);
+        assert!(unknown.is_empty(), "{unknown:?}");
+        assert!(rebuilt.get("reportEventId").is_none());
+        for bad in [
+            json!({}),
+            json!({"reportEventId": "42"}),
+            json!({"reportEventId": 0}),
+        ] {
+            assert_eq!(report_event_id(&bad), None, "{bad}");
+        }
+    }
+
+    #[test]
     fn the_priority_pair_names_its_partner() {
         assert_eq!(partner_of(PRIORITY_LEVELS), Some(REPORT_PRIORITY_LEVELS));
         assert_eq!(partner_of(REPORT_PRIORITY_LEVELS), Some(PRIORITY_LEVELS));

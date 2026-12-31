@@ -47,6 +47,9 @@ backup you made before upgrading. See
   records". A scheduled takedown now does it too, when it happens; before, it
   ignored the box. **Schedules already waiting with the box ticked will do
   it.** See [Moderating](docs/moderating.md#actions).
+- **`scheduleAction` now acts on `reportAction`**, which it used to ignore. An
+  id that isn't an open report on the account itself, or is an appeal, puts
+  that account in `failed`, and nothing is scheduled for it.
 - `reportAction`, `closeReports` and `scheduleAction` refuse a key they don't
   know, instead of ignoring it.
 - **A `closeReports` note, and the comment on a schedule or its cancel, can't

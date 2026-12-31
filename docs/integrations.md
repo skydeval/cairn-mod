@@ -484,8 +484,11 @@ escalation escalates them instead. It needs at least one of:
 | `all` | every report on the event's subject |
 | `allOwned` | every report on the account, its records and its chats |
 
-- `types`, `all` and `allOwned` leave alone reports that are assigned,
-  escalated or claimed.
+- On an event that closes reports, `types`, `all` and `allOwned` leave alone
+  those that are assigned, escalated or claimed.
+- An escalation takes `all`, else `ids`, else `types`, on its own subject only.
+  It also escalates reports that are assigned or claimed.
+- An email with `ids` links those reports to it and closes none.
 - On an account event that closes reports, `ids` may also name reports on
   the account's records. `subjects` (up to 100) or `subjectTypes`
   (`account`, `record`, `message`, `conversation`) add more of the account's
@@ -495,8 +498,6 @@ escalation escalates them instead. It needs at least one of:
   closes every report `allOwned` would, in the same step, without a note. A
   report that `reportAction` names as well keeps its note. On an Umbrae
   labeler it closes none. A scheduled takedown does this when it happens.
-- A report takes up to a minute to reach a queue. Until then it has no id and
-  nothing closes it.
 - `note` goes to the reporters. `isAutomated` marks the entries in the
   reports' history.
 - If an id is missing, already closed or out of reach, the whole request is

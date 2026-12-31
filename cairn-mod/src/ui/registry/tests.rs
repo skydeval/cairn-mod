@@ -1494,3 +1494,39 @@ fn the_panel_offers_nothing_the_server_would_refuse() {
     }
     assert!(refused.is_empty(), "{refused:#?}");
 }
+
+/// The box that closes the account's reports says so only where the server
+/// closes them: on an account, on a public labeler.
+#[test]
+fn the_cascade_box_promises_only_what_happens() {
+    use crate::ui::actions::{CASCADE_ACKNOWLEDGES, CASCADE_CLOSES};
+    let all = Grants::owner();
+    let mut boxes = 0;
+    for (ln, facts) in &labelers() {
+        for (sn, subject) in &subjects() {
+            let panel = panel_for(all, subject, facts, false);
+            let html = ActionPanelTemplate {
+                panel: &panel,
+                report: None,
+            }
+            .render()
+            .unwrap()
+            .replace("&#39;", "'")
+            .replace("&#x27;", "'");
+            let closes = *sn == "account" && facts.umbrae_id.is_none();
+            let (right, wrong) = if closes {
+                (CASCADE_CLOSES, CASCADE_ACKNOWLEDGES)
+            } else {
+                (CASCADE_ACKNOWLEDGES, CASCADE_CLOSES)
+            };
+            assert!(!html.contains(wrong), "{sn} on {ln}");
+            assert_eq!(
+                html.matches("name=\"cascade\"").count(),
+                html.matches(right).count(),
+                "{sn} on {ln}"
+            );
+            boxes += html.matches(right).count();
+        }
+    }
+    assert!(boxes > 4, "{boxes}");
+}

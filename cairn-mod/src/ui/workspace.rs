@@ -73,7 +73,7 @@ use futures_util::StreamExt;
 use serde_json::{Value, json};
 use sqlx::PgPool;
 
-use super::actions::{Fields, build};
+use super::actions::{CASCADE_ACKNOWLEDGES, CASCADE_CLOSES, Fields, build};
 use super::compose::{EMAIL_WARNING, may_email};
 use super::email::fill_handle_and_render;
 use super::status::StatusView;
@@ -427,6 +427,8 @@ pub struct WorkspaceTemplate<'a> {
     /// The member may schedule a takedown, on a labeler that is not an Umbrae
     /// labeler (it schedules none).
     pub schedule: bool,
+    /// The words of the `acknowledgeAccountSubjects` box.
+    pub cascade: &'a str,
     /// Every listed subject is an account (Scheduled is offered).
     pub all_accounts: bool,
     /// The member may send email (moderator+), on a labeler that is not an
@@ -600,6 +602,11 @@ pub async fn screen(
                 severities,
                 enforce: s.role.has(Permission::Takedowns),
                 schedule: s.role.has(Permission::Scheduled) && !umbrae,
+                cascade: if umbrae {
+                    CASCADE_ACKNOWLEDGES
+                } else {
+                    CASCADE_CLOSES
+                },
                 all_accounts,
                 email: may_email(s.role) && !umbrae,
                 email_warning: EMAIL_WARNING,
