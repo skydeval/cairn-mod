@@ -29,7 +29,8 @@
 //!
 //! **A moderator's read passed on** ([`AppviewClient::signed_read`]) is the
 //! one signed call: a service token for that AppView's DID and the method,
-//! 2 MiB and 10 s.
+//! 2 MiB and 10 s. One refused because of who asks may be asked again
+//! without the token ([`AppviewClient::unsigned_read`]).
 
 use std::time::Duration;
 
@@ -441,6 +442,22 @@ impl AppviewClient {
             headers.insert("atproto-accept-labelers", l.clone());
         }
         self.get(host, nsid, params, headers, SIGNED_LIMITS).await
+    }
+
+    /// The read `nsid` with `params` at `host` with no token, under the
+    /// limits of [`Self::signed_read`]: the raw answer.
+    ///
+    /// # Errors
+    ///
+    /// The call failed: the reason as fixed text.
+    pub async fn unsigned_read(
+        &self,
+        host: &Url,
+        nsid: &str,
+        params: &[(&str, &str)],
+    ) -> Result<Answer, String> {
+        self.get(host, nsid, params, HeaderMap::new(), SIGNED_LIMITS)
+            .await
     }
 
     /// `app.bsky.actor.searchActors` at `host` with the caller's `params`

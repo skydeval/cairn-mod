@@ -13,8 +13,14 @@
 //! answer: a caller chooses the record, never the host. Each call is
 //! signed as the service, for the method and for the DID of the AppView it
 //! goes to (`appview_did`), so a token is of no use anywhere else. The
-//! caller's own token is never sent on. One call takes at most 10 s and
-//! 2 MiB.
+//! caller's own token is never sent on. One AppView has at most 10 s in all
+//! and 2 MiB an answer.
+//!
+//! **Asked again unsigned.** An AppView answers a signed call as that
+//! account sees the network, so an author who blocks the service hides
+//! their posts from it. A signed `getPostVersions` refused with `NotFound`
+//! or `401` is asked once more of the same AppView with no token, as anyone
+//! signed out may ask it. `getAtmosphereRecordView` takes no unsigned call.
 //!
 //! **Which records.** Public ones. A kryphocron post, anything in the
 //! Umbrae family and a collection cairn does not take as public is answered
@@ -39,6 +45,7 @@ use serde_json::{Value, json};
 use super::moderation::Params;
 use super::{AppState, caller, compat};
 use crate::auth::roles::{Permission, require};
+use crate::clients::appview::{AppviewClient, SIGNED_LIMITS};
 use crate::clients::did::Freshness;
 use crate::clients::http::Answer;
 use crate::config::{NormalizedUrl, normalize_url};
@@ -57,6 +64,8 @@ pub const ACCEPT_LABELERS: &str = "atproto-accept-labelers";
 
 /// The longest `atproto-accept-labelers` sent on, in bytes.
 const MAX_LABELERS_BYTES: usize = 4096;
+/// The longest error name passed on, in characters.
+const NAME_MAX: usize = 100;
 /// The longest refusal message passed on, in characters.
 const MESSAGE_MAX: usize = 300;
 /// The post collection.
@@ -140,6 +149,11 @@ enum Sorted {
     Failed,
 }
 
+/// Whether `name` is an XRPC error's name: a short identifier.
+fn is_error_name(name: &str) -> bool {
+    (1..=NAME_MAX).contains(&name.len()) && name.bytes().all(|b| b.is_ascii_alphanumeric())
+}
+
 fn sort(a: &Answer) -> Sorted {
     let body: Option<Value> = serde_json::from_slice(&a.body).ok();
     let name = body
@@ -149,7 +163,7 @@ fn sort(a: &Answer) -> Sorted {
     match (a.status, &body, name) {
         (200, Some(b), _) if b.is_object() => Sorted::Answer(b.clone()),
         (501, ..) | (_, _, Some("MethodNotImplemented")) => Sorted::Unserved,
-        (400 | 404, Some(b), Some(name)) => {
+        (400 | 404, Some(b), Some(name)) if is_error_name(name) => {
             let message = b
                 .get("message")
                 .and_then(Value::as_str)
@@ -164,13 +178,67 @@ fn sort(a: &Answer) -> Sorted {
     }
 }
 
-/// `nsid` with `params` at the `[hydration]` AppViews in order (module
-/// docs): the first answer `usable` accepts.
+/// One call's answer, sorted, with its status (0 for none).
+fn sorted(nsid: &str, host: &url::Url, r: Result<Answer, String>) -> (u16, Sorted) {
+    match r {
+        Ok(a) => {
+            let sorted = sort(&a);
+            if !matches!(sorted, Sorted::Answer(_)) {
+                tracing::debug!(
+                    event = "appview_read_unanswered",
+                    method = nsid,
+                    host = host.as_str(),
+                    status = a.status
+                );
+            }
+            (a.status, sorted)
+        }
+        Err(e) => {
+            tracing::debug!(event = "appview_read_failed", method = nsid,
+                            host = host.as_str(), error = %e);
+            (0, Sorted::Failed)
+        }
+    }
+}
+
+/// One read to pass to the AppViews.
+#[derive(Debug, Clone, Copy)]
+struct Read<'a> {
+    nsid: &'static str,
+    params: &'a [(&'a str, &'a str)],
+    labelers: Option<&'a HeaderValue>,
+    /// The method takes unsigned calls (module docs).
+    unsigned: bool,
+}
+
+/// `r` at the AppView `host`, whose DID is `did`, asked again unsigned as
+/// the module docs say. An AppView that takes no unsigned call leaves its
+/// signed answer standing.
+async fn ask_one(client: &AppviewClient, host: &url::Url, did: &str, r: Read<'_>) -> Sorted {
+    let signed = client
+        .signed_read(host, did, r.nsid, r.params, r.labelers)
+        .await;
+    let (status, first) = sorted(r.nsid, host, signed);
+    let hidden = match &first {
+        Sorted::Refused(e) => e.body().error == "NotFound",
+        Sorted::Failed => status == 401,
+        Sorted::Answer(_) | Sorted::Unserved => false,
+    };
+    if !(r.unsigned && hidden) {
+        return first;
+    }
+    let unsigned = client.unsigned_read(host, r.nsid, r.params).await;
+    match sorted(r.nsid, host, unsigned) {
+        (401, _) | (_, Sorted::Unserved) => first,
+        (_, second) => second,
+    }
+}
+
+/// `r` at the `[hydration]` AppViews in order (module docs): the first
+/// answer `usable` accepts.
 async fn ask(
     st: &AppState,
-    nsid: &'static str,
-    params: &[(&str, &str)],
-    labelers: Option<&HeaderValue>,
+    r: Read<'_>,
     usable: impl Fn(&Value) -> bool,
 ) -> Result<Value, XrpcError> {
     let client = st.appview.as_ref().ok_or_else(|| {
@@ -183,29 +251,10 @@ async fn ask(
     for url in h.appview_url.iter().chain(fallback) {
         let host = url::Url::parse(url.as_str()).map_err(|_| XrpcError::internal())?;
         let did = appview_did(st, url).await;
-        let sorted = match client
-            .signed_read(&host, &did, nsid, params, labelers)
+        let answer = tokio::time::timeout(SIGNED_LIMITS.timeout, ask_one(client, &host, &did, r))
             .await
-        {
-            Ok(a) => {
-                let sorted = sort(&a);
-                if !matches!(sorted, Sorted::Answer(_)) {
-                    tracing::debug!(
-                        event = "appview_read_unanswered",
-                        method = nsid,
-                        host = url.as_str(),
-                        status = a.status
-                    );
-                }
-                sorted
-            }
-            Err(e) => {
-                tracing::debug!(event = "appview_read_failed", method = nsid,
-                                host = url.as_str(), error = %e);
-                Sorted::Failed
-            }
-        };
-        match sorted {
+            .unwrap_or(Sorted::Failed);
+        match answer {
             Sorted::Answer(v) if usable(&v) => return Ok(v),
             Sorted::Refused(e) => refused = Some(e),
             Sorted::Unserved => {}
@@ -282,10 +331,13 @@ pub async fn post_versions(st: &AppState, uri: &str) -> Result<Value, XrpcError>
         }
         _ => return Err(post_not_found()),
     }
-    let mut v = ask(st, GET_POST_VERSIONS, &[("uri", uri)], None, |v| {
-        versions_of(uri, v)
-    })
-    .await?;
+    let read = Read {
+        nsid: GET_POST_VERSIONS,
+        params: &[("uri", uri)],
+        labelers: None,
+        unsigned: true,
+    };
+    let mut v = ask(st, read, |v| versions_of(uri, v)).await?;
     for post in v["versions"].as_array_mut().into_iter().flatten() {
         let record = compat::compat_value(POST, post["record"].take());
         close_guarded(post);
@@ -314,8 +366,8 @@ pub(crate) async fn post_version(st: &AppState, uri: &str, cid: &str) -> Option<
 }
 
 /// Whether `v` is a `getAtmosphereRecordView` answer that can be about
-/// `uri` (at `cid`): the record comes first in `associatedRefs`, and the
-/// two associated lists match.
+/// `uri` (at `cid`): the record comes first in `associatedRefs`, which a
+/// view never comes without, and the two associated lists match.
 fn view_of(uri: &str, cid: Option<&str>, v: &Value) -> bool {
     if v.get("view").is_some_and(|w| !w.is_object()) {
         return false;
@@ -330,12 +382,15 @@ fn view_of(uri: &str, cid: Option<&str>, v: &Value) -> bool {
     };
     refs.len() == records.len()
         && refs.iter().all(|r| r["uri"].is_string())
-        && refs.first().is_none_or(|r| {
-            r["uri"].as_str() == Some(uri)
-                && cid.is_none_or(|c| {
-                    r["cid"].as_str().and_then(canonical_text).as_deref() == Some(c)
-                })
-        })
+        && match refs.first() {
+            None => v.get("view").is_none(),
+            Some(r) => {
+                r["uri"].as_str() == Some(uri)
+                    && cid.is_none_or(|c| {
+                        r["cid"].as_str().and_then(canonical_text).as_deref() == Some(c)
+                    })
+            }
+        }
 }
 
 /// The `getAtmosphereRecordView` answer for `uri` (at `cid`), `{}` for a
@@ -366,10 +421,13 @@ pub async fn atmosphere_record_view(
     }
     let mut params = vec![("uri", uri)];
     params.extend(cid.as_deref().map(|c| ("cid", c)));
-    let mut v = ask(st, GET_ATMOSPHERE_RECORD_VIEW, &params, labelers, |v| {
-        view_of(uri, cid.as_deref(), v)
-    })
-    .await?;
+    let read = Read {
+        nsid: GET_ATMOSPHERE_RECORD_VIEW,
+        params: &params,
+        labelers,
+        unsigned: false,
+    };
+    let mut v = ask(st, read, |v| view_of(uri, cid.as_deref(), v)).await?;
     if let Some(view) = v.get_mut("view") {
         close_guarded(view);
     }

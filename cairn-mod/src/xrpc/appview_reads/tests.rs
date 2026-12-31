@@ -310,6 +310,69 @@ async fn refusals_pass_and_failures_do_not(pool: PgPool) {
     }
 }
 
+/// An author who blocks the service hides nothing: a history refused to the
+/// signed call is asked for once more with no token, for `getRecord` too. A
+/// record view, which takes no unsigned call, is not.
+#[crate::testing::cairn_test]
+async fn a_blocked_service_reads_the_history_signed_out(pool: PgPool) {
+    let r = rig(&pool).await;
+    let p = path(GET_POST_VERSIONS);
+    let gone = Reply::xrpc_error(400, "NotFound", "Post not found");
+    let ok = Reply::json(200, &history());
+    let one = cid_of(&post("one"));
+    let refused = Reply::xrpc_error(401, "BadJwt", "no");
+    for (n, signed) in [&gone, &refused].into_iter().enumerate() {
+        r.first.script("GET", &p, [signed.clone(), ok.clone()]);
+        let (s, v) = r.ask(GET_POST_VERSIONS, &[("uri", URI)]).await;
+        assert_eq!((s, v), (200, history()), "{n}");
+        let calls = r.first.requests();
+        assert_eq!(calls.len(), (n + 1) * 2);
+        assert!(calls[n * 2].headers.contains_key("authorization"));
+        let again = &calls[n * 2 + 1];
+        assert!(!again.headers.contains_key("authorization"));
+        assert_eq!(again.query_param("uri").as_deref(), Some(URI));
+    }
+    r.first.script("GET", &p, [gone.clone(), ok]);
+    let (s, v) = r.ask(GET_RECORD, &[("uri", URI), ("cid", &one)]).await;
+    assert_eq!((s, &v["value"]), (200, &post("one")), "{v}");
+    assert_eq!(r.second.requests().len(), 0);
+
+    // An AppView that takes no unsigned call leaves its refusal standing.
+    let unserved = Reply::xrpc_error(501, "MethodNotImplemented", "no");
+    r.second.script("GET", &p, [unserved]);
+    r.first.script("GET", &p, [gone.clone(), refused]);
+    let (s, v) = r.ask(GET_POST_VERSIONS, &[("uri", URI)]).await;
+    assert_eq!((s, &v["error"]), (400, &json!("NotFound")));
+
+    let p = path(GET_ATMOSPHERE_RECORD_VIEW);
+    r.first.script("GET", &p, [gone.clone()]);
+    r.second.script("GET", &p, [gone]);
+    let before = r.calls();
+    let (s, v) = r.ask(GET_ATMOSPHERE_RECORD_VIEW, &[("uri", URI)]).await;
+    assert_eq!((s, &v["error"]), (400, &json!("NotFound")));
+    assert_eq!(r.calls(), before + 2, "each asked once");
+}
+
+/// Only a short identifier is passed on as an error's name.
+#[test]
+fn an_error_name_is_a_short_identifier() {
+    for (name, passed) in [
+        ("NotFound".to_owned(), true),
+        ("a".repeat(NAME_MAX), true),
+        ("a".repeat(NAME_MAX + 1), false),
+        ("Not found".to_owned(), false),
+        ("<b>No</b>".to_owned(), false),
+        (String::new(), false),
+    ] {
+        let a = Answer {
+            status: 400,
+            headers: HeaderMap::new(),
+            body: json!({"error": name}).to_string().into_bytes(),
+        };
+        assert_eq!(matches!(sort(&a), Sorted::Refused(_)), passed, "{name}");
+    }
+}
+
 /// `getAtmosphereRecordView` sends the CID and the caller's labelers on,
 /// and holds the answer to the record and version asked.
 #[crate::testing::cairn_test]
@@ -342,6 +405,16 @@ async fn a_record_view_is_for_the_version_asked(pool: PgPool) {
     assert_eq!(call.headers[ACCEPT_LABELERS], labelers);
     assert_eq!(claims(call)["lxm"], GET_ATMOSPHERE_RECORD_VIEW);
     assert_eq!(r.second.requests().len(), 0);
+
+    // A view that does not say which record it is of is never served.
+    let mut unnamed = body.clone();
+    unnamed["associatedRefs"] = json!([]);
+    unnamed["associatedRecords"] = json!([]);
+    r.second.script("GET", &p, [Reply::status(500)]);
+    for b in [unnamed, json!({"view": body["view"]})] {
+        r.first.script("GET", &p, [Reply::json(200, &b)]);
+        assert_eq!(r.ask(GET_ATMOSPHERE_RECORD_VIEW, &q).await.0, 502, "{b}");
+    }
 
     // A missing record is `{}`; another version is never served.
     r.first.script("GET", &p, [Reply::json(200, &json!({}))]);

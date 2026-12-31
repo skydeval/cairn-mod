@@ -719,7 +719,11 @@ Where cairn differs from Ozone:
   (`getAtmosphereRecordView`) without asking. cairn signs each call as
   `[service] did`, for the appview's DID: the `[[enforcement.appview]]`
   target's with the same `url`, or `[prism] did` when its DID document names
-  that URL, else `did:web:<host>`.
+  that URL, else `did:web:<host>`. When the signed `getPostVersions` is
+  refused, cairn asks once more without signing, so an author who blocks the
+  labeler can't hide a post's history from it. `getAtmosphereRecordView`
+  needs a signed-in viewer, so there a record whose author blocks the
+  labeler can come back as not found.
 - **Kryphocron posts.** The inbox serves a kryphocron post's address,
   never its record.
 - **Umbrae never appears here.** Nothing about an Umbrae labeler, an
