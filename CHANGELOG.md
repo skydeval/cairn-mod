@@ -15,6 +15,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   ignored the first three, and refused the ids, so closing a post's report
   with an account action failed in the stock Ozone UI. See
   [Integrations](docs/integrations.md#closing-reports-with-an-action).
+- **`tools.ozone.report.closeReport`** closes one report, and
+  **`closeReports` takes `reportId` and `actionEventId`**: close the report
+  you are looking at with the others, and link reports to an action already
+  taken.
 - **A divert closes its reports** with the takedown that follows it. Before,
   its `reportAction` did nothing.
 
@@ -23,7 +27,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **In Resolve, an account outcome on a post's report happens all at once.**
   If someone else closed one of the reports first, nothing is done and cairn
   says so. Before, the account was acted on and the reports stayed open.
-- `reportAction` refuses a key it doesn't know, instead of ignoring it.
+- **No-action on every report of a subject, or on chosen types, also closes
+  the report you are on**, when it is assigned, escalated or of another type.
+- `reportAction` and `closeReports` refuse a key they don't know, instead of
+  ignoring it.
+- **A `closeReports` note can't name an Umbrae post** on a public labeler, as
+  other notes already can't.
 - **Closing many reports at once is faster**, and holds up other moderation
   actions for less time.
 

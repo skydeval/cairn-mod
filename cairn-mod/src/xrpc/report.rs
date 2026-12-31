@@ -6,7 +6,7 @@
 //! - [`reads`]: `queryReports`, `getReport`, `getLatestReport`.
 //! - [`activities`]: `createActivity`, `listActivities`, `queryActivities`.
 //! - [`moderator_activity`], `queryModeratorActivity`.
-//! - [`close`]: `closeReports`, in batches.
+//! - [`close`]: `closeReports`, in batches; [`close_one`]: `closeReport`.
 //! - [`claims`]: `report.assignModerator`, `unassignModerator`,
 //!   `getAssignments`.
 //! - [`membership`]: `queue.assignModerator`, `unassignModerator`,
@@ -22,6 +22,7 @@
 pub mod activities;
 pub mod claims;
 pub mod close;
+pub mod close_one;
 pub mod membership;
 pub mod moderator_activity;
 pub mod moves;
@@ -57,6 +58,7 @@ pub fn routes(r: Router<AppState>) -> Router<AppState> {
             get(activities::query_activities),
         )
         .route(&x(close::CLOSE_REPORTS), post(close::close_reports))
+        .route(&x(close_one::CLOSE_REPORT), post(close_one::close_report))
         .route(
             &x(moderator_activity::QUERY_MODERATOR_ACTIVITY),
             get(moderator_activity::query_moderator_activity),

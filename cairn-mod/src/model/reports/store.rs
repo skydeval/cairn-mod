@@ -9,7 +9,11 @@ use chrono::{DateTime, Utc};
 use serde_json::Value;
 use sqlx::PgConnection;
 
-use super::{ActivityType, ClosedAtChange, ReportStatus, Transition, closed_at_change};
+use super::{
+    ActivityType, ClosedAtChange, ReportStatus, Transition, check_no_nul, closed_at_change,
+};
+use crate::error::{Error, XrpcError};
+use crate::model::labeler::umbrae_gate;
 use crate::xrpc::report::views::{ACTIVITY_COLUMNS, ActivityRow};
 
 /// The SQL test, on `report r`, for a report a bulk close may take
@@ -25,6 +29,8 @@ pub const BULK_ELIGIBLE: &str = "r.status NOT IN ('closed', 'assigned', 'escalat
 pub struct ReportState {
     /// The report id.
     pub id: i64,
+    /// Its report event.
+    pub event_id: i64,
     /// The stored status.
     pub status: String,
     /// The reason.
@@ -54,7 +60,7 @@ pub async fn report_state(
     id: i64,
 ) -> Result<Option<ReportState>, sqlx::Error> {
     sqlx::query_as(
-        "SELECT id, status, report_type, did, queue_id, labeler_id FROM report WHERE id = $1",
+        "SELECT id, event_id, status, report_type, did, queue_id, labeler_id FROM report WHERE id = $1",
     )
     .bind(id)
     .fetch_optional(conn)
@@ -88,6 +94,38 @@ pub async fn find_report(
         .bind(labeler_id)
         .fetch_optional(conn)
         .await
+}
+
+/// The check of the notes a caller puts on activities of labeler
+/// `labeler_id`, `(field, note)`: no U+0000, and on a public labeler no
+/// Umbrae post named, since its moderators read them through their PDS (an
+/// Umbrae labeler's notes are its own).
+///
+/// # Errors
+///
+/// `400 InvalidRequest`, `400 UmbraePostUriInText`, or `500`.
+pub async fn check_notes(
+    pool: &sqlx::PgPool,
+    labeler_id: i64,
+    notes: &[(&'static str, Option<&str>)],
+) -> Result<(), XrpcError> {
+    for (field, note) in notes {
+        if let Some(n) = note {
+            check_no_nul(field, n)?;
+        }
+    }
+    if umbrae_gate::check_public_text(notes.iter().filter_map(|(_, n)| *n)).is_ok() {
+        return Ok(());
+    }
+    let db = |e: sqlx::Error| Error::from(e).to_xrpc();
+    let mut c = pool.acquire().await.map_err(db)?;
+    match umbrae_gate::umbrae_id_of(&mut c, labeler_id)
+        .await
+        .map_err(db)?
+    {
+        Some(_) => Ok(()),
+        None => Err(umbrae_gate::umbrae_uri_in_text()),
+    }
 }
 
 /// How a caller names a report.

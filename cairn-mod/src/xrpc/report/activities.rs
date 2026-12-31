@@ -43,10 +43,10 @@ use super::views::{ACTIVITY_COLUMNS, ActivityRow, activity_view};
 use crate::db::OrderedTx;
 use crate::error::{Error, XrpcError};
 use crate::intake::tx_error;
-use crate::model::labeler::umbrae_gate;
 use crate::model::opened::Reader;
 use crate::model::reports::store::{
-    NewActivity, ReportRef, apply_transition, find_report, insert_activity, report_state,
+    NewActivity, ReportRef, apply_transition, check_notes, find_report, insert_activity,
+    report_state,
 };
 use crate::model::reports::{
     ActivityType, ReportAction, check_caller_meta, check_no_nul, manual_activity_meta, transition,
@@ -103,7 +103,8 @@ pub struct ActivityRequest {
     pub meta: Option<serde_json::Map<String, Value>>,
 }
 
-fn report_not_found(r: ReportRef) -> XrpcError {
+/// `400 ReportNotFound`, naming the report as the caller did.
+pub(super) fn report_not_found(r: ReportRef) -> XrpcError {
     let msg = match r {
         ReportRef::Id(id) => format!("Report {id} not found"),
         ReportRef::Event(ev) => format!("Report for event {ev} not found"),
@@ -172,18 +173,15 @@ pub async fn create_activity_as(
     req: &ActivityRequest,
     created_by: &str,
 ) -> Result<ActivityRow, XrpcError> {
-    // A public labeler's notes are read by its moderators through their PDS:
-    // they must not name an Umbrae post (an Umbrae labeler's are its own).
-    let texts = [req.internal_note.as_deref(), req.public_note.as_deref()];
-    if umbrae_gate::check_public_text(texts.into_iter().flatten()).is_err() {
-        let mut c = pool.acquire().await.map_err(|e| Error::from(e).to_xrpc())?;
-        let umbrae = umbrae_gate::umbrae_id_of(&mut c, labeler_id)
-            .await
-            .map_err(|e| Error::from(e).to_xrpc())?;
-        if umbrae.is_none() {
-            return Err(umbrae_gate::umbrae_uri_in_text());
-        }
-    }
+    check_notes(
+        pool,
+        labeler_id,
+        &[
+            ("internalNote", req.internal_note.as_deref()),
+            ("publicNote", req.public_note.as_deref()),
+        ],
+    )
+    .await?;
     let mut tx = OrderedTx::begin(pool)
         .await
         .map_err(|e| Error::from(e).to_xrpc())?;

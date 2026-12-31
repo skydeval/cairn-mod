@@ -44,7 +44,7 @@ use sqlx::{PgConnection, Postgres, QueryBuilder};
 use super::closing::{self, ActionNote, Among, Link, Part, ROW_COLUMNS, Row, Scope, Target, Timed};
 use super::{
     ModToolRef, ReportAction, ReportStatus, check_no_nul, check_no_nul_all, event_target,
-    linked_activity_meta, unknown_key,
+    linked_activity_meta,
 };
 use crate::db::OrderedTx;
 use crate::error::{Error, XrpcError};
@@ -52,6 +52,7 @@ use crate::model::events::{Event, EventType, mod_tool};
 use crate::model::labeler::umbrae_gate;
 use crate::model::subject::{Subject, SubjectKind, SubjectType};
 use crate::xrpc::ChatGate;
+use crate::xrpc::input::unknown_field;
 
 /// A `reportAction` input.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -478,9 +479,9 @@ fn subject_type(v: &str) -> Option<SubjectType> {
 pub fn parse(v: &Value, ev: &Event) -> Result<ReportActionSpec, XrpcError> {
     let bad = || XrpcError::invalid_request("reportAction is malformed");
     let o: &Map<String, Value> = v.as_object().ok_or_else(bad)?;
-    if let Some(k) = unknown_key(o, &KEYS) {
+    if let Some(k) = unknown_field(o, &KEYS) {
         return Err(XrpcError::invalid_request(format!(
-            "reportAction is malformed: unknown field {k:?}"
+            "reportAction is malformed: unknown field {k}"
         )));
     }
     let list = |k: &str| match o.get(k) {

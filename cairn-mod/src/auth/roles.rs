@@ -806,7 +806,7 @@ pub const CALL_SITES: &[CallSite] = {
         ),
         site("xrpc/emit_event.rs authorize: email", T, P::EmailSend),
         site(
-            "xrpc/report createActivity, closeReports, assignModerator, unassignModerator, reassignQueue",
+            "xrpc/report createActivity, closeReports, closeReport, assignModerator, unassignModerator, reassignQueue",
             T,
             P::CasesTriage,
         ),

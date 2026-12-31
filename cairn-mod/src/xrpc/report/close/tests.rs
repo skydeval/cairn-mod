@@ -192,6 +192,8 @@ async fn batches_commit_separately(pool: PgPool) {
     let req = CloseRequest {
         key: crate::model::subject::ReportKey::account("did:plc:azaaaaaaaaaaaaaaaaaaaaaa"),
         include_all_owned: false,
+        report_id: None,
+        action_event_id: None,
         report_types: Vec::new(),
         excluded_report_types: Vec::new(),
         internal_note: None,

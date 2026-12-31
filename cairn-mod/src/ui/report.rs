@@ -897,9 +897,8 @@ pub fn notice_text(code: &str, closed: &str, status: &str) -> String {
              types or close this report only."
             .to_owned(),
         "skipped" => format!(
-            "Closed {n} {} as no-action. This report was not closed: closing by scope skips \
-             assigned, escalated and claimed reports and those outside the chosen types, so it \
-             stays {status}.",
+            "Closed {n} {} as no-action. This report was not among them: it changed in the \
+             meantime and is now {status}.",
             reports(n)
         ),
         _ => String::new(),

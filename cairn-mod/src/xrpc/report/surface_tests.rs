@@ -21,9 +21,10 @@ const QUERIES: [&str; 8] = [
     "tools.ozone.queue.listQueues",
     "tools.ozone.queue.getAssignments",
 ];
-const PROCEDURES: [&str; 11] = [
+const PROCEDURES: [&str; 12] = [
     "tools.ozone.report.createActivity",
     "tools.ozone.report.closeReports",
+    "tools.ozone.report.closeReport",
     "tools.ozone.report.assignModerator",
     "tools.ozone.report.unassignModerator",
     "tools.ozone.report.reassignQueue",
@@ -389,6 +390,7 @@ async fn the_ticket_writes_need_triage(pool: PgPool) {
             "tools.ozone.report.closeReports",
             json!({"subject": subject}),
         ),
+        ("tools.ozone.report.closeReport", json!({"reportId": id})),
         (
             "tools.ozone.report.assignModerator",
             json!({"reportId": id}),

@@ -505,6 +505,20 @@ escalation escalates them instead. It needs at least one of:
   `subjectTypes`.
 - A key cairn doesn't know is refused, so you never close less than you asked
   for without noticing.
+- Without an action, `tools.ozone.report.closeReports` closes a subject's
+  reports, 500 at a time, and `closeReport` closes one. Both can link the
+  close to an action that was already taken, with `actionEventId`.
+  `closeReports` takes any event on the subject or its account that closes
+  reports, an acknowledge or a comment included, but not an email.
+  `closeReport` takes what a reporter can be told about, an email included,
+  but not an acknowledge.
+- `closeReports` with `reportId` closes that report too, even when it is
+  assigned. If it couldn't, there is no error: the id is missing from
+  `reportIds`.
+- `closeReport` answers `closed: false` for a report that is already closed,
+  or is assigned, escalated or claimed, unless you send
+  `overrideActiveReview`. It is the only one that checks whether you can see
+  the report's queue.
 - A new report takes up to a minute to get its id. Until then it can't be
   closed with the others, and it arrives open.
 
@@ -714,7 +728,7 @@ What is served:
 | `com.atproto.moderation` | `createReport` |
 | `com.atproto.label` | `queryLabels`, `subscribeLabels` (on every labeler host) |
 | `tools.ozone.moderation` | `emitEvent`, `queryEvents`, `getEvent`, `queryStatuses`, `getRecord(s)`, `getRepo(s)`, `searchRepos`, `getSubjects`, `scheduleAction`, `listScheduledActions`, `cancelScheduledActions`, `getAccountPreferences`, `getReporterStats`, `getAccountTimeline` |
-| `tools.ozone.report` | `queryReports`, `getReport`, `getLatestReport`, `createActivity`, `listActivities`, `queryActivities`, `closeReports`, `queryModeratorActivity`, `assignModerator`, `unassignModerator`, `getAssignments`, `reassignQueue`, `getLiveStats`, `getHistoricalStats`, `refreshStats` |
+| `tools.ozone.report` | `queryReports`, `getReport`, `getLatestReport`, `createActivity`, `listActivities`, `queryActivities`, `closeReports`, `closeReport`, `queryModeratorActivity`, `assignModerator`, `unassignModerator`, `getAssignments`, `reassignQueue`, `getLiveStats`, `getHistoricalStats`, `refreshStats` |
 | `tools.ozone.queue` | `listQueues`, `createQueue`, `updateQueue`, `deleteQueue`, `routeReports`, `assignModerator`, `unassignModerator`, `getAssignments` |
 | `tools.ozone.inbox` | the reporter's and author's inbox, with `appealActionedSubject` |
 | `tools.ozone.setting`, `tools.ozone.set` | instance settings and sets |

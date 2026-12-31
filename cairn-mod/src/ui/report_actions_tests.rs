@@ -301,8 +301,8 @@ async fn granting_an_appeal_by_label_negation(pool: PgPool) {
 
 /// No-action on an appeal report answers the appeal (resolveAppeal
 /// and acknowledge) and closes the ticket as denied; "all" closes every
-/// eligible report on the subject through closeReports, and says so when
-/// none was, or when this one was skipped.
+/// eligible report on the subject through closeReports, with this one
+/// though it is assigned.
 #[crate::testing::cairn_test]
 async fn denying_an_appeal_and_no_action_scopes(pool: PgPool) {
     let e = env(&pool, true).await;
@@ -355,29 +355,26 @@ async fn denying_an_appeal_and_no_action_scopes(pool: PgPool) {
     );
     let (_, html) = e.get(&loc, &t).await;
     assert!(html.contains("Closed 3 reports as no-action."), "{html}");
-    // Nothing left: the stock UI's "no reports were closed".
-    let (fresh, _) = ReportFixture::new(&other)
-        .status("assigned")
-        .insert(&pool)
-        .await;
-    let (s, loc, _) = no_action(&e, &t, fresh, &[("scope", "all")]).await;
-    assert_eq!(s, 303);
-    assert!(loc.ends_with("notice=none-closed"), "{loc}");
-    let (_, html) = e.get(&loc, &t).await;
-    assert!(html.contains("No reports were closed for this subject."));
-    assert_eq!(
-        status_of(&pool, fresh).await,
-        "assigned",
-        "closeReports skips it"
-    );
-    // A claimed ticket under "all" while others close: the skipped notice.
+    // The assigned report on screen closes too; another assigned one stays.
+    let assigned = || ReportFixture::new(&other).status("assigned");
+    let (fresh, _) = assigned().insert(&pool).await;
+    let (elsewhere, _) = assigned().insert(&pool).await;
     let (open, _) = ReportFixture::new(&other).insert(&pool).await;
     let (s, loc, _) = no_action(&e, &t, fresh, &[("scope", "all")]).await;
     assert_eq!(s, 303);
-    assert!(loc.ends_with("notice=skipped&closed=1"), "{loc}");
+    assert!(loc.ends_with("notice=closed&closed=2"), "{loc}");
+    assert_eq!(status_of(&pool, fresh).await, "closed");
     assert_eq!(status_of(&pool, open).await, "closed");
-    let (_, html) = e.get(&loc, &t).await;
-    assert!(html.contains("This report was not closed"), "{html}");
+    assert_eq!(status_of(&pool, elsewhere).await, "assigned");
+    // A note naming an Umbrae post is refused, and nothing closes.
+    let note = format!("at://{AUTHOR}/space/tools.umbrae.post/3kg/{AUTHOR}/tools.umbrae.post/3kp");
+    let (s, _, body) = no_action(&e, &t, elsewhere, &[("scope", "all"), ("note", &note)]).await;
+    assert_eq!(s, 400, "{body}");
+    assert!(!body.contains("3kp"), "{body}");
+    assert_eq!(status_of(&pool, elsewhere).await, "assigned");
+    // A report closed by someone else in between is said to be left out.
+    let text = crate::ui::report::notice_text("skipped", "1", "closed");
+    assert!(text.contains("This report was not among them"), "{text}");
 }
 
 /// Escalating an appeal report from the form leaves the appeal

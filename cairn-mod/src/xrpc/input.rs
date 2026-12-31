@@ -20,6 +20,7 @@
 use axum::extract::DefaultBodyLimit;
 use axum::http::StatusCode;
 use serde::de::DeserializeOwned;
+use serde_json::{Map, Value};
 use serde_path_to_error::Segment;
 
 use crate::error::XrpcError;
@@ -82,6 +83,36 @@ pub fn parse_json<T: DeserializeOwned>(body: &[u8]) -> Result<T, XrpcError> {
     de.end()
         .map_err(|_| XrpcError::invalid_request("Input must be a JSON object"))?;
     Ok(value)
+}
+
+/// The first field of `o` that is not in `known`, for a method that refuses
+/// one rather than do less than it was asked; `$type` is always allowed. A
+/// name that is long or not plain is given as `?`.
+pub fn unknown_field<'a>(o: &'a Map<String, Value>, known: &[&str]) -> Option<&'a str> {
+    let k = o
+        .keys()
+        .find(|k| *k != "$type" && !known.contains(&k.as_str()))?;
+    Some(if is_plain_key(k) { k } else { "?" })
+}
+
+/// [`read_json`] for a method that refuses a field not in `known`.
+///
+/// # Errors
+///
+/// As [`read_json`], or `400 InvalidRequest` naming the field.
+pub fn read_known<T: DeserializeOwned>(
+    body: &[u8],
+    limit: usize,
+    known: &[&str],
+) -> Result<T, XrpcError> {
+    let input = read_json(body, limit)?;
+    let o: Map<String, Value> = parse_json(body)?;
+    match unknown_field(&o, known) {
+        None => Ok(input),
+        Some(k) => Err(XrpcError::invalid_request(format!(
+            "Input: unknown field {k}"
+        ))),
+    }
 }
 
 /// The value-free message for a deserialization failure at `path`.

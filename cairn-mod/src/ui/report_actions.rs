@@ -43,9 +43,10 @@
 //! and `escalated`; needs `cases.triage`): on an appeal report it first sends the resolveAppeal
 //! (the note as its comment, or `[RESOLVING_APPEAL]`) and its acknowledge;
 //! then, by its scope, a `closeActivity` on this report, or `closeReports`
-//! on the subject (with the types for "types"), reporting "no reports were
-//! closed" when none was, and saying so when this report was skipped
-//! because it is assigned, escalated or claimed. Its default scope is the
+//! on the subject (with the types for "types") and always this report,
+//! assigned, escalated or claimed though it may be, reporting "no reports
+//! were closed" when none was, and saying so when this one was left out
+//! because someone else had closed it. Its default scope is the
 //! stock expression: "types" when the
 //! report's queue lists report types and [`default_report_types`] includes
 //! the report's own type, else "this report". Its resolveAppeal is the
@@ -600,6 +601,9 @@ pub async fn no_action(
         let req = CloseRequest {
             key: subject.report_key(),
             include_all_owned: false,
+            // This report too, assigned or not: it is the one on screen.
+            report_id: Some(id),
+            action_event_id: None,
             report_types: if scope == "types" {
                 types.clone()
             } else {
@@ -610,10 +614,6 @@ pub async fn no_action(
             is_automated: false,
             meta: None,
         };
-        if let Some(n) = &req.internal_note {
-            crate::model::reports::check_no_nul("internalNote", n)
-                .map_err(failed("closing the reports"))?;
-        }
         let closed = close_reports_as(&st.pool, s.labeler_id, &req, &s.did)
             .await
             .map_err(failed("closing the reports"))?;

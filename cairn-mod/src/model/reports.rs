@@ -11,6 +11,7 @@
 //!   the lifecycle-key filter and the meta builders.
 //! - [`check_caller_meta`] and [`check_no_nul`]: the input bounds.
 //! - [`closing`]: which reports an action closes, and the writer.
+//! - [`links`]: which existing event a report may be closed with.
 //! - [`router`]: the queue router's batch, the one part with
 //!   I/O.
 //!
@@ -21,6 +22,7 @@ mod tests;
 
 pub mod action;
 pub mod closing;
+pub mod links;
 pub mod router;
 pub mod store;
 
@@ -389,16 +391,31 @@ pub fn manual_activity_meta(
     caller_meta: Option<&Map<String, Value>>,
     report_type: &str,
 ) -> Option<Value> {
-    let filtered = activity_metadata(caller_meta);
     if activity != ActivityType::Close {
-        return filtered.map(Value::Object);
+        return activity_metadata(caller_meta).map(Value::Object);
     }
-    let mut meta = filtered.unwrap_or_default();
+    Some(close_meta(caller_meta, report_type, None))
+}
+
+/// The `meta` of a close by hand on a report of `report_type`: the caller's
+/// `meta` with lifecycle keys removed, plus `resolution: "linked"` with the
+/// event it names, or [`manual_activity_meta`]'s `noAction`.
+pub fn close_meta(
+    caller_meta: Option<&Map<String, Value>>,
+    report_type: &str,
+    action_event_id: Option<i64>,
+) -> Value {
+    let mut meta = activity_metadata(caller_meta).unwrap_or_default();
+    if let Some(id) = action_event_id {
+        meta.insert("resolution".into(), Value::from("linked"));
+        meta.insert("actionEventId".into(), Value::from(id));
+        return Value::Object(meta);
+    }
     meta.insert("resolution".into(), Value::from("noAction"));
     if is_appeal(report_type) {
         meta.insert("appealOutcome".into(), Value::from("denied"));
     }
-    Some(Value::Object(meta))
+    Value::Object(meta)
 }
 
 /// An event's `modTool`, as the activity meta builder reads it.
@@ -474,14 +491,6 @@ pub fn contains_nul(v: &Value) -> bool {
         Value::Object(m) => m.iter().any(|(k, v)| k.contains('\0') || contains_nul(v)),
         Value::Null | Value::Bool(_) | Value::Number(_) => false,
     }
-}
-
-/// The first key of `o` that is not in `known`; `$type` is always allowed.
-/// A route refuses it rather than act on less than it was asked.
-pub fn unknown_key<'a>(o: &'a Map<String, Value>, known: &[&str]) -> Option<&'a str> {
-    o.keys()
-        .map(String::as_str)
-        .find(|k| *k != "$type" && !known.contains(k))
 }
 
 /// Refuse a caller string Postgres `text` cannot hold: any U+0000.

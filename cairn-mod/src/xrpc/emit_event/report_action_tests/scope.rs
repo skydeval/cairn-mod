@@ -224,7 +224,7 @@ async fn every_refusal_in_order(pool: PgPool) {
             ack,
             &own,
             json!({"all": true, "allowned": true, "$type": "x"}),
-            "reportAction is malformed: unknown field \"allowned\"",
+            "reportAction is malformed: unknown field allowned",
         ),
         (
             ack,

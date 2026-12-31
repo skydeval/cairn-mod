@@ -238,6 +238,8 @@ async fn bulk_close_equals_single_close(pool: PgPool) {
     let req = CloseRequest {
         key: ReportKey::account(DID),
         include_all_owned: true,
+        report_id: None,
+        action_event_id: None,
         report_types: Vec::new(),
         excluded_report_types: Vec::new(),
         internal_note: Some("same".into()),

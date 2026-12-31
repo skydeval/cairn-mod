@@ -121,6 +121,8 @@ async fn close_reports_writes_one_each(pool: PgPool) {
     let req = CloseRequest {
         key: crate::model::subject::ReportKey::record(AUTHOR, "app.bsky.feed.post/1"),
         include_all_owned: false,
+        report_id: None,
+        action_event_id: None,
         report_types: Vec::new(),
         excluded_report_types: Vec::new(),
         internal_note: Some("INTERNAL-MARKER".into()),
@@ -160,6 +162,8 @@ async fn batched_closes_and_a_failed_batch(pool: PgPool) {
     let req = CloseRequest {
         key: crate::model::subject::ReportKey::record(AUTHOR, "app.bsky.feed.post/1"),
         include_all_owned: false,
+        report_id: None,
+        action_event_id: None,
         report_types: Vec::new(),
         excluded_report_types: Vec::new(),
         internal_note: None,
