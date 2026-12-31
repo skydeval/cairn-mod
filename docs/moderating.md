@@ -71,6 +71,7 @@ The side menu has three groups.
 | **Workspace** | Act on many subjects at once. |
 | **Analytics** | Report statistics. |
 | **Queues**, **Templates**, **Team**, **Roles**, **Verifications**, **Outbox**, **Configure** | Under **Setup**: the things you arrange once. |
+| **Openings log** | Under **Setup**, for the owner and whoever they choose: [who opened which kryphocron or Umbrae post](#the-openings-log). |
 | **Switch labeler**, **Preferences**, **Sign out** | At the bottom. |
 
 The search box at the top of the menu takes a handle, a DID or a post
@@ -378,9 +379,51 @@ from reading in cairn. Both apply in any client that supports them:
   role except `verifier` holds it by default. The appview reads who holds
   it and enforces it.
 
+**Opening one is logged** when your team is two or more: see
+[The openings log](#the-openings-log).
+
 **"Open in" links.** A kryphocron post gets an "Open in" link only when
 the client set under Configure → Client is marked as showing these posts.
 Umbrae posts get no link.
+
+### The openings log
+
+When two or more people are on the moderation team, cairn records who opened
+which kryphocron or Umbrae post. The owner reads it under **Setup → Openings
+log**. Nothing is blocked and nobody is asked for a reason: reporting a post
+to hand it to a colleague is normal work, and the log only states facts.
+
+**An entry holds** the time, the member, the post's address, the report that
+opened it, whether the member filed a report that opened it, how it was
+opened, and a note. It never holds what the post says. How is one of:
+
+- **Case, report or subject page**: at most one entry an hour for the same
+  member and post.
+- **List**: a list showed the start of the post, or its images. The log leaves
+  these out until you choose **Include lists**.
+- **Image or video**: a file opened by its own address.
+
+A list, image or video adds no entry when the member already has one for that
+post from the last 24 hours. The owner's own openings are recorded too. Public
+posts never are. If cairn can't write the entry, it doesn't show the post.
+
+**What the log can't tell you:**
+
+- That two accounts belong to one person. A report filed from a member's
+  second account looks like anyone else's.
+- What a member reads in a client, with the Reveal permission or
+  `horizon.umbrae_posts`. cairn doesn't see that.
+
+**The owner can change it**: edit or delete an entry, clear the log whole or
+up to a date, and export what the filters match as CSV or JSON. It is the
+owner's own record, so it isn't part of the audit chain, and a change to it
+isn't logged. Entries stay until someone deletes them, also when the author's
+account is deleted or the member leaves the team.
+
+**Letting someone else read it.** Only `owner` can at first, not `admin`. Tick
+`openings.view` (read) or `openings.manage` (read, change and export) on a
+role, and give that role to a member as their **instance role**. On a role
+held on one labeler it does nothing.
 
 ## Strikes and standing
 
@@ -563,7 +606,7 @@ and instance-wide.
 | Role | Rank | Holds |
 |---|---|---|
 | `owner` | 0 | everything, always; can't be edited or deleted |
-| `admin` | 1 | everything except creating labelers, editing roles, and Reveal in a client |
+| `admin` | 1 | everything except creating labelers, editing roles, the openings log, and Reveal in a client |
 | `moderator` | 2 | view and triage cases, manage queues, labels and system labels, takedowns, re-index notes, mutes, divert, scheduled actions, email, sets, link-safety rules, statistics, age-assurance override and purge, chat context, sensitive details, Umbrae posts in the client |
 | `triage` | 3 | view and triage cases, send email through the API, statistics, Umbrae posts in the client |
 | `verifier` | 4 | view cases, and grant and revoke verifications |
@@ -580,6 +623,8 @@ Instance-wide (from the instance role only):
 | `instance.roles` | create, rename, reorder, edit and delete roles |
 | `instance.members` | add and disable team members; assign instance roles |
 | `instance.audit` | read the configuration audit log |
+| `openings.view` | read the [openings log](#the-openings-log) |
+| `openings.manage` | read, edit, clear and export the openings log |
 
 Per labeler:
 

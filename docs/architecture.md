@@ -202,6 +202,10 @@ on a case, and pick an appearance; those are stored per member.
 - **Labels are signed** by their labeler's key. Moderation events, label
   actions and configuration changes are linked into a tamper-evident hash
   chain, one per labeler; `cairn admin audit verify` checks it.
+- **The openings log** (`post_opening`) says which member opened which
+  kryphocron or Umbrae post, on a team of two or more. The entry is written
+  before the post is shown, and if it can't be, the post isn't shown. The log
+  is outside the hash chains: the owner may edit and clear it.
 - **Kryphocron and Umbrae posts.** The moderation team can read such a
   post once a report opens it: the reported post and the posts above it in
   its thread. Any other stays closed on every screen, media path and API

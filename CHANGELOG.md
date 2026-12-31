@@ -5,6 +5,32 @@ All notable changes to this project are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## 0.3.4 - unreleased
+
+The openings log: on a team of two or more, the owner can see who opened
+which kryphocron or Umbrae post.
+
+There is one database migration, and it runs in moments.
+
+### Added
+
+- **An openings log**, under Setup. When two or more people are on the
+  moderation team, cairn records each time a member opens a kryphocron or
+  Umbrae post: who, when, which post, the report that opened it, and whether
+  the member filed one that did. It never holds what the post says, and it
+  blocks nothing. Reading in a client isn't recorded. **Tell your moderators
+  it exists.** See [Moderating](docs/moderating.md#the-openings-log).
+- The owner can filter, edit, clear and export the log.
+- **Two permissions, `openings.view` and `openings.manage`.** Only `owner`
+  holds them at first. To let someone else read the log, tick one on a role and
+  give it to them as their instance role.
+
+### Changed
+
+- **If cairn can't write to its database, kryphocron and Umbrae posts don't
+  open** on a team of two or more, since their entry can't be written. Public
+  posts still do.
+
 ## 0.3.3 - 2026-12-31
 
 A security and privacy release: **update as soon as you can**, above all if
