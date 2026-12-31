@@ -87,21 +87,22 @@
 <label>Comment <textarea name="comment" required></textarea></label>
 <button class="danger">Purge</button></form></details>
 {% endif %}
-{% if panel.can_takedown && !panel.is_message %}{% if panel.takendown %}
-{% call drawer("reverse", "Reverse takedown", "Lift the takedown and restore the subject.") %}<form method="post" action="{% call target() %}" class="action-reverse" hx-post="{% call target() %}">{% call hidden("modEventReverseTakedown") %}
+{% if panel.can_takedown %}{% if panel.takendown %}
+{% call drawer("reverse", "Reverse takedown", panel.reverse_hint()) %}<form method="post" action="{% call target() %}" class="action-reverse" hx-post="{% call target() %}">{% call hidden("modEventReverseTakedown") %}
 {% for l in panel.reversal_preview %}<p class="strike-preview">{{ l }}</p>
 {% endfor %}{% if panel.scheduled_pending > 0 %}<label class="cancel-scheduled"><input type="checkbox" name="cancel_scheduled" checked> Also cancel {{ panel.scheduled_pending }} scheduled takedown(s) on this account, and reopen the reports they closed</label>
 {% endif %}{% call comment_input() %}{% call report_fields(true, "this") %}<button>Reverse takedown</button></form></details>
 {% else %}
-<details class="drawer danger" id="drawer-takedown"><summary><span class="drawer-title">Take down</span><span class="drawer-hint">Take the subject down at its PDS and label it taken down, for a while or for good.</span></summary><form method="post" action="{% call target() %}" class="action-takedown" hx-post="{% call target() %}">{% call hidden("modEventTakedown") %}
+<details class="drawer danger" id="drawer-takedown"><summary><span class="drawer-title">Take down</span><span class="drawer-hint">{{ panel.takedown_hint() }}</span></summary><form method="post" action="{% call target() %}" class="action-takedown" hx-post="{% call target() %}">{% call hidden("modEventTakedown") %}
 {% if panel.is_record %}<p class="covers-media">{{ panel.covers_media }}</p>
 {% if !panel.covered.is_empty() %}<ul class="covered">{% for c in panel.covered %}<li>{{ c }}</li>{% endfor %}</ul>{% endif %}
 {% if !panel.shared.is_empty() %}<p class="shared-blobs">{{ panel.shared }}</p>{% endif %}
 {% if !panel.gated_warning.is_empty() %}<p class="gated-warning">{{ panel.gated_warning }}</p>{% endif %}
 {% call duration_pick("takedown-duration", "Permanent") %}
+{% else %}{% if panel.suspension_url.is_empty() %}{% call duration_pick("takedown-duration", "Permanent") %}
 {% else %}<span class="duration-pick" hx-get="{{ panel.suspension_url }}" hx-trigger="change, input delay:300ms" hx-include="this" hx-target="#suspension-warning" hx-swap="innerHTML">{% call duration_pick("takedown-duration", "Permanent") %}</span>
 <div id="suspension-warning"></div>
-<label><input type="checkbox" name="cascade"> {{ panel.cascade_words() }}</label>{% endif %}
+{% endif %}<label><input type="checkbox" name="cascade"> {{ panel.cascade_words() }}</label>{% endif %}
 {% if !panel.policies.is_empty() || !panel.severities.is_empty() %}<div class="strike-pickers" hx-get="{{ panel.strike_url }}" hx-trigger="change" hx-include="this" hx-target="find .strike-preview-slot" hx-swap="innerHTML">
 {% if !panel.policies.is_empty() %}<label>Policy <select name="policy" required><option value="">pick one</option>{% for p in panel.policies %}<option value="{{ p }}">{{ p }}</option>{% endfor %}</select></label>{% endif %}
 {% if !panel.severities.is_empty() %}<label>Severity (sets the strikes) <select name="severity"><option value="">none</option>{% for s in panel.severities %}<option value="{{ s }}">{{ s }}</option>{% endfor %}</select></label>{% endif %}

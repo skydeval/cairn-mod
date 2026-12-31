@@ -138,8 +138,8 @@ async fn resolve_on_an_account_lists_the_empty_convo_report(pool: PgPool) {
     assert_eq!(on_c2, vec![other]);
 }
 
-/// A message's panel offers no label and no takedown, and links to the
-/// sender's account; a conversation's label form says it labels the
+/// A message's panel offers no label, a takedown that says it is only
+/// recorded, and links to the sender's account; a conversation's label form says it labels the
 /// account. An account's panel has neither.
 #[test]
 fn chat_panels_offer_only_what_the_server_takes() {
@@ -170,7 +170,7 @@ fn chat_panels_offer_only_what_the_server_takes() {
         &Subject::message(DID, "c1", "m1").unwrap(),
         &facts,
     );
-    assert!(!m.can_label && m.is_message && m.can_mute);
+    assert!(!m.can_label && m.is_chat && m.can_takedown && m.can_mute);
     assert_eq!(m.account_link_text, "Act on the sender's account");
     assert!(
         m.account_link.contains("subject=did%3Aplc%3Achatforms"),
@@ -182,7 +182,9 @@ fn chat_panels_offer_only_what_the_server_takes() {
         page.contains("Act on the sender&#x27;s account")
             || page.contains("Act on the sender's account")
     );
-    assert!(!page.contains("action-takedown") && !page.contains("action-label"));
+    assert!(page.contains("action-takedown") && !page.contains("action-label"));
+    assert!(page.contains("Record that this breaks the rules"));
+    assert!(!page.contains("hx-get=\"\""), "no preview of a suspension");
 
     let c = ActionPanel::flags(role, "t", &Subject::convo(DID, "c1").unwrap(), &facts);
     assert!(c.can_label && c.can_takedown && c.labels_account);

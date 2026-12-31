@@ -345,8 +345,8 @@ pub fn writes_labels(kind: EventType) -> bool {
     )
 }
 
-/// Whether `ev` writes labels: [`writes_labels`], except that a
-/// conversation's takedown or reversal writes none (a label event on a
+/// Whether `ev` writes labels: [`writes_labels`], except that a message's
+/// or a conversation's takedown or reversal writes none (a label event on a
 /// conversation labels the account's DID, so it does).
 pub fn event_writes_labels(ev: &Event) -> bool {
     writes_labels(ev.kind)
@@ -626,7 +626,7 @@ where
         }
 
         // 4 and 5.
-        // A conversation's takedown writes the event and its fold only: no
+        // A chat subject's takedown writes the event and its fold only: no
         // capture, label or outbox row (the transaction is the common one).
         // A community labeler's takedown of an Umbrae post is its label
         // there: the common path.
@@ -1756,7 +1756,7 @@ where
                     .await
                     .map_err(label_error)?;
             }
-            // A conversation's reversal lifts nothing: no push, no label.
+            // A chat subject's reversal lifts nothing: no push, no label.
             EventType::ReverseTakedown => {
                 if let Some(e) = ev.subject.enforceable() {
                     let reversed = release::after_reversal(tx, opts.labelers, &ev, &e, &written)
@@ -1765,8 +1765,8 @@ where
                     outbox_changed = !reversed.changed.is_empty();
                 }
             }
-            // The cascade for any subject that is not a record, and for a
-            // conversation's takedown, which takes this path.
+            // The cascade for any subject that is not a record, and for a chat
+            // subject's takedown, which takes this path.
             EventType::Acknowledge | EventType::Takedown
                 if ev.acknowledge_account_subjects && opts.cascade && uri.is_none() =>
             {

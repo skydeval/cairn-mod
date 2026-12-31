@@ -29,6 +29,9 @@ backup you made before upgrading. See
   subjects, as the stock UI's workspace sends it with "Batch requests" on. If
   you run your own proxy, give the route 200 seconds as the new templates do.
   See [Integrations](docs/integrations.md#one-action-on-many-subjects).
+- **Chat messages can be taken down**, as in Ozone: cairn records it, with its
+  reports and strikes, and it can be reversed. The chat service still shows
+  the message. See [Moderating](docs/moderating.md#chat).
 - **A divert closes its reports** with the takedown that follows it. Before,
   its `reportAction` did nothing.
 - **A scheduled takedown can close the account's reports when it is made**

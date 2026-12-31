@@ -534,13 +534,14 @@ pub(super) fn check_values(
     if ev.kind == EventType::Divert && !matches!(ev.subject.kind(), SubjectKind::Record(_)) {
         return Err(invalid("Invalid subject type"));
     }
-    // A message takes no takedown, reversal or label.
-    if matches!(ev.subject.kind(), SubjectKind::Message { .. }) {
+    // A message takes no label. Its takedown needs its id: without one it is
+    // stored as the account, which would then count as taken down.
+    if let SubjectKind::Message { message_id, .. } = ev.subject.kind() {
         match ev.kind {
             EventType::Takedown | EventType::ReverseTakedown => {
-                return Err(invalid(
-                    "Message takedowns are not supported; apply the action to the account instead",
-                ));
+                if message_id.is_empty() {
+                    return Err(invalid("A message takedown needs the message's id"));
+                }
             }
             EventType::Label => {
                 return Err(invalid(

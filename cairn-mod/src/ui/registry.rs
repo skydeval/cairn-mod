@@ -16,7 +16,7 @@
 //!   ([`umbrae_gate::admit_event`]: a conversation or message, a kryphocron
 //!   post, a takedown) is never offered, and on any other labeler no event
 //!   on an Umbrae post or repost is;
-//! - a message takes no label or takedown reversal, as the server refuses.
+//! - a message takes no label, as the server refuses.
 //!
 //! So the registry offers at most what Classic offers, never more, and the
 //! server re-checks every post.
@@ -52,7 +52,7 @@ use crate::auth::roles::{Grants, Permission};
 use crate::model::age_assurance as age;
 use crate::model::events::{Event, EventType};
 use crate::model::labeler::umbrae_gate;
-use crate::model::subject::{Subject, SubjectKind};
+use crate::model::subject::Subject;
 
 /// The case layouts' route family: a redirect there is a case flow's next
 /// case ([`is_work`]).
@@ -763,7 +763,6 @@ pub fn offers(
     // with a twin for a kryphocron post); every change needs it.
     let live = panel.open();
     let subject = c.subject;
-    let message = matches!(subject.kind(), SubjectKind::Message { .. });
     // A message carries no labels.
     let labels = live && panel.can_label && subject.label_target().is_some();
     let reports = super::reports::REPORTS_PATH;
@@ -878,7 +877,6 @@ pub fn offers(
                 && live
                 && panel.can_takedown
                 && panel.takendown
-                && !message
                 && b.emits(EventType::ReverseTakedown, subject, &[])
             {
                 b.panel_action(
@@ -911,7 +909,6 @@ pub fn offers(
                 && live
                 && panel.can_takedown
                 && panel.takendown
-                && !message
                 && b.emits(EventType::ReverseTakedown, subject, &[])
             {
                 b.panel_action(
@@ -964,7 +961,6 @@ pub fn offers(
             if live
                 && panel.can_takedown
                 && panel.takendown
-                && !message
                 && b.emits(EventType::ReverseTakedown, subject, &[])
             {
                 b.panel_action(

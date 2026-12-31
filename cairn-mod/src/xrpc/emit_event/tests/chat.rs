@@ -186,7 +186,7 @@ async fn chat_subjects_take_ozones_keys(pool: PgPool) {
     assert_eq!(detail["convoId"], "c1");
 }
 
-/// A message takes no takedown or label; a conversation's takedown writes
+/// A message takes no label; a conversation's takedown writes
 /// its fold and no label or outbox row.
 #[crate::testing::cairn_test]
 async fn chat_takedowns_stay_off_the_account(pool: PgPool) {
@@ -194,14 +194,6 @@ async fn chat_takedowns_stay_off_the_account(pool: PgPool) {
     let e = env(&pool).await;
     let r = route(e.state.clone(), &pool, Mode::Community, true);
     let m = e.member(MODERATOR, Role::Moderator).await;
-    let err = emit(
-        &r,
-        &m,
-        &body(event("modEventTakedown", json!({})), message("c1", "m1")),
-    )
-    .await
-    .unwrap_err();
-    assert_eq!(status_of(&err), (400, "InvalidRequest".into()));
     let label = event(
         "modEventLabel",
         json!({"createLabelVals": ["spam"], "negateLabelVals": []}),
@@ -238,6 +230,188 @@ async fn chat_takedowns_stay_off_the_account(pool: PgPool) {
         active(&pool, AUTHOR).await.is_empty(),
         "no !takedown on the DID"
     );
+}
+
+/// The author's standing notices, as `(from, to)`, and how many other
+/// notices they have.
+async fn standing_notices(pool: &PgPool) -> (Vec<(String, String)>, i64) {
+    let changed = sqlx::query_as(
+        "SELECT target ->> 'previousStanding', target ->> 'standing'
+         FROM inbox_notification
+         WHERE recipient_did = $1 AND reason = 'standingChanged' ORDER BY id",
+    )
+    .bind(AUTHOR)
+    .fetch_all(pool)
+    .await
+    .unwrap();
+    let other = sqlx::query_scalar(
+        "SELECT count(*) FROM inbox_notification
+         WHERE recipient_did = $1 AND reason <> 'standingChanged'",
+    )
+    .bind(AUTHOR)
+    .fetch_one(pool)
+    .await
+    .unwrap();
+    (changed, other)
+}
+
+/// A message's takedown and reversal are recorded on the message alone: its
+/// strikes are the account's, the author hears only of a standing the
+/// strikes change, the named report closes with `actionTaken` and no scope,
+/// and nothing is labeled or pushed.
+#[crate::testing::cairn_test]
+async fn message_takedowns_are_recorded_and_carry_strikes(pool: PgPool) {
+    use crate::xrpc::inbox::{reports as inbox_reports, subjects};
+    crate::testing::labelers::contract_uniqueness(&pool).await;
+    let tiers = crate::model::strikes::Thresholds::parse("2:24,4:72,8:Infinity").unwrap();
+    crate::model::strikes::store_thresholds(&pool, &tiers)
+        .await
+        .unwrap();
+    let e = env(&pool).await;
+    let r = route(e.state.clone(), &pool, Mode::Community, true);
+    let t = e.member(TRIAGE, Role::Triage).await;
+    let m = e.member(MODERATOR, Role::Moderator).await;
+    let mut filed = Vec::new();
+    for s in [
+        message("c1", "m1"),
+        message("c1", "m1"),
+        message("c2", "m1"),
+        convo("c1"),
+        account(AUTHOR),
+    ] {
+        filed.push(ok(&r, &t, &body(report(), s)).await["id"].as_i64().unwrap());
+    }
+    crate::model::reports::router::run_batch(&pool, "did:web:mod.example")
+        .await
+        .unwrap();
+    let report_id = async |ev: i64| -> i64 {
+        sqlx::query_scalar("SELECT id FROM report WHERE event_id = $1")
+            .bind(ev)
+            .fetch_one(&pool)
+            .await
+            .unwrap()
+    };
+    let open = async || -> Vec<i64> {
+        sqlx::query_scalar("SELECT event_id FROM report WHERE status <> 'closed' ORDER BY event_id")
+            .fetch_all(&pool)
+            .await
+            .unwrap()
+    };
+    let resolution = async |ev: i64| -> Value {
+        let id = report_id(ev).await;
+        let p = crate::xrpc::moderation::Params::parse(Some(&format!("id={id}")));
+        inbox_reports::get(&pool, crate::model::labeler::PRIMARY, PUB, TRIAGE, &p)
+            .await
+            .unwrap()["resolution"]
+            .clone()
+    };
+
+    // Triage may not; a message with no id is no message to take down.
+    let take = |n: i32| event("modEventTakedown", json!({"strikeCount": n}));
+    let err = emit(&r, &t, &body(take(2), message("c1", "m1")))
+        .await
+        .unwrap_err();
+    assert_eq!(status_of(&err).0, 401);
+    let err = emit(&r, &m, &body(take(2), message("", "")))
+        .await
+        .unwrap_err();
+    assert_eq!(status_of(&err), (400, "InvalidRequest".into()));
+
+    // Three strikes: under the warning tier, so nobody is told.
+    let mut b = body(take(3), message("c1", "m1"));
+    b["reportAction"] = json!({"ids": [report_id(filed[0]).await]});
+    let first = ok(&r, &m, &b).await;
+    assert_eq!(first["subject"], message("c1", "m1"));
+    assert_eq!(first["event"]["strikeCount"], 3);
+    assert_eq!(standing_notices(&pool).await, (vec![], 0));
+    assert_eq!(open().await, filed[1..]);
+    let closed = resolution(filed[0]).await;
+    assert_eq!(closed["outcome"], "actionTaken");
+    assert_eq!(closed["actionTaken"], "actionTaken");
+    assert!(closed.get("scope").is_none(), "{closed}");
+
+    let taken: Vec<(String, String)> = sqlx::query_as(
+        "SELECT record_path, convo_id FROM moderation_subject_status
+         WHERE did = $1 AND takendown",
+    )
+    .bind(AUTHOR)
+    .fetch_all(&pool)
+    .await
+    .unwrap();
+    assert_eq!(
+        taken,
+        [("chat.bsky.convo.message/m1".into(), "c1".into())],
+        "not the account, the conversation or the same id elsewhere"
+    );
+    let err = emit(&r, &m, &body(take(1), message("c1", "m1")))
+        .await
+        .unwrap_err();
+    assert_eq!(status_of(&err).0, 400, "already taken down");
+
+    // The author's view: an action taken, and nothing in force.
+    let subject = Subject::message(AUTHOR, "c1", "m1").unwrap();
+    let ctx = subjects::Ctx::of(&e.state, crate::xrpc::compat::db_now(&pool).await.unwrap());
+    let seen = subjects::full_subject(&pool, &ctx, &subject.status_key())
+        .await
+        .unwrap()
+        .unwrap();
+    let v = seen.list_view(PUB, None);
+    assert_eq!(v["enforcement"], json!({"state": "none"}));
+    assert_eq!(v["latestAction"]["type"], "actionTaken");
+    assert!(v["latestAction"].get("scope").is_none());
+
+    // One more, on another message, crosses the warning tier.
+    ok(&r, &m, &body(take(1), message("c2", "m1"))).await;
+    let crossed = vec![("good".to_owned(), "warning".to_owned())];
+    assert_eq!(standing_notices(&pool).await, (crossed.clone(), 0));
+
+    // The reversal takes the strikes back, and names no action.
+    let mut b = body(
+        event("modEventReverseTakedown", json!({"strikeCount": -3})),
+        message("c1", "m1"),
+    );
+    b["reportAction"] = json!({"all": true});
+    ok(&r, &m, &b).await;
+    let mut back = crossed;
+    back.push(("warning".to_owned(), "good".to_owned()));
+    assert_eq!(standing_notices(&pool).await, (back.clone(), 0));
+    assert_eq!(open().await, filed[2..]);
+    let reversed = resolution(filed[1]).await;
+    assert_eq!(reversed["outcome"], "other");
+    assert!(reversed.get("actionTaken").is_none());
+
+    // With no strikes, nothing is told; a timed one is the reverser's.
+    ok(
+        &r,
+        &m,
+        &body(
+            event("modEventTakedown", json!({"durationInHours": 24})),
+            message("c1", "m1"),
+        ),
+    )
+    .await;
+    sqlx::query(
+        "UPDATE moderation_subject_status
+         SET suspend_until = clock_timestamp() - interval '1 second'
+         WHERE did = $1 AND record_path = 'chat.bsky.convo.message/m1' AND convo_id = 'c1'",
+    )
+    .bind(AUTHOR)
+    .execute(&pool)
+    .await
+    .unwrap();
+    let reverser = Reverser {
+        pool: pool.clone(),
+        labelers: e.state.labelers.clone(),
+        service_did: PUB.to_owned(),
+        pusher: None,
+    };
+    assert_eq!(reverser.pass().await.unwrap().reversed, 1);
+    assert_eq!(standing_notices(&pool).await, (back, 0));
+    assert_eq!(
+        count(&pool, "SELECT count(*) FROM enforcement_outbox").await,
+        0
+    );
+    assert!(active(&pool, AUTHOR).await.is_empty());
 }
 
 /// A `modTool` the data model refuses is kept as sent and served back

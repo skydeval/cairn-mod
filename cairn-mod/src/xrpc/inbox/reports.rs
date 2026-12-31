@@ -159,21 +159,28 @@ async fn link(pool: &PgPool, r: &Row) -> Result<Link, sqlx::Error> {
     };
     // Ozone's `publicActionType`: a takedown removes content on every
     // subject but the account (an imported chat subject stored as the
-    // account included); a reversal restores content when it has a URI.
+    // account included); a reversal restores content when it has a URI. A
+    // message's takedown is an action taken, with no scope, and its reversal
+    // none.
     let removes = match ty {
         SubjectType::Account => ozone_type.is_some(),
         SubjectType::Record | SubjectType::Message | SubjectType::Convo => true,
     };
     let restores = uri.is_some();
-    let public =
-        action_type_with(&action, removes, restores, duration, &create, &negate).map(|t| {
-            let scope = match action.as_str() {
-                "modEventTakedown" => Some(takedown_scope(targets.as_deref())),
-                "modEventLabel" => Some("app"),
-                _ => None,
-            };
-            (t, scope)
-        });
+    let message = ty == SubjectType::Message
+        || ozone_type.as_deref() == Some("chat.bsky.convo.defs#messageRef");
+    let public = action_type_with(
+        &action, message, removes, restores, duration, &create, &negate,
+    )
+    .map(|t| {
+        let scope = match action.as_str() {
+            "modEventTakedown" if message => None,
+            "modEventTakedown" => Some(takedown_scope(targets.as_deref())),
+            "modEventLabel" => Some("app"),
+            _ => None,
+        };
+        (t, scope)
+    });
     Ok(Link::Event { action, public })
 }
 

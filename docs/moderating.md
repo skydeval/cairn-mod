@@ -598,11 +598,15 @@ Chat messages and conversations can be reported, acknowledged, escalated,
 commented on, tagged and muted like any other subject. cairn keeps no
 message content, only the ids.
 
-- **A message** takes no takedown and no label: act on the sender's
-  account instead (its panel links there).
-- **A conversation's takedown** marks the conversation taken down and does
-  nothing else. A label on a conversation labels the account.
-- **Nobody is notified** about a chat subject.
+- **A takedown on a message or a conversation** marks it taken down in cairn
+  and does nothing else: the chat service still shows it. It closes reports,
+  can carry strikes for the account, and can be reversed. To stop the sender,
+  act on their account; the panel links there.
+- **Labels:** a message takes none. A label on a conversation labels the
+  account.
+- **What people are told:** the reporter of a message sees that action was
+  taken, but not that the message was removed. The account is told about a
+  strike only when it changes their standing.
 - **Queues** can route chat reports by the `message` and `conversation`
   subject types.
 

@@ -31,7 +31,8 @@
 //!   post's values go to its author and a member's preview only, which is
 //!   who reads this endpoint. `scope` is `app` for `labeled`, else the
 //!   newest unreversed takedown's, absent when no listed action is one (it
-//!   predates the inbox start).
+//!   predates the inbox start). A message is never `removed`: its takedown is
+//!   a recorded decision, listed as `actionTaken` with no `scope`.
 //! - **The list** ([`list_page`]): filters `all`, `pending` (the ticket is
 //!   not closed), `resolved` (it is), `unread`; sort `updatedAt` (computed)
 //!   or `createdAt`, either direction, tie-break the status row id; keyset
@@ -56,7 +57,7 @@ use super::seen::{Section, watermarks};
 use super::time::{is_read, ms_sql, serve};
 use super::{InboxLabeler, access, cursor, ids, internal, list_scope};
 use crate::error::{Error, XrpcError};
-use crate::model::inbox::action::{PUBLIC_EVENTS_SQL, action_type};
+use crate::model::inbox::action::{ACTION_TAKEN, PUBLIC_EVENTS_SQL, action_type_with};
 use crate::model::inbox::appeal::{self, APPEAL_REPORT_SQL, AppealState};
 use crate::model::inbox::start;
 use crate::model::subject::{self as subj, StatusKey, SubjectKind, SubjectType, sql};
@@ -147,7 +148,8 @@ pub struct Action {
     pub expires_at: Option<DateTime<Utc>>,
     /// A label action's values.
     pub labels: Vec<String>,
-    /// A takedown's scope; `None` for every other action.
+    /// A takedown's scope; `None` for every other action. A message's is
+    /// read to pair its reversal and never served ([`action_view`]).
     pub takedown_scope: Option<&'static str>,
     /// When it was reversed.
     pub reversed_at: Option<DateTime<Utc>>,
@@ -175,7 +177,11 @@ pub fn takedown_scope(target_services: Option<&str>) -> &'static str {
 
 /// The listed actions of a subject from its public events (oldest first),
 /// with reversals paired (module docs).
-pub fn actions(events: &[PublicEvent], account: bool) -> Vec<Action> {
+pub fn actions(events: &[PublicEvent], subject: SubjectType) -> Vec<Action> {
+    let (account, message) = (
+        subject == SubjectType::Account,
+        subject == SubjectType::Message,
+    );
     let mut out: Vec<Action> = Vec::new();
     // Per label value: the index of the newest open application.
     let mut open_label: HashMap<String, usize> = HashMap::new();
@@ -225,7 +231,15 @@ pub fn actions(events: &[PublicEvent], account: bool) -> Vec<Action> {
                 });
             }
             other => {
-                let Some(kind) = action_type(other, !account, e.duration_in_hours, &[], &[]) else {
+                let Some(kind) = action_type_with(
+                    other,
+                    message,
+                    !account,
+                    !account,
+                    e.duration_in_hours,
+                    &[],
+                    &[],
+                ) else {
                     continue;
                 };
                 let takedown = other == "modEventTakedown";
@@ -253,7 +267,9 @@ pub fn actions(events: &[PublicEvent], account: bool) -> Vec<Action> {
 /// An `actionView`.
 pub fn action_view(a: &Action) -> Value {
     let mut v = json!({"id": a.id, "type": a.kind, "createdAt": serve(a.created_at)});
-    if let Some(s) = a.takedown_scope {
+    if a.kind == ACTION_TAKEN {
+        // Nothing was removed anywhere.
+    } else if let Some(s) = a.takedown_scope {
         v["scope"] = s.into();
     } else if a.kind.starts_with("label") {
         v["scope"] = "app".into();
@@ -432,12 +448,14 @@ async fn enforcement(
         .active_labels(&mut conn, &subject.to_param(), ctx.now)
         .await?;
     drop(conn);
-    let running = status.suspend_until.filter(|t| *t > ctx.now);
+    // A message's takedown is a recorded decision: the message is still up.
+    let message = matches!(subject.kind(), SubjectKind::Message { .. });
+    let running = status.suspend_until.filter(|t| *t > ctx.now && !message);
     let state = if account && status.takendown && running.is_none() {
         "takendown"
     } else if account && running.is_some() {
         "suspended"
-    } else if !account && (status.takendown || running.is_some()) {
+    } else if !account && !message && (status.takendown || running.is_some()) {
         "removed"
     } else if !labels.is_empty() {
         "labeled"
@@ -491,7 +509,7 @@ async fn compute(
     status: StatusRow,
     events: &[PublicEvent],
 ) -> Result<Subject, sqlx::Error> {
-    let mut acts = actions(events, status.key.kind() == SubjectType::Account);
+    let mut acts = actions(events, status.key.kind());
     // A takedown's policies, resolved against the
     // instance list; strings that resolve to nothing are not served.
     if acts.iter().any(|a| a.policies_joined.is_some()) {
@@ -917,7 +935,7 @@ mod tests {
             ev(7, "modEventLabel", &[], &["rude"], None),
             ev(8, "modEventTakedown", &[], &[], Some(0)),
         ];
-        let a = actions(&events, true);
+        let a = actions(&events, SubjectType::Account);
         let kinds: Vec<_> = a.iter().map(|x| (x.id, x.kind)).collect();
         assert_eq!(
             kinds,
@@ -942,8 +960,15 @@ mod tests {
         assert_eq!(a[2].reversed_at, Some(events[6].created_at));
         assert_eq!(a[3].labels, ["spam"]);
         assert_eq!(a[5].expires_at, None, "0 hours is permanent");
-        let record = actions(&events[..1], false);
+        let record = actions(&events[..1], SubjectType::Record);
         assert_eq!(record[0].kind, "contentRemoved");
+        // A message's: paired with its reversal, served with no scope.
+        let message = actions(&events[..2], SubjectType::Message);
+        assert_eq!(message.len(), 1);
+        assert_eq!(message[0].reversed_at, Some(events[1].created_at));
+        let v = action_view(&message[0]);
+        assert_eq!(v["type"], "actionTaken");
+        assert!(v.get("scope").is_none());
         assert_eq!(takedown_scope(Some("appview,pds")), "network");
         let v = action_view(&a[1]);
         assert_eq!(v["scope"], "app");
