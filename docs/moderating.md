@@ -561,11 +561,12 @@ Workspace, and list and cancel schedules on the **Scheduled** screen.
 - When the box to also close the account's open reports is ticked
   (`acknowledgeAccountSubjects`), they close when the takedown happens, not
   before. Assigned and escalated ones stay open.
-- **Through the API, a schedule can close reports when it is made**
-  (`reportAction`; cairn's own screens don't offer it): only reports on the
-  account itself, never on its posts or chats, and never an appeal. Until the
-  takedown happens, their reporters still see them as pending. Then they
-  hear the outcome.
+- **A schedule can close reports when it is made**: pick them under Scheduled
+  in the Workspace, all of the account's open reports or those with the
+  reasons you list, with a note to the reporters. Through the API it is
+  `reportAction`. It closes only reports on the account itself, never on its
+  posts or chats, and never an appeal. Until the takedown happens, their
+  reporters still see them as pending. Then they hear the outcome.
 - **If the takedown is cancelled or fails, those reports open again**, with
   a note that says why. That includes an account someone took down by hand in
   the meantime. A report you reopened yourself is left as it is.

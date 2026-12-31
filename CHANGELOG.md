@@ -28,7 +28,7 @@ backup you made before upgrading. See
 - **A divert closes its reports** with the takedown that follows it. Before,
   its `reportAction` did nothing.
 - **A scheduled takedown can close the account's reports when it is made**
-  (`reportAction` on `scheduleAction`). Their reporters see them as pending
+  (in the Workspace, and `reportAction` on `scheduleAction`). Their reporters see them as pending
   until the takedown happens. If it is cancelled or fails, the reports open
   again with a note that says why. See
   [Moderating](docs/moderating.md#scheduled-takedowns-and-batches).

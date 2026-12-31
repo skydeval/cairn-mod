@@ -68,7 +68,13 @@
 <label class="check"><input type="radio" name="mode" value="suspension"> Suspension, for the duration under More options</label>
 {% if !schedule %}{% else if all_accounts %}<label class="check"><input type="radio" name="mode" value="scheduled"> Scheduled</label>
 <label>Runs <select name="days">{% for d in days %}<option value="{{ d.value }}">{{ d.text }}</option>{% endfor %}</select></label>
-<label class="check"><input type="checkbox" name="randomize" checked> Randomize execution time by +8 hours</label>{% else %}<p class="muted">Scheduled is offered when every listed subject is an account.</p>{% endif %}
+<label class="check"><input type="checkbox" name="randomize" checked> Randomize execution time by +8 hours</label>
+<fieldset><legend>Reports closed when a takedown is scheduled</legend>
+<label>Close <select name="close"><option value="none">none</option><option value="all">the account's open reports</option><option value="types">those with the reasons below</option></select></label>
+<label>Reasons <input name="close_types" placeholder="full reason IDs, comma-separated" aria-describedby="close-hint"></label>
+<label>Note to their reporters <textarea name="close_note" rows="2"></textarea></label>
+<p class="hint" id="close-hint">For Scheduled only. They close now, and their reporters see them as pending until the takedown happens. If it is cancelled or fails, they open again. Only reports on the account itself: not on its posts or chats, and never appeals. Assigned, escalated and claimed ones stay open.</p>
+</fieldset>{% else %}<p class="muted">Scheduled is offered when every listed subject is an account.</p>{% endif %}
 {% if !policies.is_empty() %}<label>Policy <select name="policy"><option value="">pick one</option>{% for p in policies %}<option value="{{ p }}">{{ p }}</option>{% endfor %}</select></label>{% endif %}
 {% if !severities.is_empty() %}<label>Severity <select name="severity"><option value="">none</option>{% for v in severities %}<option value="{{ v }}">{{ v }}</option>{% endfor %}</select></label>{% endif %}
 </fieldset>{% endif %}

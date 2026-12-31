@@ -4,6 +4,7 @@ use sqlx::PgPool;
 
 use super::*;
 use crate::auth::roles::Role;
+use crate::testing::fixtures::{ReportFixture, TestSubject};
 use crate::ui::reports_tests::{ADMIN, MODERATOR, TRIAGE, env, signed_in_as};
 use crate::ui::subject::parse_subject_in;
 
@@ -403,6 +404,72 @@ async fn chunks_and_scheduled(pool: PgPool) {
         .await
         .unwrap();
     assert_eq!(until.unwrap() - after.unwrap(), chrono::TimeDelta::hours(8));
+}
+
+/// Scheduled closes the account's own reports as it is made, by reason and
+/// with the note, never an appeal; the fields are refused where they would
+/// do nothing.
+#[crate::testing::cairn_test]
+async fn a_scheduled_takedown_closes_the_accounts_reports(pool: PgPool) {
+    const SPAM: &str = crate::ui::reports_tests::SPAM;
+    let e = env(&pool, true).await;
+    let m = signed_in_as(&pool, MODERATOR, Role::Moderator).await;
+    let acct = TestSubject::account(A);
+    let (spam, _) = ReportFixture::new(&acct).reason(SPAM).insert(&pool).await;
+    let (other, _) = ReportFixture::new(&acct)
+        .reason("com.atproto.moderation.defs#reasonRude")
+        .insert(&pool)
+        .await;
+    let appeal = "tools.ozone.report.defs#reasonAppeal";
+    let (asked, _) = ReportFixture::new(&acct).reason(appeal).insert(&pool).await;
+    let send = async |mode: &str, close: &str, types: &str, note: &str| {
+        let f = [
+            ("csrf", m.csrf.as_str()),
+            ("action", "modEventTakedown"),
+            ("mode", mode),
+            ("days", "1"),
+            ("subject", A),
+            ("close", close),
+            ("close_types", types),
+            ("close_note", note),
+        ];
+        let (code, _, body) = e.post(SUBMIT_PATH, &m, &f).await;
+        (code, body)
+    };
+    let closed = async || -> Vec<i64> {
+        sqlx::query_scalar("SELECT id FROM report WHERE status = 'closed' ORDER BY id")
+            .fetch_all(&pool)
+            .await
+            .unwrap()
+    };
+    for (mode, close, types, note) in [
+        ("permanent", "all", "", ""),
+        ("scheduled", "none", SPAM, ""),
+        ("scheduled", "none", "", "hello"),
+        ("scheduled", "types", "", ""),
+        ("scheduled", "types", appeal, ""),
+    ] {
+        let (code, _) = send(mode, close, types, note).await;
+        assert_eq!(code, 400, "{mode} {close} {types} {note}");
+    }
+    assert!(closed().await.is_empty());
+    let (code, body) = send("scheduled", "types", SPAM, "We acted.").await;
+    assert_eq!(code, 200, "{body}");
+    assert!(body.contains("1 of 1 done"), "{body}");
+    assert_eq!(closed().await, [spam]);
+    let note: Option<String> = sqlx::query_scalar("SELECT action_note FROM report WHERE id = $1")
+        .bind(spam)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert_eq!(note.as_deref(), Some("We acted."));
+    sqlx::query("DELETE FROM scheduled_action")
+        .execute(&pool)
+        .await
+        .unwrap();
+    let (code, body) = send("scheduled", "all", "", "").await;
+    assert_eq!(code, 200, "{body}");
+    assert_eq!(closed().await, [spam, other], "the appeal {asked} stays");
 }
 
 /// The screen: Scheduled is offered only when every listed subject is an
