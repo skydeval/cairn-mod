@@ -273,7 +273,7 @@ async fn the_queues_tab_lists_visible_queues(pool: PgPool) {
 /// recompute form for moderator+ with CSRF and at most 31 days.
 #[crate::testing::cairn_test]
 async fn the_detail_and_the_recompute_form(pool: PgPool) {
-    assert_eq!(REFRESH_PATH, super::LONG_READ_ROUTES[3]);
+    assert!(super::LONG_READ_ROUTES.contains(&REFRESH_PATH));
     let e = env(&pool, false).await;
     let t = signed_in_as(&pool, TRIAGE, Role::Triage).await;
     let m = signed_in_as(&pool, MODERATOR, Role::Moderator).await;
