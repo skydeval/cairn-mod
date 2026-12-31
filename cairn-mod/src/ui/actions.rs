@@ -1338,7 +1338,7 @@ pub(crate) fn build(f: &Fields, created_by: &str) -> Result<(Event, Vec<String>)
             }
         }
         // A tag's and a reporter mute's duration in hours (a
-        // tag's 0 is none; a reporter mute's 0 is Ozone's 24 hours); a
+        // tag's 0 is none; a reporter mute's 0 is permanent); a
         // priority score 0–100.
         EventType::Tag | EventType::MuteReporter => {
             let d = f.get("duration").trim();

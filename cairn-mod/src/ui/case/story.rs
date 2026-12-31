@@ -9,7 +9,7 @@
 
 use chrono::{DateTime, Datelike, Duration, Utc};
 
-use crate::model::events::EventType;
+use crate::model::events::{EventType, REPORTER_MUTE_HOURS};
 use crate::model::reports::ActivityType;
 use crate::xrpc::moderation::EventRow;
 use crate::xrpc::report::views::ActivityRow;
@@ -164,7 +164,9 @@ pub fn event_sentence(f: &EventFacts) -> String {
             None => format!("{by} set the priority of {what}"),
         },
         EventType::MuteReporter => {
-            format!("{by} muted the account's reports {}", for_how_long(f.hours))
+            // One stored without a duration lasts 24 hours.
+            let h = f.hours.unwrap_or(REPORTER_MUTE_HOURS);
+            format!("{by} muted the account's reports {}", for_how_long(Some(h)))
         }
         EventType::UnmuteReporter => format!("{by} unmuted the account's reports"),
         EventType::ScheduleTakedown => format!("{by} scheduled a takedown of {what}"),

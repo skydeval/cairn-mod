@@ -734,7 +734,7 @@ fn suggestions<'a>(suggested: &'a [String], values: &[String]) -> Vec<(u8, &'a S
 /// The takedown durations a suspension offers, in hours.
 const SUSPEND_HOURS: [&str; 6] = ["24", "72", "168", "336", "720", "2160"];
 
-/// The reporter mute's durations, in hours (0 is the 24-hour default).
+/// The reporter mute's durations, in hours (0 is permanent).
 const MUTE_REPORTER_HOURS: [&str; 5] = ["0", "1", "24", "168", "720"];
 
 /// A mute's durations, in hours (empty: no end).

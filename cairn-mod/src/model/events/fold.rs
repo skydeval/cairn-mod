@@ -90,6 +90,22 @@ pub struct Status {
     pub updated_at: DateTime<Utc>,
 }
 
+/// How long a reporter mute lasts when its event gives no duration, in hours.
+pub const REPORTER_MUTE_HOURS: i32 = 24;
+
+/// The end a permanent reporter mute is stored and served with, Ozone's
+/// `9999-12-31T23:59:59.999Z`.
+pub fn permanent_end() -> DateTime<Utc> {
+    chrono::NaiveDate::from_ymd_opt(9999, 12, 31)
+        .and_then(|d| d.and_hms_milli_opt(23, 59, 59, 999))
+        .map_or(DateTime::<Utc>::MAX_UTC, |t| t.and_utc())
+}
+
+/// Whether a reporter mute's end is the permanent one ([`permanent_end`]).
+pub fn is_permanent_end(t: DateTime<Utc>) -> bool {
+    t >= permanent_end()
+}
+
 fn hours(h: i32) -> TimeDelta {
     TimeDelta::hours(i64::from(h))
 }
@@ -116,7 +132,8 @@ fn hours(h: i32) -> TimeDelta {
 ///   a non-empty list; tags are `dedupe(current ++ add) − remove`; a sticky
 ///   comment is set by a sticky comment event and never cleared by another.
 /// - muteReporter sets `mute_reporting_until = now + (duration, or
-///   24 when 0 or absent)`, unmuteReporter clears it; priorityScore sets
+///   [`REPORTER_MUTE_HOURS`] when absent)`, a duration of 0 (permanent)
+///   [`permanent_end`]; unmuteReporter clears it; priorityScore sets
 ///   `priority_score`;
 /// - `last_reviewed_by/at` for acknowledge, escalate, takedown,
 ///   reverseTakedown, mute, unmute, comment, muteReporter and
@@ -247,11 +264,12 @@ pub fn fold(current: Option<&Status>, ev: &Event, now: DateTime<Utc>) -> Status 
             }
             s.tags.retain(|t| !ev.remove_tags.contains(t));
         }
-        // A falsy duration is Ozone's 24 hours; a
-        // negative one ends in the past.
+        // A negative duration ends in the past.
         EventType::MuteReporter => {
-            let h = ev.duration_in_hours.filter(|h| *h != 0).unwrap_or(24);
-            s.mute_reporting_until = Some(now + hours(h));
+            s.mute_reporting_until = Some(match ev.duration_in_hours {
+                Some(0) => permanent_end(),
+                h => now + hours(h.unwrap_or(REPORTER_MUTE_HOURS)),
+            });
         }
         EventType::UnmuteReporter => s.mute_reporting_until = None,
         EventType::PriorityScore => s.priority_score = ev.priority_score.unwrap_or(0),

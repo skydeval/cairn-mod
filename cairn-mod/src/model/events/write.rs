@@ -295,7 +295,7 @@ fn new_event(
         removed_tags: ev.remove_tags.clone(),
         comment: ev.comment.clone(),
         report_type: ev.report_type.clone(),
-        duration_in_hours: ev.duration_in_hours,
+        duration_in_hours: ev.stored_hours(),
         // The end a duration sets, from the same clock read as the fold's. A
         // takedown's or label's 0 is permanent; a mute's
         // duration is always its end.

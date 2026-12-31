@@ -377,7 +377,7 @@ fn choice_label(name: &str, value: &str) -> String {
         ("outcome", "post_removed") => "Remove the post".to_owned(),
         ("outcome", "account_suspended") => "Suspend the account".to_owned(),
         ("outcome", "account_takedown") => "Take the account down".to_owned(),
-        ("duration" | "suspend_duration", "0") => "The default (24 hours)".to_owned(),
+        ("duration" | "suspend_duration", "0") => "Permanent".to_owned(),
         ("duration" | "suspend_duration", h) => h.parse::<i32>().map_or_else(
             |_| h.to_owned(),
             |h| for_how_long(Some(h)).trim_start_matches("for ").to_owned(),
@@ -401,6 +401,10 @@ fn picks(o: &Offer) -> Vec<Pick> {
             "suspend_duration" => ("Suspension length", false, false, ""),
             "policy" => ("Policy", false, true, "pick one"),
             "severity" => ("Severity (sets the strikes)", false, false, "none"),
+            // A permanent mute is picked, never the form's first choice.
+            "duration" if o.id == registry::ActionId::MuteReporter => {
+                ("Duration", false, true, "pick one")
+            }
             "duration" => ("Duration", false, false, ""),
             "status" => ("Status", false, true, "pick one"),
             "access" => ("Access", false, false, "leave unset"),

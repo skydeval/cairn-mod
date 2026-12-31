@@ -72,3 +72,58 @@ async fn the_standing_tab(pool: PgPool) {
         .unwrap();
     assert_eq!(after, notes, "no view writes a notification");
 }
+
+/// The mute form offers Permanent and no length picked in advance; a
+/// permanent mute reads "permanently" and never as a date, a timed one shows
+/// its end, one that gives no length lasts 24 hours, and unmuting ends any.
+#[crate::testing::cairn_test]
+async fn a_permanent_reporter_mute_reads_as_permanent(pool: PgPool) {
+    let e = env(&pool, true).await;
+    let m = signed_in_as(&pool, MODERATOR, Role::Moderator).await;
+    let tab = format!("{STANDING_PATH}?did={DID}");
+    let post = async |action: &str, duration: &str| {
+        let form = [
+            ("csrf", m.csrf.as_str()),
+            ("subject", DID),
+            ("action", action),
+            ("duration", duration),
+        ];
+        let (s, _, body) = e.post(ACTION_PATH, &m, &form).await;
+        assert!((200..400).contains(&s), "{s}: {body}");
+        e.get(&tab, &m).await.1
+    };
+    let (_, body) = e.get(&tab, &m).await;
+    assert!(body.contains("Reporting is not muted."));
+    assert!(body.contains(
+        "<select name=\"duration\" required><option value=\"\">pick one</option><option value=\"0\">Permanent</option>"
+    ));
+    let body = post("modEventMuteReporter", "0").await;
+    assert!(
+        body.contains("<p>Reporting muted permanently.</p>"),
+        "{body}"
+    );
+    assert!(
+        body.contains("<li>Reporting muted permanently</li>"),
+        "{body}"
+    );
+    assert!(!body.contains("9999"), "{body}");
+    assert!(body.contains("Unmute reporter"));
+    // The subject screen's history says it too.
+    let (_, subject) = e.get(&format!("/ui/subject?subject={DID}"), &m).await;
+    assert!(subject.contains("permanent"), "{subject}");
+    assert!(!subject.contains("9999"), "{subject}");
+    for timed in ["168", ""] {
+        let body = post("modEventMuteReporter", timed).await;
+        assert!(body.contains("<p>Reporting muted until 20"), "{body}");
+        assert!(!body.contains("muted permanently"), "{body}");
+    }
+    let hours: Option<i32> = sqlx::query_scalar(
+        "SELECT duration_in_hours FROM moderation_event ORDER BY id DESC LIMIT 1",
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(hours, Some(24));
+    let body = post("modEventUnmuteReporter", "").await;
+    assert!(body.contains("Reporting is not muted."), "{body}");
+}

@@ -282,7 +282,9 @@ The **Actions** panel on a subject offers what your role allows.
   first), and offers to cancel the account's pending scheduled takedowns.
   A suspension that simply runs out keeps its strikes.
 - **Label**, **Comment**, **Tag**, **Acknowledge**, **Escalate**,
-  **Mute** and **Mute reporter**, **Set priority**, as in Ozone.
+  **Mute** and **Mute reporter**, **Set priority**, as in Ozone. A reporter
+  mute runs for the length you pick, or, with **Permanent**, until someone
+  unmutes the account.
 - **Divert and take down**, **Revoke credentials**, **Manual re-read**,
   where your role and the setup allow them.
 - **Flag to a public labeler**, on an Umbrae labeler, in place of a

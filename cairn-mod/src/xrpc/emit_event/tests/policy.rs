@@ -537,30 +537,41 @@ async fn reporter_mute(pool: PgPool) {
         ),
     )
     .await;
-    let created = chrono::DateTime::parse_from_rfc3339(out["createdAt"].as_str().unwrap()).unwrap();
-    let until: chrono::DateTime<chrono::Utc> = sqlx::query_scalar(
-        "SELECT mute_reporting_until FROM moderation_subject_status WHERE did = $1 AND record_path = ''",
-    )
-    .bind(reporter)
-    .fetch_one(&pool)
-    .await
-    .unwrap();
+    // 0 is permanent: stored as 0, with Ozone's end.
+    let muted_until = |did: &'static str| {
+        let pool = &pool;
+        async move {
+            sqlx::query_scalar::<_, chrono::DateTime<chrono::Utc>>(
+                "SELECT mute_reporting_until FROM moderation_subject_status WHERE did = $1 AND record_path = ''",
+            )
+            .bind(did)
+            .fetch_one(pool)
+            .await
+            .unwrap()
+        }
+    };
+    assert_eq!(out["event"]["durationInHours"], 0);
     assert_eq!(
-        until.timestamp_millis(),
-        (created + chrono::TimeDelta::hours(24)).timestamp_millis()
+        crate::xrpc::compat::time(muted_until(reporter).await),
+        "9999-12-31T23:59:59.999Z"
     );
     // A non-member who filed no report is an account, a
     // public subject: muted all the same, with E1 down.
+    // With no duration it lasts 24 hours, and says so.
     let before = count(&pool, "SELECT count(*) FROM moderation_event").await;
-    ok(
+    let never = "did:plc:neverzaaaaaaaaaaaaaaaaaa";
+    let out = ok(
         &r,
         &m,
-        &body(
-            event("modEventMuteReporter", json!({})),
-            account("did:plc:neverzaaaaaaaaaaaaaaaaaa"),
-        ),
+        &body(event("modEventMuteReporter", json!({})), account(never)),
     )
     .await;
+    assert_eq!(out["event"]["durationInHours"], 24);
+    let created = chrono::DateTime::parse_from_rfc3339(out["createdAt"].as_str().unwrap()).unwrap();
+    assert_eq!(
+        muted_until(never).await.timestamp_millis(),
+        (created + chrono::TimeDelta::hours(24)).timestamp_millis()
+    );
     assert_eq!(
         count(&pool, "SELECT count(*) FROM moderation_event").await,
         before + 1
@@ -590,7 +601,7 @@ async fn reporter_mute(pool: PgPool) {
         .iter()
         .find(|s| s["subject"]["did"] == reporter)
         .unwrap_or_else(|| panic!("{v}"));
-    assert!(mine["muteReportingUntil"].is_string());
+    assert_eq!(mine["muteReportingUntil"], "9999-12-31T23:59:59.999Z");
     assert!(
         muted
             .iter()

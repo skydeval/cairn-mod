@@ -391,6 +391,31 @@ fn fold_a_zero_duration_takedown_is_permanent() {
     );
 }
 
+/// A reporter mute's 0 is permanent, stored as 0; one that gives no duration
+/// is 24 hours, stored as 24; a negative one ends in the past.
+#[test]
+fn fold_a_reporter_mutes_duration() {
+    let mute = |h| {
+        let mut e = Event::new(EventType::MuteReporter, account(), MOD);
+        e.duration_in_hours = h;
+        let until = fold(None, &e, t(8)).mute_reporting_until.unwrap();
+        (e.stored_hours(), until)
+    };
+    assert_eq!(mute(Some(0)), (Some(0), permanent_end()));
+    assert!(is_permanent_end(permanent_end()));
+    for (given, hours) in [(None, 24), (Some(6), 6), (Some(-1), -1)] {
+        let (stored, until) = mute(given);
+        assert_eq!(stored, Some(hours));
+        assert_eq!(until, t(8) + TimeDelta::hours(i64::from(hours)));
+        assert!(!is_permanent_end(until));
+    }
+    // The longest timed mute is still a timed one.
+    let (_, longest) = mute(Some(MAX_DURATION_HOURS));
+    assert!(!is_permanent_end(longest));
+    // Only a reporter mute has the default.
+    assert_eq!(ev(EventType::Takedown).stored_hours(), None);
+}
+
 /// The stored event keeps the 0 (permanent stays distinguishable from a
 /// positive duration) with no `expires_at`; a positive one gets its end.
 #[crate::testing::cairn_test]

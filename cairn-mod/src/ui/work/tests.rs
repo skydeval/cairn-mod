@@ -232,6 +232,27 @@ fn actions_render_exactly_the_offers_they_are_given() {
         assert!(tiers.contains(&t), "{t:?}");
     }
 
+    // The reporter mute's length is picked, never sent by default, and its 0
+    // reads as what it does.
+    let mute: Vec<Offer> = matrix
+        .iter()
+        .flat_map(|(_, offers)| offers)
+        .find(|o| o.id == ActionId::MuteReporter)
+        .cloned()
+        .into_iter()
+        .collect();
+    let html = ActionsTemplate {
+        actions: &Actions::of(&mute),
+    }
+    .render()
+    .unwrap();
+    assert!(
+        html.contains(
+            "<select name=\"duration\" required><option value=\"\">pick one</option><option value=\"0\">Permanent</option>"
+        ),
+        "{html}"
+    );
+
     // Nothing given, nothing rendered.
     let html = ActionsTemplate {
         actions: &Actions::of(&[]),

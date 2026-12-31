@@ -37,7 +37,9 @@ mod write;
 #[cfg(test)]
 mod tests;
 
-pub use self::fold::{ReviewState, Status, fold};
+pub use self::fold::{
+    REPORTER_MUTE_HOURS, ReviewState, Status, fold, is_permanent_end, permanent_end,
+};
 pub use self::write::{
     ALREADY_TAKEN_DOWN, EventError, NOT_TAKEN_DOWN, Written, check_external_id, check_taken_down,
     is_already_taken_down, lock_for_event, muted_now, read_status, reporting_muted, write_event,
@@ -526,6 +528,16 @@ impl Event {
     /// from a positive duration (the inbox maps it to `accountTakedown`).
     pub fn timed_hours(&self) -> Option<i32> {
         self.duration_in_hours.filter(|h| *h > 0)
+    }
+
+    /// The duration stored with the event and served from it: the given one,
+    /// or for a reporter mute that gives none the 24 hours it lasts
+    /// ([`REPORTER_MUTE_HOURS`]). A reporter mute's `0` is permanent.
+    pub fn stored_hours(&self) -> Option<i32> {
+        match self.duration_in_hours {
+            None if self.kind == EventType::MuteReporter => Some(REPORTER_MUTE_HOURS),
+            h => h,
+        }
     }
 
     /// Whether this is an appeal report: a report whose reason is an appeal

@@ -17,6 +17,7 @@ use super::status::StatusView;
 use super::{UiState, no_store, page, render, signed_in};
 use crate::auth::roles::Permission;
 use crate::error::Error;
+use crate::model::events::is_permanent_end;
 use crate::model::inbox::standing::{account_state, derive, strike_terms};
 use crate::model::strikes::account_strike;
 use crate::xrpc::compat::time;
@@ -70,7 +71,7 @@ pub struct StandingTemplate<'a> {
     pub strike: Vec<(&'static str, String)>,
     /// The strike history, newest first.
     pub history: Vec<StrikeLine>,
-    /// The reporter mute's end, or empty.
+    /// How long the reporter mute runs ("permanently", or "until" and a time), or empty.
     pub reporter_muted_until: String,
     /// The member may mute and unmute reporters.
     pub enforce: bool,
@@ -84,6 +85,15 @@ pub struct StandingTemplate<'a> {
 pub struct StandingQuery {
     /// The account's DID.
     pub did: String,
+}
+
+/// A reporter mute's end in words: "permanently", or "until" and a time.
+fn muted_for(t: DateTime<Utc>) -> String {
+    if is_permanent_end(t) {
+        "permanently".to_owned()
+    } else {
+        format!("until {}", time(t))
+    }
 }
 
 fn when(t: Option<DateTime<Utc>>) -> String {
@@ -123,7 +133,7 @@ pub async fn standing(
                 lines.push(format!("Muted until {}", time(t)));
             }
             if let Some(t) = r.mute_reporting_until.filter(|t| *t > now) {
-                lines.push(format!("Reporting muted until {}", time(t)));
+                lines.push(format!("Reporting muted {}", muted_for(t)));
             }
         }
         let th = |t: Option<u64>| t.map_or_else(|| "none".to_owned(), |t| t.to_string());
@@ -187,11 +197,12 @@ pub async fn standing(
                 terms: lines,
                 strike,
                 history,
-                reporter_muted_until: when(
-                    row.as_ref()
-                        .and_then(|r| r.mute_reporting_until)
-                        .filter(|t| *t > now),
-                ),
+                reporter_muted_until: row
+                    .as_ref()
+                    .and_then(|r| r.mute_reporting_until)
+                    .filter(|t| *t > now)
+                    .map(muted_for)
+                    .unwrap_or_default(),
                 enforce: s.role.has(Permission::Mutes),
                 action_path: ACTION_PATH,
             },

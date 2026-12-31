@@ -708,6 +708,17 @@ fn every_event_and_activity_has_a_sentence() {
         assert!(s.starts_with(by) && s.contains("#42"), "{kind:?}: {s}");
         assert!(!s.contains("secret"), "notes are not quoted: {s}");
     }
+    let mute = |hours| {
+        event_sentence(&EventFacts {
+            action: "modEventMuteReporter".to_owned(),
+            by: "M".to_owned(),
+            hours,
+            ..EventFacts::default()
+        })
+    };
+    assert_eq!(mute(Some(0)), "M muted the account's reports permanently");
+    assert_eq!(mute(None), "M muted the account's reports for 1 day");
+    assert_eq!(mute(Some(5)), "M muted the account's reports for 5 hours");
     assert_eq!(for_how_long(Some(24)), "for 1 day");
     assert_eq!(for_how_long(Some(1)), "for 1 hour");
     assert_eq!(short_reason(SPAM), "misleading spam");
