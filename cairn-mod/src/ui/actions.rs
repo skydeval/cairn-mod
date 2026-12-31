@@ -24,6 +24,11 @@
 //! - **an account takedown** asks [`SUSPENSION_PATH`] as the duration is
 //!   typed: [`crate::reindex::suspension_warns`] from stored check rows
 //!   (no E5 or prism call), advisory, writing nothing;
+//! - **on a kryphocron post the member may not read**
+//!   ([`crate::model::opened`]) nothing comes from its stored versions: no
+//!   current version, blob or CDN line, no divert and no manual re-read. The
+//!   rest is offered as on any post, and the panel is the same whether or not
+//!   cairn holds it. A closed post is left out of another's shared-blob list;
 //! - **label and mute** offer blob checkboxes limited to the covered set's
 //!   CIDs: the clear-field ones, and on a kryphocron post its gated-field ones,
 //!   marked gated with [`GATED_CIDS_WARNING`].
@@ -55,6 +60,7 @@ use crate::clients::did;
 use crate::config::{Config, PdsTarget};
 use crate::error::{Error, XrpcError};
 use crate::model::events::{Event, EventType};
+use crate::model::opened::{self, Reader};
 use crate::model::record::{blob_cids, decode_block};
 use crate::model::subject::{Subject, SubjectKind};
 use crate::outbox::rows::match_target;
@@ -235,13 +241,15 @@ pub const OWN_TAKEDOWN_COVERING: &str = "Taken down with: ";
 ///   record URIs (the URIs of the `parents` of the blob rows that may be
 ///   applied, of any labeler)
 ///   whose stored versions name the CID in a clear field, or anywhere in a
-///   public record, as the shared-blob list does.
+///   public record, as the shared-blob list does; a post `reader` may not
+///   read is left out.
 ///
 /// # Errors
 ///
 /// A database error.
 pub(crate) async fn media_facts(
     conn: &mut PgConnection,
+    reader: Reader<'_>,
     did: &str,
     cid: &crate::model::cid::BlobCid,
     row: &crate::media::facts::Row,
@@ -277,8 +285,9 @@ pub(crate) async fn media_facts(
     if !any_row && window {
         return Ok(line.replace(own, OWN_TAKEDOWN_WINDOW));
     }
+    let open = opened::may_read_among(&mut *conn, reader, &parents).await?;
     let mut covering = Vec::new();
-    for uri in parents {
+    for uri in parents.into_iter().filter(|u| open.has(u)) {
         let blocks = snapshot_blocks(conn, &uri).await?;
         let collection = split_uri(&uri).map(|(_, c, _)| c).unwrap_or_default();
         if blocks
@@ -874,14 +883,24 @@ impl ActionPanel {
         let mut conn = pool.acquire().await?;
         let did = subject.did();
         let mut p = Self::offer(&mut conn, s, subject).await?;
-        p.add_divert(&mut conn, cfg, s.role, subject).await?;
-        p.add_cdn(&mut conn, cfg, subject).await?;
+        let reader = Reader::Member(&s.did);
+        let open = opened::may_read(&mut conn, reader, subject).await?;
+        if open {
+            p.add_divert(&mut conn, cfg, s.role, subject).await?;
+            p.add_cdn(&mut conn, cfg, subject).await?;
+        }
         p.add_revoke(cfg, s.role, subject);
         if p.umbrae && p.open() {
             super::flag::panel_parts(&mut conn, s, subject, &mut p).await?;
         }
         let rows = may_write_rows(pool, &cfg.targets, did).await?;
         match subject.kind() {
+            SubjectKind::Record(_) if !open => {
+                COVERS_MEDIA.clone_into(&mut p.covers_media);
+                if rows {
+                    GATED_CIDS_WARNING.clone_into(&mut p.gated_warning);
+                }
+            }
             SubjectKind::Record(r) => {
                 let uri = format!("at://{did}/{}", r.path());
                 p.cid = sqlx::query_scalar::<_, Option<String>>(
@@ -894,7 +913,7 @@ impl ActionPanel {
                 .fetch_one(&mut *conn)
                 .await?
                 .unwrap_or_default();
-                record_media(&mut conn, did, r.collection(), &uri, &mut p).await?;
+                record_media(&mut conn, reader, did, r.collection(), &uri, &mut p).await?;
                 if subject.is_kryphocron_post() && rows {
                     GATED_CIDS_WARNING.clone_into(&mut p.gated_warning);
                 }
@@ -1077,9 +1096,11 @@ async fn reread_offered(conn: &mut PgConnection, uri: &str) -> Result<bool, sqlx
 
 /// A record's covered set as the panels show it outside a reveal: its
 /// clear-field CIDs, and the other records of the DID whose stored versions
-/// name a covered blob in a clear field (or anywhere, in a public record).
+/// name a covered blob in a clear field (or anywhere, in a public record),
+/// those `reader` may read. The caller has asked whether `uri` is open.
 async fn record_media(
     conn: &mut PgConnection,
+    reader: Reader<'_>,
     did: &str,
     collection: &str,
     uri: &str,
@@ -1147,8 +1168,10 @@ async fn record_media(
             shared.insert(other.clone());
         }
     }
-    if !shared.is_empty() {
-        let list: Vec<String> = shared.into_iter().collect();
+    let named: Vec<String> = shared.into_iter().collect();
+    let open = opened::may_read_among(&mut *conn, reader, &named).await?;
+    let list: Vec<String> = named.into_iter().filter(|u| open.has(u)).collect();
+    if !list.is_empty() {
         p.shared = format!("{SHARED_LEAD}{}{SHARED_TAIL}", list.join(", "));
     }
     Ok(())
@@ -1607,7 +1630,8 @@ pub(crate) async fn emit_panel(
 /// `POST /ui/subject/reread` (CSRF): a moderator's manual re-read of a
 /// record subject, moderator+:
 /// [`super::service::UiService::manual_reread`], past the refresh's
-/// 5-minute pace; then back to the screen.
+/// 5-minute pace; then back to the screen. A post the member may not read
+/// is `403`, and nothing is read.
 pub async fn manual_reread(State(st): State<UiState>, headers: HeaderMap, body: Bytes) -> Response {
     let s = match signed_in(&st.pool, &headers).await {
         Ok(s) => s,
@@ -1634,6 +1658,17 @@ pub async fn manual_reread(State(st): State<UiState>, headers: HeaderMap, body: 
             "A manual re-read is of a record at-URI.",
         ));
     };
+    let open = async {
+        let mut c = st.pool.acquire().await?;
+        opened::may_read(&mut c, Reader::Member(&s.did), &subject).await
+    };
+    match open.await {
+        Ok(true) => {}
+        Ok(false) => {
+            return no_store(page(StatusCode::FORBIDDEN, "refused", opened::CLOSED_WORDS));
+        }
+        Err(e) => return Error::from(e).into_response(),
+    }
     let Some(svc) = &st.service else {
         return no_store(page(
             StatusCode::SERVICE_UNAVAILABLE,

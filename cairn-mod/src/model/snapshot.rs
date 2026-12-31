@@ -237,6 +237,8 @@ pub async fn store_version(
     // facts only) for the worker's blob check.
     if inserted {
         crate::media::facts::note_version(&mut *conn, v.did, v.uri, &checked.value).await?;
+        // A reported post's thread is climbed from this version if none was.
+        crate::model::opened::version_stored(&mut *conn, v.uri).await?;
     }
     // Commit verification: whatever path
     // stores a (uri, cid) a relay frame already proved takes `commit_proof =

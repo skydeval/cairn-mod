@@ -18,7 +18,9 @@ use crate::intake::tests::{
 use crate::model::events::is_already_taken_down;
 use crate::model::labels::active_rows;
 use crate::model::labels::sequencer::HOLD_KEY;
-use crate::model::subject::POST_PRIVATE;
+use crate::model::record::{encode_block, value_from_json};
+use crate::model::subject::{POST_PRIVATE, Subject};
+use crate::testing::fixtures::{EventFixture, TestSubject, VersionFixture};
 use crate::workers::reverser::{Reverser, ReverserReport};
 use crate::xrpc::tests::env;
 
@@ -994,6 +996,388 @@ async fn a_moderator_report_on_a_non_member_is_out_of_scope(pool: PgPool) {
     assert_eq!(status_of(&err), (400, "SubjectOutOfScope".to_owned()));
     assert_eq!(*r.intake.index.calls.lock().unwrap(), 0);
     no_rows(&pool).await;
+}
+
+/// A kryphocron post with one image naming `cid` in its record-level embed.
+fn kryphocron_with_image(cid: &str) -> Value {
+    let mut v = post_with_image(cid);
+    v["$type"] = POST_PRIVATE.into();
+    v
+}
+
+/// A moderator's report opens the post it is on, with a `reportAction`
+/// naming an earlier report, which the same transaction locks. A comment and a label
+/// on a post, and a report on its author's account, open nothing.
+#[crate::testing::cairn_test]
+async fn a_moderators_report_opens_its_post_and_other_events_do_not(pool: PgPool) {
+    use crate::testing::fixtures::{ReportFixture, opened_posts};
+    let e = env(&pool).await;
+    let r = route(e.state.clone(), &pool, Mode::Community, true);
+    let m = e.member(MODERATOR, Role::Moderator).await;
+    let uri = format!("at://{AUTHOR}/{POST_PRIVATE}/3kopen");
+    let v = json!({"$type": POST_PRIVATE, "n": 1});
+    *r.intake.index.answer.lock().unwrap() = Some(e5_version(&v));
+    let on = |ev: Value| body(ev, record(&uri, &cid_of(&v)));
+    ok(
+        &r,
+        &m,
+        &on(event("modEventComment", json!({"comment": "c"}))),
+    )
+    .await;
+    ok(
+        &r,
+        &m,
+        &on(event(
+            "modEventLabel",
+            json!({"createLabelVals": ["parody"], "negateLabelVals": []}),
+        )),
+    )
+    .await;
+    ok(
+        &r,
+        &m,
+        &body(
+            event("modEventReport", json!({"reportType": SPAM})),
+            account(AUTHOR),
+        ),
+    )
+    .await;
+    assert!(opened_posts(&pool).await.is_empty());
+
+    // An earlier report, filed before cairn kept open posts.
+    let (earlier, ev) = ReportFixture::new(&TestSubject::kryphocron_post(AUTHOR, "3kopen"))
+        .insert(&pool)
+        .await;
+    sqlx::query("DELETE FROM opened_post WHERE event_id = $1")
+        .bind(ev)
+        .execute(&pool)
+        .await
+        .unwrap();
+    let mut b = on(event("modEventReport", json!({"reportType": SPAM})));
+    b["reportAction"] = json!({"ids": [earlier], "note": "merged"});
+    let id = ok(&r, &m, &b).await["id"].as_i64().unwrap();
+    assert_eq!(
+        opened_posts(&pool).await,
+        [(id, uri.clone(), "reported".to_owned())]
+    );
+}
+
+/// The author appeals a post under takedown and the appeal's read brings a
+/// version with a blob the takedown did not cover: the appeal is written,
+/// the post opens by it alone, and the takedown joins the new blob.
+#[crate::testing::cairn_test]
+async fn an_appeal_of_a_post_under_takedown_opens_it_and_joins_its_new_blob(pool: PgPool) {
+    let e = env(&pool).await;
+    let r = route(e.state.clone(), &pool, Mode::Community, true);
+    let m = e.member(MODERATOR, Role::Moderator).await;
+    let uri = format!("at://{AUTHOR}/{POST_PRIVATE}/3kappeal");
+    let v1 = kryphocron_with_image(&blob(11));
+    *r.intake.index.answer.lock().unwrap() = Some(e5_version(&v1));
+    ok(
+        &r,
+        &m,
+        &body(
+            event("modEventTakedown", json!({})),
+            record(&uri, &cid_of(&v1)),
+        ),
+    )
+    .await;
+    assert!(
+        crate::testing::fixtures::opened_posts(&pool)
+            .await
+            .is_empty()
+    );
+    let v2 = kryphocron_with_image(&blob(12));
+    *r.intake.index.answer.lock().unwrap() = Some(e5_version(&v2));
+    let filed = r
+        .intake
+        .file_report(
+            &crate::intake::Report {
+                subject: Subject::record(&uri).unwrap(),
+                cid: Some(cid_of(&v2)),
+                reason_type: APPEAL.to_owned(),
+                reason: Some("please look again".to_owned()),
+                created_by: AUTHOR.to_owned(),
+                path: crate::model::scope::Path::CreateReport { appeal: true },
+                mod_tool: None,
+                mod_tool_json: None,
+                labeler_id: crate::model::labeler::PRIMARY,
+            },
+            tokio::time::Instant::now() + std::time::Duration::from_secs(10),
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        crate::testing::fixtures::opened_posts(&pool).await,
+        [(filed.event_id, uri.clone(), "appeal".to_owned())]
+    );
+    let blobs: Vec<String> = sqlx::query_scalar(
+        "SELECT blob_cid FROM enforcement_outbox WHERE kind = 'blob' AND applied ORDER BY id",
+    )
+    .fetch_all(&pool)
+    .await
+    .unwrap();
+    assert!(
+        blobs.contains(&blob(11)) && blobs.contains(&blob(12)),
+        "{blobs:?}"
+    );
+}
+
+/// A label naming a blob on a closed post is `400 BlobNotInRecord` whether
+/// the post holds the blob, holds another or is not held, with nothing read;
+/// once the post is open the blob it names is taken.
+#[crate::testing::cairn_test]
+async fn a_labels_blob_on_a_closed_post_is_one_error(pool: PgPool) {
+    let e = env(&pool).await;
+    let r = route(e.state.clone(), &pool, Mode::Community, true);
+    let m = e.member(MODERATOR, Role::Moderator).await;
+    let v = kryphocron_with_image(&blob(21));
+    let held = TestSubject::kryphocron_post(AUTHOR, "3kheld");
+    VersionFixture::new(&held, &cid_of(&v))
+        .value(encode_block(&value_from_json(&v).unwrap()).unwrap())
+        .insert(&pool)
+        .await;
+    *r.intake.index.answer.lock().unwrap() = Some(e5_version(&v));
+    let label = |rkey: &str, n: u16| {
+        let uri = format!("at://{AUTHOR}/{POST_PRIVATE}/{rkey}");
+        json!({"event": event("modEventLabel",
+                              json!({"createLabelVals": ["parody"], "negateLabelVals": []})),
+               "subject": record(&uri, &cid_of(&v)), "subjectBlobCids": [blob(n)]})
+    };
+    let mut answers = Vec::new();
+    for (rkey, n) in [("3kheld", 21), ("3kheld", 22), ("3knone", 21)] {
+        let err = emit(&r, &m, &label(rkey, n)).await.unwrap_err();
+        assert_eq!(
+            status_of(&err),
+            (400, "BlobNotInRecord".to_owned()),
+            "{rkey}"
+        );
+        answers.push(format!("{:?}", err.body()).replace(&blob(22), &blob(21)));
+    }
+    answers.dedup();
+    assert_eq!(answers.len(), 1, "{answers:?}");
+    assert_eq!(*r.intake.index.calls.lock().unwrap(), 0, "nothing read");
+    assert_eq!(
+        count(&pool, "SELECT count(*) FROM moderation_event").await,
+        0
+    );
+    EventFixture::new("modEventReport", &held)
+        .insert(&pool)
+        .await;
+    ok(&r, &m, &label("3kheld", 21)).await;
+}
+
+/// A takedown of a closed post stores the CIDs of its media and pushes
+/// them, and no answer lists them: not the takedown's own nor its reversal's,
+/// nor any read of the log, the case or a report. A report opens the post
+/// and every one of them lists its CID.
+#[crate::testing::cairn_test]
+async fn no_answer_lists_a_closed_posts_blobs(pool: PgPool) {
+    use crate::testing::fixtures::ReportFixture;
+    use crate::xrpc::report::{moderator_activity, reads};
+    use crate::xrpc::{get_subjects, moderation};
+    let e = env(&pool).await;
+    let r = route(e.state.clone(), &pool, Mode::Community, true);
+    let m = e.member(ADMIN, Role::Admin).await;
+    let post = TestSubject::kryphocron_post(AUTHOR, "3kblobs");
+    let uri = post.uri().unwrap();
+    let v = kryphocron_with_image(&blob(31));
+    *r.intake.index.answer.lock().unwrap() = Some(e5_version(&v));
+    let on = |name: &str| body(event(name, json!({})), record(&uri, &cid_of(&v)));
+    let down = ok(&r, &m, &on("modEventTakedown")).await;
+    assert_eq!(down["subjectBlobCids"], json!([]));
+    let up = ok(&r, &m, &on("modEventReverseTakedown")).await;
+    assert_eq!(up["subjectBlobCids"], json!([]));
+    let stored: Vec<Vec<String>> = sqlx::query_scalar(
+        "SELECT subject_blob_cids FROM moderation_event
+         UNION ALL SELECT blob_cids FROM moderation_subject_status",
+    )
+    .fetch_all(&pool)
+    .await
+    .unwrap();
+    assert_eq!(stored, vec![vec![blob(31)]; 3], "kept as before");
+
+    // A report on it from before cairn kept open posts, and one on its
+    // author that names the takedown.
+    let (old, ev) = ReportFixture::new(&post).insert(&pool).await;
+    sqlx::query("DELETE FROM opened_post WHERE event_id = $1")
+        .bind(ev)
+        .execute(&pool)
+        .await
+        .unwrap();
+    let (on_account, _) = ReportFixture::new(&TestSubject::account(AUTHOR))
+        .insert(&pool)
+        .await;
+    sqlx::query("UPDATE report SET action_event_ids = ARRAY[$2::bigint] WHERE id = $1")
+        .bind(on_account)
+        .bind(down["id"].as_i64())
+        .execute(&pool)
+        .await
+        .unwrap();
+    let q = |s: &str| url::form_urlencoded::byte_serialize(s.as_bytes()).collect::<String>();
+    let asked = [
+        (moderation::QUERY_EVENTS, format!("subject={}", q(&uri))),
+        (moderation::GET_EVENT, format!("id={}", down["id"])),
+        (moderation::QUERY_STATUSES, format!("subject={}", q(&uri))),
+        (get_subjects::GET_SUBJECTS, format!("subjects={}", q(&uri))),
+        (reads::GET_REPORT, format!("id={old}")),
+        (reads::GET_REPORT, format!("id={on_account}")),
+        (
+            moderator_activity::QUERY_MODERATOR_ACTIVITY,
+            format!(
+                "moderator={ADMIN}&createdAfter=2020-01-01T00:00:00Z&createdBefore=2100-01-01T00:00:00Z"
+            ),
+        ),
+    ];
+    for open in [false, true] {
+        for (nsid, query) in &asked {
+            let (status, v) = e.get(nsid, query, Some(&m)).await;
+            assert_eq!(status, 200, "{nsid}: {v}");
+            let text = v.to_string();
+            assert!(text.contains("subjectBlobCids"), "{nsid}: {text}");
+            assert_eq!(text.contains(&blob(31)), open, "{nsid}: {text}");
+        }
+        EventFixture::new("modEventReport", &post)
+            .insert(&pool)
+            .await;
+    }
+    let again = ok(&r, &m, &on("modEventTakedown")).await;
+    assert_eq!(again["subjectBlobCids"], json!([blob(31)]));
+}
+
+/// Every event on a closed post answers alike for one cairn holds and one
+/// that no source serves.
+#[crate::testing::cairn_test]
+async fn an_event_on_a_closed_post_answers_the_same_held_or_not(pool: PgPool) {
+    let e = env(&pool).await;
+    let r = route(e.state.clone(), &pool, Mode::Community, true);
+    let m = e.member(MODERATOR, Role::Moderator).await;
+    let v = kryphocron_with_image(&blob(51));
+    VersionFixture::new(&TestSubject::kryphocron_post(AUTHOR, "3kheld"), &cid_of(&v))
+        .value(encode_block(&value_from_json(&v).unwrap()).unwrap())
+        .insert(&pool)
+        .await;
+    for (name, fields) in [
+        ("modEventComment", json!({"comment": "c"})),
+        (
+            "modEventLabel",
+            json!({"createLabelVals": ["parody"], "negateLabelVals": []}),
+        ),
+        ("modEventTakedown", json!({})),
+        ("modEventReverseTakedown", json!({})),
+    ] {
+        let mut answers = Vec::new();
+        for rkey in ["3kheld", "3knone"] {
+            let uri = format!("at://{AUTHOR}/{POST_PRIVATE}/{rkey}");
+            let b = body(event(name, fields.clone()), record(&uri, &cid_of(&v)));
+            let mut out = ok(&r, &m, &b).await;
+            out["id"] = Value::Null;
+            out["createdAt"] = Value::Null;
+            answers.push(out.to_string().replace(rkey, "KEY"));
+        }
+        assert_eq!(answers[0], answers[1], "{name}");
+    }
+}
+
+/// An event on a closed post that is no label, takedown or report is written
+/// and reads and stores nothing else. What follows on such a post still
+/// works: a label reads and stores it, though it is tracked by then, and so
+/// does a takedown, which its reversal lifts. The control: a public post is
+/// read as before.
+#[crate::testing::cairn_test]
+async fn only_a_label_or_a_takedown_reads_a_closed_post(pool: PgPool) {
+    let e = env(&pool).await;
+    let r = route(e.state.clone(), &pool, Mode::Community, true);
+    let m = e.member(MODERATOR, Role::Moderator).await;
+    let v = kryphocron_with_image(&blob(41));
+    *r.intake.index.answer.lock().unwrap() = Some(e5_version(&v));
+    let reads = || *r.intake.index.calls.lock().unwrap() + *r.intake.pds.get_calls.lock().unwrap();
+    let kept = async || {
+        count(
+            &pool,
+            "SELECT (SELECT count(*) FROM subject_snapshot) + (SELECT count(*) FROM report_snapshot)
+                  + (SELECT count(*) FROM subject_record_state)
+                  + (SELECT count(*) FROM stored_did_document)",
+        )
+        .await
+    };
+    let at = |rkey: &str| format!("at://{AUTHOR}/{POST_PRIVATE}/{rkey}");
+    let on = |rkey: &str, ev: Value| body(ev, record(&at(rkey), &cid_of(&v)));
+    let quiet = [
+        ("3kcomment", "modEventComment", json!({"comment": "c"})),
+        ("3ktag", "modEventTag", json!({"add": ["t"], "remove": []})),
+        ("3kack", "modEventAcknowledge", json!({})),
+        ("3kescalate", "modEventEscalate", json!({})),
+        ("3kmute", "modEventMute", json!({"durationInHours": 1})),
+        ("3kemail", "modEventEmail", json!({"subjectLine": "hello"})),
+        ("3kscore", "modEventPriorityScore", json!({"score": 5})),
+    ];
+    for (rkey, name, fields) in &quiet {
+        let out = ok(&r, &m, &on(rkey, event(name, fields.clone()))).await;
+        assert!(out["id"].is_i64(), "{name}: {out}");
+        assert_eq!((reads(), kept().await), (0, 0), "{name}");
+    }
+    let label = || {
+        event(
+            "modEventLabel",
+            json!({"createLabelVals": ["parody"], "negateLabelVals": []}),
+        )
+    };
+    let held = async |rkey: &str| -> i64 {
+        sqlx::query_scalar("SELECT count(*) FROM subject_snapshot WHERE uri = $1")
+            .bind(at(rkey))
+            .fetch_one(&pool)
+            .await
+            .unwrap()
+    };
+    ok(&r, &m, &on("3kcomment", label())).await;
+    assert_eq!(held("3kcomment").await, 1);
+    let signed = async |rkey: &str| -> Vec<(String, bool)> {
+        sqlx::query_as("SELECT val, neg FROM label WHERE uri = $1 ORDER BY id")
+            .bind(at(rkey))
+            .fetch_all(&pool)
+            .await
+            .unwrap()
+    };
+    let parody = |neg: bool| ("parody".to_owned(), neg);
+    assert_eq!(signed("3kcomment").await, [parody(false)]);
+    let off = event(
+        "modEventLabel",
+        json!({"createLabelVals": [], "negateLabelVals": ["parody"]}),
+    );
+    ok(&r, &m, &on("3kcomment", off)).await;
+    assert_eq!(signed("3kcomment").await, [parody(false), parody(true)]);
+    ok(&r, &m, &on("3knew", label())).await;
+    assert_eq!(held("3knew").await, 1);
+
+    ok(&r, &m, &on("3ktag", event("modEventTakedown", json!({})))).await;
+    assert_eq!(held("3ktag").await, 1);
+    assert_eq!(signed("3ktag").await, [("!takedown".to_owned(), false)]);
+    let applied = "SELECT count(*) FROM enforcement_outbox WHERE applied";
+    assert_eq!(count(&pool, applied).await, 2, "the record and its image");
+    ok(
+        &r,
+        &m,
+        &on("3ktag", event("modEventReverseTakedown", json!({}))),
+    )
+    .await;
+    assert_eq!(count(&pool, applied).await, 0);
+    assert_eq!(
+        crate::testing::fixtures::opened_posts(&pool).await,
+        Vec::new()
+    );
+
+    let before = reads();
+    ok(
+        &r,
+        &m,
+        &body(
+            event("modEventComment", json!({"comment": "c"})),
+            record(&pub_uri(), &cid_of(&v)),
+        ),
+    )
+    .await;
+    assert!(reads() > before, "a public post is read as before");
 }
 
 /// A label naming a blob its record does not name is `400

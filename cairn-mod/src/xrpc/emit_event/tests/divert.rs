@@ -310,3 +310,36 @@ async fn a_run_after_a_landed_commit_records_nothing_twice(pool: PgPool) {
         before
     );
 }
+
+/// A divert of a closed kryphocron post is refused before anything is read
+/// or sent, whether or not cairn holds the post; once a report opened it,
+/// its blobs go out.
+#[crate::testing::cairn_test]
+async fn a_closed_post_is_never_diverted(pool: PgPool) {
+    let e = env(&pool).await;
+    let m = e.member(MODERATOR, Role::Moderator).await;
+    let fake = Arc::new(FakeDiverter::default());
+    let r = divert_route(&e, &pool, Some(fake.clone()));
+    let v = kryphocron_with_image(&blob(5));
+    *r.intake.index.answer.lock().unwrap() = Some(e5_version(&v));
+    let held = TestSubject::kryphocron_post(AUTHOR, "3kheld");
+    VersionFixture::new(&held, &cid_of(&v))
+        .value(encode_block(&value_from_json(&v).unwrap()).unwrap())
+        .insert(&pool)
+        .await;
+    let absent = TestSubject::kryphocron_post(AUTHOR, "3knone");
+    for s in [&held, &absent] {
+        let err = emit(&r, &m, &divert_body(&s.uri().unwrap(), &v, &[blob(5)]))
+            .await
+            .unwrap_err();
+        assert_eq!(status_of(&err), (403, "NotRevealable".to_owned()));
+    }
+    assert!(fake.asked.lock().unwrap().is_empty());
+    assert_eq!(*r.intake.index.calls.lock().unwrap(), 0);
+    assert!(intents(&pool).await.is_empty());
+    EventFixture::new("modEventReport", &held)
+        .insert(&pool)
+        .await;
+    ok(&r, &m, &divert_body(&held.uri().unwrap(), &v, &[blob(5)])).await;
+    assert_eq!(*fake.asked.lock().unwrap(), [blob(5)]);
+}

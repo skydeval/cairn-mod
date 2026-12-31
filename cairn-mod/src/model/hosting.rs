@@ -18,8 +18,6 @@
 //!   and `hosting_reactivated_at`. An `identityEvent` sets
 //!   `hosting_updated_at`, and a tombstone `tombstoned` and
 //!   `hosting_deleted_at`.
-//! - **Not a reveal basis** ([`not_hosting_sql`]): a hosting event is
-//!   bookkeeping, so it never makes a kryphocron post revealable.
 
 #![deny(clippy::wildcard_enum_match_arm)]
 
@@ -32,17 +30,6 @@ use crate::model::subject::SubjectKind;
 
 /// The three hosting types' stored names.
 pub const HOSTING_ACTIONS: [&str; 3] = ["accountEvent", "identityEvent", "recordEvent"];
-
-/// `<alias>.action` is none of the hosting types (an alias of `""` is the
-/// bare column).
-pub fn not_hosting_sql(alias: &str) -> String {
-    let col = if alias.is_empty() {
-        "action".to_owned()
-    } else {
-        format!("{alias}.action")
-    };
-    format!("{col} NOT IN ('accountEvent', 'identityEvent', 'recordEvent')")
-}
 
 /// Whether `kind` is a hosting type.
 pub fn is_hosting(kind: EventType) -> bool {

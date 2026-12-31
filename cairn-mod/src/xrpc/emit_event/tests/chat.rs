@@ -175,9 +175,13 @@ async fn chat_subjects_take_ozones_keys(pool: PgPool) {
     let rows = crate::xrpc::moderation::event_rows_by_ids(&pool, &[id(&c1)])
         .await
         .unwrap();
-    let detail = crate::xrpc::moderation::event_subject(&e.state, &rows[0])
-        .await
-        .unwrap();
+    let detail = crate::xrpc::moderation::event_subject(
+        &e.state,
+        crate::model::opened::Reader::Worker,
+        &rows[0],
+    )
+    .await
+    .unwrap();
     assert_eq!(detail["$type"], "tools.ozone.moderation.defs#convoView");
     assert_eq!(detail["convoId"], "c1");
 }
@@ -259,6 +263,7 @@ async fn a_lossless_mod_tool_is_kept_and_served(pool: PgPool) {
     assert_eq!((bytes, json), (None, Some(tool.clone())));
     let page = crate::xrpc::moderation::query_events_page(
         &pool,
+        crate::model::opened::Reader::Worker,
         crate::model::labeler::PRIMARY,
         &crate::xrpc::moderation::Params::parse(Some("modTool=scorer")),
         crate::auth::privacy::Privacy::Shown,
@@ -546,6 +551,7 @@ async fn empty_convo_mutes_and_synthetic_uris(pool: PgPool) {
     ok(&r, &t, &body(report(), message("c2", "m2"))).await;
     let v = crate::xrpc::get_subjects::answer(
         &e.state,
+        crate::model::opened::Reader::Worker,
         &[
             format!("at://{AUTHOR}/chat.bsky.convo/c1"),
             format!("at://{AUTHOR}/chat.bsky.convo.message/m2"),

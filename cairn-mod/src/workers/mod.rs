@@ -3,6 +3,7 @@
 //!
 //! [`Worker`] is the snapshot worker: a list of named passes run in order
 //! every [`POLL_INTERVAL`]. [`snapshot`] is the report-snapshot retry pass,
+//! [`opened`] the climb from each reported post to the posts above it,
 //! [`e5_reread`] the E5 re-read and [`takedown_reread`] the takedown
 //! re-reads; the other passes (the re-index check, the blob check, the purge)
 //! register the same way. A pass logs its own failures; one failing pass
@@ -10,6 +11,7 @@
 
 pub mod e5_reread;
 pub mod hosting_events;
+pub mod opened;
 pub mod report_router;
 pub mod reverser;
 pub mod scheduler;

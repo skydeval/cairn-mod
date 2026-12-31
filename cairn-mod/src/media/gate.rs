@@ -2,14 +2,14 @@
 //!
 //! - `GET /ui/media/kryphocron/<did>/<cid>`: a decoded kryphocron post's media.
 //!   Served only to a member of the moderation team, for a CID that a stored
-//!   kryphocron-tier version of that DID references, held or decoded
+//!   version of an open kryphocron post of that DID references, held or decoded
 //!   ([`super::kryphocron::kryphocron_refs`]).
 //! - `GET /ui/media/public/<did>/<cid>`: served only for a CID that a stored
 //!   version of an `app.bsky.*` record of that DID references anywhere in
 //!   its value ([`public_refs`]). A `postPrivate` ref never qualifies.
 //! - `GET /ui/media/umbrae/<did>/<cid>`: an Umbrae post's media. Served only
 //!   to a member of the moderation team, for a CID that a stored version of
-//!   an Umbrae post by that DID references ([`umbrae_refs`]), and fetched
+//!   an open Umbrae post by that DID references ([`umbrae_refs`]), and fetched
 //!   from prism alone ([`umbrae_route`]).
 //!
 //! Order, on each: an HTTP/1.0 request is `505` with no body (a media body is
@@ -40,6 +40,7 @@ use super::umbrae_blobs::{UMBRAE_PREFIX, umbrae_refs};
 use super::{MediaRequest, PathKind};
 use crate::clients::hydration::MediaUrl;
 use crate::model::cid::BlobCid;
+use crate::model::opened::Reader;
 use crate::model::record::{Declared, blob_refs, decode_block};
 use crate::ui::UiState;
 use crate::ui::session;
@@ -227,10 +228,8 @@ pub async fn kryphocron_route(
         return refusal(StatusCode::NOT_FOUND);
     };
     let gate = async {
-        if !crate::auth::roles::on_moderation_team(&st.pool, &s.did).await? {
-            return Ok(None);
-        }
-        Ok::<_, sqlx::Error>(kryphocron_refs(&st.pool, &did).await?.remove(&cid))
+        let reader = Reader::Member(&s.did);
+        Ok::<_, sqlx::Error>(kryphocron_refs(&st.pool, reader, &did).await?.remove(&cid))
     };
     let r = match gate.await {
         Ok(Some(r)) => r,
@@ -299,7 +298,7 @@ pub async fn public_route(
 
 /// `GET /ui/media/umbrae/<did>/<cid>`: an Umbrae post's media. The
 /// kryphocron route's gate (a member of the moderation team), with the refs
-/// of the DID's stored Umbrae-post versions ([`umbrae_refs`]); `404` while
+/// of the stored versions of the DID's open Umbrae posts ([`umbrae_refs`]); `404` while
 /// Umbrae-post reads are off. Its one fetch is prism's `getUmbraeBlob`
 /// for a stored version that references the CID, the CID checked against
 /// the bytes and the type against the allowlist. A whole response: no
@@ -322,10 +321,8 @@ pub async fn umbrae_route(
         return refusal(StatusCode::NOT_FOUND);
     }
     let gate = async {
-        if !crate::auth::roles::on_moderation_team(&st.pool, &s.did).await? {
-            return Ok(None);
-        }
-        Ok::<_, sqlx::Error>(umbrae_refs(&st.pool, &did).await?.remove(&cid))
+        let reader = Reader::Member(&s.did);
+        Ok::<_, sqlx::Error>(umbrae_refs(&st.pool, reader, &did).await?.remove(&cid))
     };
     let uri = match gate.await {
         Ok(Some(u)) => u,

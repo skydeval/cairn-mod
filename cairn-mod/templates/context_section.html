@@ -1,15 +1,16 @@
 <section id="context" class="card context post-view">
 <h2>Context</h2>
-<h3>Parent, root and quoted post</h3>
-{% if refs.is_empty() %}<p class="empty">None in the versions cairn holds.</p>{% endif %}
+{% if capture %}{% include "capture_form.html" %}
+{% endif %}<h3>Posts above it</h3>
+{% if above.posts.is_empty() && above.note.is_empty() %}<p class="empty">No post above it is open.</p>{% endif %}
+<div class="thread">
+{% let slot = above.slot %}{% let earlier = above.earlier.as_str() %}{% let note = above.note %}{% include "thread_earlier.html" %}
+{% for a in above.posts %}{% include "post_compact.html" %}{% endfor %}
+</div>
+{% if !refs.is_empty() %}<h3>{{ title }}</h3>
 {% for e in refs %}<div class="context-post context-ref">
 <p class="context-rel muted">{{ e.relation }}{% if !e.cid.is_empty() %} · CID {{ e.cid }}{% endif %} · in version {{ e.versions.join(", ") }}</p>
-{% if e.html.is_empty() %}<p class="listed-ref"><a href="{{ e.href }}">{{ e.uri }}</a>{% if !e.capture %} · not captured by cairn{% endif %}</p>
-{% if e.capture %}{% let relation = e.relation %}{% include "capture_form.html" %}{% endif %}{% else %}{{ e.html|safe }}{% endif %}
+{{ e.html|safe }}
 </div>
-{% endfor %}
-<h3>Direct replies</h3>
-<div hx-target="this" hx-get="{{ replies }}" hx-trigger="load" hx-swap="innerHTML"></div>
-<h3>Quoting posts</h3>
-<div hx-target="this" hx-get="{{ quotes }}" hx-trigger="load" hx-swap="innerHTML"></div>
+{% endfor %}{% endif %}
 </section>

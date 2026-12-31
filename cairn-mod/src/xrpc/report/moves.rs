@@ -45,6 +45,7 @@ use crate::db::OrderedTx;
 use crate::error::{Error, XrpcError};
 use crate::intake::tx_error;
 use crate::model::events::mod_tool;
+use crate::model::opened::Reader;
 use crate::model::queues::QueueAccess;
 use crate::model::reports::router::{
     enabled_queues, insert_routing_note, load_account_tags, parse_mod_tool, resolve_assignment,
@@ -395,7 +396,9 @@ pub async fn reassign_queue(
             .await?
             .ok_or_else(XrpcError::internal)?;
         let privacy = crate::auth::privacy::Privacy::of(Some(role));
-        Ok::<_, Error>(json!({"report": report_view(&st, &row, Some(privacy)).await?}))
+        Ok::<_, Error>(
+            json!({"report": report_view(&st, Reader::Member(&did), &row, Some(privacy)).await?}),
+        )
     }
     .await;
     match r {

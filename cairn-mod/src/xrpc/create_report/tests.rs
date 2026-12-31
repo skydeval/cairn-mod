@@ -79,6 +79,11 @@ async fn a_report_is_answered_as_ozone_answers_it(pool: PgPool) {
         .await
         .unwrap();
     assert_eq!(status, "matched");
+    assert_eq!(
+        crate::testing::fixtures::opened_posts(&pool).await,
+        [(id, priv_uri(), "reported".to_owned())],
+        "the report opens its post"
+    );
 }
 
 /// A moderation labeler with no kryphocron

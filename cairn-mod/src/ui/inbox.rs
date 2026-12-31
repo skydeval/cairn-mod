@@ -50,6 +50,7 @@ use super::{UiState, csrf_field, csrf_refusal, no_store, page, render, see_other
 use crate::error::{Error, XrpcError};
 use crate::model::inbox::appeal::{APPEALABLE_SQL, INBOX_APPEAL_REASON};
 use crate::model::inbox::inbox_appeal::NSID as APPEAL_NSID;
+use crate::model::opened::{self, Reader};
 use crate::model::subject::Subject;
 use crate::xrpc::inbox::subjects::{Ctx, detail, list_page};
 use crate::xrpc::inbox::{InboxLabeler, notifications, reports, status};
@@ -314,8 +315,19 @@ fn enforcement_words(e: &Value) -> (String, String) {
 }
 
 /// A kryphocron post's clear fields from its newest stored snapshot:
-/// the compat serializer's, so the gated fields never reach the page.
-async fn clear_fields(conn: &mut PgConnection, uri: &str) -> Result<Vec<FieldLine>, sqlx::Error> {
+/// the compat serializer's, so the gated fields never reach the page. None
+/// for a post `member` may not read.
+async fn clear_fields(
+    conn: &mut PgConnection,
+    member: &str,
+    uri: &str,
+) -> Result<Vec<FieldLine>, sqlx::Error> {
+    if !opened::may_read_among(&mut *conn, Reader::Member(member), &[uri])
+        .await?
+        .has(uri)
+    {
+        return Ok(Vec::new());
+    }
     let block: Option<Vec<u8>> = sqlx::query_scalar(
         "SELECT value_cbor FROM subject_snapshot WHERE uri = $1
          ORDER BY observed_at DESC, id DESC LIMIT 1",
@@ -547,7 +559,7 @@ impl InboxView {
             let parsed = super::subject::parse_subject(&subject);
             let kryphocron = parsed.as_ref().is_some_and(Subject::is_kryphocron_post);
             let clear = if kryphocron {
-                clear_fields(&mut conn, &subject).await?
+                clear_fields(&mut conn, member, &subject).await?
             } else {
                 Vec::new()
             };

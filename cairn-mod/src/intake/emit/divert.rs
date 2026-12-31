@@ -5,7 +5,9 @@
 //! would refuse the divert or its follow-up takedown with runs first:
 //!
 //! 1. **Checks before anything is sent**: `[blob_divert]` configured, a
-//!    record subject, then the follow-up takedown's whole prelude (the
+//!    record subject, one the caller may read (`403 NotRevealable` for a
+//!    kryphocron post no report opened, [`crate::model::opened`]: its media
+//!    would go to an outside service), then the follow-up takedown's whole prelude (the
 //!    labeler route, the label hold and signer, scope on the takedown's
 //!    punitive path, the lock-free prechecks of both events, the protected
 //!    tags), but not the "already taken down" check: a taken-down record
@@ -131,6 +133,13 @@ where
         ) else {
             return Err(XrpcError::invalid_request("Invalid subject type"));
         };
+        if !self.open_to_caller(ev).await? {
+            return Err(XrpcError::new(
+                axum::http::StatusCode::FORBIDDEN,
+                "NotRevealable",
+                Some(opened::CLOSED_WORDS),
+            ));
+        }
         let did = ev.subject.did();
         let mut td = follow_up(ev);
         check_umbrae(&td, None, self.config.prism.umbrae_posts)?;

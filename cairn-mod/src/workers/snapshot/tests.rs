@@ -274,41 +274,55 @@ fn the_refresh_gate_allows_one_read_per_five_minutes() {
     assert!(r.take("at://b"));
 }
 
-/// The thread above a reported post: its parent, not yet held, is read and
-/// stored; a held parent is not read again; the walk stops at two posts and
-/// at a post that replies to nothing.
+/// The posts above a reported public post: its parent, not yet held, is read
+/// and stored; a held parent is not read again; the walk stops at a post that
+/// replies to nothing. A kryphocron parent is never read, and a reported
+/// kryphocron post reads nothing here.
 #[crate::testing::cairn_test]
-async fn the_ancestors_of_a_reported_post_are_captured(pool: PgPool) {
+async fn the_public_ancestors_of_a_reported_public_post_are_captured(pool: PgPool) {
     use crate::testing::fixtures::{TestSubject, VersionFixture};
     let h = intake(&pool, scoped(Mode::Community));
     let author = crate::intake::tests::AUTHOR;
-    let parent = format!("at://{author}/{POST_PRIVATE}/3kparent");
-    let strong = |u: &str| serde_json::json!({"uri": u, "cid": cid_of(&pv(9))});
-    let mut reported = pv(1);
-    reported["reply"] = serde_json::json!({"parent": strong(&parent), "root": strong(&parent)});
-    let block = check_version_block(&reported);
-    VersionFixture::new(
-        &TestSubject::kryphocron_post(author, "3kp"),
-        &cid_of(&reported),
-    )
-    .value(block)
-    .insert(&pool)
-    .await;
-    // The parent replies to nothing: one post read, and the walk ends.
-    let parent_value = pv(2);
-    *h.index.answer.lock().unwrap() = Some(e5_version(&parent_value));
-    assert_eq!(h.capture_ancestors(&priv_uri()).await.unwrap(), 1);
-    assert_eq!(live_cid(&pool, &parent).await, Some(cid_of(&parent_value)));
-    let held: i64 = sqlx::query_scalar("SELECT count(*) FROM subject_snapshot WHERE uri = $1")
-        .bind(&parent)
-        .fetch_one(&pool)
-        .await
-        .unwrap();
-    assert_eq!(held, 1);
+    let public = |rkey: &str| format!("at://{author}/app.bsky.feed.post/{rkey}");
+    let reply = |collection: &str, parent: &str| {
+        let r = serde_json::json!({"uri": parent, "cid": cid_of(&pv(9))});
+        let mut v = value(collection, 1);
+        v["reply"] = serde_json::json!({"parent": r, "root": r});
+        v
+    };
+    for (subject, parent) in [
+        (
+            TestSubject::public_post(author, "3kpub"),
+            public("3kparent"),
+        ),
+        (
+            TestSubject::public_post(author, "3kunder"),
+            format!("at://{author}/{POST_PRIVATE}/3kclosed"),
+        ),
+        (
+            TestSubject::kryphocron_post(author, "3kp"),
+            public("3kother"),
+        ),
+    ] {
+        let v = reply(subject.record_path.split('/').next().unwrap(), &parent);
+        VersionFixture::new(&subject, &cid_of(&v))
+            .value(check_version_block(&v))
+            .insert(&pool)
+            .await;
+    }
+    *h.index.answer.lock().unwrap() = Some(e5_version(&value("app.bsky.feed.post", 2)));
+    assert_eq!(h.capture_ancestors(&public("3kpub")).await.unwrap(), 1);
+    assert!(live_cid(&pool, &public("3kparent")).await.is_some());
     // Held now: not read again.
-    let calls = *h.index.calls.lock().unwrap();
+    assert_eq!(h.capture_ancestors(&public("3kpub")).await.unwrap(), 0);
+    assert_eq!(h.index.uris.lock().unwrap().len(), 1);
+    assert_eq!(h.capture_ancestors(&public("3kunder")).await.unwrap(), 0);
     assert_eq!(h.capture_ancestors(&priv_uri()).await.unwrap(), 0);
-    assert_eq!(*h.index.calls.lock().unwrap(), calls);
+    assert_eq!(
+        h.index.uris.lock().unwrap().len(),
+        1,
+        "nothing more was read"
+    );
 }
 
 fn check_version_block(v: &serde_json::Value) -> Vec<u8> {

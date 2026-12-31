@@ -21,9 +21,9 @@
 </section></div>
 {% else if card.key == "thread" %}<div class="layout-card" data-sort-item data-sort-id="thread" data-sort-label="{{ card.label }}"><section class="card thumb-fold-card">
 {% include "layout_grip.html" %}<details class="thumb-fold thumb-thread"><summary>Thread{% if let Some(p) = view.post %}{% if !p.ancestors.is_empty() %} <span class="muted">({{ p.ancestors.len() }} above)</span>{% endif %}{% endif %}</summary>
-{% match view.post %}{% when Some with (p) %}{% if !p.is_record %}<p class="empty muted">This case is about an account, so there is no thread.</p>{% else if p.ancestors.is_empty() %}<p class="empty muted">cairn captured no posts above this one.</p>{% else %}<div class="thread">
+{% match view.post %}{% when Some with (p) %}{% if !p.is_record %}<p class="empty muted">This case is about an account, so there is no thread.</p>{% else if !p.closed.is_empty() %}<p class="post-closed muted">{{ p.closed }}</p>{% else if p.ancestors.is_empty() && p.thread_note.is_empty() %}<p class="empty muted">cairn captured no posts above this one.</p>{% else %}<div class="thread">
 <p class="thread-lead muted">The conversation above it, as cairn captured it</p>
-{% for a in p.ancestors %}{% include "post_compact.html" %}{% endfor %}
+{% let slot = "post" %}{% let earlier = p.earlier.as_str() %}{% let note = p.thread_note %}{% include "thread_earlier.html" %}{% for a in p.ancestors %}{% include "post_compact.html" %}{% endfor %}
 </div>{% endif %}{% when None %}<p class="empty muted">cairn captured no posts above this one.</p>{% endmatch %}
 </details>
 </section></div>

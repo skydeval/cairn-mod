@@ -195,17 +195,23 @@ async fn routing_cases(pool: PgPool) {
     let unmatched = report_on(&pool, &TestSubject::account(PLAIN), REASON_OTHER).await;
 
     let mut tx = OrderedTx::begin(&pool).await.unwrap();
+    const SNAPSHOT_SCANS: &str =
+        "SELECT coalesce(sum(coalesce(seq_scan, 0) + coalesce(idx_scan, 0)), 0)::bigint
+         FROM pg_stat_xact_user_tables
+         WHERE relname LIKE '%snapshot%' OR relname = 'stored_did_document'";
+    // The counters may still hold this connection's earlier transactions
+    // (filing a report reads the versions held).
+    let before: i64 = sqlx::query_scalar(SNAPSHOT_SCANS)
+        .fetch_one(tx.conn())
+        .await
+        .unwrap();
     let out = materialize_batch(&mut tx, SERVICE).await.unwrap();
     // No snapshot table was read in the routing transaction (its own
     // counters; the event table's show the counters work).
-    let snapshot_scans: i64 = sqlx::query_scalar(
-        "SELECT coalesce(sum(coalesce(seq_scan, 0) + coalesce(idx_scan, 0)), 0)::bigint
-         FROM pg_stat_xact_user_tables
-         WHERE relname LIKE '%snapshot%' OR relname = 'stored_did_document'",
-    )
-    .fetch_one(tx.conn())
-    .await
-    .unwrap();
+    let snapshot_scans: i64 = sqlx::query_scalar(SNAPSHOT_SCANS)
+        .fetch_one(tx.conn())
+        .await
+        .unwrap();
     let event_scans: i64 = sqlx::query_scalar(
         "SELECT (coalesce(seq_scan, 0) + coalesce(idx_scan, 0))::bigint
          FROM pg_stat_xact_user_tables WHERE relname = 'moderation_event'",
@@ -214,7 +220,10 @@ async fn routing_cases(pool: PgPool) {
     .await
     .unwrap();
     tx.commit().await.unwrap();
-    assert_eq!(snapshot_scans, 0, "no snapshot read on the routing path");
+    assert_eq!(
+        snapshot_scans, before,
+        "no snapshot read on the routing path"
+    );
     assert!(event_scans > 0, "the counters record this transaction");
     assert_eq!(
         out,

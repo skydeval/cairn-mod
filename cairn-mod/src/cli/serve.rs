@@ -709,7 +709,7 @@ pub async fn serve_with<M, I>(
 ) -> ExitCode
 where
     M: MembershipSource + 'static,
-    I: IndexSource + crate::clients::prism::e5::KryphocronListing + 'static,
+    I: IndexSource + 'static,
 {
     let keys: StartKeys = keys.into();
     // The UI's OAuth client key: the same file rules as the signing key;
@@ -807,7 +807,7 @@ async fn serve_held<M, I>(
 ) -> ExitCode
 where
     M: MembershipSource + 'static,
-    I: IndexSource + crate::clients::prism::e5::KryphocronListing + 'static,
+    I: IndexSource + 'static,
 {
     let url = &loaded.config.database.url.0;
     let mut tasks = AbortAll::default();
@@ -1750,6 +1750,7 @@ where
             }
         })
     });
+    let (opened_intake, opened_e5) = (intake.clone(), background_e5.clone());
     // The E5 re-read, on the same background class.
     worker.register("e5_reread", move || {
         let intake = intake.clone();
@@ -1764,6 +1765,23 @@ where
         })
     });
     let worker_task = tokio::spawn(worker.run(POLL_INTERVAL));
+    // The posts above each reported kryphocron or Umbrae post, on the
+    // background E5 class, in a task of its own: a slow source in another
+    // pass does not hold up a report's thread.
+    let mut opened = Worker::new();
+    opened.register("opened_posts", move || {
+        let intake = opened_intake.clone();
+        let index = opened_e5.clone();
+        Box::pin(async move {
+            if let Err(e) = intake.opened_pass(&index).await {
+                tracing::warn!(
+                    event = "opened_pass_failed",
+                    error = %crate::error::Error::from(e)
+                );
+            }
+        })
+    });
+    let opened_task = tokio::spawn(opened.run(crate::workers::opened::EVERY));
     let purge_check_task = tokio::spawn(purge_checks.run(POLL_INTERVAL));
     let blob_check_task = tokio::spawn(blob_checks.run(POLL_INTERVAL));
     // Hosting events from the relay log: the worker, each of whose passes
@@ -1951,6 +1969,7 @@ where
     tasks.add(&doc_task);
     tasks.add(&sweeper_task);
     tasks.add(&worker_task);
+    tasks.add(&opened_task);
     tasks.add(&purge_check_task);
     tasks.add(&blob_check_task);
     tasks.add(&pusher_task);
@@ -1990,6 +2009,7 @@ where
     doc_task.abort();
     sweeper_task.abort();
     worker_task.abort();
+    opened_task.abort();
     purge_check_task.abort();
     blob_check_task.abort();
     pusher_task.abort();
@@ -2097,17 +2117,6 @@ mod tests {
     impl IndexSource for NoIndex {
         async fn get_record_versions(&self, _uri: &str) -> IndexAnswer {
             IndexAnswer::NotFound { degraded: false }
-        }
-    }
-
-    impl crate::clients::prism::e5::KryphocronListing for NoIndex {
-        async fn list_kryphocron_posts(
-            &self,
-            _by: &crate::clients::prism::e5::ListBy,
-            _limit: u8,
-            _cursor: Option<&str>,
-        ) -> crate::clients::prism::e5::ListAnswer {
-            crate::clients::prism::e5::ListAnswer::Failed("no listing".into())
         }
     }
 

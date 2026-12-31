@@ -18,9 +18,9 @@
 //!   are hidden is no case at all, and choosing a hidden queue is
 //!   `QueueNotFound`, as on the Reports screen;
 //! - a kryphocron post's text and media come from the Post card's builder
-//!   ([`preview`]), so they are decoded only for a member of the moderation
-//!   team ([`preview::Viewing`]); anyone else gets [`preview::NOT_SHOWN`]
-//!   and no media. An Umbrae post's come the same way, from the
+//!   ([`preview`]), only once a report opened it and only for a member of the
+//!   moderation team ([`preview::Viewing::closed`]); any other shows the words
+//!   for a closed post and no media. An Umbrae post's come the same way, from the
 //!   versions cairn holds as Umbrae's rules read them, its media through the
 //!   Umbrae media path; an Umbrae repost's are those of the post it reposts
 //!   ([`preview::reposted_post`]), and with no version held its excerpt is
@@ -246,9 +246,9 @@ pub struct CaseSummary {
     pub account_did: String,
     /// Name and avatar from the stored profile.
     pub author: Author,
-    /// The first [`EXCERPT_CHARS`] characters of the post's text, a
-    /// kryphocron post's only where the member reads kryphocron posts; else
-    /// empty, or [`preview::NOT_SHOWN`].
+    /// The first [`EXCERPT_CHARS`] characters of the post's text; what shows
+    /// in its place for a post the member may not read
+    /// ([`preview::Viewing::closed`]); else empty.
     pub excerpt: String,
     /// The most common reason, short ("spam").
     pub top_reason: String,
@@ -319,6 +319,9 @@ pub struct ThreadRef {
 pub struct Case {
     /// Its summary.
     pub summary: CaseSummary,
+    /// The event of the report actions post to: a kryphocron or Umbrae
+    /// post's thread is the one it opened.
+    pub anchor_event: i64,
     /// Its reports, oldest first.
     pub reports: Vec<CaseReport>,
     /// The selected labeler's labels in force on the subject.
@@ -584,9 +587,6 @@ pub(crate) fn what(subject: &Subject) -> &'static str {
 }
 
 fn excerpt_of(card: &preview::PostCard) -> String {
-    if card.hidden {
-        return preview::NOT_SHOWN.to_owned();
-    }
     if card.refused {
         return preview::REFUSED.to_owned();
     }
@@ -603,9 +603,6 @@ fn excerpt_of(card: &preview::PostCard) -> String {
 }
 
 fn media_of(card: &preview::PostCard) -> Vec<MediaRef> {
-    if card.hidden {
-        return Vec::new();
-    }
     card.images
         .iter()
         .map(|m| (m, false))
@@ -624,13 +621,16 @@ fn media_of(card: &preview::PostCard) -> Vec<MediaRef> {
 pub(crate) async fn content(
     conn: &mut PgConnection,
     subject: &Subject,
-    viewing: Viewing,
+    viewing: Viewing<'_>,
 ) -> Result<(Author, String, Vec<MediaRef>), sqlx::Error> {
     let did = subject.did();
     match subject.kind() {
         SubjectKind::Record(r) => {
             let uri = format!("at://{did}/{}", r.path());
             let t = preview::compact(conn, &uri, viewing).await?;
+            if !t.closed.is_empty() {
+                return Ok((t.author, t.closed.to_owned(), Vec::new()));
+            }
             let (excerpt, media) = t
                 .post
                 .as_ref()
@@ -642,11 +642,15 @@ pub(crate) async fn content(
         // reposter's card. The subject's DID is the `<author>` segment.
         SubjectKind::Umbrae(h) => {
             let mut t = preview::compact_by(conn, h.as_bind(), did, viewing).await?;
-            if viewing.decode
+            if t.closed.is_empty()
                 && h.kind() == Some(UmbraeKind::Repost)
                 && let Some(post) = preview::reposted_post(conn, h.as_bind()).await?
             {
-                t.post = preview::compact(conn, &post, viewing).await?.post;
+                let of = preview::compact(conn, &post, viewing).await?;
+                (t.post, t.closed) = (of.post, of.closed);
+            }
+            if !t.closed.is_empty() {
+                return Ok((t.author, t.closed.to_owned(), Vec::new()));
             }
             let (excerpt, media) = t.post.as_ref().map_or_else(
                 || (preview::NO_COPY.to_owned(), Vec::new()),
@@ -1099,29 +1103,28 @@ impl Case {
         let panel = ActionPanel::gather(pool, cfg, &seated, &g.subject).await?;
         let mut conn = pool.acquire().await?;
         let viewing = Viewing::of(&mut conn, v.did).await?;
+        let event_id = g
+            .reports
+            .iter()
+            .find(|r| r.id == summary.anchor_report)
+            .map_or(0, |r| r.event_id);
         let post = if matches!(
             g.subject.kind(),
             SubjectKind::Record(_) | SubjectKind::Umbrae(_)
         ) {
-            let event_id = g
-                .reports
-                .iter()
-                .find(|r| r.id == summary.anchor_report)
-                .map_or(0, |r| r.event_id);
             let reported: Option<Option<String>> =
                 sqlx::query_scalar("SELECT reported_cid FROM report_snapshot WHERE event_id = $1")
                     .bind(event_id)
                     .fetch_optional(&mut *conn)
                     .await?;
             let view = super::subject::SubjectView::default();
-            let mut p = preview::gather(
-                &mut conn,
-                &g.subject,
-                &view,
-                reported.flatten().as_deref(),
-                viewing,
-            )
-            .await?;
+            let reported = reported.flatten();
+            let reported = preview::Reported {
+                event: event_id,
+                cid: reported.as_deref(),
+            };
+            let mut p =
+                preview::gather(&mut conn, &g.subject, &view, Some(reported), viewing).await?;
             p.labels.clone_from(&panel.negations);
             Some(p)
         } else {
@@ -1136,6 +1139,7 @@ impl Case {
         let story = story_of(pool, g.key.labeler_id, &g, &summary, now).await?;
         Ok(Some(Self {
             labels_in_force: panel.negations.clone(),
+            anchor_event: event_id,
             summary,
             reports,
             post,

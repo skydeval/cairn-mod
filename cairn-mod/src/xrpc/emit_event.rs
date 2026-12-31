@@ -66,7 +66,7 @@ use serde_json::Value;
 use super::AppState;
 use super::create_report::parse_subject;
 use super::input::{DEFAULT_JSON_LIMIT, read_json};
-use super::moderation::{event_rows_by_ids, event_view};
+use super::moderation::{event_rows_by_ids, event_views};
 use crate::auth::privacy::Privacy;
 #[cfg(test)]
 use crate::auth::roles::Role;
@@ -80,6 +80,7 @@ use crate::intake::{AuthorResolver, Intake};
 use crate::model::events::{Event, EventType, mod_tool};
 use crate::model::label_values::LabelValues;
 use crate::model::labeler::Live;
+use crate::model::opened::Reader;
 use crate::model::reasons::ReasonList;
 use crate::model::reports::{check_no_nul, check_no_nul_all};
 use crate::model::scope::MembershipSource;
@@ -784,6 +785,7 @@ where
 {
     let deadline = RequestBudget::start().deadline();
     let (mut ev, role) = admit_event(&st, headers, body).await?;
+    let caller = ev.created_by.clone();
     // The event belongs to the origin's labeler's case
     // space and is signed by its identity for the subject.
     ev.labeler_id = st.app.origin.labeler_id;
@@ -796,7 +798,15 @@ where
         .map_err(|e| crate::error::Error::from(e).to_xrpc())?;
     // The answer is an event view like any other: the caller's own email's
     // body only with `privacy.view`.
-    rows.first()
-        .map(|r| event_view(r, Privacy::of(Some(role))))
-        .ok_or_else(XrpcError::internal)
+    event_views(
+        &pool,
+        Reader::Member(&caller),
+        &rows,
+        Privacy::of(Some(role)),
+    )
+    .await
+    .map_err(|e| crate::error::Error::from(e).to_xrpc())?
+    .into_iter()
+    .next()
+    .ok_or_else(XrpcError::internal)
 }

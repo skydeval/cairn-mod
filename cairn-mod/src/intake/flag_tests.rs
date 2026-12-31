@@ -261,6 +261,11 @@ async fn an_umbrae_post_is_flagged_as_its_authors_account(pool: PgPool) {
         (event_id, stored.as_str()),
         (done.report_event, uri.as_str())
     );
+    // The report opened it, by its evidence; the escalation did not.
+    assert_eq!(
+        crate::testing::fixtures::opened_posts(&pool).await,
+        [(done.report_event, uri.clone(), "evidence".to_owned())]
+    );
     // E5 alone read the post, by POST.
     assert_eq!(h.index.umbrae_calls.lock().unwrap().len(), 1);
 }

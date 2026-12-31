@@ -326,6 +326,13 @@ pub fn caller_blob_cids(
     Ok(out.into_iter().collect())
 }
 
+/// `400 BlobNotInRecord`: also the one answer for any media CID named on a
+/// post the caller may not read ([`crate::model::opened`]), whether or not
+/// the post has it.
+pub fn blob_not_in_record() -> XrpcError {
+    XrpcError::bad_request("BlobNotInRecord", NOT_IN_RECORD)
+}
+
 /// Check the caller's canonical `cids` against the record's covered set, in
 /// the event transaction before the event is written.
 ///
@@ -342,7 +349,7 @@ pub fn check_caller_cids(cids: &[String], covered: &CoveredSet) -> Result<(), Xr
         return Err(XrpcError::bad_request("RecordNotRead", NOT_READ));
     }
     if cids.iter().any(|c| !covered.cids.contains(c)) {
-        return Err(XrpcError::bad_request("BlobNotInRecord", NOT_IN_RECORD));
+        return Err(blob_not_in_record());
     }
     Ok(())
 }

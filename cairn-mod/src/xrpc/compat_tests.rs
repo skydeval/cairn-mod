@@ -296,6 +296,109 @@ async fn no_compat_answer_carries_kryphocron_content(pool: PgPool) {
     assert!(body.contains(NOTE));
 }
 
+/// Blank the ids and times in `v`, at every depth.
+fn unstamp(v: &mut Value) {
+    match v {
+        Value::Object(m) => {
+            for (k, x) in m {
+                if k == "id" || k.ends_with("At") {
+                    *x = Value::Null;
+                } else {
+                    unstamp(x);
+                }
+            }
+        }
+        Value::Array(a) => a.iter_mut().for_each(unstamp),
+        Value::Null | Value::Bool(_) | Value::Number(_) | Value::String(_) => {}
+    }
+}
+
+/// A kryphocron post nobody reported answers as one cairn does not hold: the
+/// same words for one held and one not, on every method that shows a
+/// record, an event or a case, after a takedown and its reversal too. A
+/// report opens it.
+#[crate::testing::cairn_test]
+async fn a_closed_post_answers_as_one_not_held(pool: PgPool) {
+    let e = env(&pool).await;
+    seed(&pool).await;
+    let t = e
+        .member(
+            "did:plc:triagezaaaaaaaaaaaaaaaaa",
+            crate::auth::roles::Role::Triage,
+        )
+        .await;
+    let held = TestSubject::kryphocron_post(AUTHOR, "zzheld");
+    let absent = TestSubject::kryphocron_post(AUTHOR, "zznone");
+    version(&pool, &held, &text_post()).await;
+    let mut answers = Vec::new();
+    for s in [&held, &absent] {
+        let uri = s.uri().unwrap();
+        // The same history: cairn acted on both.
+        let ev = EventFixture::new("modEventAcknowledge", s)
+            .insert(&pool)
+            .await;
+        // A takedown lists the media of what cairn holds, on both the event
+        // and the case.
+        let cids: &[&str] = if s.record_path == held.record_path {
+            &["bafkheldblob"]
+        } else {
+            &[]
+        };
+        let mut down = 0;
+        for action in ["modEventTakedown", "modEventReverseTakedown"] {
+            let id = EventFixture::new(action, s).insert(&pool).await;
+            sqlx::query("UPDATE moderation_event SET subject_blob_cids = $2 WHERE id = $1")
+                .bind(id)
+                .bind(cids)
+                .execute(&pool)
+                .await
+                .unwrap();
+            if down == 0 {
+                down = id;
+            }
+        }
+        add_status(&pool, s, None).await;
+        sqlx::query("UPDATE moderation_subject_status SET blob_cids = $2 WHERE record_path = $1")
+            .bind(&s.record_path)
+            .bind(cids)
+            .execute(&pool)
+            .await
+            .unwrap();
+        let mut all = String::new();
+        for (nsid, q) in [
+            (moderation::GET_RECORD, format!("uri={}", enc(&uri))),
+            (moderation::GET_RECORDS, format!("uris={}", enc(&uri))),
+            (
+                crate::xrpc::get_subjects::GET_SUBJECTS,
+                format!("subjects={}", enc(&uri)),
+            ),
+            (moderation::GET_EVENT, format!("id={ev}")),
+            (moderation::GET_EVENT, format!("id={down}")),
+            (moderation::QUERY_EVENTS, format!("subject={}", enc(&uri))),
+            (moderation::QUERY_STATUSES, format!("subject={}", enc(&uri))),
+        ] {
+            let (status, mut v) = e.get(nsid, &q, Some(&t)).await;
+            assert!(!v.to_string().contains("bafkheldblob"), "{nsid}: {v}");
+            unstamp(&mut v);
+            all.push_str(&format!("{nsid} {status} {v}\n"));
+        }
+        assert!(
+            all.contains("RecordNotFound") && all.contains("recordViewNotFound"),
+            "{all}"
+        );
+        assert!(!all.contains("cairnRedacted"), "{all}");
+        answers.push(all.replace(&s.record_path, "PATH"));
+    }
+    assert_eq!(answers[0], answers[1]);
+    EventFixture::new("modEventReport", &held)
+        .insert(&pool)
+        .await;
+    let q = format!("uri={}", enc(&held.uri().unwrap()));
+    let (status, v) = e.get(moderation::GET_RECORD, &q, Some(&t)).await;
+    assert_eq!(status, 200, "{v}");
+    assert!(v["value"]["cairnRedacted"].is_object(), "{v}");
+}
+
 #[crate::testing::cairn_test]
 async fn read_endpoints_write_nothing_and_admit_nothing(pool: PgPool) {
     let e = env(&pool).await;

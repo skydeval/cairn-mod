@@ -202,9 +202,11 @@ on a case, and pick an appearance; those are stored per member.
 - **Labels are signed** by their labeler's key. Moderation events, label
   actions and configuration changes are linked into a tamper-evident hash
   chain, one per labeler; `cairn admin audit verify` checks it.
-- **Kryphocron and Umbrae posts.** Every member of the moderation team can
-  read any such post cairn has captured. cairn stores the encoded record
-  and decodes it in memory when it shows it. Decoded content and media
+- **Kryphocron and Umbrae posts.** The moderation team can read such a
+  post once a report opens it: the reported post and the posts above it in
+  its thread. Any other stays closed on every screen, media path and API
+  answer, whether or not cairn holds a copy. cairn stores the encoded
+  record and decodes it in memory when it shows it. Decoded content and media
   bytes never reach disk: swap must be off or encrypted, cairn disables
   its own core dumps, and the proxy must not buffer the UI to disk.
 - **prism** is trusted to enforce labels and to answer membership and

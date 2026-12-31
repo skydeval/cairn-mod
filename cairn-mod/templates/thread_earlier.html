@@ -1,0 +1,1 @@
+{% if !earlier.is_empty() %}<div class="thread-earlier" hx-target="this" hx-swap="outerHTML"><button type="button" class="secondary" id="earlier-{{ slot }}" hx-get="{{ earlier }}">Show earlier posts</button></div>{% else if !note.is_empty() %}<p class="thread-end muted" id="earlier-{{ slot }}" tabindex="-1">{{ note }}</p>{% endif %}

@@ -1,0 +1,2 @@
+{% let slot = above.slot %}{% let earlier = above.earlier.as_str() %}{% let note = above.end() %}{% include "thread_earlier.html" %}
+{% for a in above.posts %}{% include "post_compact.html" %}{% endfor %}

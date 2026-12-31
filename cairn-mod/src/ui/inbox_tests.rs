@@ -8,6 +8,7 @@ use serde_json::json;
 use sqlx::PgPool;
 
 use super::inbox::{AUTHOR_CAN_STILL, FILED_AS_AUTHOR};
+use super::kryphocron_tests::file_report;
 use super::reports_tests::{TRIAGE, cbor, env, signed_in_as};
 use crate::auth::roles::Role;
 use crate::model::events::{Event, EventType, write_event};
@@ -71,6 +72,15 @@ async fn the_tab_shows_each_section_and_writes_nothing(pool: PgPool) {
     f.reporter = AUTHOR.into();
     let (rid, _) = f.insert(&pool).await;
 
+    // The post taken down is closed until someone reports it: none of its
+    // fields show.
+    let (_, html) = e.get(&tab(AUTHOR), &t).await;
+    assert!(html.contains(&kryphocron.uri().unwrap()), "{html}");
+    assert!(
+        !html.contains("<dt>createdAt</dt>") && !html.contains(GATED),
+        "{html}"
+    );
+    file_report(&pool, &kryphocron.uri().unwrap()).await;
     let before = crate::xrpc::compat_tests::fingerprint(&pool).await;
     let (status, html) = e.get(&tab(AUTHOR), &t).await;
     assert_eq!(status, 200, "{html}");

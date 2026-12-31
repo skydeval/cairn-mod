@@ -16,7 +16,8 @@
 //! - [`subject`]: the Subject screen;
 //! - [`actions`]: the Subject screen's action panels;
 //! - [`capture`]: capturing a kryphocron post cairn does not hold yet;
-//! - [`context`]: the Context section and the Kryphocron posts listing;
+//! - [`context`]: the Context section and the pages of an open post's
+//!   thread;
 //! - [`outbox`]: the Outbox screen and re-index note resolution;
 //! - [`labelers`]: Configure → Labelers, a labeler's pages and the
 //!   new-labeler wizard, under `/ui/configure/labelers`
@@ -82,8 +83,7 @@
 //! `POST /ui/subject/action`,
 //! `GET /ui/subject/suspension-warning`, `GET /ui/subject/strike-preview`,
 //! `POST /ui/subject/strike-retry`, `POST /ui/subject/reread`,
-//! `POST /ui/capture`, `GET /ui/context`,
-//! `GET /ui/kryphocron-posts`, `GET /ui/outbox`,
+//! `POST /ui/capture`, `GET /ui/thread-above`, `GET /ui/outbox`,
 //! `POST /ui/reindex-note/resolve`, `POST /ui/cdn/retry`, `GET /ui/configure`
 //! and the Link safety
 //! routes under `/ui/configure/safelink` ([`safelink`]), the media routes
@@ -828,11 +828,7 @@ fn routes(state: UiState) -> Router {
             axum::routing::post(actions::manual_reread),
         )
         .route(capture::CAPTURE_PATH, axum::routing::post(capture::capture))
-        .route(context::CONTEXT_PATH, get(context::context_listing))
-        .route(
-            context::KRYPHOCRON_POSTS_PATH,
-            get(context::kryphocron_posts),
-        )
+        .route(context::ABOVE_PATH, get(context::above))
         .route(labels::LABELS_PATH, get(labels::screen).post(labels::write))
         .route(outbox::OUTBOX_PATH, get(outbox::outbox))
         .route(outbox::RESOLVE_PATH, axum::routing::post(outbox::resolve))
@@ -1277,6 +1273,8 @@ mod kryphocron_tests;
 mod layout_tests;
 #[cfg(test)]
 mod media_tests;
+#[cfg(test)]
+mod open_rule_tests;
 #[cfg(test)]
 mod outbox_tests;
 #[cfg(test)]

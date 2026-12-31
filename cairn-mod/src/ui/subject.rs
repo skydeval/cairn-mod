@@ -7,6 +7,10 @@
 //! - the status row, the current labels (each marked public or kryphocron by
 //!   its labeler), the pending-negation or release note, and
 //!   the account's rows at its PDS targets or the label-only note;
+//! - for a kryphocron or Umbrae post no report opened
+//!   ([`crate::model::opened`]): what the team did and can do, and the words
+//!   for a closed post in place of everything read from a stored version, the
+//!   same whether or not cairn holds one;
 //! - for a record: the history of **what cairn captured**, newest
 //!   first, with CID, source, provenance, `observed_at`, the fallback mark
 //!   and the `e5_reread_due` note; for a kryphocron post each version
@@ -29,7 +33,8 @@
 //!
 //! **Refresh.** The panel's history section asks
 //! `GET /ui/subject/refresh?subject=…` on load and every 5 minutes (htmx):
-//! at most once per 5 minutes per subject ([`super::service::RefreshGate`])
+//! for a subject the member may read, at most once per 5 minutes per subject
+//! ([`super::service::RefreshGate`]),
 //! it runs a completed read of the subject's sources
 //! ([`super::service::UiService::refresh`]), then answers the panel. The
 //! compat read endpoints never fetch.
@@ -49,6 +54,7 @@ use serde_json::Value;
 use sqlx::PgConnection;
 
 use super::actions::{ActionPanel, ActionPanelTemplate};
+use super::preview::Viewing;
 use super::screens::{EventLine, event_line};
 use super::status::StatusView;
 use super::{UiState, no_store, page, render, signed_in};
@@ -56,6 +62,7 @@ use crate::config::PublicSource;
 use crate::error::Error;
 use crate::intake::wording::{Facts, SnapshotStatus, status_text};
 use crate::model::labeler::umbrae_gate;
+use crate::model::opened::{self, Reader};
 use crate::model::record::{decode_block, value_to_json};
 use crate::model::snapshot::takedown_reread;
 use crate::model::subject::{Enforceable, Pred, Subject, SubjectKind, SubjectType, sql};
@@ -336,6 +343,9 @@ pub struct SubjectView {
     pub is_record: bool,
     /// A kryphocron post.
     pub kryphocron: bool,
+    /// What shows in place of the versions of a post this member may not
+    /// read, or empty ([`super::preview::Viewing::closed`]).
+    pub closed: &'static str,
     /// The review state, or `none` with no status row.
     pub review: String,
     /// Taken down.
@@ -519,6 +529,16 @@ impl SubjectView {
             review: "none".to_owned(),
             ..Self::default()
         };
+        // Asked before anything of a post is read. A closed one is given no
+        // URI below, so no part can read its record.
+        let shown = match &uri {
+            Some(u) => {
+                let viewing = Viewing::of(&mut *conn, ctx.viewer).await?;
+                v.closed = viewing.closed(&mut *conn, u).await?;
+                v.closed.is_empty()
+            }
+            None => true,
+        };
         v.handle = sqlx::query_scalar::<_, Option<String>>(
             "SELECT handle FROM stored_did_document WHERE did = $1",
         )
@@ -584,11 +604,16 @@ impl SubjectView {
             );
         }
         if let (Some(u), SubjectKind::Record(r)) = (&uri, subject.kind()) {
-            record_parts(conn, subject, r.collection(), u, ctx, &mut v).await?;
+            if shown {
+                record_parts(conn, subject, r.collection(), u, ctx, &mut v).await?;
+            } else {
+                reports_of(conn, subject, u, ctx, None, &mut v).await?;
+            }
         }
         restore_parts(conn, subject, &mut v).await?;
-        hosting(conn, &did, uri.as_deref(), &mut v).await?;
-        v.views = views(conn, uri.as_deref()).await?;
+        let read = uri.as_deref().filter(|_| shown);
+        hosting(conn, &did, read, &mut v).await?;
+        v.views = views(conn, read).await?;
         Ok(v)
     }
 }
@@ -879,9 +904,117 @@ async fn record_parts(
         (Some(c), None) => format!("current version {c}"),
         (None, None) => "not yet read".to_owned(),
     };
+    let reported = reports_of(conn, subject, uri, ctx, Some((current, deleted_at)), v).await?;
 
-    // Reports, the versions they name, and their tickets:
-    // one joined read.
+    // The history: what cairn captured, newest first.
+    type Version = (
+        String,
+        String,
+        String,
+        bool,
+        Option<String>,
+        DateTime<Utc>,
+        Vec<u8>,
+        Option<String>,
+        Option<String>,
+        Option<String>,
+    );
+    let versions: Vec<Version> = sqlx::query_as(
+        "SELECT cid, source, provenance, e5_fallback, source_relay, observed_at, value_cbor,
+                commit_proof, commit_proof_reason, commit_proof_rev
+         FROM subject_snapshot WHERE uri = $1 ORDER BY observed_at DESC, id DESC",
+    )
+    .bind(uri)
+    .fetch_all(&mut *conn)
+    .await?;
+    for (cid, source, provenance, fallback, relay, observed, block, proof, reason, proof_rev) in
+        versions
+    {
+        let proof = super::relay_words::version_marker(
+            proof.as_deref(),
+            reason.as_deref(),
+            proof_rev.as_deref(),
+        );
+        let (fields, unreadable) = match version_fields(&collection, &block) {
+            Some((f, _)) => (f, false),
+            None => (Vec::new(), true),
+        };
+        let mut media = public_media(&collection, subject.did(), &block);
+        for m in &mut media {
+            if let Ok(cid) = crate::model::cid::BlobCid::parse(&m.cid)
+                && let Some(r) = crate::media::facts::row(&mut *conn, subject.did(), &cid).await?
+            {
+                m.facts = super::actions::media_facts(
+                    &mut *conn,
+                    Reader::Member(ctx.viewer),
+                    subject.did(),
+                    &cid,
+                    &r,
+                )
+                .await?;
+            }
+        }
+        v.versions.push(VersionLine {
+            media,
+            reported: reported.contains(&cid),
+            cid,
+            source,
+            provenance,
+            observed_at: when(observed),
+            fallback,
+            relay: relay.unwrap_or_default(),
+            proof,
+            fields,
+            unreadable,
+        });
+    }
+
+    // The capture before a takedown, shown only while a takedown of the
+    // record or its account stands.
+    let own = subject.status_key();
+    let k = own.pred("");
+    let stands: bool = k
+        .bind(
+            sqlx::query_scalar(&format!(
+                "SELECT EXISTS (SELECT 1 FROM moderation_subject_status
+                                WHERE did = $1 AND takendown AND (({}) OR ({})))",
+                sql::account_status_sql(""),
+                k.render(2)
+            ))
+            .bind(subject.did()),
+        )
+        .fetch_one(&mut *conn)
+        .await?;
+    if stands {
+        capture_lines(conn, uri, capture, capture_at, capture_pds, v).await?;
+    }
+    v.reread_note = takedown_reread::note(
+        conn,
+        uri,
+        subject.did(),
+        &collection,
+        ctx.public_sources,
+        ctx.relay_reachable,
+    )
+    .await?
+    .map(|n| n.text())
+    .unwrap_or_default();
+    Ok(())
+}
+
+/// The reports of the record `uri`, with the versions they name and their
+/// tickets: one joined read. `state` is the record's current version and when
+/// it was found deleted; without it (a closed post) no report says how its
+/// version compares with what cairn holds. Answers the CIDs reported.
+async fn reports_of(
+    conn: &mut PgConnection,
+    subject: &Subject,
+    uri: &str,
+    ctx: GatherCtx<'_>,
+    state: Option<(Option<String>, Option<DateTime<Utc>>)>,
+    v: &mut SubjectView,
+) -> Result<Vec<String>, sqlx::Error> {
+    let (current, deleted_at) = state.clone().unwrap_or_default();
     type Report = (
         i64,
         DateTime<Utc>,
@@ -948,6 +1081,9 @@ async fn record_parts(
             former: claimed_by.is_some() && !active,
             claimed_by: claimed_by.unwrap_or_default(),
         });
+        // How the read of the reported version went is not said of a closed
+        // post.
+        let status = status.filter(|_| state.is_some());
         let parsed = status.as_deref().and_then(SnapshotStatus::parse);
         let words = parsed
             .and_then(|s| {
@@ -983,94 +1119,7 @@ async fn record_parts(
             ticket,
         });
     }
-
-    // The history: what cairn captured, newest first.
-    type Version = (
-        String,
-        String,
-        String,
-        bool,
-        Option<String>,
-        DateTime<Utc>,
-        Vec<u8>,
-        Option<String>,
-        Option<String>,
-        Option<String>,
-    );
-    let versions: Vec<Version> = sqlx::query_as(
-        "SELECT cid, source, provenance, e5_fallback, source_relay, observed_at, value_cbor,
-                commit_proof, commit_proof_reason, commit_proof_rev
-         FROM subject_snapshot WHERE uri = $1 ORDER BY observed_at DESC, id DESC",
-    )
-    .bind(uri)
-    .fetch_all(&mut *conn)
-    .await?;
-    for (cid, source, provenance, fallback, relay, observed, block, proof, reason, proof_rev) in
-        versions
-    {
-        let proof = super::relay_words::version_marker(
-            proof.as_deref(),
-            reason.as_deref(),
-            proof_rev.as_deref(),
-        );
-        let (fields, unreadable) = match version_fields(&collection, &block) {
-            Some((f, _)) => (f, false),
-            None => (Vec::new(), true),
-        };
-        let mut media = public_media(&collection, subject.did(), &block);
-        for m in &mut media {
-            if let Ok(cid) = crate::model::cid::BlobCid::parse(&m.cid)
-                && let Some(r) = crate::media::facts::row(&mut *conn, subject.did(), &cid).await?
-            {
-                m.facts = super::actions::media_facts(&mut *conn, subject.did(), &cid, &r).await?;
-            }
-        }
-        v.versions.push(VersionLine {
-            media,
-            reported: reported.contains(&cid),
-            cid,
-            source,
-            provenance,
-            observed_at: when(observed),
-            fallback,
-            relay: relay.unwrap_or_default(),
-            proof,
-            fields,
-            unreadable,
-        });
-    }
-
-    // The capture before a takedown, shown only while a takedown of the
-    // record or its account stands.
-    let own = subject.status_key();
-    let k = own.pred("");
-    let stands: bool = k
-        .bind(
-            sqlx::query_scalar(&format!(
-                "SELECT EXISTS (SELECT 1 FROM moderation_subject_status
-                                WHERE did = $1 AND takendown AND (({}) OR ({})))",
-                sql::account_status_sql(""),
-                k.render(2)
-            ))
-            .bind(subject.did()),
-        )
-        .fetch_one(&mut *conn)
-        .await?;
-    if stands {
-        capture_lines(conn, uri, capture, capture_at, capture_pds, v).await?;
-    }
-    v.reread_note = takedown_reread::note(
-        conn,
-        uri,
-        subject.did(),
-        &collection,
-        ctx.public_sources,
-        ctx.relay_reachable,
-    )
-    .await?
-    .map(|n| n.text())
-    .unwrap_or_default();
-    Ok(())
+    Ok(reported)
 }
 
 async fn capture_lines(
@@ -1395,7 +1444,7 @@ pub struct SubjectTemplate<'a> {
     /// The action panels, rendered ([`super::actions::ActionPanelTemplate`]),
     /// outside the refreshed panel so a refresh never clears a form.
     pub actions: &'a str,
-    /// The Context or Kryphocron posts section
+    /// The Context section
     /// ([`super::context::section_for`]), rendered, or empty.
     pub reveal: &'a str,
     /// An account's inbox preview tab ([`super::inbox::inbox_link`]), or
@@ -1489,8 +1538,14 @@ pub(crate) async fn view_for(
         moderation::query_event_rows_with(&st.pool, labeler_id, &Params::from_pairs(p), ui).await?;
     let privacy = crate::auth::privacy::Privacy::of(Some(s.role));
     v.events = rows.iter().map(|r| event_line(r, privacy)).collect();
-    // Each record takedown's CDN invalidations, read by its event.
-    for e in v.events.iter_mut().filter(|e| e.kind == "Takedown") {
+    // Each record takedown's CDN invalidations, read by its event. A closed
+    // post's are not listed: there is one per blob its stored versions name.
+    let listed = v.closed.is_empty();
+    for e in v
+        .events
+        .iter_mut()
+        .filter(|e| listed && e.kind == "Takedown")
+    {
         e.cdn = crate::cdn::rows_of_event(&mut conn, e.id)
             .await?
             .iter()
@@ -1538,7 +1593,7 @@ pub async fn subject(
         if let Ok(
             t @ (super::manual::Typed::Record { .. } | super::manual::Typed::UmbraeLink { .. }),
         ) = super::manual::read(&q.subject)
-            && let Ok(Ok(found)) = super::manual::resolve(&st, t).await
+            && let Ok(Ok(found)) = super::manual::resolve(&st, &s.did, t).await
         {
             return no_store(super::see_other(&super::nav::subject_link(&found)));
         }
@@ -1593,11 +1648,10 @@ pub(crate) async fn screen_of(
         Ok(None) => actions,
         Err(e) => return Error::from(e).into_response(),
     };
-    let reveal =
-        match super::context::section_for(&st.pool, st.service.as_deref(), &s, &subject).await {
-            Ok(c) => c,
-            Err(e) => return e.into_response(),
-        };
+    let reveal = match super::context::section_for(&st.pool, &s, &subject, None).await {
+        Ok(c) => c,
+        Err(e) => return e.into_response(),
+    };
     // A message's or a conversation's section, its context loaded live.
     let reveal = match super::chat::section(&subject).map(|c| c.render()) {
         Some(Ok(c)) => format!("{c}{reveal}"),
@@ -1712,7 +1766,8 @@ pub(crate) async fn screen_of(
 }
 
 /// `GET /ui/subject/refresh`: at most once per 5 minutes per subject, a
-/// completed read of its sources; then the panels (an htmx swap).
+/// completed read of its sources; then the panels (an htmx swap). Nothing is
+/// read for a kryphocron or Umbrae post the member may not read.
 pub async fn refresh(
     State(st): State<UiState>,
     headers: HeaderMap,
@@ -1731,8 +1786,16 @@ pub async fn refresh(
         Ok(s) => s,
         Err(e) => return Error::from(e).into_response(),
     };
+    let open = async {
+        let mut conn = st.pool.acquire().await?;
+        opened::may_read(&mut conn, Reader::Member(&s.did), &subject).await
+    };
+    let open = match open.await {
+        Ok(o) => o,
+        Err(e) => return Error::from(e).into_response(),
+    };
     // A chat subject has no PDS record or profile to read.
-    let readable = subject.enforceable().is_some();
+    let readable = open && subject.enforceable().is_some();
     if let Some(svc) = &st.service
         && readable
         && st.refresh_gate.take(&subject.to_param())

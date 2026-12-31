@@ -1,6 +1,6 @@
 //! Kryphocron posts decoded on capture: a captured kryphocron post shows decoded
 //! on its screens with no reveal step and no audit row; Capture
-//! (`POST /ui/capture`) of a post cairn does not hold, its basis and its
+//! (`POST /ui/capture`) of an open post cairn does not hold and its
 //! refusals; and the markers (no decoded value in any table, column or
 //! log line; each fetched version stored byte for byte as published).
 
@@ -27,10 +27,13 @@ use crate::db::audit::{NewEvent, append_event};
 use crate::intake::tests::{
     AUTHOR, Index, Records, Resolver, e5_version, intake, live_cid, scoped,
 };
+use crate::model::events::{Event, EventType, write_event};
 use crate::model::label_values::LabelValues;
+use crate::model::opened;
 use crate::model::reasons::ReasonList;
 use crate::model::record::check_version;
 use crate::model::snapshot::chain::IndexAnswer;
+use crate::model::subject::Subject;
 use crate::outbox::pusher::PusherHandle;
 use crate::testing::config_with;
 use crate::testing::fixtures::{TestSubject, VersionFixture};
@@ -121,11 +124,11 @@ pub(super) fn assert_opaque(block: &[u8]) {
     }
 }
 
-/// A chained `moderation_event` on `(did, path)` (a basis).
+/// A report event on `(did, path)`, which opens the post it is on.
 pub(super) async fn event_on(pool: &PgPool, did: &str, path: &str) {
     let mut tx = OrderedTx::begin(pool).await.unwrap();
     tx.lock_chain_tip().await.unwrap();
-    append_event(
+    let written = append_event(
         &mut tx,
         &NewEvent {
             action: "modEventReport".into(),
@@ -140,7 +143,66 @@ pub(super) async fn event_on(pool: &PgPool, did: &str, path: &str) {
     )
     .await
     .unwrap();
+    if !path.is_empty() {
+        let subject = Subject::record(&format!("at://{did}/{path}")).unwrap();
+        opened::open_reported(tx.conn(), written.id, &subject, None, false)
+            .await
+            .unwrap();
+    }
     tx.commit().await.unwrap();
+}
+
+/// A report on `subject` (a DID or a record URI) by a member of the public,
+/// as every route writes one. Returns its event's id.
+pub(super) async fn file_report(pool: &PgPool, subject: &str) -> i64 {
+    file_report_by(pool, subject, "did:plc:reporterzaaaaaaaaaaaaaaa", false).await
+}
+
+/// [`file_report`] by `by`, whose reports are `muted` or not.
+pub(super) async fn file_report_by(pool: &PgPool, subject: &str, by: &str, muted: bool) -> i64 {
+    let mut tx = OrderedTx::begin(pool).await.unwrap();
+    let mut ev = Event::new(
+        EventType::Report,
+        Subject::parse_live(subject, None).unwrap(),
+        by,
+    );
+    ev.reporter_muted = muted;
+    ev.report_type = Some("tools.ozone.report.defs#reasonOther".to_owned());
+    let w = write_event(&mut tx, &ev).await.unwrap();
+    tx.commit().await.unwrap();
+    w.event_id
+}
+
+/// A session of the roster's `did`, working on labeler `labeler_id`.
+pub(super) async fn session_on(pool: &PgPool, did: &str, labeler_id: i64) -> (String, String) {
+    let token = session::create(pool, did).await.unwrap();
+    sqlx::query("UPDATE ui_session SET labeler_id = $1 WHERE did = $2")
+        .bind(labeler_id)
+        .bind(did)
+        .execute(pool)
+        .await
+        .unwrap();
+    (
+        format!("{}={token}", session::COOKIE),
+        session::csrf_of(&token),
+    )
+}
+
+/// The session of a member whose only role is on a labels-only labeler, so
+/// it is not on the moderation team.
+pub(super) async fn labels_only_member(pool: &PgPool) -> (String, String) {
+    const ONLY: &str = "did:plc:labelsonlyzaaaaaaaaaaaaa";
+    let tags: i64 = sqlx::query_scalar(
+        "INSERT INTO labeler (slug, display_name, kind, state, created_at, created_by)
+         VALUES ('tags', 'Tags', 'labels_only', 'active', clock_timestamp(), 'operator') RETURNING id",
+    )
+    .fetch_one(pool)
+    .await
+    .unwrap();
+    crate::testing::labelers::assign(pool, ONLY, tags, "admin").await;
+    assert!(roles::can_sign_in(pool, ONLY).await.unwrap());
+    assert!(!roles::on_moderation_team(pool, ONLY).await.unwrap());
+    session_on(pool, ONLY, tags).await
 }
 
 pub(super) struct Env {
@@ -458,7 +520,7 @@ async fn a_capture_stores_the_published_version_and_shows_it_decoded(pool: PgPoo
     let cap = Capture::default();
     let _guard = cap.install_at(tracing::Level::TRACE);
     let e = env(&pool).await;
-    event_on(&pool, AUTHOR, "").await;
+    event_on(&pool, AUTHOR, &format!("{PP}/3kp3")).await;
     let v = post("3kp3", json!({}));
     let (cid, block) = stored(&v);
     assert_opaque(&block);
@@ -493,21 +555,22 @@ async fn a_capture_stores_the_published_version_and_shows_it_decoded(pool: PgPoo
     assert_no_marker_at_rest(&pool, &cap.text()).await;
 }
 
-/// Refusals write nothing and read nothing: no basis, no CSRF, signed out,
+/// Refusals write nothing and read nothing: a closed post, no CSRF, signed out,
 /// a public record, a purged DID, a member off the moderation team.
 #[crate::testing::cairn_test]
 async fn refused_captures_read_and_write_nothing(pool: PgPool) {
     let e = env(&pool).await;
     let m = sign_in(&pool, MODERATOR, Role::Moderator).await;
     let pu = uri("3kn1");
-    // An author cairn has no events for: no basis.
+    // Nothing reported.
     let a = e.capture(&m, &pu, &[]).await;
     assert_eq!(a.status, 403, "{}", a.body);
     assert!(a.body.contains("NotRevealable"), "{}", a.body);
-    // A record event on the author's other post is no account basis.
+    // A report on the account, or on another post of it, opens it no more.
+    event_on(&pool, AUTHOR, "").await;
     event_on(&pool, AUTHOR, &format!("{PP}/3kother")).await;
     assert_eq!(e.capture(&m, &pu, &[]).await.status, 403);
-    // A context capture naming an anchor whose versions do not reach it.
+    // Nor does naming a reported post beside it.
     event_on(&pool, AUTHOR, &format!("{PP}/3kanchor")).await;
     let (acid, ablock) = stored(&post("3kanchor", json!({})));
     VersionFixture::new(&TestSubject::kryphocron_post(AUTHOR, "3kanchor"), &acid)
@@ -556,7 +619,7 @@ async fn refused_captures_read_and_write_nothing(pool: PgPool) {
 #[crate::testing::cairn_test]
 async fn a_capture_that_reads_no_version_says_why(pool: PgPool) {
     let e = env(&pool).await;
-    event_on(&pool, AUTHOR, "").await;
+    event_on(&pool, AUTHOR, &format!("{PP}/3kd1")).await;
     let m = sign_in(&pool, TRIAGE, Role::Triage).await;
     let u = uri("3kd1");
 
@@ -627,37 +690,7 @@ async fn the_panel_offers_gated_blob_cids(pool: PgPool) {
 async fn a_labels_only_member_captures_nothing(pool: PgPool) {
     let e = env(&pool).await;
     event_on(&pool, AUTHOR, &format!("{PP}/3klo")).await;
-    let tags: i64 = sqlx::query_scalar(
-        "INSERT INTO labeler (slug, display_name, kind, state, created_at, created_by)
-         VALUES ('tags', 'Tags', 'labels_only', 'active', clock_timestamp(), 'operator') RETURNING id",
-    )
-    .fetch_one(&pool)
-    .await
-    .unwrap();
-    const ONLY: &str = "did:plc:labelsonlyzaaaaaaaaaaaaa";
-    sqlx::query(
-        "INSERT INTO member (did, disabled, created_at, updated_at) VALUES ($1, false, clock_timestamp(), clock_timestamp())",
-    )
-    .bind(ONLY)
-    .execute(&pool)
-    .await
-    .unwrap();
-    sqlx::query(
-        "INSERT INTO member_role (member_did, labeler_id, role_id, granted_by, granted_at)
-         SELECT $1, $2, id, 'operator', clock_timestamp() FROM role WHERE built_in = 'admin'",
-    )
-    .bind(ONLY)
-    .bind(tags)
-    .execute(&pool)
-    .await
-    .unwrap();
-    assert!(roles::can_sign_in(&pool, ONLY).await.unwrap());
-    assert!(!roles::on_moderation_team(&pool, ONLY).await.unwrap());
-    let token = session::create(&pool, ONLY).await.unwrap();
-    let m = (
-        format!("{}={token}", session::COOKIE),
-        session::csrf_of(&token),
-    );
+    let m = labels_only_member(&pool).await;
     let a = e.capture(&m, &uri("3klo"), &[]).await;
     assert_ne!(a.status, 303, "{}", a.body);
     assert_eq!(*e.index.calls.lock().unwrap(), 0);

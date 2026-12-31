@@ -188,6 +188,8 @@ async fn migrations_apply_on_an_empty_database_and_are_idempotent(pool: PgPool) 
         "umbrae_twin_community",
         // The client set in the UI (0039).
         "client_settings",
+        // The posts reports opened (0043).
+        "opened_post",
     ];
     want.sort();
     assert_eq!(tables, want);

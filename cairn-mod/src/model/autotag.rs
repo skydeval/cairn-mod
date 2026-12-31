@@ -23,7 +23,9 @@
 //! snapshot (the event's CID, else the URI's current version), always
 //! through [`crate::xrpc::compat::compat_value`], so a kryphocron-tier value
 //! reaches them with its gated fields (`text`, `facets`, `embed`,
-//! `encodedContent`) removed: nothing here can read or decode them. The
+//! `encodedContent`) removed: nothing here can read or decode them. A
+//! kryphocron post no report opened ([`crate::model::opened`]) is not read at
+//! all and gets no `lang:` tag, not even `lang:und`. The
 //! account language comes from an author feed fetched before the
 //! transaction ([`Feed`]); no network call is made inside it.
 
@@ -36,6 +38,7 @@ use sqlx::PgConnection;
 
 use crate::db::{OrderedTx, TxError};
 use crate::model::events::{Event, EventError, EventType, read_status, write_event};
+use crate::model::opened::{self, Reader};
 use crate::model::record::{decode_block, value_to_json};
 use crate::model::subject::{RecordPath, SubjectKind};
 use crate::xrpc::compat::{compat_value, split_uri};
@@ -291,7 +294,8 @@ async fn build(
         return Ok(out);
     };
     let lacks = |p: &str| !tags.iter().any(|t| t.starts_with(p));
-    let lang_applies = lacks(LANG);
+    let lang_applies =
+        lacks(LANG) && opened::may_read(&mut *conn, Reader::Worker, &ev.subject).await?;
     let embed_applies =
         lacks(EMBED) && record_of(ev).is_some_and(|r| r.collection() == "app.bsky.feed.post");
     if !lang_applies && !embed_applies {

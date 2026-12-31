@@ -3,7 +3,8 @@
 //! An Umbrae post's images and video load from
 //! `/ui/media/umbrae/<did>/<cid>` ([`super::gate::umbrae_route`]): served
 //! to a member of the moderation team only for a CID that a stored version
-//! of an Umbrae post by that DID references ([`umbrae_refs`]), and fetched
+//! of an **open** Umbrae post by that DID ([`crate::model::opened`])
+//! references ([`umbrae_refs`]), and fetched
 //! only from prism, by one `tools.cairn.appview.getUmbraeBlob` `POST`
 //! naming the post and the CID ([`UmbraeBlobs`]). Never from the author's
 //! PDS or a `[media] sources` host, and nothing at all while `[prism]
@@ -23,6 +24,7 @@ use sqlx::PgPool;
 use crate::clients::http::Limits;
 use crate::clients::prism::{CallClass, PrismClient};
 use crate::model::cid::BlobCid;
+use crate::model::opened::{self, Reader};
 use crate::model::record::{blob_refs, decode_block};
 use crate::model::subject::{UMBRAE_URI_SQL, UmbraeUri, umbrae_author_segment};
 
@@ -43,29 +45,40 @@ pub fn umbrae_path(did: &str, cid: &BlobCid) -> String {
     format!("{UMBRAE_PREFIX}{did}/{}", cid.canonical())
 }
 
-/// The blobs the Umbrae path serves for `did`: every blob ref of each
-/// stored version of an Umbrae post by `did` (its `<author>` segment), with
-/// the post's URI text.
+/// The blobs the Umbrae path serves `reader` for `did`: every blob ref of
+/// each stored version of an Umbrae post by `did` (its `<author>` segment)
+/// the reader may read, with the post's URI text. A closed post is left out
+/// before any version is read, so a blob it shares is an open post's, and one
+/// only it names answers as an unknown one does.
 ///
 /// # Errors
 ///
 /// A database error.
 pub async fn umbrae_refs(
     pool: &PgPool,
+    reader: Reader<'_>,
     did: &str,
 ) -> Result<BTreeMap<BlobCid, String>, sqlx::Error> {
-    let rows: Vec<(String, Vec<u8>)> = sqlx::query_as(&format!(
-        "SELECT uri, value_cbor FROM subject_snapshot WHERE did = $1 AND {UMBRAE_URI_SQL}
-         ORDER BY observed_at DESC, id DESC"
+    let mut conn = pool.acquire().await?;
+    let mut uris: Vec<String> = sqlx::query_scalar(&format!(
+        "SELECT DISTINCT uri FROM subject_snapshot WHERE did = $1 AND {UMBRAE_URI_SQL}"
     ))
     .bind(did)
-    .fetch_all(pool)
+    .fetch_all(&mut *conn)
     .await?;
+    uris.retain(|u| umbrae_author_segment(u) == Some(did));
+    let open = opened::may_read_among(&mut conn, reader, &uris).await?;
+    uris.retain(|u| open.has(u));
+    let rows: Vec<(String, Vec<u8>)> = sqlx::query_as(
+        "SELECT uri, value_cbor FROM subject_snapshot WHERE uri = ANY($1)
+         ORDER BY observed_at DESC, id DESC",
+    )
+    .bind(&uris)
+    .fetch_all(&mut *conn)
+    .await?;
+    drop(conn);
     let mut out = BTreeMap::new();
     for (uri, block) in rows {
-        if umbrae_author_segment(&uri) != Some(did) {
-            continue;
-        }
         let Ok(value) = decode_block(&block) else {
             continue;
         };

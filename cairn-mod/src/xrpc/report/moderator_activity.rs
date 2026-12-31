@@ -33,8 +33,9 @@ use super::views::{ACTIVITY_COLUMNS, ActivityRow, activity_object};
 use crate::auth::privacy::Privacy;
 use crate::auth::roles::Permission;
 use crate::error::{Error, XrpcError};
+use crate::model::opened::Reader;
 use crate::xrpc::compat::time;
-use crate::xrpc::moderation::{Params, event_rows_by_ids, event_view};
+use crate::xrpc::moderation::{Params, event_rows_by_ids, event_views};
 use crate::xrpc::{AppState, caller};
 
 /// `tools.ozone.report.queryModeratorActivity`.
@@ -206,12 +207,17 @@ async fn activity_keys(pool: &sqlx::PgPool, q: &Query<'_>) -> Result<Vec<Key>, s
         .collect())
 }
 
-/// The answer (module docs) for a caller of `privacy`.
+/// The answer (module docs) for `reader`, of `privacy`.
 ///
 /// # Errors
 ///
 /// A bad parameter or cursor (`400`), or a database error.
-pub async fn body(st: &AppState, p: &Params, privacy: Privacy) -> Result<Value, Error> {
+pub async fn body(
+    st: &AppState,
+    reader: Reader<'_>,
+    p: &Params,
+    privacy: Privacy,
+) -> Result<Value, Error> {
     let moderator = p
         .one("moderator")
         .filter(|d| crate::config::Did::parse(d).is_some())
@@ -257,6 +263,7 @@ pub async fn body(st: &AppState, p: &Params, privacy: Privacy) -> Result<Value, 
         .map(|k| k.id)
         .collect();
     let events = event_rows_by_ids(&st.pool, &event_ids).await?;
+    let views = event_views(&st.pool, reader, &events, privacy).await?;
     let subjects: Vec<(i64, String)> = sqlx::query_as(
         "SELECT id, coalesce(subject_uri, subject_did) FROM moderation_event WHERE id = ANY($1)",
     )
@@ -287,7 +294,7 @@ pub async fn body(st: &AppState, p: &Params, privacy: Privacy) -> Result<Value, 
     let mut rows = Vec::with_capacity(keys.len());
     for k in &keys {
         if k.source == "event" {
-            let Some(e) = events.iter().find(|e| e.id == k.id) else {
+            let Some((e, view)) = events.iter().zip(&views).find(|(e, _)| e.id == k.id) else {
                 continue;
             };
             let subject = subjects
@@ -302,7 +309,7 @@ pub async fn body(st: &AppState, p: &Params, privacy: Privacy) -> Result<Value, 
                 "createdAt": time(e.created_at),
                 "createdBy": e.created_by,
                 "subject": subject,
-                "event": event_view(e, privacy),
+                "event": view,
             }));
         } else {
             let Some(a) = activities.iter().find(|a| a.row.id == k.id) else {
@@ -369,7 +376,13 @@ pub async fn query_moderator_activity(
         if !role.has(Permission::StatsModerators) {
             return Err(forbidden().into());
         }
-        body(&st, &Params::parse(q.as_deref()), Privacy::of(Some(role))).await
+        body(
+            &st,
+            Reader::Member(&c.did),
+            &Params::parse(q.as_deref()),
+            Privacy::of(Some(role)),
+        )
+        .await
     }
     .await;
     match r {

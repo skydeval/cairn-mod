@@ -3,12 +3,15 @@
 //!
 //! Built only from what cairn already holds; nothing here fetches:
 //!
-//! - **the thread**: up to two posts the shown version replies to (its
-//!   parent, then the parent's parent), oldest first, each compact (avatar,
-//!   name, handle, relative time, the post) above the focused post with a
-//!   line joining the avatars, as a client's thread view shows them. An
-//!   ancestor cairn has not captured is a short "not captured" stub with a
-//!   link to its subject screen;
+//! - **the thread**: the posts above the focused one, oldest first, each
+//!   compact (avatar, name, handle, relative time, the post) with a line
+//!   joining the avatars, as a client's thread view shows them. Above a
+//!   public post, up to two: what the shown version replies to, then that
+//!   post's parent; the walk stops at the first closed post, whose stored
+//!   version is not read. Above a kryphocron or Umbrae post, the posts its
+//!   report opened ([`thread_above`]), ten at a time with "Show earlier",
+//!   then the public posts where they end. A post cairn has not captured is a
+//!   short "not captured" stub with a link to its subject screen;
 //! - **the version shown**: the record's current version where cairn holds
 //!   it, else the newest captured one; on a report screen, when the report
 //!   names another version, the card says "edited since the report" and
@@ -31,13 +34,18 @@
 //!   click or key on that control only; a video never autoplays and loads
 //!   nothing until played. `<html data-veil="off">` turns the blur off for
 //!   a member who chooses that (restricted media stays a placeholder);
-//! - **a kryphocron post** is decoded from the stored block as the card is
-//!   built ([`crate::decode::decode`]) and shown as any post is, its media
+//! - **a kryphocron or Umbrae post shows only while it is open**
+//!   ([`crate::model::opened`]): asked once per post, before anything of it
+//!   is read, a quoted or reposted one as its own post. A closed one is its
+//!   URI, its author and [`CLOSED_WORDS`], the same whether or not cairn
+//!   holds a copy. A viewer who is not on the moderation team sees
+//!   [`NOT_SHOWN`] in its place;
+//! - **an open kryphocron post** is decoded from the stored block as the card
+//!   is built ([`crate::decode::decode`]) and shown as any post is, its media
 //!   through cairn's kryphocron media path
-//!   ([`crate::media::kryphocron::kryphocron_path`]); a block that does not decode
-//!   says so. Decoded content lives only in this response. A viewer
-//!   who is not on the moderation team sees that it is not shown;
-//! - **an Umbrae post** shows from the versions cairn holds (read
+//!   ([`crate::media::kryphocron::kryphocron_path`]); a block that does not
+//!   decode says so. Decoded content lives only in this response;
+//! - **an open Umbrae post** shows from the versions cairn holds (read
 //!   from E5, never a public source), each read by Umbrae's own record rules
 //!   (`umbrae_labeler::posts::read`): its text, facets, embed and
 //!   languages, its media through cairn's Umbrae media path
@@ -46,9 +54,7 @@
 //!   cairn holds no copy of it yet; a version Umbrae's rules refuse (and any
 //!   version, in a build without Umbrae support) says so. An Umbrae repost
 //!   says it is a repost; its post shows in the Reposted post section and,
-//!   on a work layout, inside the case ([`Preview::reposted`]). As for a
-//!   kryphocron post, only the moderation team sees the content; anyone else
-//!   sees [`NOT_SHOWN`];
+//!   on a work layout, inside the case ([`Preview::reposted`]);
 //! - **an account** shows its profile card (display name, handle, avatar,
 //!   bio) where cairn captured the profile record, else its handle and DID.
 //!
@@ -67,6 +73,7 @@ use sqlx::PgConnection;
 
 use super::subject::SubjectView;
 use crate::model::cid::BlobCid;
+use crate::model::opened::{self, CLOSED_WORDS, Reader};
 use crate::model::record::{decode_block, value_to_json};
 use crate::model::subject::{
     Subject, SubjectKind, UmbraeKind, is_umbrae_uri, umbrae_author_segment,
@@ -76,10 +83,11 @@ use crate::xrpc::compat;
 /// A profile record's path under its DID.
 pub const PROFILE_PATH: &str = "app.bsky.actor.profile/self";
 
-/// How many posts above the focused one the thread shows.
+/// How many posts above a focused public post the thread shows.
 pub const ANCESTORS: usize = 2;
 
-/// A kryphocron post the viewer may not read (not on the moderation team).
+/// In place of a kryphocron or Umbrae post, for a viewer who is not on the
+/// moderation team.
 pub const NOT_SHOWN: &str = "A kryphocron post. Its content is shown to the moderation team only.";
 
 /// An Umbrae post cairn holds no version of.
@@ -176,8 +184,8 @@ pub struct Quote {
     pub text: String,
     /// cairn captured a version of it.
     pub captured: bool,
-    /// A note in place of its text (a kryphocron post that does not decode or
-    /// is not shown to this viewer), or empty.
+    /// A note in place of its text (a closed post, or a version that does
+    /// not read), or empty.
     pub note: String,
 }
 
@@ -242,8 +250,6 @@ pub struct PostCard {
     pub repost: bool,
     /// An Umbrae version Umbrae's rules refuse ([`REFUSED`]).
     pub refused: bool,
-    /// A kryphocron or Umbrae post this viewer may not read ([`NOT_SHOWN`]).
-    pub hidden: bool,
     /// Notes on the decoded content (a dropped field, clear fields that
     /// disagree with it).
     pub notes: Vec<String>,
@@ -262,9 +268,50 @@ pub struct ThreadPost {
     pub href: String,
     /// Its author.
     pub author: Author,
+    /// What shows in place of a post this viewer may not read, or empty. With
+    /// it, nothing else of the post is filled in.
+    pub closed: &'static str,
     /// Its newest captured version, or `None` when cairn holds none.
     pub post: Option<PostCard>,
 }
+
+/// The posts above a kryphocron or Umbrae post that its report opened.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Above {
+    /// The posts, oldest first.
+    pub posts: Vec<ThreadPost>,
+    /// The page of the posts above these ([`super::context::ABOVE_PATH`]), or
+    /// empty.
+    pub earlier: String,
+    /// Why the list ends where it does ([`AT_LIMIT`], [`STILL_LOOKING`]), or
+    /// empty.
+    pub note: &'static str,
+    /// The part of the page it is on, which its control's id carries.
+    pub slot: &'static str,
+}
+
+/// Where the posts a report opened end.
+pub const NO_MORE: &str = "No more posts are open above these.";
+
+impl Above {
+    /// What the last page says above its first post.
+    pub fn end(&self) -> &'static str {
+        if self.note.is_empty() {
+            NO_MORE
+        } else {
+            self.note
+        }
+    }
+}
+
+/// The parts of a page that show a thread.
+pub const SLOTS: [&str; 2] = ["post", "context"];
+
+/// A thread that ends at the most posts one report opens.
+pub const AT_LIMIT: &str = "A report opens at most 50 posts above the reported one.";
+
+/// A thread whose next post up is still being looked for.
+pub const STILL_LOOKING: &str = "cairn is still looking for the post above.";
 
 /// The Post card.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -282,8 +329,15 @@ pub struct Preview {
     pub author: Author,
     /// The record's collection, or empty.
     pub collection: String,
+    /// What shows in place of a post this viewer may not read, or empty. With
+    /// it, nothing read from a stored version is filled in.
+    pub closed: &'static str,
     /// The posts above the shown version, oldest first.
     pub ancestors: Vec<ThreadPost>,
+    /// The page of the posts above those, or empty ([`Above::earlier`]).
+    pub earlier: String,
+    /// Why they end where they do, or empty ([`Above::note`]).
+    pub thread_note: &'static str,
     /// The version shown, or `None` when cairn holds none.
     pub post: Option<PostCard>,
     /// The version the report names, when it is not the one shown.
@@ -329,25 +383,26 @@ pub struct CompactTemplate<'a> {
     pub a: &'a ThreadPost,
 }
 
-/// What the card may show: whether this viewer reads kryphocron posts, and
-/// the moment relative times count from.
+/// Who the page is for, and the moment relative times count from.
 #[derive(Debug, Clone, Copy)]
-pub struct Viewing {
-    /// The viewer is on the moderation team: kryphocron posts are decoded.
-    pub decode: bool,
+pub struct Viewing<'a> {
+    /// The member.
+    pub member: &'a str,
+    /// The member is on the moderation team.
+    pub team: bool,
     /// Now (one database clock read per request).
     pub now: DateTime<Utc>,
 }
 
-impl Viewing {
+impl<'a> Viewing<'a> {
     /// For the session's member `did`: its team membership and the
     /// database clock.
     ///
     /// # Errors
     ///
     /// A database error.
-    pub async fn of(conn: &mut PgConnection, did: &str) -> Result<Self, sqlx::Error> {
-        let (decode, now): (bool, DateTime<Utc>) = sqlx::query_as(
+    pub async fn of(conn: &mut PgConnection, did: &'a str) -> Result<Self, sqlx::Error> {
+        let (team, now): (bool, DateTime<Utc>) = sqlx::query_as(
             "SELECT EXISTS (SELECT 1 FROM member_effective
                             WHERE did = $1 AND labeler_kind = 'moderation'),
                     clock_timestamp()",
@@ -355,7 +410,32 @@ impl Viewing {
         .bind(did)
         .fetch_one(&mut *conn)
         .await?;
-        Ok(Self { decode, now })
+        Ok(Self {
+            member: did,
+            team,
+            now,
+        })
+    }
+
+    /// What shows in place of the post `uri`, or empty when the member may
+    /// read it. Asked before anything else of the post is read.
+    ///
+    /// # Errors
+    ///
+    /// A database error.
+    pub async fn closed(
+        &self,
+        conn: &mut PgConnection,
+        uri: &str,
+    ) -> Result<&'static str, sqlx::Error> {
+        if !opened::is_guarded(uri) {
+            return Ok("");
+        }
+        if !self.team {
+            return Ok(NOT_SHOWN);
+        }
+        let open = opened::may_read_among(conn, Reader::Member(self.member), &[uri]).await?;
+        Ok(if open.has(uri) { "" } else { CLOSED_WORDS })
     }
 }
 
@@ -571,25 +651,15 @@ fn umbrae_value(_uri: &str, _value: Value) -> Result<Value, Unread> {
 /// The post a stored block shows: its value with, for a kryphocron post, the
 /// decoded `text`, `facets` and `embed` in place of the gated fields, and
 /// the notes on the decode; for an Umbrae post, the value as Umbrae's rules
-/// read it ([`umbrae_value`]). The flag: a kryphocron or Umbrae post this
-/// viewer may not read.
-async fn readable(
-    uri: &str,
-    block: &[u8],
-    decode: bool,
-) -> Result<(Value, bool, Vec<String>), Unread> {
+/// read it ([`umbrae_value`]). The caller has asked whether the post is open
+/// ([`Viewing::closed`]).
+async fn readable(uri: &str, block: &[u8]) -> Result<(Value, Vec<String>), Unread> {
     let mut value = value_to_json(&decode_block(block).map_err(|_| Unread::Block)?);
     if is_umbrae_uri(uri) {
-        if !decode {
-            return Ok((Value::Null, true, Vec::new()));
-        }
-        return umbrae_value(uri, value).map(|v| (v, false, Vec::new()));
+        return umbrae_value(uri, value).map(|v| (v, Vec::new()));
     }
     if !compat::is_kryphocron_collection(collection_of(uri)) {
-        return Ok((value, false, Vec::new()));
-    }
-    if !decode {
-        return Ok((value, true, Vec::new()));
+        return Ok((value, Vec::new()));
     }
     let d = crate::decode::decode(crate::decode::registry(), uri, block)
         .await
@@ -615,22 +685,31 @@ async fn readable(
         put("facets", d.facets);
         put("embed", d.embed);
     }
-    Ok((value, false, notes))
+    Ok((value, notes))
 }
 
-/// The quoted record `uri`, from its captured version.
-async fn quote(conn: &mut PgConnection, uri: &str, decode: bool) -> Result<Quote, sqlx::Error> {
+/// The quoted record `uri`, from its captured version, judged as its own
+/// post.
+async fn quote(
+    conn: &mut PgConnection,
+    uri: &str,
+    viewing: Viewing<'_>,
+) -> Result<Quote, sqlx::Error> {
     let mut q = Quote {
         href: crate::ui::nav::subject_href(uri),
         uri: uri.to_owned(),
         author: author_of(uri),
         ..Quote::default()
     };
+    let closed = viewing.closed(&mut *conn, uri).await?;
+    if !closed.is_empty() {
+        closed.clone_into(&mut q.note);
+        return Ok(q);
+    }
     if let Some((_, block)) = version(conn, uri, None).await? {
         q.captured = true;
-        match readable(uri, &block, decode).await {
-            Ok((_, true, _)) => NOT_SHOWN.clone_into(&mut q.note),
-            Ok((v, false, _)) => q.text = str_of(&v, "text").to_owned(),
+        match readable(uri, &block).await {
+            Ok((v, _)) => q.text = str_of(&v, "text").to_owned(),
             Err(Unread::Block) => "The stored block does not decode.".clone_into(&mut q.note),
             Err(Unread::Refused | Unread::Repost) => REFUSED.clone_into(&mut q.note),
         }
@@ -693,7 +772,7 @@ fn media_of(did: &str, embed: &Value, card: &mut PostCard, tier: MediaTier) {
 
 /// The web links a post carries, each once in the order they come: its link
 /// facets' (only `http(s)` URLs, as [`segments`] keeps them), then its
-/// external link card's. None for a kryphocron post this viewer may not read.
+/// external link card's.
 #[must_use]
 pub fn links_of(c: &PostCard) -> Vec<String> {
     let external = c.external.as_ref().map(|e| e.href.as_str());
@@ -744,17 +823,14 @@ fn parent_of(v: &Value) -> Option<String> {
 /// One stored version of `uri` (by `did`), as a client shows it: a public
 /// post's media through the public path; a kryphocron post decoded, its media
 /// through the kryphocron path; an Umbrae post as Umbrae's rules read it, its
-/// media through the Umbrae path under its `<author>` segment.
-///
-/// # Errors
-///
-/// A database error.
-pub async fn card(
+/// media through the Umbrae path under its `<author>` segment. The caller has
+/// asked whether the post is open.
+async fn card(
     conn: &mut PgConnection,
     uri: &str,
     cid: &str,
     block: &[u8],
-    viewing: Viewing,
+    viewing: Viewing<'_>,
 ) -> Result<PostCard, sqlx::Error> {
     let did = author_of(uri);
     let collection = collection_of(uri);
@@ -764,7 +840,7 @@ pub async fn card(
         umbrae: is_umbrae_uri(uri),
         ..PostCard::default()
     };
-    let (v, hidden, notes) = match readable(uri, block, viewing.decode).await {
+    let (v, notes) = match readable(uri, block).await {
         Ok(x) => x,
         Err(Unread::Block) => {
             c.unreadable = true;
@@ -779,7 +855,6 @@ pub async fn card(
             return Ok(c);
         }
     };
-    c.hidden = hidden;
     c.notes = notes;
     c.created = str_of(&v, "createdAt").to_owned();
     c.created_long = long_time(&c.created);
@@ -800,9 +875,6 @@ pub async fn card(
             href: crate::ui::nav::subject_href(&parent),
         });
     }
-    if c.hidden {
-        return Ok(c);
-    }
     c.text = segments(str_of(&v, "text"), v.get("facets"));
     if let Some(embed) = v.get("embed") {
         let tier = if c.umbrae {
@@ -821,7 +893,7 @@ pub async fn card(
             }
         }
         if let Some(u) = quoted_uri(embed) {
-            c.quote = Some(quote(conn, &u, viewing.decode).await?);
+            c.quote = Some(quote(conn, &u, viewing).await?);
         }
     }
     Ok(c)
@@ -862,7 +934,8 @@ pub async fn avatar(conn: &mut PgConnection, did: &str) -> Result<String, sqlx::
 }
 
 /// The compact post `uri` (a thread's ancestor or a context entry): its
-/// author and newest captured version, or a stub when cairn holds none.
+/// author and newest captured version, or a stub when cairn holds none or the
+/// post is closed.
 ///
 /// # Errors
 ///
@@ -870,7 +943,7 @@ pub async fn avatar(conn: &mut PgConnection, did: &str) -> Result<String, sqlx::
 pub async fn compact(
     conn: &mut PgConnection,
     uri: &str,
-    viewing: Viewing,
+    viewing: Viewing<'_>,
 ) -> Result<ThreadPost, sqlx::Error> {
     compact_by(conn, uri, &author_of(uri), viewing).await
 }
@@ -885,14 +958,18 @@ pub async fn compact_by(
     conn: &mut PgConnection,
     uri: &str,
     did: &str,
-    viewing: Viewing,
+    viewing: Viewing<'_>,
 ) -> Result<ThreadPost, sqlx::Error> {
     let mut t = ThreadPost {
         uri: uri.to_owned(),
         href: crate::ui::nav::subject_href(uri),
         author: author(conn, did).await?,
+        closed: viewing.closed(&mut *conn, uri).await?,
         post: None,
     };
+    if !t.closed.is_empty() {
+        return Ok(t);
+    }
     if let Some((cid, block)) = shown_version(conn, uri).await? {
         let mut c = card(conn, uri, &cid, &block, viewing).await?;
         c.compact = true;
@@ -929,12 +1006,13 @@ pub async fn reposted_post(
     Ok(None)
 }
 
-/// The posts above the version `block` of a record: its parent and the
-/// parent's parent, oldest first, at most [`ANCESTORS`].
+/// The posts above the version `block` of a public record: its parent and the
+/// parent's parent, oldest first, at most [`ANCESTORS`]. The walk stops at the
+/// first closed post, whose stored version is not read.
 async fn ancestors(
     conn: &mut PgConnection,
     block: &[u8],
-    viewing: Viewing,
+    viewing: Viewing<'_>,
 ) -> Result<Vec<ThreadPost>, sqlx::Error> {
     let mut out = Vec::new();
     let mut next = decode_block(block)
@@ -945,7 +1023,9 @@ async fn ancestors(
             break;
         }
         let t = compact(conn, &uri, viewing).await?;
-        if let Some((_, b)) = shown_version(conn, &uri).await? {
+        if t.closed.is_empty()
+            && let Some((_, b)) = shown_version(conn, &uri).await?
+        {
             next = decode_block(&b)
                 .ok()
                 .and_then(|v| parent_of(&value_to_json(&v)));
@@ -956,8 +1036,59 @@ async fn ancestors(
     Ok(out)
 }
 
-/// The Post card of `subject`: `view` gives the labels,
-/// `reported_cid` the version a report names (a report screen).
+/// Page `page` of the posts above the open kryphocron or Umbrae post `uri`,
+/// as the report `viewed` opened them, else the latest report that did
+/// ([`opened::event_for`]); on the last page, the public posts where they end
+/// above them. None for a post only an appeal or a repost opened.
+///
+/// # Errors
+///
+/// A database error.
+pub async fn thread_above(
+    conn: &mut PgConnection,
+    uri: &str,
+    viewed: Option<i64>,
+    page: usize,
+    slot: &'static str,
+    viewing: Viewing<'_>,
+) -> Result<Above, sqlx::Error> {
+    let mut out = Above {
+        slot,
+        ..Above::default()
+    };
+    let Some((event, hops)) = opened::event_for(&mut *conn, uri, viewed).await? else {
+        return Ok(out);
+    };
+    let chain = opened::chain(&mut *conn, event, hops, page).await?;
+    let mut uris = chain.uris;
+    if chain.more {
+        out.earlier = super::context::above_url(uri, event, page.saturating_add(1), slot);
+    } else {
+        uris.extend(opened::public_above(&mut *conn, event).await?);
+        if chain.at_limit {
+            out.note = AT_LIMIT;
+        } else if chain.waiting {
+            out.note = STILL_LOOKING;
+        }
+    }
+    for u in &uris {
+        out.posts.push(compact(&mut *conn, u, viewing).await?);
+    }
+    out.posts.reverse();
+    Ok(out)
+}
+
+/// The report a screen is about.
+#[derive(Debug, Clone, Copy)]
+pub struct Reported<'a> {
+    /// Its event.
+    pub event: i64,
+    /// The version it names.
+    pub cid: Option<&'a str>,
+}
+
+/// The Post card of `subject`: `view` gives the labels, `reported` the report
+/// a report screen or a case is about.
 ///
 /// # Errors
 ///
@@ -966,8 +1097,8 @@ pub async fn gather(
     conn: &mut PgConnection,
     subject: &Subject,
     view: &SubjectView,
-    reported_cid: Option<&str>,
-    viewing: Viewing,
+    reported: Option<Reported<'_>>,
+    viewing: Viewing<'_>,
 ) -> Result<Preview, sqlx::Error> {
     let did = subject.did();
     let mut labels: Vec<String> = Vec::new();
@@ -994,7 +1125,7 @@ pub async fn gather(
         // An Umbrae post or repost: its author is the subject's DID (its
         // `<author>` segment), its versions are the ones cairn holds.
         SubjectKind::Umbrae(h) => {
-            if viewing.decode
+            if viewing.closed(&mut *conn, h.as_bind()).await?.is_empty()
                 && h.kind() == Some(UmbraeKind::Repost)
                 && let Some(post) = reposted_post(conn, h.as_bind()).await?
             {
@@ -1007,6 +1138,11 @@ pub async fn gather(
             return Ok(p);
         }
     };
+    p.collection = collection;
+    p.closed = viewing.closed(&mut *conn, &uri).await?;
+    if !p.closed.is_empty() {
+        return Ok(p);
+    }
     let deleted: Option<Option<DateTime<Utc>>> =
         sqlx::query_scalar("SELECT deleted_at FROM subject_record_state WHERE uri = $1")
             .bind(&uri)
@@ -1021,13 +1157,25 @@ pub async fn gather(
     let shown = shown_version(conn, &uri).await?;
     if let Some((cid, block)) = &shown {
         p.post = Some(card(conn, &uri, cid, block, viewing).await?);
-        // An Umbrae post's thread names Umbrae posts: the moderation team's
-        // only.
-        if !p.umbrae || viewing.decode {
+        if !opened::is_guarded(&uri) {
             p.ancestors = ancestors(conn, block, viewing).await?;
         }
     }
-    if let Some(rc) = reported_cid
+    if opened::is_guarded(&uri) {
+        let above = thread_above(
+            &mut *conn,
+            &uri,
+            reported.map(|r| r.event),
+            0,
+            SLOTS[0],
+            viewing,
+        )
+        .await?;
+        p.ancestors = above.posts;
+        p.earlier = above.earlier;
+        p.thread_note = above.note;
+    }
+    if let Some(rc) = reported.and_then(|r| r.cid)
         && shown.as_ref().is_some_and(|(c, _)| c != rc)
     {
         match version(conn, &uri, Some(rc)).await? {
@@ -1042,7 +1190,6 @@ pub async fn gather(
             }
         }
     }
-    p.collection = collection;
     Ok(p)
 }
 
@@ -1057,14 +1204,14 @@ pub async fn render_for(
     pool: &sqlx::PgPool,
     subject: &Subject,
     view: &SubjectView,
-    reported_cid: Option<&str>,
+    reported: Option<Reported<'_>>,
     viewer: &str,
     horizon_url: Option<&str>,
     sortable: bool,
 ) -> Result<String, crate::error::Error> {
     let mut conn = pool.acquire().await?;
     let viewing = Viewing::of(&mut conn, viewer).await?;
-    let mut p = gather(&mut conn, subject, view, reported_cid, viewing).await?;
+    let mut p = gather(&mut conn, subject, view, reported, viewing).await?;
     let client = super::client::effective(pool, horizon_url).await?;
     p.client_href = super::client::link(client.as_ref(), subject);
     p.client_name = client.map(|c| c.name).unwrap_or_default();

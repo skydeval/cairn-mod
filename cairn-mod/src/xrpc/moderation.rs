@@ -58,6 +58,7 @@ use crate::auth::privacy::{self, Privacy};
 use crate::auth::roles::{Grants, Permission, require};
 use crate::clients::did::Freshness;
 use crate::error::{Error, XrpcError};
+use crate::model::opened::{self, Reader};
 use crate::model::subject::{Subject, SubjectKind, sql};
 
 /// `tools.ozone.moderation.getRecord`.
@@ -233,12 +234,17 @@ fn internal(e: impl Into<Error>) -> Response {
     e.into_response()
 }
 
-/// The caller's grants, when it may read (`cases.view`).
-async fn viewer(st: &AppState, headers: &HeaderMap, nsid: &str) -> Result<Grants, Response> {
+/// The caller's DID and grants, when it may read (`cases.view`).
+async fn viewer(
+    st: &AppState,
+    headers: &HeaderMap,
+    nsid: &str,
+) -> Result<(String, Grants), Response> {
     let c = caller(st, headers, nsid)
         .await
         .map_err(IntoResponse::into_response)?;
-    require(c.role, Permission::CasesView).map_err(IntoResponse::into_response)
+    let grants = require(c.role, Permission::CasesView).map_err(IntoResponse::into_response)?;
+    Ok((c.did, grants))
 }
 
 fn record_not_found(uri: &str) -> Response {
@@ -252,28 +258,37 @@ pub async fn get_record(
     headers: HeaderMap,
     RawQuery(q): RawQuery,
 ) -> Response {
-    if let Err(r) = viewer(&st, &headers, GET_RECORD).await {
-        return r;
-    }
+    let did = match viewer(&st, &headers, GET_RECORD).await {
+        Ok((did, _)) => did,
+        Err(r) => return r,
+    };
     let p = Params::parse(q.as_deref());
     let Some(uri) = p.one("uri") else {
         return XrpcError::invalid_request("uri is required").into_response();
     };
-    match record_detail(&st, uri, p.one("cid")).await {
+    match record_detail(&st, Reader::Member(&did), uri, p.one("cid")).await {
         Ok(Some(v)) => axum::Json(v).into_response(),
         Ok(None) => record_not_found(uri),
         Err(e) => internal(e),
     }
 }
 
-/// `recordViewDetail` with its `labels`.
+/// `recordViewDetail` with its `labels`, for `reader`.
 pub(crate) async fn record_detail(
     st: &AppState,
+    reader: Reader<'_>,
     uri: &str,
     cid: Option<&str>,
 ) -> Result<Option<Value>, Error> {
-    let Some(mut v) =
-        compat::record_view(&st.pool, st.origin.labeler_id, uri, cid, RecordForm::Detail).await?
+    let Some(mut v) = compat::record_view(
+        &st.pool,
+        reader,
+        st.origin.labeler_id,
+        uri,
+        cid,
+        RecordForm::Detail,
+    )
+    .await?
     else {
         return Ok(None);
     };
@@ -287,16 +302,17 @@ pub async fn get_records(
     headers: HeaderMap,
     RawQuery(q): RawQuery,
 ) -> Response {
-    if let Err(r) = viewer(&st, &headers, GET_RECORDS).await {
-        return r;
-    }
+    let did = match viewer(&st, &headers, GET_RECORDS).await {
+        Ok((did, _)) => did,
+        Err(r) => return r,
+    };
     let uris = Params::parse(q.as_deref()).all("uris");
     if uris.len() > 100 {
         return XrpcError::invalid_request("at most 100 uris").into_response();
     }
     let mut records = Vec::new();
     for uri in &uris {
-        match record_detail(&st, uri, None).await {
+        match record_detail(&st, Reader::Member(&did), uri, None).await {
             Ok(Some(mut v)) => {
                 v["$type"] = format!("{DEFS}#recordViewDetail").into();
                 records.push(v);
@@ -553,20 +569,21 @@ pub struct QueueFilter {
     pub reasons: Vec<String>,
 }
 
-/// The `queryStatuses` answer for `p` in labeler `labeler_id`'s case space,
-/// judged at `now` (the request's one database clock read).
+/// The `queryStatuses` answer to `reader` for `p` in labeler `labeler_id`'s
+/// case space, judged at `now` (the request's one database clock read).
 ///
 /// # Errors
 ///
 /// A bad parameter (`400`) or a database error.
 pub async fn query_statuses_page(
     pool: &sqlx::PgPool,
+    reader: Reader<'_>,
     labeler_id: i64,
     p: &Params,
     now: DateTime<Utc>,
 ) -> Result<Value, Error> {
     let (rows, next) = query_status_rows(pool, labeler_id, p, now, &QueueFilter::default()).await?;
-    let statuses: Vec<Value> = rows.iter().map(compat::status_view).collect();
+    let statuses = compat::status_views(pool, reader, &rows).await?;
     let mut body = json!({"subjectStatuses": statuses});
     if let Some(c) = next {
         body["cursor"] = c.into();
@@ -818,15 +835,17 @@ pub async fn query_statuses(
     headers: HeaderMap,
     RawQuery(q): RawQuery,
 ) -> Response {
-    if let Err(r) = viewer(&st, &headers, QUERY_STATUSES).await {
-        return r;
-    }
+    let did = match viewer(&st, &headers, QUERY_STATUSES).await {
+        Ok((did, _)) => did,
+        Err(r) => return r,
+    };
     let p = Params::parse(q.as_deref());
     let now = match compat::db_now(&st.pool).await {
         Ok(n) => n,
         Err(e) => return internal(e),
     };
-    match query_statuses_page(&st.pool, st.origin.labeler_id, &p, now).await {
+    let reader = Reader::Member(&did);
+    match query_statuses_page(&st.pool, reader, st.origin.labeler_id, &p, now).await {
         Ok(v) => axum::Json(v).into_response(),
         Err(e) => internal(e),
     }
@@ -1129,13 +1148,36 @@ fn event_object_whole(r: &EventRow) -> Value {
     ev
 }
 
-/// `modEventView`, for a reader of `privacy`.
-pub fn event_view(r: &EventRow, privacy: Privacy) -> Value {
+/// The `modEventView` of each of `rows`, for `reader`, of `privacy`.
+///
+/// # Errors
+///
+/// A database error.
+pub async fn event_views(
+    pool: &sqlx::PgPool,
+    reader: Reader<'_>,
+    rows: &[EventRow],
+    privacy: Privacy,
+) -> Result<Vec<Value>, sqlx::Error> {
+    let subjects: Vec<Subject> = rows.iter().map(|r| r.key.view_subject(&r.meta)).collect();
+    let mut c = pool.acquire().await?;
+    let open = opened::may_read_subjects(&mut c, reader, &subjects).await?;
+    Ok(rows
+        .iter()
+        .zip(&subjects)
+        .map(|(r, s)| event_view(r, privacy, open.has_subject(s)))
+        .collect())
+}
+
+/// `modEventView`, for a reader of `privacy` who may (`open`) or may not read
+/// its subject ([`opened::may_read`]): a closed post's `subjectBlobCids` is
+/// empty, as a takedown's list is read from the post cairn holds.
+fn event_view(r: &EventRow, privacy: Privacy, open: bool) -> Value {
     let mut v = json!({
         "id": r.id,
         "event": event_object(r, privacy),
         "subject": compat::subject_lex(&r.key.view_subject(&r.meta), r.subject_cid.as_deref()),
-        "subjectBlobCids": r.subject_blob_cids,
+        "subjectBlobCids": if open { r.subject_blob_cids.as_slice() } else { &[] },
         "createdBy": r.created_by,
         "createdAt": time(r.created_at),
     });
@@ -1265,19 +1307,20 @@ pub(crate) async fn activity_rows(
 }
 
 /// The `queryEvents` answer for `p` in labeler `labeler_id`'s case space,
-/// for a reader of `privacy`.
+/// for `reader`, of `privacy`.
 ///
 /// # Errors
 ///
 /// A bad parameter (`400`) or a database error.
 pub async fn query_events_page(
     pool: &sqlx::PgPool,
+    reader: Reader<'_>,
     labeler_id: i64,
     p: &Params,
     privacy: Privacy,
 ) -> Result<Value, Error> {
     let (rows, next) = query_event_rows(pool, labeler_id, p).await?;
-    let events: Vec<Value> = rows.iter().map(|r| event_view(r, privacy)).collect();
+    let events = event_views(pool, reader, &rows, privacy).await?;
     let mut body = json!({"events": events});
     if let Some(c) = next {
         body["cursor"] = c.into();
@@ -1531,12 +1574,13 @@ pub async fn query_events(
     headers: HeaderMap,
     RawQuery(q): RawQuery,
 ) -> Response {
-    let g = match viewer(&st, &headers, QUERY_EVENTS).await {
-        Ok(g) => g,
+    let (did, g) = match viewer(&st, &headers, QUERY_EVENTS).await {
+        Ok(c) => c,
         Err(r) => return r,
     };
     match query_events_page(
         &st.pool,
+        Reader::Member(&did),
         st.origin.labeler_id,
         &Params::parse(q.as_deref()),
         Privacy::of(Some(g)),
@@ -1555,8 +1599,8 @@ pub async fn get_event(
     headers: HeaderMap,
     RawQuery(q): RawQuery,
 ) -> Response {
-    let g = match viewer(&st, &headers, GET_EVENT).await {
-        Ok(g) => g,
+    let (did, g) = match viewer(&st, &headers, GET_EVENT).await {
+        Ok(c) => c,
         Err(r) => return r,
     };
     let id = match Params::parse(q.as_deref()).int("id") {
@@ -1580,11 +1624,16 @@ pub async fn get_event(
         }
         Err(e) => return internal(e),
     };
-    let subject = match event_subject(&st, &row).await {
+    let subject = match event_subject(&st, Reader::Member(&did), &row).await {
         Ok(s) => s,
         Err(e) => return internal(e),
     };
-    let mut v = event_view(&row, Privacy::of(Some(g)));
+    let rows = std::slice::from_ref(&row);
+    let views = event_views(&st.pool, Reader::Member(&did), rows, Privacy::of(Some(g))).await;
+    let mut v = match views {
+        Ok(v) => v.into_iter().next().unwrap_or_default(),
+        Err(e) => return internal(e),
+    };
     v["subject"] = subject;
     v["subjectBlobs"] = json!([]);
     axum::Json(v).into_response()
@@ -1595,8 +1644,13 @@ pub async fn get_event(
 /// `#repoViewNotFound` (no message branch), an account's `#repoView` or
 /// `#repoViewNotFound`, a record's `#recordView`, else
 /// `#recordViewNotFound`, or `#repoViewNotFound` when its status says it is
-/// gone.
-pub(crate) async fn event_subject(st: &AppState, r: &EventRow) -> Result<Value, Error> {
+/// gone. A post `reader` may not read is `#recordViewNotFound`, whatever
+/// cairn knows of it.
+pub(crate) async fn event_subject(
+    st: &AppState,
+    reader: Reader<'_>,
+    r: &EventRow,
+) -> Result<Value, Error> {
     let subject = r.key.view_subject(&r.meta);
     let did = subject.did();
     let path = match subject.kind() {
@@ -1633,10 +1687,14 @@ pub(crate) async fn event_subject(st: &AppState, r: &EventRow) -> Result<Value, 
         SubjectKind::Record(rp) => rp.path(),
     };
     let uri = format!("at://{did}/{path}");
+    if !compat::may_read(&st.pool, reader, &uri).await? {
+        return Ok(json!({"$type": format!("{DEFS}#recordViewNotFound"), "uri": uri}));
+    }
     let labeler_id = st.origin.labeler_id;
     Ok(
         match compat::record_view(
             &st.pool,
+            reader,
             labeler_id,
             &uri,
             r.subject_cid.as_deref(),
@@ -1650,8 +1708,15 @@ pub(crate) async fn event_subject(st: &AppState, r: &EventRow) -> Result<Value, 
             }
             // The event's own version is not held: the current one, else
             // not found.
-            None => match compat::record_view(&st.pool, labeler_id, &uri, None, RecordForm::Plain)
-                .await?
+            None => match compat::record_view(
+                &st.pool,
+                reader,
+                labeler_id,
+                &uri,
+                None,
+                RecordForm::Plain,
+            )
+            .await?
             {
                 Some(mut v) => {
                     v["$type"] = format!("{DEFS}#recordView").into();

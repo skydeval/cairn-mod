@@ -454,7 +454,7 @@ async fn reassign_and_previous_next(pool: PgPool) {
 /// The report screen shows a kryphocron post decoded,
 /// also for a report in a strict queue, with no reveal and no audit row;
 /// its note inputs carry the note warnings for every member; an account's
-/// report lists its held kryphocron posts decoded.
+/// report names none of its other kryphocron posts.
 #[crate::testing::cairn_test]
 async fn the_report_screen_shows_kryphocron_posts_decoded_with_the_note_warnings(pool: PgPool) {
     use super::kryphocron_tests::{MARK_TEXT, post, sign_in, stored, views};
@@ -504,7 +504,7 @@ async fn the_report_screen_shows_kryphocron_posts_decoded_with_the_note_warnings
     assert!(html.contains(NOTE_WARNING));
     assert!(views(&pool).await.is_empty());
 
-    // An account's report: its Kryphocron posts section shows the held post.
+    // An account's report shows no post of the account's.
     let (acct, _) = ReportFixture::new(&TestSubject::account(author))
         .insert(&pool)
         .await;
@@ -516,8 +516,9 @@ async fn the_report_screen_shows_kryphocron_posts_decoded_with_the_note_warnings
     let t = sign_in(&pool, TRIAGE, Role::Triage).await;
     let (s, html) = e.get(&t.0, &path(acct, ""), &[]).await;
     assert_eq!(s, 200);
-    let section = &html[html.find("id=\"kryphocron-posts\"").expect("the section")..];
-    assert!(section.contains(MARK_TEXT), "{section}");
+    assert!(!html.contains(MARK_TEXT), "{html}");
+    assert!(!html.contains("3kr1") && !html.contains("3kr2"), "{html}");
+    assert!(!html.contains("kryphocron-posts"), "{html}");
     assert!(views(&pool).await.is_empty());
 }
 

@@ -503,6 +503,18 @@ pub async fn write_event(tx: &mut OrderedTx, ev: &Event) -> Result<Written, Even
     debug_assert_eq!(appended.created_at, now);
 
     let conn = tx.after_chain_tip()?;
+    // A report opens its post to the moderation team, before the
+    // auto-tagger or anything else that locks a row.
+    if ev.kind == EventType::Report {
+        crate::model::opened::open_reported(
+            conn,
+            appended.id,
+            &ev.subject,
+            ev.subject_cid.as_deref(),
+            ev.is_appeal(),
+        )
+        .await?;
+    }
     if let Some((salt, payload)) = &detail {
         age_assurance::insert_detail(conn, appended.id, ev.labeler_id, did, salt, payload).await?;
     }

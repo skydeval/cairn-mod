@@ -14,6 +14,7 @@ use serde_json::json;
 use sqlx::PgPool;
 use url::Url;
 
+use super::kryphocron_tests::file_report;
 use super::oauth::{Client, EcKey};
 use super::service::UiService;
 use super::*;
@@ -577,6 +578,7 @@ async fn the_screen_says_which_reread_limit_was_reached(pool: PgPool) {
     .execute(&pool)
     .await
     .unwrap();
+    file_report(&pool, &uri).await;
     let (_, _, body) = e.get("/ui/subject", &uri).await;
     assert!(!body.contains("The E5 re-read stopped"), "not stopped yet");
 
@@ -642,6 +644,10 @@ async fn the_screen_says_when_the_authors_did_no_longer_resolves(pool: PgPool) {
     .execute(&pool)
     .await
     .unwrap();
+    // Closed: no live state at all.
+    let (_, _, body) = e.get("/ui/subject", &uri).await;
+    assert!(!body.contains(CID_A), "{body}");
+    file_report(&pool, &uri).await;
     let (_, _, body) = e.get("/ui/subject", &uri).await;
     assert!(!body.contains(subject::DID_UNRESOLVED), "resolves: {body}");
     exec(

@@ -13,6 +13,7 @@ pub mod inbox;
 pub mod label_values;
 pub mod labeler;
 pub mod labels;
+pub mod opened;
 pub mod protected_tags;
 pub mod queues;
 pub mod reasons;

@@ -542,8 +542,9 @@ async fn a_kryphocron_posts_excerpt_is_the_teams_only(pool: PgPool) {
 }
 
 /// An Umbrae post's case (every work layout's) carries its text and its
-/// media for a team member, triage included; the not-shown line for anyone
-/// else; with no version held, the no-copy line.
+/// media for a team member, triage included, once a report opened it, and
+/// the closed line before that; the not-shown line for anyone else; with no
+/// version held, the no-copy line.
 #[cfg(feature = "umbrae")]
 #[crate::testing::cairn_test]
 async fn an_umbrae_posts_case_content_is_the_teams_only(pool: PgPool) {
@@ -581,6 +582,12 @@ async fn an_umbrae_posts_case_content_is_the_teams_only(pool: PgPool) {
     let subject = Subject::umbrae(&held).unwrap();
 
     let team = Viewing::of(&mut c, triage).await.unwrap();
+    let (_, excerpt, media) = content(&mut c, &subject, team).await.unwrap();
+    assert_eq!(excerpt, crate::model::opened::CLOSED_WORDS);
+    assert!(media.is_empty());
+    for u in [&held, &uri("3kpostaaaaaa3")] {
+        crate::ui::kryphocron_tests::file_report(&pool, u).await;
+    }
     let (who, excerpt, media) = content(&mut c, &subject, team).await.unwrap();
     assert_eq!(who.did, author);
     assert_eq!(excerpt, "case hidden words");

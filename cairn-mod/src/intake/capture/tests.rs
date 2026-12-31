@@ -509,7 +509,7 @@ async fn tracked_records(pool: &PgPool, n: usize, open: &[usize]) -> Vec<String>
     for i in 0..n {
         let rkey = format!("r{i:02}");
         let subject = TestSubject::kryphocron_post(AUTHOR, &rkey);
-        crate::testing::EventFixture::new("modEventComment", &subject)
+        crate::testing::EventFixture::new("modEventLabel", &subject)
             .insert(pool)
             .await;
         if open.contains(&i) {

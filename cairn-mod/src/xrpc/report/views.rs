@@ -4,7 +4,7 @@
 //! **Privacy.** Every record, repo, status
 //! and event view embedded here comes from the compat builders (`getRecord`'s
 //! and `getRepo`'s detail builders in [`moderation`],
-//! [`compat::status_view`], [`moderation::event_view`]), so a kryphocron
+//! [`compat::status_view`], [`moderation::event_views`]), so a kryphocron
 //! record's gated fields are replaced by the redaction marker, its encoded
 //! bytes never appear and `blobs` is `[]`. Nothing here reads a snapshot any
 //! other way, and nothing calls an author PDS, E5, prism or an appview:
@@ -31,6 +31,7 @@ use sqlx::PgPool;
 
 use crate::auth::privacy::Privacy;
 use crate::error::Error;
+use crate::model::opened::{self, Reader};
 use crate::model::record::{decode_block, value_to_json};
 use crate::model::reports::{ACTIVITY_TYPE_PREFIX, ActivityType};
 use crate::model::subject::{Subject, SubjectKind, SubjectType};
@@ -331,9 +332,13 @@ pub async fn profile_view(
 /// # Errors
 ///
 /// A database error.
-pub async fn subject_view(st: &AppState, subject: &Subject) -> Result<Value, Error> {
+pub async fn subject_view(
+    st: &AppState,
+    reader: Reader<'_>,
+    subject: &Subject,
+) -> Result<Value, Error> {
     let status = compat::status_row(&st.pool, st.origin.labeler_id, &subject.status_key()).await?;
-    subject_view_with(st, subject, status.as_ref()).await
+    subject_view_with(st, reader, subject, status.as_ref()).await
 }
 
 /// [`subject_view`] with the status row already read.
@@ -343,6 +348,7 @@ pub async fn subject_view(st: &AppState, subject: &Subject) -> Result<Value, Err
 /// A database error.
 pub async fn subject_view_with(
     st: &AppState,
+    reader: Reader<'_>,
     subject: &Subject,
     status: Option<&compat::StatusRow>,
 ) -> Result<Value, Error> {
@@ -369,7 +375,7 @@ pub async fn subject_view_with(
         v["repo"] = repo;
     }
     if kind == SubjectType::Record
-        && let Some(record) = moderation::record_detail(st, &param, None).await?
+        && let Some(record) = moderation::record_detail(st, reader, &param, None).await?
     {
         v["record"] = record;
     }
@@ -377,7 +383,11 @@ pub async fn subject_view_with(
         v["profile"] = profile;
     }
     if let Some(status) = status {
-        v["status"] = compat::status_view(status);
+        let open = {
+            let mut c = st.pool.acquire().await?;
+            opened::may_read(&mut c, reader, subject).await?
+        };
+        v["status"] = compat::status_view(status, open);
     }
     Ok(v)
 }
@@ -408,6 +418,7 @@ pub fn resolution(
 /// A database error.
 pub async fn report_view(
     st: &AppState,
+    reader: Reader<'_>,
     r: &ReportRow,
     actions: Option<Privacy>,
 ) -> Result<Value, Error> {
@@ -416,11 +427,12 @@ pub async fn report_view(
         "id": r.id,
         "eventId": r.event_id,
         "status": r.status,
-        "subject": subject_view(st, &r.key.to_subject()).await?,
+        "subject": subject_view(st, reader, &r.key.to_subject()).await?,
         "reportType": r.report_type,
         "reportedBy": r.reporter_did,
         "reporter": subject_view(
             st,
+            reader,
             &Subject::from_stored(SubjectType::Account, &r.reporter_did, "", None, None, None),
         )
         .await?,
@@ -467,10 +479,9 @@ pub async fn report_view(
     {
         let rows = moderation::event_rows_by_ids(pool, ids).await?;
         if !rows.is_empty() {
-            v["actions"] = rows
-                .iter()
-                .map(|e| moderation::event_view(e, privacy))
-                .collect();
+            v["actions"] = moderation::event_views(pool, reader, &rows, privacy)
+                .await?
+                .into();
         }
     }
     Ok(v)
@@ -506,6 +517,7 @@ pub fn activity_object(
 /// A database error.
 pub async fn activity_view(
     st: &AppState,
+    reader: Reader<'_>,
     a: &ActivityRow,
     with_report: bool,
 ) -> Result<Value, Error> {
@@ -532,7 +544,7 @@ pub async fn activity_view(
     if with_report
         && let Some(r) = report_by_id(&st.pool, st.origin.labeler_id, a.report_id).await?
     {
-        v["report"] = report_view(st, &r, None).await?;
+        v["report"] = report_view(st, reader, &r, None).await?;
     }
     Ok(v)
 }

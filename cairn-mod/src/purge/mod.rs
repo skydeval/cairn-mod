@@ -615,6 +615,7 @@ pub async fn purge_account(pool: &PgPool, did: &str, mark: DateTime<Utc>) -> Res
     ] {
         sqlx::query(sql).bind(did).execute(tx.conn()).await?;
     }
+    crate::model::opened::purge(tx.conn(), did).await?;
     let notes: Vec<i64> = sqlx::query_scalar(
         "UPDATE prism_reindex_note
          SET resolved_by = 'purge', resolved_at = $2, resolved_reason = $3

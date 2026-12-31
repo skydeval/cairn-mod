@@ -12,7 +12,7 @@ use sqlx::PgPool;
 use url::Url;
 
 use super::oauth::{Client, EcKey};
-use super::outbox::{OutboxView, RELEASED_UNCONFIRMED, RESOLVE_PATH};
+use super::outbox::{CLOSED_BLOB, OutboxView, RELEASED_UNCONFIRMED, RESOLVE_PATH};
 use super::*;
 use crate::auth::roles::{Role, add_member};
 use crate::clients::did::DidResolver;
@@ -154,7 +154,9 @@ async fn exec(pool: &PgPool, sql: &str, id: i64) {
 
 async fn gather(pool: &PgPool) -> OutboxView {
     let mut c = pool.acquire().await.unwrap();
-    OutboxView::gather(&mut c).await.unwrap()
+    OutboxView::gather(&mut c, super::kryphocron_tests::MODERATOR)
+        .await
+        .unwrap()
 }
 
 /// A reversal event of `subject` naming `cids` (as its own
@@ -570,5 +572,102 @@ fn a_cdn_line_names_sender_state_attempts_and_the_error_while_open() {
     assert_eq!(
         super::screens::cdn_line(&row("done", 1)),
         "CloudFront blob bafkreix: done after 1 attempt"
+    );
+}
+
+/// A blob row of a closed post's takedown is listed without its CID, which
+/// would say what the post holds; a public post's keeps it, and a report
+/// opens the other.
+#[crate::testing::cairn_test]
+async fn a_closed_posts_blob_row_names_no_cid(pool: PgPool) {
+    use super::kryphocron_tests::{MODERATOR, file_report, sign_in};
+    let closed = TestSubject::kryphocron_post(AUTHOR, "3koutboxk");
+    let public = TestSubject::public_post(AUTHOR, "3koutboxp");
+    for (s, cid) in [(&closed, "bafkclosedblob"), (&public, "bafkpublicblob")] {
+        let id = OutboxFixture::blob(s, cid).insert(&pool).await;
+        sqlx::query("UPDATE enforcement_outbox SET parents = $2 WHERE id = $1")
+            .bind(id)
+            .bind(vec![format!("1 {}", s.uri().unwrap())])
+            .execute(&pool)
+            .await
+            .unwrap();
+    }
+    sign_in(&pool, MODERATOR, Role::Moderator).await;
+    let shown = format!("{:?}", gather(&pool).await);
+    assert!(shown.contains("bafkpublicblob"), "{shown}");
+    assert!(!shown.contains("bafkclosedblob"), "{shown}");
+    file_report(&pool, &closed.uri().unwrap()).await;
+    let shown = format!("{:?}", gather(&pool).await);
+    assert!(shown.contains("bafkclosedblob"), "{shown}");
+}
+
+/// A takedown reversed: its blob rows name no record any more, and the CID
+/// stays out while the row is pending, dead, failed or frozen, also under the
+/// post's own lifted row. A public post's shows, from the reversal's list or,
+/// where that is empty, from the version held; an account's row is as before.
+#[crate::testing::cairn_test]
+async fn a_reversed_closed_posts_blob_row_names_no_cid(pool: PgPool) {
+    use super::kryphocron_tests::{MODERATOR, file_report, sign_in};
+    const CID: &str = "bafyreie5737gdxlw5i64vzichcalba3z2v5n6icifvx5xytvske7mr3hpm";
+    let closed = TestSubject::kryphocron_post(AUTHOR, "3koutboxk");
+    let public = TestSubject::public_post(AUTHOR, "3koutboxp");
+    let unlisted = TestSubject::public_post(AUTHOR, "3koutboxu");
+    let held = super::kryphocron_tests::BLOB;
+    let image = serde_json::json!({"$type": "app.bsky.feed.post", "text": "", "embed": {"image": {
+        "$type": "blob", "ref": {"$link": held}, "mimeType": "image/png", "size": 1}}});
+    let (cid, block) = super::kryphocron_tests::stored(&image);
+    crate::testing::fixtures::VersionFixture::new(&unlisted, &cid)
+        .value(block)
+        .insert(&pool)
+        .await;
+    let mut blobs = Vec::new();
+    for (s, cid) in [
+        (&closed, "bafkclosedblob"),
+        (&public, "bafkpublicblob"),
+        (&unlisted, held),
+    ] {
+        OutboxFixture::record(s, CID)
+            .applied(false)
+            .insert(&pool)
+            .await;
+        let id = OutboxFixture::blob(s, cid)
+            .applied(false)
+            .insert(&pool)
+            .await;
+        exec(
+            &pool,
+            "UPDATE enforcement_outbox SET parents = '{}' WHERE id = $1",
+            id,
+        )
+        .await;
+        blobs.push(id);
+    }
+    reversal(&pool, &closed, &["bafkclosedblob"]).await;
+    reversal(&pool, &public, &["bafkpublicblob"]).await;
+    reversal(&pool, &unlisted, &[]).await;
+    OutboxFixture::account(AUTHOR).insert(&pool).await;
+    sign_in(&pool, MODERATOR, Role::Moderator).await;
+    for state in [
+        "dead = false",
+        "dead = true",
+        "dead = false, reconcile_failed = true",
+        "reconcile_failed = false, restore_frozen = true",
+    ] {
+        for id in &blobs {
+            let sql = format!("UPDATE enforcement_outbox SET {state} WHERE id = $1");
+            exec(&pool, &sql, *id).await;
+        }
+        let shown = format!("{:?}", gather(&pool).await);
+        assert!(shown.contains("bafkpublicblob"), "{state}: {shown}");
+        assert!(shown.contains(held), "{state}: {shown}");
+        assert!(shown.contains(&format!("subject: \"{AUTHOR}\"")), "{shown}");
+        assert!(!shown.contains("bafkclosedblob"), "{state}: {shown}");
+        assert!(shown.contains(CLOSED_BLOB), "{state}: {shown}");
+    }
+    file_report(&pool, &closed.uri().unwrap()).await;
+    let shown = format!("{:?}", gather(&pool).await);
+    assert!(
+        shown.contains("bafkclosedblob") && !shown.contains(CLOSED_BLOB),
+        "{shown}"
     );
 }

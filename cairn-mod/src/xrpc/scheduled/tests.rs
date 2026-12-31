@@ -97,6 +97,13 @@ async fn nothing_written(pool: &PgPool) {
     }
 }
 
+async fn views(pool: &PgPool, rows: &[crate::xrpc::moderation::EventRow]) -> Vec<Value> {
+    use crate::model::opened::Reader;
+    crate::xrpc::moderation::event_views(pool, Reader::Worker, rows, Privacy::Shown)
+        .await
+        .unwrap()
+}
+
 /// The request-level refusals write nothing; the role comes
 /// before the shape.
 #[crate::testing::cairn_test]
@@ -288,7 +295,7 @@ async fn schedule_in_kryphocron_only(pool: PgPool) {
     let rows = crate::xrpc::moderation::event_rows_by_ids(&pool, &[1, 2])
         .await
         .unwrap();
-    let ev = crate::xrpc::moderation::event_view(&rows[0], Privacy::Shown);
+    let ev = &views(&pool, &rows).await[0];
     assert_eq!(
         ev["event"],
         json!({"$type": "tools.ozone.moderation.defs#scheduleTakedownEvent", "comment": "why",
@@ -671,12 +678,10 @@ async fn emit_event_logs_the_two_types_only(pool: PgPool) {
     let rows = crate::xrpc::moderation::event_rows_by_ids(&pool, &[1, 2])
         .await
         .unwrap();
+    let views = views(&pool, &rows).await;
+    assert_eq!(views[0]["event"]["executeAt"], "2030-01-01T00:00:00.999Z");
     assert_eq!(
-        crate::xrpc::moderation::event_view(&rows[0], Privacy::Shown)["event"]["executeAt"],
-        "2030-01-01T00:00:00.999Z"
-    );
-    assert_eq!(
-        crate::xrpc::moderation::event_view(&rows[1], Privacy::Shown)["event"],
+        views[1]["event"],
         json!({"$type": "tools.ozone.moderation.defs#cancelScheduledTakedownEvent",
                "comment": "c"})
     );

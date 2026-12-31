@@ -19,6 +19,7 @@ use super::report::views::subject_view_with;
 use super::{AppState, caller};
 use crate::auth::roles::{Permission, require};
 use crate::error::{Error, XrpcError};
+use crate::model::opened::Reader;
 use crate::model::subject::{Subject, sql};
 
 /// The method's NSID.
@@ -60,12 +61,16 @@ async fn status_of(st: &AppState, subject: &Subject) -> Result<Option<StatusRow>
     Ok(if rows.len() == 1 { rows.pop() } else { None })
 }
 
-/// The answer for `subjects`.
+/// The answer for `subjects`, for `reader`.
 ///
 /// # Errors
 ///
 /// `400 InvalidRequest`; a database error.
-pub async fn answer(st: &AppState, subjects: &[String]) -> Result<serde_json::Value, Error> {
+pub async fn answer(
+    st: &AppState,
+    reader: Reader<'_>,
+    subjects: &[String],
+) -> Result<serde_json::Value, Error> {
     if subjects.is_empty() {
         return Err(XrpcError::invalid_request("subjects is required").into());
     }
@@ -79,7 +84,7 @@ pub async fn answer(st: &AppState, subjects: &[String]) -> Result<serde_json::Va
     let mut out = Vec::with_capacity(parsed.len());
     for subject in &parsed {
         let status = status_of(st, subject).await?;
-        out.push(subject_view_with(st, subject, status.as_ref()).await?);
+        out.push(subject_view_with(st, reader, subject, status.as_ref()).await?);
     }
     Ok(json!({"subjects": out}))
 }
@@ -98,7 +103,7 @@ pub async fn get_subjects(
         return e.into_response();
     }
     let p = Params::parse(q.as_deref());
-    match answer(&st, &p.all("subjects")).await {
+    match answer(&st, Reader::Member(&c.did), &p.all("subjects")).await {
         Ok(v) => axum::Json(v).into_response(),
         Err(e) => e.into_response(),
     }

@@ -3,7 +3,8 @@
 //! A decoded kryphocron post's images and video load from
 //! `/ui/media/kryphocron/<did>/<cid>`, as public media loads from its own path
 //! ([`super::gate`]): served to a member of the moderation team only for a
-//! CID that a stored kryphocron-tier version of that DID references, either
+//! CID that a stored version of an **open** kryphocron post of that DID
+//! ([`crate::model::opened`]) references, either
 //!
 //! - in its stored value, as published (`embedBlobs`, the record-level
 //!   `embed`, any non-lexicon field): a **held** ref, which may be recorded
@@ -20,6 +21,7 @@ use serde_json::Value;
 use sqlx::PgPool;
 
 use crate::model::cid::BlobCid;
+use crate::model::opened::{self, Reader};
 use crate::model::record::{Declared, blob_refs, decode_block};
 use crate::xrpc::compat::{is_kryphocron_collection, split_uri};
 
@@ -41,28 +43,36 @@ pub struct KryphocronRef {
     pub stored_value: bool,
 }
 
-/// The refs the kryphocron path serves for `did`: every blob ref of its stored
-/// kryphocron-tier versions, held and decoded (module docs).
+/// The refs the kryphocron path serves `reader` for `did`: every blob ref of
+/// the stored versions of its kryphocron posts the reader may read, held and
+/// decoded (module docs). A closed post is left out before any version is
+/// read, so its blobs answer as unknown ones do.
 ///
 /// # Errors
 ///
 /// A database error.
 pub async fn kryphocron_refs(
     pool: &PgPool,
+    reader: Reader<'_>,
     did: &str,
 ) -> Result<BTreeMap<BlobCid, KryphocronRef>, sqlx::Error> {
-    let rows: Vec<(String, Vec<u8>)> =
-        sqlx::query_as("SELECT uri, value_cbor FROM subject_snapshot WHERE did = $1")
+    let mut conn = pool.acquire().await?;
+    let mut uris: Vec<String> =
+        sqlx::query_scalar("SELECT DISTINCT uri FROM subject_snapshot WHERE did = $1")
             .bind(did)
-            .fetch_all(pool)
+            .fetch_all(&mut *conn)
             .await?;
+    uris.retain(|u| split_uri(u).is_some_and(|(d, c, _)| d == did && is_kryphocron_collection(c)));
+    let open = opened::may_read_among(&mut conn, reader, &uris).await?;
+    uris.retain(|u| open.has(u));
+    let rows: Vec<(String, Vec<u8>)> =
+        sqlx::query_as("SELECT uri, value_cbor FROM subject_snapshot WHERE uri = ANY($1)")
+            .bind(&uris)
+            .fetch_all(&mut *conn)
+            .await?;
+    drop(conn);
     let mut out: BTreeMap<BlobCid, KryphocronRef> = BTreeMap::new();
     for (uri, block) in rows {
-        let kryphocron =
-            split_uri(&uri).is_some_and(|(d, c, _)| d == did && is_kryphocron_collection(c));
-        if !kryphocron {
-            continue;
-        }
         let Ok(value) = decode_block(&block) else {
             continue;
         };

@@ -2,7 +2,8 @@
 //! DIDs the relay consumer keeps frames for, in memory.
 //!
 //! - **Tracked URIs:** every record URI with a `moderation_event` or a
-//!   `report_snapshot` row. **Tracked DIDs:** every DID with a
+//!   `report_snapshot` row, except a kryphocron post cairn does not read by itself
+//!   ([`crate::model::opened::followed_sql`]). **Tracked DIDs:** every DID with a
 //!   `moderation_event` on its account or any of its records.
 //! - **Refresh:** [`TrackedSet::refresh`] reloads both from the database;
 //!   [`TrackedSet::committed`] adds a subject at once when an event
@@ -155,10 +156,12 @@ impl TrackedSet {
     ///
     /// A database error.
     pub async fn refresh(&self, pool: &PgPool) -> Result<(), sqlx::Error> {
-        let uris: Vec<String> = sqlx::query_scalar(
-            "SELECT subject_uri FROM moderation_event WHERE subject_uri IS NOT NULL
+        let uris: Vec<String> = sqlx::query_scalar(&format!(
+            "SELECT e.subject_uri FROM moderation_event e
+             WHERE e.subject_uri IS NOT NULL AND {}
              UNION SELECT uri FROM report_snapshot",
-        )
+            crate::model::opened::followed_sql("e")
+        ))
         .fetch_all(pool)
         .await?;
         let dids: Vec<String> =
@@ -417,5 +420,66 @@ mod tests {
         assert!(rx.try_recv().is_err(), "the DID is still pending for b");
         drop(b);
         assert_eq!(rx.try_recv().unwrap().seq(), Some(5), "tracked through a");
+    }
+
+    /// A comment or a tag on a kryphocron post nobody reported has the relay
+    /// follow nothing: not at the refresh, nor in the reads after a gap. A
+    /// report, a label or a takedown does, and so does a report that opened it from
+    /// below.
+    #[crate::testing::cairn_test]
+    async fn a_comment_on_an_unreported_kryphocron_post_is_not_followed(pool: PgPool) {
+        use crate::testing::fixtures::{EventFixture, TestSubject};
+        let did = crate::testing::plc("followedauthor");
+        let uri = |rkey: &str| format!("at://{did}/tools.kryphocron.feed.postPrivate/{rkey}");
+        for (rkey, action) in [
+            ("3kcomment", "modEventComment"),
+            ("3ktag", "modEventTag"),
+            ("3kreport", "modEventReport"),
+            ("3klabel", "modEventLabel"),
+            ("3ktakedown", "modEventTakedown"),
+        ] {
+            EventFixture::new(action, &TestSubject::kryphocron_post(&did, rkey))
+                .insert(&pool)
+                .await;
+        }
+        let above = EventFixture::new(
+            "modEventComment",
+            &TestSubject::kryphocron_post(&did, "3kabove"),
+        )
+        .insert(&pool)
+        .await;
+        sqlx::query(
+            "INSERT INTO opened_post (uri, event_id, reported_uri, reason, hops, climb, next_at)
+             VALUES ($1, $2, $1, 'above', 1, 'done', clock_timestamp())",
+        )
+        .bind(uri("3kabove"))
+        .bind(above)
+        .execute(&pool)
+        .await
+        .unwrap();
+        let set = TrackedSet::new();
+        set.refresh(&pool).await.unwrap();
+        for (rkey, class) in [
+            ("3kabove", Class::Tracked),
+            ("3kcomment", Class::Untracked),
+            ("3ktag", Class::Untracked),
+            ("3kreport", Class::Tracked),
+            ("3klabel", Class::Tracked),
+            ("3ktakedown", Class::Tracked),
+        ] {
+            assert_eq!(set.uri_class(&uri(rkey)), class, "{rkey}");
+        }
+        assert_eq!(set.did_class(&did), Class::Tracked, "the account still is");
+        assert_eq!(
+            crate::relay::followup::tracked_uris_of(&pool, &did)
+                .await
+                .unwrap(),
+            [
+                uri("3kabove"),
+                uri("3klabel"),
+                uri("3kreport"),
+                uri("3ktakedown")
+            ]
+        );
     }
 }

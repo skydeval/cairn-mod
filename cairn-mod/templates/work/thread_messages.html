@@ -1,4 +1,5 @@
 <div class="thread-sections">
+{% let slot = "lens" %}{% let earlier = earlier_link.as_str() %}{% let note = end %}{% include "thread_earlier.html" %}
 {% for sec in sections %}<div class="thread-section thread-{{ sec.kind }}">
 {% if !sec.title.is_empty() %}<h3>{{ sec.title }}</h3>
 {% endif %}{% if !sec.note.is_empty() %}<p class="thread-note muted">{{ sec.note }}</p>

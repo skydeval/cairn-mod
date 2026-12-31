@@ -16,8 +16,8 @@
 //!   is unknown, matches nothing, and is never fetched on render.
 //!
 //! Everything is read from stored rows; nothing here fetches over the
-//! network. A kryphocron post's links are read only for a member who may read
-//! it, as the Post card is built ([`preview::Viewing`]).
+//! network. A kryphocron or Umbrae post the member may not read
+//! ([`crate::model::opened`]) has no image and no link key.
 
 #![deny(clippy::wildcard_enum_match_arm)]
 
@@ -27,6 +27,7 @@ use chrono::{DateTime, Duration, Utc};
 use sqlx::PgPool;
 
 use crate::error::Error;
+use crate::model::opened::{self, Reader};
 use crate::model::subject::{Subject, SubjectKind};
 use crate::ui::case::CaseSummary;
 use crate::ui::preview::{self, Viewing};
@@ -217,10 +218,27 @@ pub async fn gather(
             ..Keys::default()
         })
         .collect();
-    let subjects: Vec<Option<Subject>> = cases
+    let mut subjects: Vec<Option<Subject>> = cases
         .iter()
         .map(|c| parse_shown(&c.key.subject, c.key.convo.as_deref()))
         .collect();
+    // A closed post is left out before any of its keys is read.
+    let posts: Vec<String> = subjects
+        .iter()
+        .flatten()
+        .filter_map(crate::ui::subject::record_uri)
+        .collect();
+    let open = {
+        let mut conn = pool.acquire().await?;
+        opened::may_read_among(&mut conn, Reader::Member(viewer), &posts).await?
+    };
+    for (k, subject) in out.iter_mut().zip(&mut subjects) {
+        let uri = subject.as_ref().and_then(crate::ui::subject::record_uri);
+        if uri.is_some_and(|u| !open.has(&u)) {
+            k.cids.clear();
+            *subject = None;
+        }
+    }
     if wants(Key::Image) {
         image_keys(pool, labeler_id, cases, &subjects, &mut out).await?;
     }

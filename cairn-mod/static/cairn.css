@@ -1137,6 +1137,7 @@ body:has(.work) .swipe-toast-bar { position: absolute; left: 0; bottom: 0; heigh
 .thread-post.compact .post-images img, .thread-post.compact .post-video video { max-height: 16rem; }
 .thread-post.compact .thread-open { margin-left: auto; font-size: 0.8rem; text-decoration: none; }
 .thread-post.compact .thread-open:hover { text-decoration: underline; }
+.thread-earlier, .thread-end { margin: 0 0 0.6rem; }
 .thread-post.compact .thread-missing { margin: 0.15rem 0 0.35rem; font-size: 0.9rem; padding: 0.4rem 0.6rem; border: 1px dashed var(--line-strong); border-radius: var(--radius-sm); }
 .thread-post.focused { padding-top: 0.15rem; }
 .thread-post.focused .post-author { gap: 0.75rem; }
@@ -1146,7 +1147,7 @@ body:has(.work) .swipe-toast-bar { position: absolute; left: 0; bottom: 0; heigh
 .thread-post.focused .open-horizon { margin-left: auto; flex: none; font-size: 0.85rem; padding: 0.3rem 0.75rem; }
 .thread-post.focused .post-meta { padding-top: 0.6rem; border-top: 1px solid var(--line); font-size: 0.86rem; }
 .post-view .post-note { font-size: 0.85rem; margin: 0.2rem 0; }
-.post-view .post-hidden { padding: 0.5rem 0.7rem; border: 1px dashed var(--line-strong); border-radius: var(--radius-sm); }
+.post-closed { padding: 0.5rem 0.7rem; border: 1px dashed var(--line-strong); border-radius: var(--radius-sm); }
 .context-post { padding: 0.75rem 0 0.25rem; border-top: 1px solid var(--line); }
 .context-post:first-child { border-top: 0; }
 .context-post .context-rel { font-size: 0.78rem; margin: 0 0 0.35rem; text-transform: uppercase; letter-spacing: 0.04em; }

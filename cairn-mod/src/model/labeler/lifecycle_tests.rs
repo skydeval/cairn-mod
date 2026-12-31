@@ -640,3 +640,59 @@ async fn deleting_a_labeler_leaves_nothing_of_it_and_nothing_else_changes(pool: 
     .unwrap();
     assert_eq!(y_after, y_links, "Y's chain untouched");
 }
+
+/// Deleting a labeler closes the posts only its reports opened, the posts
+/// above them included; a post another labeler's report opened stays open.
+#[crate::testing::cairn_test]
+async fn deleting_a_labeler_closes_the_posts_its_reports_alone_opened(pool: PgPool) {
+    use crate::model::events::{Event, EventType, write_event};
+    use crate::model::opened::{Reader, may_read};
+    use crate::model::subject::Subject;
+    import_primary(&pool, &config_with("postgres://u@h/d", "/k", "").config).await;
+    crate::auth::roles::add_member(&pool, ADMIN, crate::auth::roles::Role::Admin)
+        .await
+        .unwrap();
+    let x = second_moderation_labeler(&pool).await;
+    let post = |rkey: &str| {
+        Subject::record(&format!(
+            "at://did:plc:authorzaaaaaaaaaaaaaaaaa/tools.kryphocron.feed.postPrivate/{rkey}"
+        ))
+        .unwrap()
+    };
+    let (alone, both, above) = (post("3kalone"), post("3kboth"), post("3kabove"));
+    let mut events = Vec::new();
+    for (labeler, subject) in [(x, &alone), (x, &both), (1, &both)] {
+        let mut ev = Event::new(
+            EventType::Report,
+            subject.clone(),
+            "did:plc:reporterzaaaaaaaaaaaaaaa",
+        );
+        ev.labeler_id = labeler;
+        ev.report_type = Some("tools.ozone.report.defs#reasonOther".into());
+        let mut tx = OrderedTx::begin(&pool).await.unwrap();
+        events.push(write_event(&mut tx, &ev).await.unwrap().event_id);
+        tx.commit().await.unwrap();
+    }
+    sqlx::query(
+        "INSERT INTO opened_post (uri, event_id, reported_uri, reason, hops, climb, next_at)
+         VALUES ($1, $2, $3, 'above', 1, 'done', clock_timestamp())",
+    )
+    .bind(above.to_param())
+    .bind(events[0])
+    .bind(alone.to_param())
+    .execute(&pool)
+    .await
+    .unwrap();
+    let open = async |s: &Subject| {
+        let mut c = pool.acquire().await.unwrap();
+        may_read(&mut c, Reader::Member(ADMIN), s).await.unwrap()
+    };
+    for s in [&alone, &both, &above] {
+        assert!(open(s).await, "{s:?}");
+    }
+    disable(&pool, ADMIN, x).await.unwrap();
+    delete(&pool, &KeyDir::open(None), ADMIN, x).await.unwrap();
+    assert!(!open(&alone).await);
+    assert!(!open(&above).await);
+    assert!(open(&both).await);
+}

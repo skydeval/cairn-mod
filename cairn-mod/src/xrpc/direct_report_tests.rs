@@ -537,6 +537,18 @@ async fn umbrae_post_reports_route_and_no_ozone_answer_names_them(pool: PgPool) 
             .await
             .unwrap();
     assert_eq!(rows, [(AUTHOR.to_owned(), umbrae_uri())]);
+    let opened: Vec<(String, String)> = crate::testing::fixtures::opened_posts(&pool)
+        .await
+        .into_iter()
+        .map(|(_, uri, reason)| (uri, reason))
+        .collect();
+    assert_eq!(
+        opened,
+        [
+            (umbrae_uri(), "evidence".to_owned()),
+            (umbrae_uri(), "reported".to_owned())
+        ]
+    );
     // The primary's tools.ozone.* answers name no Umbrae post.
     let m =
         t.e.member("did:plc:ozonemoderatorzaaaaaaaaa", Role::Moderator)
@@ -818,6 +830,11 @@ async fn reports_are_filed_and_listed_by_labeler(pool: PgPool) {
             .await
             .unwrap();
     assert_eq!(evidence, umbrae_uri());
+    // The account report before it opened nothing; the evidence is open.
+    assert_eq!(
+        crate::testing::fixtures::opened_posts(&pool).await,
+        [(id, umbrae_uri(), "evidence".to_owned())]
+    );
     // A public labeler takes an account here too, filed on its own row; an
     // unknown or labels-only id is not available; a kryphocron post not on
     // Umbrae.
@@ -864,6 +881,17 @@ async fn reports_are_filed_and_listed_by_labeler(pool: PgPool) {
     .unwrap();
     assert_eq!(labeler, 1);
     assert!(path.starts_with("tools.kryphocron."), "{path}");
+    let filed = a.body["id"].as_i64().unwrap();
+    assert!(
+        crate::testing::fixtures::opened_posts(&pool)
+            .await
+            .contains(&(
+                filed,
+                crate::intake::tests::priv_uri(),
+                "reported".to_owned()
+            )),
+        "the direct report opens its post"
+    );
     assert_eq!(comment_len, 15_000);
     // The listing: newest first, the Umbrae post as its umbraePostRef.
     let a = ask(&t, &who, GET_MY_DIRECT_REPORTS, &json!({})).await;

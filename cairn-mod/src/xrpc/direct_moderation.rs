@@ -107,6 +107,7 @@ use crate::model::labeler::registry::{Kind, Labeler, Side};
 use crate::model::labeler::umbrae_gate::{self, Layer};
 use crate::model::labels::holding::{self, HoldError, HoldSubject};
 use crate::model::labels::identity::{LabelerKind, kind_for_subject};
+use crate::model::opened::{self, Reader};
 use crate::model::scope::MembershipSource;
 use crate::model::snapshot::chain::{AppviewSource, IndexSource};
 use crate::model::snapshot::e5::RequestBudget;
@@ -1264,7 +1265,10 @@ async fn subject_read<M, I, R, A, D>(
     if a.seen.kind == Kind::Moderation {
         let key = s.status_key();
         if let Some(row) = status_row(&st.pool, acting_id, &key).await.map_err(db)? {
-            let mut v = status_view(&row);
+            let open = opened::may_read(&mut conn, Reader::Member(&a.did), s)
+                .await
+                .map_err(db)?;
+            let mut v = status_view(&row, open);
             v["subject"] = subject.to_json();
             out["status"] = v;
         }

@@ -23,13 +23,19 @@
 //!   holding `takedowns` on its labeler (`POST /ui/cdn/retry`, CSRF), which
 //!   recomputes its paths from the current `[cdn]` configuration.
 //!
+//! A blob's CID is left out ([`CLOSED_BLOB`]) unless a post the member may
+//! read ([`crate::model::opened`]) is known to name it: a public one or an
+//! open kryphocron one. That is a record the blob is taken down with, or one
+//! of the author's taken down or reversed before whose event or stored
+//! version names it. An account's or a record's row has no blob.
+//!
 //! `POST /ui/reindex-note/resolve` (CSRF): moderator+
 //! (`ResolveReindexNote`), a non-empty reason; [`reindex::resolve_note`]
 //! writes `resolved_by` (the member's DID), `resolved_at` and the reason and
 //! logs `reindex_note_resolved`. Answers back to the Outbox screen, or to
 //! the subject screen it was posted from.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use askama::Template;
 use axum::body::Bytes;
@@ -44,6 +50,7 @@ use super::subject::parse_subject;
 use super::{UiState, csrf_field, csrf_refusal, no_store, page, render, see_other, signed_in};
 use crate::auth::roles::Permission;
 use crate::error::Error;
+use crate::model::opened::{self, Reader};
 use crate::outbox::rows::{self, NoteKind};
 use crate::reindex::{self, Resolve};
 
@@ -63,6 +70,9 @@ pub const RELEASED_UNCONFIRMED: &str = "label released, PDS not confirmed";
 /// The mark of a row whose target does not answer, before when that began.
 /// cairn keeps trying it for a day.
 pub const UNANSWERED: &str = "not answering";
+
+/// In place of the CID of a blob no post the member may read names.
+pub const CLOSED_BLOB: &str = "(of a closed post)";
 
 fn when(t: DateTime<Utc>) -> String {
     t.to_rfc3339_opts(SecondsFormat::Secs, true)
@@ -190,9 +200,24 @@ struct Row {
     restore_frozen: bool,
     target_kind: String,
     unanswered_since: Option<DateTime<Utc>>,
+    parents: Vec<String>,
+}
+
+/// The record a blob row's parent entry (`<labeler> <uri>`) names.
+fn parent_uri(p: &str) -> &str {
+    p.split_once(' ').map_or(p, |(_, u)| u)
 }
 
 impl Row {
+    /// Nothing is left to do for it, so it is only counted.
+    fn settled(&self) -> bool {
+        self.confirmed
+            && !self.uncertain
+            && !self.dead
+            && !self.reconcile_failed
+            && !self.restore_frozen
+    }
+
     fn line(&self) -> RowLine {
         let subject = match (&self.uri, &self.blob_cid) {
             (Some(u), _) => u.clone(),
@@ -238,25 +263,88 @@ fn subject_of(did: &str, uri: Option<&str>) -> String {
         .to_owned()
 }
 
+/// Leave out the blob CID of every listed row of `rows` that no post `reader`
+/// may read is known to name (module docs).
+async fn cover(
+    conn: &mut PgConnection,
+    reader: Reader<'_>,
+    rows: &mut [Row],
+) -> Result<(), sqlx::Error> {
+    let parents: Vec<&str> = rows
+        .iter()
+        .flat_map(|r| r.parents.iter().map(|p| parent_uri(p)))
+        .collect();
+    let open = opened::may_read_among(&mut *conn, reader, &parents).await?;
+    let mut left: Vec<&mut Row> = rows
+        .iter_mut()
+        .filter(|r| r.blob_cid.is_some() && !r.settled())
+        .filter(|r| !r.parents.iter().any(|p| open.has(parent_uri(p))))
+        .collect();
+    if left.is_empty() {
+        return Ok(());
+    }
+    // A reversal takes its record off the row, so the events say which did.
+    let dids: Vec<String> = left.iter().map(|r| r.did.clone()).collect();
+    let events: Vec<(String, Option<String>, Vec<String>)> = sqlx::query_as(
+        "SELECT DISTINCT subject_did, subject_uri, subject_blob_cids FROM moderation_event
+         WHERE action IN ('modEventTakedown', 'modEventReverseTakedown')
+           AND subject_did = ANY($1)",
+    )
+    .bind(&dids)
+    .fetch_all(&mut *conn)
+    .await?;
+    let uris: Vec<&str> = events.iter().filter_map(|e| e.1.as_deref()).collect();
+    let open = opened::may_read_among(&mut *conn, reader, &uris).await?;
+    let mut named: BTreeSet<(&str, String)> = BTreeSet::new();
+    let mut posts: BTreeSet<(&str, &str)> = BTreeSet::new();
+    for (did, uri, cids) in &events {
+        if let Some(uri) = uri.as_deref().filter(|u| open.has(u)) {
+            posts.insert((did, uri));
+            named.extend(cids.iter().map(|c| (did.as_str(), c.clone())));
+        }
+    }
+    // An event that pushed nothing to a PDS lists no blob; the versions do.
+    for (did, uri) in posts {
+        let held = rows::covered_set(&mut *conn, uri).await?;
+        named.extend(held.cids.into_iter().map(|c| (did, c)));
+    }
+    for r in &mut left {
+        let known = r
+            .blob_cid
+            .as_ref()
+            .is_some_and(|c| named.contains(&(r.did.as_str(), c.clone())));
+        if !known {
+            r.blob_cid = Some(CLOSED_BLOB.to_owned());
+        }
+    }
+    Ok(())
+}
+
 impl OutboxView {
-    /// Read the screen's rows.
+    /// Read the screen's rows for the member `viewer`.
     ///
     /// # Errors
     ///
     /// A database error.
-    pub async fn gather(conn: &mut PgConnection) -> Result<Self, sqlx::Error> {
+    pub async fn gather(conn: &mut PgConnection, viewer: &str) -> Result<Self, sqlx::Error> {
         let mut v = Self::default();
-        let rows: Vec<Row> = sqlx::query_as(
+        let reader = Reader::Member(viewer);
+        let mut rows: Vec<Row> = sqlx::query_as(
             "SELECT id, kind, target_did, target_url, did, uri, blob_cid, applied,
                     pushed_generation >= generation AS confirmed,
                     isfinite(uncertain_until) AS uncertain,
                     dead, reconcile_failed, restore_frozen, target_kind,
                     CASE WHEN isfinite(unanswered_since) THEN unanswered_since END
-                        AS unanswered_since
+                        AS unanswered_since,
+                    parents
              FROM enforcement_outbox ORDER BY id",
         )
         .fetch_all(&mut *conn)
         .await?;
+        // The frozen blobs' record rows are found by their CIDs.
+        let cids: BTreeMap<i64, Option<String>> =
+            rows.iter().map(|r| (r.id, r.blob_cid.clone())).collect();
+        cover(&mut *conn, reader, &mut rows).await?;
         let by_id: BTreeMap<i64, &Row> = rows.iter().map(|r| (r.id, r)).collect();
         let mut groups: BTreeMap<i64, FrozenGroup> = BTreeMap::new();
         for r in &rows {
@@ -272,10 +360,10 @@ impl OutboxView {
                 v.dead.push(r.line());
             } else if r.reconcile_failed {
                 v.reconcile_failed.push(r.line());
-            } else if !r.confirmed || r.uncertain {
-                v.pending.push(r.line());
-            } else {
+            } else if r.settled() {
                 v.settled += 1;
+            } else {
+                v.pending.push(r.line());
             }
         }
         for b in rows.iter().filter(|r| r.restore_frozen && r.kind == "blob") {
@@ -289,7 +377,7 @@ impl OutboxView {
                  ORDER BY r.id",
             )
             .bind(&b.target_did)
-            .bind(&b.blob_cid)
+            .bind(cids.get(&b.id).cloned().flatten())
             .fetch_all(&mut *conn)
             .await?;
             let mut alone = parents.len() != 1;
@@ -332,6 +420,8 @@ impl OutboxView {
             .collect();
         let (n, latest) = rows::notes(&mut *conn, NoteKind::TakedownBlobJoined, LATEST).await?;
         v.joined_count = n;
+        let named: Vec<&str> = latest.iter().filter_map(|j| j.uri.as_deref()).collect();
+        let open = opened::may_read_among(&mut *conn, reader, &named).await?;
         v.joined = latest
             .iter()
             .map(|j| {
@@ -339,7 +429,11 @@ impl OutboxView {
                     "{} at {}: blob {} joined its takedown at {}",
                     subject_of(&j.did, j.uri.as_deref()),
                     when(j.created_at),
-                    j.blob_cid.as_deref().unwrap_or_default(),
+                    if j.uri.as_deref().is_none_or(|u| open.has(u)) {
+                        j.blob_cid.as_deref().unwrap_or_default()
+                    } else {
+                        CLOSED_BLOB
+                    },
                     j.target_did.as_deref().unwrap_or_default()
                 )
             })
@@ -368,8 +462,27 @@ impl OutboxView {
         .bind(CDN_LISTED)
         .fetch_all(&mut *conn)
         .await?;
+        // The record each invalidation's takedown is about.
+        let events: Vec<i64> = cdn.iter().map(|r| r.event_id).collect();
+        let about: BTreeMap<i64, String> = sqlx::query_as::<_, (i64, Option<String>)>(
+            "SELECT id, subject_uri FROM moderation_event WHERE id = ANY($1)",
+        )
+        .bind(&events)
+        .fetch_all(&mut *conn)
+        .await?
+        .into_iter()
+        .filter_map(|(id, uri)| Some((id, uri?)))
+        .collect();
+        let named: Vec<&str> = about.values().map(String::as_str).collect();
+        let open = opened::may_read_among(&mut *conn, reader, &named).await?;
         v.cdn = cdn
             .into_iter()
+            .map(|mut r| {
+                if about.get(&r.event_id).is_some_and(|u| !open.has(u)) {
+                    CLOSED_BLOB.clone_into(&mut r.blob_cid);
+                }
+                r
+            })
             .map(|r| CdnLine {
                 id: r.id,
                 labeler_id: r.labeler_id,
@@ -415,7 +528,7 @@ pub async fn outbox(State(st): State<UiState>, headers: HeaderMap) -> Response {
     };
     let view = async {
         let mut c = st.pool.acquire().await?;
-        OutboxView::gather(&mut c).await
+        OutboxView::gather(&mut c, &s.did).await
     };
     let mut view = match view.await {
         Ok(v) => v,

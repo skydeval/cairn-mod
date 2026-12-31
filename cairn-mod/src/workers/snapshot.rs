@@ -47,6 +47,7 @@ use tokio::time::Instant;
 use crate::clients::pds::RecordSource;
 use crate::db::OrderedTx;
 use crate::intake::{AuthorResolver, Intake};
+use crate::model::opened;
 use crate::model::scope::MembershipSource;
 use crate::model::snapshot::chain::{self, AppviewSource, ChainInput, IndexSource, ReadOutcome};
 use crate::model::snapshot::deletion_stands;
@@ -246,7 +247,7 @@ where
 
     /// Store an ordinary read under the URI's lock and, for `row`, book its
     /// attempt. Returns whether the attempt was booked.
-    async fn store_read(
+    pub(super) async fn store_read(
         &self,
         uri: &str,
         did: &str,
@@ -380,12 +381,14 @@ where
         self.store_read(uri, did, &outcome, None).await.map(|_| ())
     }
 
-    /// The thread above a reported post: its parent and the parent's
-    /// parent ([`ANCESTORS`] at most), each a post (public or kryphocron) cairn
-    /// does not hold yet, read and stored as a manual re-read is, so the
-    /// report screen can show the conversation that led to it. Each parent
-    /// is taken from the newest stored version of the post below it; a read
-    /// that fails stops the walk. Returns how many posts were read.
+    /// The posts above a reported **public** post: its parent and the
+    /// parent's parent ([`ANCESTORS`] at most), each a public post cairn does
+    /// not hold yet, read and stored as a manual re-read is, so the report
+    /// screen can show the conversation that led to it. Each parent is taken
+    /// from the newest stored version of the post below it; a read that fails
+    /// stops the walk, and so does a kryphocron or Umbrae parent, unread. A
+    /// reported kryphocron or Umbrae post reads nothing here: its thread is
+    /// [`crate::workers::opened`]'s. Returns how many posts were read.
     ///
     /// # Errors
     ///
@@ -394,28 +397,17 @@ where
         let mut read = 0;
         let mut below = uri.to_owned();
         for _ in 0..ANCESTORS {
-            let Some(parent) = stored_parent(&self.pool, &below)
-                .await
-                .map_err(crate::db::TxError::Db)?
-            else {
+            let parent = {
+                let mut c = self.pool.acquire().await?;
+                opened::stored_public_parent(&mut c, &below).await?
+            };
+            let Some(parent) = parent else {
                 break;
             };
-            let parsed = match crate::model::subject::read_tier(&parent) {
-                crate::model::subject::ReadTier::Umbrae => {
-                    crate::model::subject::Subject::umbrae(&parent)
-                }
-                crate::model::subject::ReadTier::Public
-                | crate::model::subject::ReadTier::Kryphocron => {
-                    crate::model::subject::Subject::record(&parent)
-                }
-            };
-            let Ok(subject) = parsed else {
+            let Ok(subject) = crate::model::subject::Subject::record(&parent) else {
                 break;
             };
-            if !held(&self.pool, &parent)
-                .await
-                .map_err(crate::db::TxError::Db)?
-            {
+            if !opened::held(&self.pool, &parent).await? {
                 self.reread(&parent, subject.did()).await?;
                 read += 1;
             }
@@ -425,55 +417,9 @@ where
     }
 }
 
-/// How many posts above a reported one [`Intake::capture_ancestors`] reads.
+/// How many posts above a reported public one [`Intake::capture_ancestors`]
+/// reads.
 pub const ANCESTORS: usize = 2;
-
-/// Whether cairn holds a version of `uri`.
-async fn held(pool: &sqlx::PgPool, uri: &str) -> Result<bool, sqlx::Error> {
-    sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM subject_snapshot WHERE uri = $1)")
-        .bind(uri)
-        .fetch_one(pool)
-        .await
-}
-
-/// The post the newest stored version of `uri` replies to: a public post or
-/// a kryphocron one.
-async fn stored_parent(pool: &sqlx::PgPool, uri: &str) -> Result<Option<String>, sqlx::Error> {
-    let block: Option<Vec<u8>> = sqlx::query_scalar(
-        "SELECT value_cbor FROM subject_snapshot WHERE uri = $1
-         ORDER BY observed_at DESC, id DESC LIMIT 1",
-    )
-    .bind(uri)
-    .fetch_optional(pool)
-    .await?;
-    Ok(block
-        .and_then(|b| crate::model::record::decode_block(&b).ok())
-        .and_then(|v| {
-            // A record value keeps the URIs it was written with: an old-form
-            // Umbrae parent is read in its new form.
-            crate::model::context::reply_parent(&crate::model::record::value_to_json(&v))
-                .map(|p| crate::model::subject::umbrae_uri::normalize_stored(p).into_owned())
-        })
-        .filter(|p| match crate::model::subject::read_tier(p) {
-            // An Umbrae parent is read as Umbrae posts are (E5 alone); only an
-            // Umbrae post is a parent, never a repost.
-            crate::model::subject::ReadTier::Umbrae => {
-                crate::model::subject::UmbraeUri::parse_post(p).is_some()
-                    && crate::model::subject::Subject::umbrae(p).is_ok()
-            }
-            crate::model::subject::ReadTier::Public
-            | crate::model::subject::ReadTier::Kryphocron => {
-                crate::model::subject::Subject::record(p).is_ok_and(|s| {
-                    s.is_kryphocron_post()
-                        || matches!(
-                            s.kind(),
-                            crate::model::subject::SubjectKind::Record(r)
-                                if r.collection() == "app.bsky.feed.post"
-                        )
-                })
-            }
-        }))
-}
 
 /// A record URI's collection and record key.
 pub(crate) fn split(uri: &str) -> (&str, &str) {

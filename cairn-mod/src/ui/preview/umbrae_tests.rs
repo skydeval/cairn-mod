@@ -1,21 +1,17 @@
 //! An Umbrae post's Post card: its text, links and media for the
-//! moderation team (triage included), [`NOT_SHOWN`] for anyone else, the
-//! "no copy yet" line with no version held, an Umbrae repost's post, and
-//! nothing read from any source but what cairn holds.
+//! moderation team (triage included) once a report opened it, the closed
+//! line before that, [`NOT_SHOWN`] for anyone else, the "no copy yet" line
+//! with no version held, and an Umbrae repost's post.
 
-use std::sync::Mutex;
-
-use futures_util::future::BoxFuture;
 use serde_json::json;
 use sqlx::PgPool;
 
 use super::*;
 use crate::auth::roles::{Role, add_member};
-use crate::clients::appview::{AuthorPage, ThreadItem};
-use crate::error::XrpcError;
+use crate::config::Mode;
+use crate::intake::tests::{intake, scoped};
 use crate::model::record::{check_version, encode_block, value_from_json};
-use crate::testing::fixtures::{EventFixture, TestSubject};
-use crate::ui::service::UiService;
+use crate::ui::kryphocron_tests::file_report;
 
 const OWNER: &str = "did:plc:ownerzaaaaaaaaaaaaaaaaaa";
 const AUTHOR: &str = "did:plc:umbraeauthorzaaaaaaaaaaa";
@@ -83,66 +79,34 @@ async fn card_html(pool: &PgPool, subject: &Subject, viewer: &str) -> String {
     html.replace("&#x2f;", "/").replace("&quot;", "\"")
 }
 
-/// Records every read a service is asked for: none is expected.
-#[derive(Debug, Default)]
-struct Reads(Mutex<Vec<&'static str>>);
-
-impl Reads {
-    fn note(&self, what: &'static str) {
-        self.0.lock().unwrap().push(what);
-    }
-}
-
-impl UiService for Reads {
-    fn refresh<'a>(&'a self, _subject: &'a Subject) -> BoxFuture<'a, Result<bool, XrpcError>> {
-        self.note("refresh");
-        Box::pin(async { Ok(false) })
-    }
-
-    fn emit(
-        &self,
-        _role: crate::auth::roles::Grants,
-        _ev: crate::model::events::Event,
-        _raw_cids: Vec<String>,
-    ) -> BoxFuture<'_, Result<i64, XrpcError>> {
-        Box::pin(async { Err(XrpcError::internal()) })
-    }
-
-    fn manual_reread<'a>(
-        &'a self,
-        _uri: &'a str,
-        _did: &'a str,
-    ) -> BoxFuture<'a, Result<(), XrpcError>> {
-        self.note("manual_reread");
-        Box::pin(async { Err(XrpcError::internal()) })
-    }
-
-    fn appview_thread<'a>(&'a self, _uri: &'a str) -> BoxFuture<'a, Option<Vec<ThreadItem>>> {
-        self.note("appview_thread");
-        Box::pin(async { None })
-    }
-
-    fn appview_author_replies<'a>(
-        &'a self,
-        _did: &'a str,
-        _cursor: Option<String>,
-    ) -> BoxFuture<'a, Option<AuthorPage>> {
-        self.note("appview_author_replies");
-        Box::pin(async { None })
-    }
-}
-
-/// A team member (triage) reads a held Umbrae post's text, its link and its
-/// image (veiled, through the Umbrae media path, under the post's author);
-/// anyone off the team gets the not-shown line and nothing of the post; a
-/// post cairn holds no version of says so.
+/// A team member (triage) reads a reported Umbrae post's text, its link and
+/// its image (veiled, through the Umbrae media path, under the post's
+/// author); a closed one, held or not, says only that; anyone off the team
+/// gets the not-shown line and nothing of the post; an open post cairn holds
+/// no version of says so.
 #[crate::testing::cairn_test]
 async fn an_umbrae_posts_card_shows_its_content_to_the_team_only(pool: PgPool) {
     add_member(&pool, TRIAGE, Role::Triage).await.unwrap();
     let uri = umbrae(AUTHOR, "tools.umbrae.post", "3kpostaaaaaa2");
     store(&pool, &uri, AUTHOR, &post_value()).await;
     let subject = Subject::umbrae(&uri).unwrap();
+    let missing = umbrae(AUTHOR, "tools.umbrae.post", "3kpostaaaaaa3");
+    let unheld = Subject::umbrae(&missing).unwrap();
 
+    // Closed: the two cards differ in nothing but the URI.
+    let shut = card_html(&pool, &subject, TRIAGE).await;
+    assert!(shut.contains(CLOSED_WORDS), "{shut}");
+    for leak in [WORDS, "x.example", IMAGE, "media/umbrae"] {
+        assert!(!shut.contains(leak), "{leak}: {shut}");
+    }
+    let shut_too = card_html(&pool, &unheld, TRIAGE).await;
+    assert_eq!(
+        shut.replace("3kpostaaaaaa2", ""),
+        shut_too.replace("3kpostaaaaaa3", "")
+    );
+
+    file_report(&pool, &uri).await;
+    file_report(&pool, &missing).await;
     let team = card_html(&pool, &subject, TRIAGE).await;
     assert!(team.contains(WORDS), "{team}");
     assert!(
@@ -162,17 +126,15 @@ async fn an_umbrae_posts_card_shows_its_content_to_the_team_only(pool: PgPool) {
         assert!(!outsider.contains(leak), "{leak}: {outsider}");
     }
 
-    let unheld = Subject::umbrae(&umbrae(AUTHOR, "tools.umbrae.post", "3kpostaaaaaa3")).unwrap();
     let none = card_html(&pool, &unheld, TRIAGE).await;
     assert!(none.contains(NO_COPY), "{none}");
 }
 
-/// An Umbrae repost shows the post it reposts: inside the case's card on a
-/// work layout and in the Reposted post section, with the post's text, and
-/// nothing is read from any source (the post is held), above all no public
-/// appview.
+/// A reported Umbrae repost shows the post it reposts, once that is opened
+/// with it: inside the case's card on a work layout and in the Reposted post
+/// section, with the post's text.
 #[crate::testing::cairn_test]
-async fn an_umbrae_repost_shows_its_post_and_reads_nothing(pool: PgPool) {
+async fn an_umbrae_repost_shows_its_post(pool: PgPool) {
     add_member(&pool, TRIAGE, Role::Triage).await.unwrap();
     let post = umbrae(AUTHOR, "tools.umbrae.post", "3kpostaaaaaa2");
     let post_cid = store(&pool, &post, AUTHOR, &post_value()).await;
@@ -188,7 +150,14 @@ async fn an_umbrae_repost_shows_its_post_and_reads_nothing(pool: PgPool) {
     let subject = Subject::umbrae(&repost).unwrap();
     let mut c = pool.acquire().await.unwrap();
     let team = Viewing::of(&mut c, TRIAGE).await.unwrap();
-    assert!(team.decode, "triage is on the moderation team");
+    assert!(team.team, "triage is on the moderation team");
+    let p = gather(&mut c, &subject, &SubjectView::default(), None, team)
+        .await
+        .unwrap();
+    assert!(p.reposted.is_none() && p.closed == CLOSED_WORDS, "{p:?}");
+    file_report(&pool, &repost).await;
+    let h = intake(&pool, scoped(Mode::Community));
+    h.opened_pass(&*h.index).await.unwrap();
 
     let p = gather(&mut c, &subject, &SubjectView::default(), None, team)
         .await
@@ -213,21 +182,14 @@ async fn an_umbrae_repost_shows_its_post_and_reads_nothing(pool: PgPool) {
         .await
         .unwrap();
     assert!(p.reposted.is_none());
-    assert!(p.post.as_ref().is_some_and(|c| c.hidden), "{p:?}");
+    assert!(p.post.is_none() && p.closed == NOT_SHOWN, "{p:?}");
 
-    // The Reposted post section (with a basis in cairn's log): the post's
-    // text, and no read asked of the service.
-    EventFixture::new("modEventLabel", &TestSubject::account(REPOSTER))
-        .insert(&pool)
-        .await;
-    let reads = Reads::default();
-    let refs =
-        crate::ui::context::umbrae_named(&mut c, Some(&reads as &dyn UiService), &subject, team)
-            .await
-            .unwrap()
-            .unwrap();
+    // The Reposted post section: the post's text.
+    let refs = crate::ui::context::umbrae_named(&mut c, &subject, team)
+        .await
+        .unwrap()
+        .unwrap();
     assert_eq!(refs.len(), 1);
     assert_eq!(refs[0].relation, "repost");
     assert!(refs[0].html.contains(WORDS), "{}", refs[0].html);
-    assert_eq!(*reads.0.lock().unwrap(), Vec::<&str>::new());
 }

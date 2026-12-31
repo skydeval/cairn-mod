@@ -44,6 +44,7 @@ use crate::db::OrderedTx;
 use crate::error::{Error, XrpcError};
 use crate::intake::tx_error;
 use crate::model::labeler::umbrae_gate;
+use crate::model::opened::Reader;
 use crate::model::reports::store::{
     NewActivity, ReportRef, apply_transition, find_report, insert_activity, report_state,
 };
@@ -265,7 +266,7 @@ pub async fn create_activity(
         Ok(r) => r,
         Err(e) => return e.into_response(),
     };
-    match activity_view(&st, &row, false).await {
+    match activity_view(&st, Reader::Member(&did), &row, false).await {
         Ok(v) => axum::Json(json!({"activity": v})).into_response(),
         Err(e) => e.into_response(),
     }
@@ -365,13 +366,14 @@ pub async fn query_activity_rows(
 
 async fn page(
     st: &AppState,
+    did: &str,
     rows: &[ActivityRow],
     next: Option<String>,
     with_report: bool,
 ) -> Result<Value, Error> {
     let mut activities = Vec::with_capacity(rows.len());
     for a in rows {
-        activities.push(activity_view(st, a, with_report).await?);
+        activities.push(activity_view(st, Reader::Member(did), a, with_report).await?);
     }
     let mut body = json!({"activities": activities});
     if let Some(c) = next {
@@ -386,13 +388,14 @@ pub async fn list_activities(
     headers: HeaderMap,
     RawQuery(q): RawQuery,
 ) -> Response {
-    if let Err(e) = member(&st, &headers, LIST_ACTIVITIES).await {
-        return e.into_response();
-    }
+    let did = match member(&st, &headers, LIST_ACTIVITIES).await {
+        Ok((did, _)) => did,
+        Err(e) => return e.into_response(),
+    };
     let p = Params::parse(q.as_deref());
     let r = async {
         let (rows, next) = list_activity_rows(&st.pool, st.origin.labeler_id, &p).await?;
-        page(&st, &rows, next, false).await
+        page(&st, &did, &rows, next, false).await
     }
     .await;
     match r {
@@ -407,13 +410,14 @@ pub async fn query_activities(
     headers: HeaderMap,
     RawQuery(q): RawQuery,
 ) -> Response {
-    if let Err(e) = member(&st, &headers, QUERY_ACTIVITIES).await {
-        return e.into_response();
-    }
+    let did = match member(&st, &headers, QUERY_ACTIVITIES).await {
+        Ok((did, _)) => did,
+        Err(e) => return e.into_response(),
+    };
     let p = Params::parse(q.as_deref());
     let r = async {
         let (rows, next) = query_activity_rows(&st.pool, st.origin.labeler_id, &p).await?;
-        page(&st, &rows, next, true).await
+        page(&st, &did, &rows, next, true).await
     }
     .await;
     match r {

@@ -34,7 +34,9 @@
 //!      transaction, an account's
 //!      profile and tracked records each in its own short transaction;
 //!    - any other event on an **untracked** subject, and a moderator's
-//!      report, reads the subject's sources as intake does;
+//!      report, reads the subject's sources as intake does; a kryphocron or
+//!      Umbrae post no report opened is read for a label, a takedown or a
+//!      report only;
 //!    - then, for an account or its profile, the author feed for the
 //!      language tagger ([`Intake::prefetch_feed`]);
 //! 5. **the event transaction**: the per-URI lock (a record event, or the
@@ -91,6 +93,7 @@ use crate::model::events::{
 };
 use crate::model::labeler::umbrae_gate;
 use crate::model::labels::{LabelError, Labelers, emit_for_event, emit_for_event_to};
+use crate::model::opened::{self, Reader};
 use crate::model::scope::{self, MembershipSource};
 use crate::model::snapshot::chain::{self, AppviewSource, IndexSource};
 use crate::model::snapshot::{insert_report_row, takedown_reread};
@@ -215,7 +218,8 @@ pub fn umbrae_posts_unavailable() -> XrpcError {
 /// names an Umbrae post (its subject or its evidence) while Umbrae-post
 /// reads are off; an Umbrae subject this build cannot parse; a takedown or
 /// its reversal on one (an Umbrae post is never taken down); evidence on an
-/// event that is not a report.
+/// event that is not a report, or on a report about a kryphocron or Umbrae
+/// post.
 pub(super) fn check_umbrae(
     ev: &Event,
     evidence: Option<&(UmbraeUri, Option<String>)>,
@@ -234,6 +238,11 @@ pub(super) fn check_umbrae_for(
     community_takedown: bool,
 ) -> Result<(), XrpcError> {
     if evidence.is_some() && ev.kind != EventType::Report {
+        tracing::error!(event = "umbrae_evidence_misused", kind = ?ev.kind);
+        return Err(XrpcError::internal());
+    }
+    // Each opens a thread, and one event holds one thread.
+    if evidence.is_some() && record_uri(&ev.subject).is_some_and(|u| opened::is_guarded(&u)) {
         tracing::error!(event = "umbrae_evidence_misused", kind = ?ev.kind);
         return Err(XrpcError::internal());
     }
@@ -261,7 +270,8 @@ pub(super) fn check_umbrae_for(
 }
 
 /// Write `evidence` for the report event `event_id`, in its transaction
-/// after the event.
+/// after the event, and open the post. Both rows hold the event this
+/// transaction made, so neither takes a step of the lock order.
 pub(super) async fn write_umbrae_evidence(
     tx: &mut OrderedTx,
     event_id: i64,
@@ -272,10 +282,12 @@ pub(super) async fn write_umbrae_evidence(
         .bind(event_id)
         .bind(evidence.0.as_bind())
         .bind(evidence.1.as_deref())
-        .execute(conn)
+        .execute(&mut *conn)
         .await
         .map_err(db_error)?;
-    Ok(())
+    crate::model::opened::open_evidence(conn, event_id, &evidence.0, evidence.1.as_deref())
+        .await
+        .map_err(db_error)
 }
 
 /// A scope answer older than this (elapsed on the monotonic clock) is
@@ -727,6 +739,11 @@ where
         let scoped_at = Instant::now();
         // 3. The lock-free pre-check.
         self.precheck(ev, taken_down).await?;
+        // A media CID on a post the caller may not read has one answer,
+        // before the post is read.
+        if !ev.blob_cids.is_empty() && !self.open_to_caller(ev).await? {
+            return Err(rows::blob_not_in_record());
+        }
         // The protected-tag checks, on a caller-sent event
         // only: after every check above, before any external read.
         if let Some(role) = opts.caller {
@@ -742,6 +759,33 @@ where
             .map_err(|e| e.to_xrpc())?;
         }
         Ok(Prelude { tracked, scoped_at })
+    }
+
+    /// Whether the member who sends `ev` may read its subject.
+    async fn open_to_caller(&self, ev: &Event) -> Result<bool, XrpcError> {
+        let mut c = self.pool.acquire().await.map_err(db_error)?;
+        opened::may_read(&mut c, Reader::Member(&ev.created_by), &ev.subject)
+            .await
+            .map_err(db_error)
+    }
+
+    /// Whether `ev`, not a report, is filed with a read of its subject: an
+    /// untracked one is read. A kryphocron or Umbrae post no report opened
+    /// ([`crate::model::opened`]) is read for every label and takedown, tracked
+    /// or not, so that nothing about the answer says whether cairn holds it,
+    /// and for no other event.
+    async fn reads_subject(&self, ev: &Event, tracked: bool) -> Result<bool, XrpcError> {
+        let open = {
+            let mut c = self.pool.acquire().await.map_err(db_error)?;
+            opened::may_read(&mut c, Reader::Worker, &ev.subject)
+                .await
+                .map_err(db_error)?
+        };
+        Ok(if open {
+            !tracked
+        } else {
+            matches!(ev.kind, EventType::Label | EventType::Takedown)
+        })
     }
 
     /// The Umbrae layer of `ev`'s labeler (the communities whose app names
@@ -1369,7 +1413,7 @@ where
         opts: &EmitOptions<'_, I>,
         tracked: bool,
     ) -> Result<Emitted, XrpcError> {
-        let (reads, pre) = if tracked {
+        let (reads, pre) = if !self.reads_subject(ev, tracked).await? {
             (None, Vec::new())
         } else {
             let uri = record_uri(&ev.subject);
@@ -1410,7 +1454,7 @@ where
         tracked: bool,
         scoped_at: Instant,
     ) -> Result<Emitted, XrpcError> {
-        let (reads, pre) = if tracked {
+        let (reads, pre) = if !self.reads_subject(ev, tracked).await? {
             (None, Vec::new())
         } else {
             let uri = record_uri(&ev.subject);

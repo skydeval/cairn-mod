@@ -320,10 +320,34 @@ Kryphocron posts and Umbrae posts aren't public: only their audience, or
 their group's members, can read them. Moderating them means reading them,
 so cairn works like this:
 
-**Every member of the moderation team can read every kryphocron or Umbrae
-post that comes up in a case, whatever their role.** There is no separate
-reveal step inside cairn. That is a fixed rule, not a permission, so give
-team access with it in mind.
+**A report opens the reported post and the posts above it in its thread,
+and nothing else.** Every other kryphocron or Umbrae post is closed: its
+page says so, with what your team did to it and the controls to act on it,
+and shows nothing of what it says. The page is the same whether or not cairn
+holds a copy.
+
+- **The posts above** open whoever wrote them, up to 50, so you can read
+  what the reported post answered. The replies below it, the posts it
+  quotes and the author's other posts stay closed. A long thread shows ten
+  posts at a time, with **Show earlier posts**.
+- **What counts as a report**: one from a member, from a moderator, or a
+  flag from an Umbrae labeler. An appeal opens the appealed post alone. A
+  reported Umbrae repost opens the post it reposts too. A report on an
+  account opens none of its posts, except an Umbrae post attached to it. A
+  label, a comment or a takedown opens nothing.
+- **An open post shows every version cairn holds**, edits made after the
+  report included. It stays open after its report is closed.
+- **It opens for the whole moderation team, whatever their role**, and for
+  the team of every moderation labeler on this cairn, not just the one the
+  report was sent to. A muted reporter's report opens it too. There is no
+  separate reveal step inside cairn. That is a fixed rule, not a
+  permission, so give team access with it in mind.
+- **You can act on a closed post.** Labels and takedowns still store a copy
+  as evidence, which stays closed. Comments, tags, acknowledgements and
+  every other action are logged and fetch nothing. Naming one of its images
+  on a label is refused, and no list of actions or cases names its images.
+
+And for every one of these posts:
 
 - **Nothing readable is stored.** cairn keeps each record encoded, as
   captured, and decodes it in memory when it shows it.
@@ -339,9 +363,11 @@ team access with it in mind.
 
 **Capturing.** When one of these posts is reported, and before every
 takedown, cairn captures it from the appview (and, for a kryphocron post, from
-the author's PDS when the appview can't serve it). An uncaptured kryphocron post
-in a listing has a **Capture** button. If cairn holds no copy of an Umbrae
-post yet, its card says so.
+the author's PDS when the appview can't serve it). It looks for the posts
+above a reported one by itself, and tries again later when it can't read one.
+An open kryphocron post cairn holds no copy of has a **Capture** button on
+its page. If cairn holds no copy of an open Umbrae post yet, its card says
+so.
 
 **Two permissions cover reading in a client**, which is a different thing
 from reading in cairn. Both apply in any client that supports them:

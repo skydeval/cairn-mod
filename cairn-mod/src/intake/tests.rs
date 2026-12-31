@@ -13,10 +13,8 @@ use url::Url;
 use super::*;
 use crate::clients::did::{DidDocument, Service};
 use crate::clients::pds::{
-    AccountRead, AccountState, AccountStep, Read, ReadFailure, RecordAnswer, RecordLister,
-    RecordPage, RecordRef, Version,
+    AccountRead, AccountState, AccountStep, Read, ReadFailure, RecordAnswer, RecordRef, Version,
 };
-use crate::clients::prism::e5::{KryphocronListing, ListAnswer, ListBy};
 use crate::config::{Mode, PublicSource};
 use crate::model::record::check_version;
 use crate::model::scope::{E1Caller, E1Failed, MemberStatus, Memberships, ModeView};
@@ -115,30 +113,18 @@ async fn pause(d: Duration) {
 #[derive(Default)]
 pub(crate) struct Index {
     pub(crate) answer: Mutex<Option<IndexAnswer>>,
+    /// Answers for one URI each, before `answer`.
+    pub(crate) by_uri: Mutex<std::collections::HashMap<String, IndexAnswer>>,
     pub(crate) delay: Mutex<Duration>,
     pub(crate) calls: Mutex<usize>,
     pub(crate) watch: Mutex<Option<Arc<TrackedSet>>>,
     pub(crate) seen: Mutex<Option<Class>>,
-    /// The listing's scripted page (failing when unset) and its calls.
-    pub(crate) list: Mutex<Option<ListAnswer>>,
-    pub(crate) list_calls: Mutex<Vec<ListBy>>,
     /// Every URI asked by `GET` (`getRecordVersions`).
     pub(crate) uris: Mutex<Vec<String>>,
     /// Umbrae-post reads are on (`[prism] umbrae_posts = "read"`), and each
     /// Umbrae post asked by `POST`.
     pub(crate) umbrae: Mutex<bool>,
     pub(crate) umbrae_calls: Mutex<Vec<String>>,
-}
-
-impl KryphocronListing for Index {
-    async fn list_kryphocron_posts(&self, by: &ListBy, _limit: u8, _c: Option<&str>) -> ListAnswer {
-        self.list_calls.lock().unwrap().push(by.clone());
-        self.list
-            .lock()
-            .unwrap()
-            .clone()
-            .unwrap_or(ListAnswer::Failed("unscripted".into()))
-    }
 }
 
 impl IndexSource for Index {
@@ -151,11 +137,7 @@ impl IndexSource for Index {
             .lock()
             .unwrap()
             .push(uri.as_bind().to_owned());
-        self.answer
-            .lock()
-            .unwrap()
-            .clone()
-            .unwrap_or(IndexAnswer::Failed("unscripted".into()))
+        self.scripted(uri.as_bind())
     }
 
     async fn get_record_versions(&self, uri: &str) -> IndexAnswer {
@@ -167,11 +149,23 @@ impl IndexSource for Index {
         }
         let d = *self.delay.lock().unwrap();
         pause(d).await;
-        self.answer
+        self.scripted(uri)
+    }
+}
+
+impl Index {
+    fn scripted(&self, uri: &str) -> IndexAnswer {
+        let own = self.by_uri.lock().unwrap().get(uri).cloned();
+        own.or_else(|| self.answer.lock().unwrap().clone())
+            .unwrap_or(IndexAnswer::Failed("unscripted".into()))
+    }
+
+    /// `uri`'s read answers `v`.
+    pub(crate) fn serve(&self, uri: &str, v: &Value) {
+        self.by_uri
             .lock()
             .unwrap()
-            .clone()
-            .unwrap_or(IndexAnswer::Failed("unscripted".into()))
+            .insert(uri.to_owned(), e5_version(v));
     }
 }
 
@@ -184,34 +178,8 @@ pub(crate) struct Records {
     pub(crate) get_calls: Mutex<usize>,
     /// The account check's state (active when unset).
     pub(crate) account: Mutex<Option<AccountState>>,
-    /// The `listRecords` page (failing when unset) and its calls.
-    pub(crate) page: Mutex<Option<RecordPage>>,
-    pub(crate) list_calls: Mutex<usize>,
     /// Every `getRecord` asked, as `host did/collection/rkey`.
     pub(crate) refs: Mutex<Vec<String>>,
-}
-
-impl RecordLister for Records {
-    async fn list_records(
-        &self,
-        host: &Url,
-        _did: &str,
-        _collection: &str,
-        _limit: u32,
-        _cursor: Option<&str>,
-    ) -> Read<Result<RecordPage, ReadFailure>> {
-        *self.list_calls.lock().unwrap() += 1;
-        Read {
-            sent_at: Utc::now(),
-            host: host.clone(),
-            outcome: self
-                .page
-                .lock()
-                .unwrap()
-                .clone()
-                .ok_or(ReadFailure::Status(502)),
-        }
-    }
 }
 
 impl RecordSource for Records {

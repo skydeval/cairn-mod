@@ -39,7 +39,8 @@
 //!   `report.record_path`, `expiring_tag.record_path`, `report_snapshot.uri`,
 //!   `subject_snapshot.uri`, `subject_record_state.uri`, `umbrae_evidence.uri`,
 //!   `ui_workspace_item.subject`, `label_holding.subject_uri` and
-//!   `outside_call_intent.subject_uri`;
+//!   `outside_call_intent.subject_uri`. `opened_post` (0043) holds the new
+//!   form alone, by its CHECKs;
 //! - **read-normalised:** `moderation_event` (an event lookup matches both
 //!   spellings, [`EventMatch`]; an event row's key is read in the new form,
 //!   [`EventKey`]; the fold's joins read either, [`sql::status_event_join`]),

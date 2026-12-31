@@ -742,8 +742,9 @@ translations, in its own repo.
 
 cairn also calls methods that the appview implements, under
 `tools.cairn.appview.*`: `getMemberships`, `getRecordVersions`,
-`listKryphocronPosts`, `getRestoreStates`, `getUmbraeBlob` and
-`checkCommunityMembership`. Their lexicons are in the same folder.
+`getRestoreStates`, `getUmbraeBlob` and `checkCommunityMembership`. Their
+lexicons are in the same folder, with one cairn does not call,
+`listKryphocronPosts`.
 
 Four methods have no lexicon file: `getKryphocronProfile`,
 `getKryphocronProfileBlob`, `notifyRecordWritten` and

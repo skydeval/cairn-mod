@@ -1,6 +1,6 @@
 //! The Thread lens: the appview answers parse into the conversation and the
-//! author's replies; a kryphocron post's conversation comes from E5 and what
-//! cairn holds, never from the appview; the page carries only the lazy
+//! author's replies; a kryphocron post's conversation is the posts its report
+//! opened, never from the appview; the page carries only the lazy
 //! partials' triggers; and each message's actions are exactly its offers.
 
 use std::sync::Mutex;
@@ -12,15 +12,15 @@ use serde_json::{Value, json};
 use sqlx::PgPool;
 
 use super::*;
-use crate::auth::roles::{Grants, Role};
+use crate::auth::roles::{Grants, Role, add_member};
 use crate::clients::appview::{AuthorPage, parse_author_replies, parse_thread};
 use crate::clients::http::Answer;
-use crate::clients::prism::e5::ListedPost;
+use crate::config::Mode;
 use crate::error::XrpcError;
+use crate::intake::tests::{intake, scoped};
 use crate::model::events::Event;
-use crate::telemetry::Redacted;
 use crate::testing::fixtures::{ReportFixture, TestSubject, VersionFixture};
-use crate::ui::kryphocron_tests::stored;
+use crate::ui::kryphocron_tests::{file_report, stored};
 use crate::ui::reports_tests::{MODERATOR, env, signed_in_as, unescape};
 
 const AUTHOR: &str = "did:plc:threadauthorzaaaaaaaaaaa";
@@ -142,13 +142,10 @@ fn the_author_feed_keeps_the_authors_replies() {
     assert_eq!(empty, Some(AuthorPage::default()));
 }
 
-/// A service that records which source each read went to.
+/// A service that records what the appview was asked for.
 #[derive(Default)]
 struct Recording {
-    e5: Mutex<Vec<ListBy>>,
     appview: Mutex<Vec<String>>,
-    /// What E5 lists.
-    listed: Vec<ListedPost>,
 }
 
 impl UiService for Recording {
@@ -163,18 +160,6 @@ impl UiService for Recording {
         _raw_cids: Vec<String>,
     ) -> BoxFuture<'_, Result<i64, XrpcError>> {
         Box::pin(async { Err(XrpcError::internal()) })
-    }
-
-    fn list_e5(&self, by: ListBy, _cursor: Option<String>) -> BoxFuture<'_, ListAnswer> {
-        self.e5.lock().unwrap().push(by);
-        let posts = self.listed.clone();
-        Box::pin(async move {
-            ListAnswer::Page {
-                posts,
-                cursor: None,
-                degraded: false,
-            }
-        })
     }
 
     fn appview_thread<'a>(&'a self, uri: &'a str) -> BoxFuture<'a, Option<Vec<ThreadItem>>> {
@@ -199,92 +184,101 @@ impl UiService for Recording {
     }
 }
 
-fn listed(uri: &str, value: Value) -> ListedPost {
-    ListedPost {
-        uri: uri.to_owned(),
-        cid: "bafy".to_owned(),
-        created_at: Utc::now(),
-        value: Redacted(value),
-        verified: true,
-    }
+/// The URIs and depths of what a partial read.
+fn shape(f: &Fetched) -> Vec<(&str, i32)> {
+    f.items.iter().map(|i| (i.uri.as_str(), i.depth)).collect()
 }
 
-/// A kryphocron post's conversation and its author's kryphocron replies come from
-/// E5 only, under the reveal basis; a public post's from the appview only.
+/// A kryphocron post's conversation is the posts its report opened above it,
+/// from what cairn holds: never the appview, no reply below it, and refused
+/// while it is closed. A public post's comes from the appview.
 #[crate::testing::cairn_test]
-async fn a_kryphocron_anchor_goes_to_e5_only(pool: PgPool) {
-    let anchor_uri = kryphocron(AUTHOR, "1");
-    let reply = kryphocron(REPLIER, "2");
-    let svc = Recording {
-        listed: vec![
-            listed(&reply, json!({"reply": {"parent": {"uri": anchor_uri}}})),
-            // A public post in a kryphocron listing is dropped.
-            listed(&post(REPLIER, "3"), json!({})),
-        ],
-        ..Recording::default()
-    };
-    let dynsvc: &dyn UiService = &svc;
+async fn a_kryphocron_conversation_is_the_opened_posts(pool: PgPool) {
+    let (top, mid, low, below) = (
+        kryphocron(OTHER, "0"),
+        kryphocron(REPLIER, "1"),
+        kryphocron(AUTHOR, "2"),
+        kryphocron(REPLIER, "3"),
+    );
+    for (uri, parent) in [
+        (&top, None),
+        (&mid, Some(&top)),
+        (&low, Some(&mid)),
+        (&below, Some(&low)),
+    ] {
+        let mut v = json!({"$type": "tools.kryphocron.feed.postPrivate",
+                           "createdAt": "2026-01-02T00:00:00.000Z", "text": uri});
+        if let Some(p) = parent {
+            let p = json!({"uri": p,
+                "cid": "bafyreie5737gdxlw5i64vzichcalba3z2v5n6icifvx5xytvske7mr3hpm"});
+            v["reply"] = json!({"parent": p, "root": p});
+        }
+        let (cid, block) = stored(&v);
+        let mut at = uri.trim_start_matches("at://").split('/');
+        let (did, rkey) = (at.next().unwrap(), at.next_back().unwrap());
+        VersionFixture::new(&TestSubject::kryphocron_post(did, rkey), &cid)
+            .value(block)
+            .insert(&pool)
+            .await;
+    }
+    add_member(&pool, MODERATOR, Role::Moderator).await.unwrap();
     let mut conn = pool.acquire().await.unwrap();
-    let anchor = Subject::record(&anchor_uri).unwrap();
-
-    // No basis of its own: refused before any upstream read.
-    let r = read_conversation(Some(dynsvc), &mut conn, &anchor).await;
+    let team = Viewing::of(&mut conn, MODERATOR).await.unwrap();
+    let anchor = Subject::record(&low).unwrap();
+    let r = read_opened(&mut conn, &anchor, None, 0, team).await;
     assert!(
         matches!(&r, Err(Error::Xrpc(x)) if x.body().error == "NotRevealable"),
         "{r:?}"
     );
-    assert!(svc.e5.lock().unwrap().is_empty());
-    assert!(svc.appview.lock().unwrap().is_empty());
 
-    // With a report on it: E5 replyParent, never the appview.
-    ReportFixture::new(&TestSubject::kryphocron_post(AUTHOR, "1"))
-        .insert(&pool)
-        .await;
-    let f = read_conversation(Some(dynsvc), &mut conn, &anchor)
+    let event = file_report(&pool, &low).await;
+    let h = intake(&pool, scoped(Mode::Community));
+    h.opened_pass(&*h.index).await.unwrap();
+    let f = read_opened(&mut conn, &anchor, Some(event), 0, team)
         .await
         .unwrap();
+    assert!(f.stored, "its text is cairn's copy");
     assert_eq!(
-        *svc.e5.lock().unwrap(),
-        [ListBy::ReplyParent(anchor_uri.clone())]
+        shape(&f),
+        [(top.as_str(), -1), (mid.as_str(), -1), (low.as_str(), 0)]
     );
-    assert!(svc.appview.lock().unwrap().is_empty(), "never the appview");
-    assert!(f.stored, "kryphocron text only from cairn's copy");
-    let uris: Vec<(&str, i32)> = f.items.iter().map(|i| (i.uri.as_str(), i.depth)).collect();
-    assert_eq!(uris, [(anchor_uri.as_str(), 0), (reply.as_str(), 1)]);
-
-    // The author's kryphocron replies: E5 author, under the account basis.
-    svc.e5.lock().unwrap().clear();
-    let r = read_author(Some(dynsvc), &mut conn, REPLIER, true, None).await;
+    assert_eq!(f.earlier, None);
+    // From the post above: what is above that one.
+    let f = read_opened(
+        &mut conn,
+        &Subject::record(&mid).unwrap(),
+        Some(event),
+        0,
+        team,
+    )
+    .await
+    .unwrap();
+    assert_eq!(shape(&f), [(top.as_str(), -1), (mid.as_str(), 0)]);
+    // Off the team, and the reply below: closed.
+    let off = Viewing::of(&mut conn, OTHER).await.unwrap();
     assert!(
-        matches!(&r, Err(Error::Xrpc(x)) if x.body().error == "NoAccountBasis"),
-        "{r:?}"
+        read_opened(&mut conn, &anchor, None, 0, off).await.is_err(),
+        "off the team"
     );
-    assert!(svc.e5.lock().unwrap().is_empty());
-    ReportFixture::new(&TestSubject::account(AUTHOR))
-        .insert(&pool)
-        .await;
-    let f = read_author(Some(dynsvc), &mut conn, AUTHOR, true, None)
-        .await
-        .unwrap();
-    assert_eq!(*svc.e5.lock().unwrap(), [ListBy::Author(AUTHOR.to_owned())]);
-    assert!(svc.appview.lock().unwrap().is_empty(), "never the appview");
-    // Another author's listed post is not the author's reply.
-    assert!(f.items.is_empty(), "{:?}", f.items);
+    let reply = Subject::record(&below).unwrap();
+    assert!(
+        read_opened(&mut conn, &reply, Some(event), 0, team)
+            .await
+            .is_err(),
+        "the reply below"
+    );
 
-    // A public post: the appview only.
-    svc.e5.lock().unwrap().clear();
+    // A public post and an author's replies: the appview.
+    let svc = Recording::default();
     let public = Subject::record(&post(AUTHOR, "9")).unwrap();
-    let f = read_conversation(Some(dynsvc), &mut conn, &public)
-        .await
-        .unwrap();
+    let f = read_conversation(Some(&svc as &dyn UiService), &public).await;
     assert!(!f.stored);
     assert_eq!(f.items[0].text, "live words");
-    assert_eq!(*svc.appview.lock().unwrap(), [post(AUTHOR, "9")]);
-    assert!(svc.e5.lock().unwrap().is_empty(), "no E5 for a public post");
-    read_author(Some(dynsvc), &mut conn, AUTHOR, false, None)
-        .await
-        .unwrap();
-    assert!(svc.e5.lock().unwrap().is_empty());
+    read_author(Some(&svc as &dyn UiService), AUTHOR, None).await;
+    assert_eq!(
+        *svc.appview.lock().unwrap(),
+        [post(AUTHOR, "9"), AUTHOR.to_owned()]
+    );
 }
 
 /// Each `data-action` inside each message row of `html`, by row.
@@ -358,6 +352,8 @@ fn each_message_rows_actions_are_exactly_its_offers() {
             }],
             next: String::new(),
             more: "",
+            earlier_link: String::new(),
+            end: "",
         }
         .render()
         .unwrap(),
@@ -402,30 +398,38 @@ async fn the_lazy_partials_never_load_on_first_paint(pool: PgPool) {
         assert!(html.contains("stored words"));
         assert!(html.contains("data-action=\"open\""));
         assert!(html.contains("<div class=\"work work-thread\" data-layout=\"thread\">"));
-        // A public post's quotes are not listed: no trigger at all.
-        assert!(!html.contains(QUOTES_PATH), "{html}");
     }
 
-    // A kryphocron post's case: the quotes partial is only its trigger on
-    // first paint, and with no service it lists nothing.
+    // A kryphocron post's case: its conversation alone, no list of its
+    // author's replies nor of the posts quoting it.
     let kryphocron_uri = kryphocron(AUTHOR, "q");
-    ReportFixture::new(&TestSubject::kryphocron_post(AUTHOR, "q"))
+    let event = file_report(&pool, &kryphocron_uri).await;
+    let (_, other) = ReportFixture::new(&TestSubject::kryphocron_post(AUTHOR, "q"))
         .insert(&pool)
         .await;
     let (s, html) = e.get(&case_link(&format!("r:{kryphocron_uri}")), &m).await;
     assert_eq!(s, 200, "{html}");
-    let quotes = link(QUOTES_PATH, &[("uri", &kryphocron_uri)]);
     assert!(
-        html.contains(&format!(
-            "hx-get=\"{quotes}\" hx-trigger=\"load\" hx-target=\"this\""
-        )),
+        html.contains(&format!("hx-get=\"{CONVERSATION_PATH}?")),
         "{html}"
     );
-    assert!(!html.contains("class=\"thread-msg"), "no message yet");
-    let (s, html) = e.swap(&quotes, &m).await;
+    assert!(html.contains(&format!("event={other}")), "{html}");
+    assert!(!html.contains(AUTHOR_PATH), "{html}");
+    let conversation = link(
+        CONVERSATION_PATH,
+        &[("uri", &kryphocron_uri), ("event", &event.to_string())],
+    );
+    let (s, html) = e.swap(&conversation, &m).await;
     assert_eq!(s, 200, "{html}");
-    assert!(html.contains("cannot list the posts quoting it"), "{html}");
+    assert_eq!(html.matches("<li class=\"thread-msg").count(), 1);
+    // A closed one: the note alone.
+    let shut = link(CONVERSATION_PATH, &[("uri", &kryphocron(AUTHOR, "shut"))]);
+    let (s, html) = e.swap(&shut, &m).await;
+    assert_eq!(s, 200, "{html}");
+    assert!(html.contains(opened::CLOSED_WORDS), "{html}");
     assert!(!html.contains("class=\"thread-msg"), "{html}");
+    let (s, _) = e.swap("/ui/work/thread/quotes?uri=x", &m).await;
+    assert_eq!(s, 404);
 
     // The partial, with no appview to read: the stored post alone, marked,
     // with its actions back to this case.
@@ -451,200 +455,4 @@ async fn the_lazy_partials_never_load_on_first_paint(pool: PgPool) {
     let (s, html) = e.swap(&link(AUTHOR_PATH, &[("did", AUTHOR)]), &m).await;
     assert_eq!(s, 200);
     assert!(html.contains("cannot list the author's replies"), "{html}");
-}
-
-/// A kryphocron post's quotes come from E5 `quoteOf` with its URI only, never
-/// the appview, and only under the reveal basis: without one nothing is
-/// read and no row is listed. A public post's quotes read nothing at all.
-#[crate::testing::cairn_test]
-async fn quotes_come_from_e5_quote_of_under_the_basis(pool: PgPool) {
-    let anchor_uri = kryphocron(AUTHOR, "1");
-    let quoting = kryphocron(REPLIER, "2");
-    let svc = Recording {
-        listed: vec![
-            listed(&quoting, json!({})),
-            // The anchor itself and a public post are dropped.
-            listed(&anchor_uri, json!({})),
-            listed(&post(REPLIER, "3"), json!({})),
-        ],
-        ..Recording::default()
-    };
-    let dynsvc: &dyn UiService = &svc;
-    let mut conn = pool.acquire().await.unwrap();
-    let anchor = Subject::record(&anchor_uri).unwrap();
-
-    // No basis: refused before any upstream read.
-    let r = read_quotes(Some(dynsvc), &mut conn, &anchor, None).await;
-    assert!(
-        matches!(&r, Err(Error::Xrpc(x)) if x.body().error == "NotRevealable"),
-        "{r:?}"
-    );
-    assert!(svc.e5.lock().unwrap().is_empty());
-    assert!(svc.appview.lock().unwrap().is_empty());
-
-    // A public post: nothing read from any source.
-    let public = Subject::record(&post(AUTHOR, "9")).unwrap();
-    let f = read_quotes(Some(dynsvc), &mut conn, &public, None)
-        .await
-        .unwrap();
-    assert!(f.items.is_empty());
-    assert!(svc.e5.lock().unwrap().is_empty());
-    assert!(svc.appview.lock().unwrap().is_empty(), "never the appview");
-
-    // With a report on it: E5 quoteOf with its URI, never the appview.
-    ReportFixture::new(&TestSubject::kryphocron_post(AUTHOR, "1"))
-        .insert(&pool)
-        .await;
-    let f = read_quotes(Some(dynsvc), &mut conn, &anchor, Some("c1".to_owned()))
-        .await
-        .unwrap();
-    assert_eq!(
-        *svc.e5.lock().unwrap(),
-        [ListBy::QuoteOf(anchor_uri.clone())]
-    );
-    assert!(svc.appview.lock().unwrap().is_empty(), "never the appview");
-    assert!(f.stored, "kryphocron text only from cairn's copy");
-    let uris: Vec<(&str, &str)> = f
-        .items
-        .iter()
-        .map(|i| (i.uri.as_str(), i.author.as_str()))
-        .collect();
-    assert_eq!(uris, [(quoting.as_str(), REPLIER)]);
-}
-
-/// An Umbrae post's quotes: E5 `quoteOf` with its URI, under the reveal
-/// basis; only Umbrae posts in its own Umbrae are kept; each row shows the
-/// text cairn holds, its author the quoting post's own, and carries only a
-/// message row's offers.
-#[cfg(feature = "umbrae")]
-#[crate::testing::cairn_test]
-async fn an_umbrae_posts_quotes_are_its_own_umbrae_s_posts(pool: PgPool) {
-    use crate::model::record::{check_version, encode_block, value_from_json};
-    use crate::testing::fixtures::EventFixture;
-
-    const OWNER: &str = "did:plc:threadownerzaaaaaaaaaaaa";
-    const AT: &str = "2026-11-15T10:00:00.000Z";
-    let in_group = |skey: &str, author: &str, rkey: &str| {
-        format!("at:space/{OWNER}/tools.umbrae.space/{skey}/{author}/tools.umbrae.post/{rkey}")
-    };
-    let anchor_uri = in_group("3kgroupaaaaa2", AUTHOR, "3kpostaaaaaa2");
-    let quoting = in_group("3kgroupaaaaa2", REPLIER, "3kpostaaaaaa3");
-    let elsewhere = in_group("3kgroupbbbbb2", REPLIER, "3kpostaaaaaa4");
-    let value = json!({
-        "$type": "tools.umbrae.post", "text": "the quoting words", "createdAt": AT,
-        "embed": {"$type": "app.bsky.embed.record",
-                  "record": {"uri": anchor_uri,
-                             "cid": "bafyreie5737gdxlw5i64vzichcalba3z2v5n6icifvx5xytvske7mr3hpm"}}
-    });
-    let cid = check_version(&value, None).unwrap().cid.canonical();
-    sqlx::query(
-        "INSERT INTO subject_snapshot
-             (uri, did, cid, value_cbor, source, cid_source, provenance, e5_fallback,
-              fetched_at, observed_at)
-         VALUES ($1, $2, $3, $4, 'prism_index', 'given', 'index', false,
-                 clock_timestamp(), clock_timestamp())",
-    )
-    .bind(&quoting)
-    .bind(REPLIER)
-    .bind(&cid)
-    .bind(encode_block(&value_from_json(&value).unwrap()).unwrap())
-    .execute(&pool)
-    .await
-    .unwrap();
-
-    let svc = Recording {
-        listed: vec![
-            listed(&quoting, json!({})),
-            // Another Umbrae's post and a kryphocron post are dropped.
-            listed(&elsewhere, json!({})),
-            listed(&kryphocron(REPLIER, "5"), json!({})),
-        ],
-        ..Recording::default()
-    };
-    let dynsvc: &dyn UiService = &svc;
-    let mut conn = pool.acquire().await.unwrap();
-    let anchor = Subject::umbrae(&anchor_uri).unwrap();
-    assert!(has_quotes(&anchor));
-
-    // No basis: refused before any upstream read.
-    let r = read_quotes(Some(dynsvc), &mut conn, &anchor, None).await;
-    assert!(
-        matches!(&r, Err(Error::Xrpc(x)) if x.body().error == "NotRevealable"),
-        "{r:?}"
-    );
-    assert!(svc.e5.lock().unwrap().is_empty());
-
-    EventFixture::new("modEventLabel", &TestSubject::account(AUTHOR))
-        .insert(&pool)
-        .await;
-    let f = read_quotes(Some(dynsvc), &mut conn, &anchor, None)
-        .await
-        .unwrap();
-    assert_eq!(
-        *svc.e5.lock().unwrap(),
-        [ListBy::QuoteOf(anchor_uri.clone())]
-    );
-    assert!(svc.appview.lock().unwrap().is_empty(), "never the appview");
-    let uris: Vec<(&str, &str)> = f
-        .items
-        .iter()
-        .map(|i| (i.uri.as_str(), i.author.as_str()))
-        .collect();
-    assert_eq!(uris, [(quoting.as_str(), REPLIER)]);
-
-    // The rows, for a moderator: the held text, and a message row's offers.
-    let who = signed_in_as(&pool, MODERATOR, Role::Moderator).await;
-    let mut headers = HeaderMap::new();
-    headers.insert(
-        axum::http::header::COOKIE,
-        who.cookie.parse().expect("a cookie header"),
-    );
-    let s = crate::ui::session::current(&pool, &headers)
-        .await
-        .unwrap()
-        .expect("a session");
-    let rc = RowCtx::new(&pool, &mut conn, &s).await.unwrap();
-    let back = case_link(&format!("r:{anchor_uri}"));
-    let rows = rows_of(&rc, &mut conn, &f, None, Some(&back))
-        .await
-        .unwrap();
-    assert_eq!(rows.len(), 1);
-    assert_eq!(rows[0].0.did, REPLIER);
-    assert!(
-        rows[0].0.text.contains("the quoting words"),
-        "{:?}",
-        rows[0].0
-    );
-    let html = unescape(
-        &MessagesTemplate {
-            sections: vec![Section {
-                kind: "quotes",
-                rows,
-                ..Section::default()
-            }],
-            next: String::new(),
-            more: "More quotes",
-        }
-        .render()
-        .unwrap(),
-    );
-    let allowed: std::collections::HashSet<String> = crate::ui::registry::tests::matrix_offers()
-        .into_iter()
-        .flat_map(|(_, offers)| {
-            Actions::of(&row_offers(offers))
-                .list
-                .iter()
-                .map(|a| a.name.to_owned())
-                .collect::<Vec<_>>()
-        })
-        .collect();
-    let got = row_actions(&html);
-    assert_eq!(got.len(), 1, "{html}");
-    assert!(got[0].contains(&"open".to_owned()), "{html}");
-    for name in &got[0] {
-        assert!(
-            allowed.contains(name),
-            "{name} is not a message row's offer"
-        );
-    }
 }

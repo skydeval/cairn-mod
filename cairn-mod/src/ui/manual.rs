@@ -20,9 +20,10 @@
 //! - an `at:space/` address (an Umbrae post or repost).
 //!
 //! An Umbrae post's link names its author and record key but not its Umbrae,
-//! so it is found among the Umbrae posts cairn already holds a version or a
-//! report of; when cairn holds none, or more than one, the page asks for
-//! the `at:space/` address instead. Anything else is refused with what is
+//! so it is found among the Umbrae posts open to the member
+//! ([`crate::model::opened`]); when there is none, or more than one, the page
+//! asks for the `at:space/` address instead. A closed post answers as one
+//! cairn never heard of. Anything else is refused with what is
 //! wrong ([`Unreadable`]), and nothing is guessed.
 //!
 //! The page is offered to members who can label or act (`labels.apply`,
@@ -38,6 +39,7 @@ use super::status::StatusView;
 use super::{UiState, no_store, page, render, signed_in};
 use crate::auth::roles::{Grants, Permission};
 use crate::error::Error;
+use crate::model::opened::{self, Reader};
 use crate::model::subject::{POST_PRIVATE, Subject, is_umbrae_uri, umbrae_uri_sql};
 
 /// The page.
@@ -208,13 +210,11 @@ pub fn read(input: &str) -> Result<Typed, Unreadable> {
     actor_of(t)
 }
 
-/// What an Umbrae post's link is told when cairn holds no such post.
-pub const UMBRAE_NOT_HELD: &str = "cairn holds no Umbrae post of that account with that key yet \
-     (it holds one once the post is reported or read). Paste the post's at:space/ address \
-     instead.";
+/// What an Umbrae post's link is told when no such post is open.
+pub const UMBRAE_NOT_HELD: &str = "No Umbrae post of that account with that key is open here \
+     (a report opens the post it is about). Paste the post's at:space/ address instead.";
 
-/// What an Umbrae post's link is told when cairn holds more than one such
-/// post.
+/// What an Umbrae post's link is told when more than one such post is open.
 pub const UMBRAE_AMBIGUOUS: &str = "That account has more than one Umbrae post with that key \
      (one per Umbrae). Paste the post's at:space/ address instead.";
 
@@ -223,13 +223,16 @@ pub const NOT_MODERABLE: &str = "cairn can't moderate that address: it takes an 
      a record's at:// address, and an Umbrae post's or repost's at:space/ address.";
 
 /// The Umbrae posts and reposts of `did` with record key `rkey` that cairn
-/// holds a version or a report's evidence of, as subjects.
+/// holds a version or a report's evidence of and `member` may read, as
+/// subjects.
 async fn held_umbrae(
     pool: &sqlx::PgPool,
+    member: &str,
     did: &str,
     rkey: &str,
 ) -> Result<Vec<Subject>, sqlx::Error> {
     let tail = format!("/{rkey}");
+    let mut conn = pool.acquire().await?;
     let uris: Vec<String> = sqlx::query_scalar(&format!(
         "SELECT DISTINCT u.uri FROM (
              SELECT uri FROM subject_record_state
@@ -242,10 +245,11 @@ async fn held_umbrae(
     ))
     .bind(i32::try_from(tail.chars().count()).unwrap_or(i32::MAX))
     .bind(&tail)
-    .fetch_all(pool)
+    .fetch_all(&mut *conn)
     .await?;
+    let open = opened::may_read_among(&mut conn, Reader::Member(member), &uris).await?;
     let mut out: Vec<Subject> = Vec::new();
-    for uri in uris {
+    for uri in uris.into_iter().filter(|u| open.has(u)) {
         if let Ok(s) = Subject::umbrae(&uri)
             && s.did() == did
             && !out.iter().any(|o| o.to_param() == s.to_param())
@@ -267,12 +271,16 @@ async fn did_of(st: &UiState, actor: &str) -> Result<String, String> {
     }
 }
 
-/// The subject `typed` names.
+/// The subject `typed` names, for the member `member`.
 ///
 /// # Errors
 ///
 /// `Ok(Err(why))` when it names none cairn can pull up; a database error.
-pub async fn resolve(st: &UiState, typed: Typed) -> Result<Result<Subject, String>, sqlx::Error> {
+pub async fn resolve(
+    st: &UiState,
+    member: &str,
+    typed: Typed,
+) -> Result<Result<Subject, String>, sqlx::Error> {
     let shown = |address: &str| {
         super::subject::parse_shown(address, None).ok_or_else(|| NOT_MODERABLE.to_owned())
     };
@@ -292,7 +300,7 @@ pub async fn resolve(st: &UiState, typed: Typed) -> Result<Result<Subject, Strin
         },
         Typed::UmbraeLink { actor, rkey } => match did_of(st, &actor).await {
             Ok(did) => {
-                let mut held = held_umbrae(&st.pool, &did, &rkey).await?;
+                let mut held = held_umbrae(&st.pool, member, &did, &rkey).await?;
                 match held.len() {
                     0 => Err(UMBRAE_NOT_HELD.to_owned()),
                     1 => Ok(held.remove(0)),
@@ -355,7 +363,7 @@ pub async fn manual(
         Err(String::new())
     } else {
         match read(typed) {
-            Ok(t) => match resolve(&st, t).await {
+            Ok(t) => match resolve(&st, &s.did, t).await {
                 Ok(r) => r,
                 Err(e) => return Error::from(e).into_response(),
             },

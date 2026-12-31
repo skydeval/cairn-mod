@@ -9,9 +9,9 @@
 //!   muted, automated, queue; the reporter and the reporter's comment;
 //! - **the subject panel**: the subject screen's panels
 //!   ([`super::subject::SubjectPanelTemplate`], refreshed as there) and its
-//!   Context or Kryphocron posts section, unchanged. A report always has its
-//!   report event on the subject, so a kryphocron record's context and an
-//!   account's kryphocron posts are listed; strict access never decides
+//!   Context section, unchanged. A report opens the kryphocron or Umbrae
+//!   post it names and the posts above it ([`crate::model::opened`]); the
+//!   thread shown is the one this report opened. Strict access never decides
 //!   it;
 //! - **claim / unclaim**: a permanent claim for oneself (an admin may pick
 //!   an active member), `report.assignModerator`'s checks and transaction;
@@ -81,6 +81,7 @@ use super::subject::{SubjectPanelTemplate, TRIGGER_OPEN, refresh_url, view_for};
 use super::{UiState, csrf_field, csrf_refusal, no_store, page, render, see_other, signed_in};
 use crate::auth::roles::Permission;
 use crate::error::{Error, XrpcError};
+use crate::model::opened::{self, Reader};
 use crate::model::queues::QueueAccess;
 use crate::model::reports::store::ReportRef;
 use crate::model::reports::{ActivityType, ReportStatus, check_no_nul};
@@ -270,7 +271,8 @@ pub struct ReportDetail {
     pub no_action_scope: &'static str,
     /// The default report types, comma-separated.
     pub types: String,
-    /// The version a record event names, or empty.
+    /// The version a record event names, or empty (none is known, or the
+    /// post is closed).
     pub cid: String,
     /// The notice after an action or No-action, or empty.
     pub notice: String,
@@ -633,7 +635,9 @@ pub async fn gather(
     }
     let (prev, next) = neighbours(pool, s.labeler_id, r, &q.list, &s.did).await?;
     let queue_types = queue_types(pool, r).await?;
-    let cid: Option<String> = match super::subject::record_uri(&subject) {
+    let mut conn = pool.acquire().await?;
+    let open = opened::may_read(&mut conn, Reader::Member(&s.did), &subject).await?;
+    let cid: Option<String> = match super::subject::record_uri(&subject).filter(|_| open) {
         Some(uri) => {
             sqlx::query_scalar(
                 "SELECT coalesce(
@@ -642,11 +646,12 @@ pub async fn gather(
                       ORDER BY observed_at DESC, id DESC LIMIT 1))",
             )
             .bind(uri)
-            .fetch_one(pool)
+            .fetch_one(&mut *conn)
             .await?
         }
         None => None,
     };
+    drop(conn);
     let offers = Offers::of(r);
     Ok(ReportDetail {
         sees: reporter_sees(pool, s.labeler_id, &st.service_did, r).await?,
@@ -739,11 +744,10 @@ pub async fn report(
     let Ok((panel, viewers)) = rendered else {
         return XrpcError::internal().into_response();
     };
-    let reveal =
-        match super::context::section_for(&st.pool, st.service.as_deref(), &s, &subject).await {
-            Ok(c) => c,
-            Err(e) => return e.into_response(),
-        };
+    let reveal = match super::context::section_for(&st.pool, &s, &subject, Some(r.event_id)).await {
+        Ok(c) => c,
+        Err(e) => return e.into_response(),
+    };
     let mut resolve = String::new();
     let actions = if detail.actionable {
         let action_panel = match ActionPanel::gather(&st.pool, &st.panel, &s, &subject).await {
@@ -805,7 +809,10 @@ pub async fn report(
         &st.pool,
         &subject,
         &view,
-        reported_cid.as_deref(),
+        Some(super::preview::Reported {
+            event: r.event_id,
+            cid: reported_cid.as_deref(),
+        }),
         &s.did,
         st.panel.horizon_url.as_deref(),
         true,

@@ -1945,10 +1945,14 @@ mod tests {
         let rows = crate::xrpc::moderation::event_rows_by_ids(&pool, &[plain, label_only, appeal])
             .await
             .unwrap();
-        let views: Vec<serde_json::Value> = rows
-            .iter()
-            .map(|r| crate::xrpc::moderation::event_view(r, crate::auth::privacy::Privacy::Shown))
-            .collect();
+        let views = crate::xrpc::moderation::event_views(
+            &pool,
+            crate::model::opened::Reader::Worker,
+            &rows,
+            crate::auth::privacy::Privacy::Shown,
+        )
+        .await
+        .unwrap();
         assert!(views[0]["event"].get("targetServices").is_none());
         assert_eq!(
             views[1]["event"]["targetServices"],
@@ -2051,10 +2055,14 @@ mod tests {
         let rows = crate::xrpc::moderation::event_rows_by_ids(&pool, &[sent, logged])
             .await
             .unwrap();
-        let views: Vec<serde_json::Value> = rows
-            .iter()
-            .map(|r| crate::xrpc::moderation::event_view(r, crate::auth::privacy::Privacy::Shown))
-            .collect();
+        let views = crate::xrpc::moderation::event_views(
+            &pool,
+            crate::model::opened::Reader::Worker,
+            &rows,
+            crate::auth::privacy::Privacy::Shown,
+        )
+        .await
+        .unwrap();
         let e = &views[0]["event"];
         assert_eq!(e["$type"], "tools.ozone.moderation.defs#modEventEmail");
         assert_eq!(e["subjectLine"], "Hello");

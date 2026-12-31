@@ -25,6 +25,7 @@ use proto_blue::syntax::Nsid;
 use serde_json::{Value, json};
 use sqlx::PgPool;
 
+use crate::model::opened::{self, Reader};
 use crate::model::record::{ENCODED_CONTENT, decode_block, value_to_json};
 use crate::model::snapshot::{StoredVersion, current_version};
 use crate::model::subject::{StatusKey, Subject, SubjectKind, SubjectType};
@@ -233,8 +234,10 @@ pub const STATUS_FROM: &str = "moderation_subject_status s \
      LEFT JOIN stored_did_document d ON d.did = s.did \
      LEFT JOIN account_strike ast ON ast.did = s.did AND ast.labeler_id = s.labeler_id";
 
-/// `subjectStatusView`.
-pub fn status_view(r: &StatusRow) -> Value {
+/// `subjectStatusView`, for a reader who may (`open`) or may not read its
+/// subject ([`opened::may_read`]): a closed post's `subjectBlobCids` is empty,
+/// as a takedown's list is read from the post cairn holds.
+pub fn status_view(r: &StatusRow, open: bool) -> Value {
     // Ozone's rule: a status whose path is empty (an account or a
     // conversation) hosts as an account, every other as a record.
     let hosting = match r.key.kind() {
@@ -249,7 +252,7 @@ pub fn status_view(r: &StatusRow) -> Value {
         "id": r.id,
         "subject": subject_ref(&r.key, r.record_cid.as_deref()),
         "hosting": hosting,
-        "subjectBlobCids": r.blob_cids,
+        "subjectBlobCids": if open { r.blob_cids.as_slice() } else { &[] },
         "subjectRepoHandle": r.handle.as_deref().unwrap_or(INVALID_HANDLE),
         "createdAt": time(r.created_at),
         "updatedAt": time(r.updated_at),
@@ -297,6 +300,26 @@ pub fn status_view(r: &StatusRow) -> Value {
     v
 }
 
+/// [`status_view`] of each of `rows`, for `reader`.
+///
+/// # Errors
+///
+/// A database error.
+pub async fn status_views(
+    pool: &PgPool,
+    reader: Reader<'_>,
+    rows: &[StatusRow],
+) -> Result<Vec<Value>, sqlx::Error> {
+    let subjects: Vec<Subject> = rows.iter().map(|r| r.key.to_subject()).collect();
+    let mut c = pool.acquire().await?;
+    let open = opened::may_read_subjects(&mut c, reader, &subjects).await?;
+    Ok(rows
+        .iter()
+        .zip(&subjects)
+        .map(|(r, s)| status_view(r, open.has_subject(s)))
+        .collect())
+}
+
 /// Labeler `labeler_id`'s status row of `key`, if any (each labeler's own
 /// case space).
 ///
@@ -321,9 +344,10 @@ pub async fn status_row(
     .await
 }
 
+/// The `moderation` of an account, or of a record the reader may read.
 fn moderation(status: Option<&StatusRow>) -> Value {
     match status {
-        Some(s) => json!({"subjectStatus": status_view(s)}),
+        Some(s) => json!({"subjectStatus": status_view(s, true)}),
         None => json!({}),
     }
 }
@@ -559,15 +583,32 @@ pub enum RecordForm {
     Plain,
 }
 
+/// Whether `reader` may read the record `uri` ([`opened::may_read_among`]).
+///
+/// # Errors
+///
+/// A database error.
+pub async fn may_read(pool: &PgPool, reader: Reader<'_>, uri: &str) -> Result<bool, sqlx::Error> {
+    if !opened::is_guarded(uri) {
+        return Ok(true);
+    }
+    let mut c = pool.acquire().await?;
+    Ok(opened::may_read_among(&mut c, reader, &[uri])
+        .await?
+        .has(uri))
+}
+
 /// The record view of `uri` (at `cid`, else its current version) from
 /// stored rows, value redacted; its `moderation` (and its repo's) is labeler
-/// `labeler_id`'s status. `None` when no such version is stored.
+/// `labeler_id`'s status. `None` when no such version is stored, and alike
+/// for a post `reader` may not read ([`opened::may_read_among`]).
 ///
 /// # Errors
 ///
 /// A database error; a stored block that no longer decodes is an error too.
 pub async fn record_view(
     pool: &PgPool,
+    reader: Reader<'_>,
     labeler_id: i64,
     uri: &str,
     cid: Option<&str>,
@@ -576,6 +617,9 @@ pub async fn record_view(
     let Some((did, collection, rkey)) = split_uri(uri) else {
         return Ok(None);
     };
+    if !may_read(pool, reader, uri).await? {
+        return Ok(None);
+    }
     // A stored version is this origin's to answer only once its labeler has
     // acted on the record or its account, and then as of that first act:
     // another labeler's work (an Umbrae labeler's included) stored it.

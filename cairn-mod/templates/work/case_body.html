@@ -1,7 +1,7 @@
 <div class="case-body">
 {% match view.post %}{% when Some with (p) %}{% if p.is_record %}{% if !p.deleted.is_empty() %}<p class="post-deleted banner">{{ p.deleted }}</p>{% endif %}
-{% match p.post %}{% when Some with (c) %}{% if p.reported.is_some() %}<p class="post-edited"><span class="badge muted">edited since the report</span> The latest version; the reported one is below.</p>{% endif %}
-{% include "post_body.html" %}{% when None %}{% if p.umbrae %}<p class="empty">{{ crate::ui::preview::NO_COPY }}</p>{% else %}<p class="empty">cairn holds no version of this record.</p>{% endif %}{% endmatch %}
+{% if !p.closed.is_empty() %}<p class="post-closed muted">{{ p.closed }}</p>{% else %}{% match p.post %}{% when Some with (c) %}{% if p.reported.is_some() %}<p class="post-edited"><span class="badge muted">edited since the report</span> The latest version; the reported one is below.</p>{% endif %}
+{% include "post_body.html" %}{% when None %}{% if p.umbrae %}<p class="empty">{{ crate::ui::preview::NO_COPY }}</p>{% else %}<p class="empty">cairn holds no version of this record.</p>{% endif %}{% endmatch %}{% endif %}
 {% if let Some(a) = p.reposted %}<div class="post-reposted"><p class="muted">The post it reposts</p>{% include "post_compact.html" %}</div>{% endif %}
 {% if !p.reported_missing.is_empty() %}<p class="post-reported-missing muted">{{ p.reported_missing }}</p>{% endif %}
 {% if let Some(c) = p.reported %}<details class="drawer"><summary><span class="drawer-title">The reported version</span></summary><div class="drawer-body">{% include "post_body.html" %}</div></details>{% endif %}

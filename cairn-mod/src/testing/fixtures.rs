@@ -61,7 +61,9 @@ impl TestSubject {
     }
 }
 
-/// A raw `moderation_event` row.
+/// A raw `moderation_event` row. A report on a kryphocron post opens it, as
+/// the event pipeline does ([`crate::model::opened::open_reported`]), unless
+/// [`EventFixture::before_opened_posts`].
 #[derive(Debug, Clone)]
 pub struct EventFixture {
     action: String,
@@ -73,9 +75,25 @@ pub struct EventFixture {
     duration_in_hours: Option<i32>,
     mod_tool: Option<Vec<u8>>,
     labeler_id: i64,
+    opens: bool,
+}
+
+/// Every open post as `(event, URI, reason)`, by event and hop.
+pub async fn opened_posts(pool: &PgPool) -> Vec<(i64, String, String)> {
+    sqlx::query_as("SELECT event_id, uri, reason FROM opened_post ORDER BY event_id, hops, uri")
+        .fetch_all(pool)
+        .await
+        .expect("read the open posts")
 }
 
 impl EventFixture {
+    /// Write the event as it was before cairn kept open posts: it opens
+    /// nothing by itself.
+    pub fn before_opened_posts(mut self) -> Self {
+        self.opens = false;
+        self
+    }
+
     /// Set the event's labeler (default 1, the primary).
     pub fn labeler(mut self, id: i64) -> Self {
         self.labeler_id = id;
@@ -94,6 +112,7 @@ impl EventFixture {
             duration_in_hours: None,
             mod_tool: None,
             labeler_id: 1,
+            opens: true,
         }
     }
 
@@ -140,7 +159,7 @@ impl EventFixture {
         } else {
             "account"
         };
-        sqlx::query_scalar(
+        let id: i64 = sqlx::query_scalar(
             "INSERT INTO moderation_event
                  (action, subject_type, subject_did, subject_record_path, subject_uri,
                   subject_cid, comment, report_type, created_by, duration_in_hours, mod_tool,
@@ -166,7 +185,42 @@ impl EventFixture {
         .bind(self.labeler_id)
         .fetch_one(pool)
         .await
-        .expect("insert event fixture")
+        .expect("insert event fixture");
+        if self.opens && self.action == "modEventReport" {
+            self.open(pool, id).await;
+        }
+        id
+    }
+
+    /// Open the reported post, in a database that has the table.
+    async fn open(&self, pool: &PgPool, id: i64) {
+        let Some(Ok(subject)) = self
+            .subject
+            .uri()
+            .map(|u| crate::model::subject::Subject::record(&u))
+        else {
+            return;
+        };
+        let there: bool = sqlx::query_scalar("SELECT to_regclass('opened_post') IS NOT NULL")
+            .fetch_one(pool)
+            .await
+            .expect("look for opened_post");
+        if there {
+            let appeal = self
+                .report_type
+                .as_deref()
+                .is_some_and(crate::model::reports::is_appeal);
+            let mut c = pool.acquire().await.expect("acquire");
+            crate::model::opened::open_reported(
+                &mut c,
+                id,
+                &subject,
+                self.subject_cid.as_deref(),
+                appeal,
+            )
+            .await
+            .expect("open the reported post");
+        }
     }
 }
 

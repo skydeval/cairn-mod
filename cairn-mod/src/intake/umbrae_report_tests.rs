@@ -162,9 +162,13 @@ async fn an_umbrae_post_is_read_only_from_e5_by_post(pool: PgPool) {
     // blob check never fetches it; the Umbrae route serves it from the
     // stored versions alone.
     assert_eq!(blob_rows(&pool).await, 0);
-    let refs = crate::media::umbrae_blobs::umbrae_refs(&pool, AUTHOR)
-        .await
-        .unwrap();
+    let refs = crate::media::umbrae_blobs::umbrae_refs(
+        &pool,
+        crate::model::opened::Reader::Worker,
+        AUTHOR,
+    )
+    .await
+    .unwrap();
     assert_eq!(refs.len(), 1);
     assert_eq!(refs.values().next().unwrap(), &uri);
     // A public labeler's account takedown of the author captures its
@@ -285,7 +289,7 @@ async fn count(pool: &PgPool, table: &str) -> i64 {
 }
 
 /// The whole path through the event pipeline: an Umbrae moderation
-/// labeler's event on an Umbrae post whose stored version references a blob,
+/// labeler's report on an Umbrae post whose stored version references a blob,
 /// then a public labeler's full account takedown of the author (the emitted
 /// event, its capture and its re-read flags). The takedown never reads the
 /// Umbrae post: no E5 call on either class, no PDS, record-cache or AppView
@@ -309,12 +313,12 @@ async fn a_public_account_takedown_leaves_an_umbrae_post_out(pool: PgPool) {
     let labelers = labelers().with_umbrae(u, UMBRAE);
     let background = Index::default();
     let mut ev = Event::new(
-        EventType::Comment,
+        EventType::Report,
         Subject::umbrae(&uri).unwrap(),
         "did:plc:umbraemoderatorzaaaaaaaa",
     );
     ev.labeler_id = u;
-    ev.comment = Some("seen".to_owned());
+    ev.report_type = Some(REASON.to_owned());
     h.emit(&ev, &opts(&labelers, &background, None))
         .await
         .unwrap();
@@ -323,7 +327,7 @@ async fn a_public_account_takedown_leaves_an_umbrae_post_out(pool: PgPool) {
         .fetch_one(&pool)
         .await
         .unwrap();
-    assert_eq!(stored, 1, "the Umbrae event captured the post from E5");
+    assert_eq!(stored, 1, "the Umbrae report captured the post from E5");
     let e5_calls = h.index.umbrae_calls.lock().unwrap().len();
     assert!(e5_calls >= 1);
 

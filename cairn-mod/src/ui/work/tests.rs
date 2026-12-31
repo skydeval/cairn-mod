@@ -337,6 +337,7 @@ fn scaffold(post: Option<Preview>, narrow: bool) -> String {
         .max_by_key(|(_, o)| o.len())
         .unwrap();
     let case = Case {
+        anchor_event: 0,
         summary: summary(),
         reports: Vec::new(),
         labels_in_force: vec!["spam".into()],

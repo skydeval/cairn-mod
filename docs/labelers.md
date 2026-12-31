@@ -701,9 +701,10 @@ public subject cairn hasn't seen before reads it from its PDS or an
 appview, as for any labeler. Those services see that a read happened, with
 no labeler named. An Umbrae post is never read that way.
 
-**Inside cairn, the whole moderation team can read an Umbrae post** when a
-case involves it, as with kryphocron posts. Reading Umbrae posts in a
-client is a separate permission, `horizon.umbrae_posts` (see
+**Inside cairn, a report opens an Umbrae post to the whole moderation
+team**, with the posts above it in its thread, as with kryphocron posts. A
+report to one labeler opens it to every moderation labeler's team. Reading
+Umbrae posts in a client is a separate permission, `horizon.umbrae_posts` (see
 [Moderating](moderating.md#kryphocron-and-umbrae-posts)).
 
 A disabled Umbrae labeler stays listed to the appview: its labels still show to

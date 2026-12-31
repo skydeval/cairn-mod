@@ -334,6 +334,11 @@ pub async fn service_state(out: &mut Out<'_>, c: &Cursors) -> Result<(), Refusal
         json!(true),
     )
     .await?;
+    // The imported reports have opened no post yet: the server's worker goes
+    // through them from the start.
+    crate::model::opened::restart_backfill(conn)
+        .await
+        .map_err(|e| Refusal::target(&e))?;
     Ok(())
 }
 

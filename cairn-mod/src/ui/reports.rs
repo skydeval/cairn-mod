@@ -49,6 +49,7 @@ use super::status::StatusView;
 use super::subject_cards::{Card, Chip, Column, Fact, Laid, Row};
 use super::{UiState, no_store, render};
 use crate::error::Error;
+use crate::model::opened::{self, Reader};
 use crate::model::queues::QueueAccess;
 use crate::model::reports::ReportStatus;
 use crate::model::subject::{Subject, SubjectKind};
@@ -430,15 +431,23 @@ pub async fn active_members(
 /// The current version's clear fields of each record URI in `uris` (the
 /// current CID's version when held, else the newest), summarized: the
 /// compat serializer's output, so a kryphocron post shows its clear fields
-/// only.
+/// only, and only to a member who may read it ([`crate::model::opened`]).
 ///
 /// # Errors
 ///
 /// A database error.
 pub async fn clear_summaries(
     pool: &PgPool,
+    viewer: &str,
     uris: &[String],
 ) -> Result<HashMap<String, String>, sqlx::Error> {
+    let mut conn = pool.acquire().await?;
+    let open = opened::may_read_among(&mut conn, Reader::Member(viewer), uris).await?;
+    let uris: Vec<&str> = uris
+        .iter()
+        .map(String::as_str)
+        .filter(|u| open.has(u))
+        .collect();
     let rows: Vec<(String, Vec<u8>)> = sqlx::query_as(
         "SELECT DISTINCT ON (s.uri) s.uri, s.value_cbor
          FROM subject_snapshot s
@@ -447,7 +456,7 @@ pub async fn clear_summaries(
          ORDER BY s.uri, (s.cid = st.current_cid) DESC NULLS LAST, s.observed_at DESC, s.id DESC",
     )
     .bind(uris)
-    .fetch_all(pool)
+    .fetch_all(&mut *conn)
     .await?;
     Ok(rows
         .into_iter()
@@ -473,7 +482,7 @@ fn summarize(s: &str) -> String {
 }
 
 /// The rows as the screen's cards list them, with the list's filters on
-/// each detail link.
+/// each detail link, for the member `viewer`.
 ///
 /// # Errors
 ///
@@ -481,6 +490,7 @@ fn summarize(s: &str) -> String {
 pub async fn lines(
     pool: &PgPool,
     labeler_id: i64,
+    viewer: &str,
     rows: &[ReportRow],
     now: DateTime<Utc>,
     filter: &ReportsForm,
@@ -504,7 +514,7 @@ pub async fn lines(
         .filter(|r| record_of(r).is_some())
         .map(|r| r.key.to_param())
         .collect();
-    let fields = clear_summaries(pool, &uris).await?;
+    let fields = clear_summaries(pool, viewer, &uris).await?;
     Ok(rows
         .iter()
         .map(|r| {
@@ -580,7 +590,7 @@ pub async fn reports(
         }
         let (rows, next) = query_report_rows(&st.pool, s.rows(), &Params::from_pairs(p)).await?;
         let now = compat::db_now(&st.pool).await?;
-        let lines = lines(&st.pool, s.labeler_id, &rows, now, &f).await?;
+        let lines = lines(&st.pool, s.labeler_id, &s.did, &rows, now, &f).await?;
         // The chosen queue's name, for its filter chip.
         let queue = match f.queue.parse::<i32>() {
             Ok(q) if q > 0 => queue_label(&queue_names(&st.pool, &[q]).await?, q),

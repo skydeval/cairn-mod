@@ -468,3 +468,28 @@ async fn a_record_takedown_that_loses_a_deadlock_runs_again(pool: PgPool) {
     assert_eq!(takedown_events(&pool).await, 1);
     assert!(crate::db::audit::verify(&pool).await.unwrap().is_clean());
 }
+
+/// A report about a kryphocron post carries no attached Umbrae post: each
+/// would open a thread of its own under one event. One about the author's
+/// account does.
+#[cfg(feature = "umbrae")]
+#[test]
+fn evidence_is_attached_to_an_account_report_only() {
+    use crate::config::UmbraePosts;
+    let umbrae = UmbraeUri::parse_post(&format!(
+        "at:space/{AUTHOR}/tools.umbrae.space/3kgroupaaaaa2/{AUTHOR}/tools.umbrae.post/3kpostaaaaaa2"
+    ))
+    .unwrap();
+    let evidence = (umbrae, None);
+    let check = |subject: &str| {
+        let ev = Event::new(
+            EventType::Report,
+            Subject::parse_live(subject, None).unwrap(),
+            SCHEDULER,
+        );
+        check_umbrae(&ev, Some(&evidence), UmbraePosts::Read)
+    };
+    let post = format!("at://{AUTHOR}/tools.kryphocron.feed.postPrivate/3kpost");
+    assert!(check(AUTHOR).is_ok());
+    assert!(check(&post).is_err());
+}

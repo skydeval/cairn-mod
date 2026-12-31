@@ -556,8 +556,9 @@ proxy's abort behaviour before relying on it.
 
 ## Keeping content off disk
 
-Every member of the moderation team can read kryphocron and Umbrae posts
-in cairn (see [Moderating](moderating.md#kryphocron-and-umbrae-posts)).
+The moderation team can read reported kryphocron and Umbrae posts, and the
+posts above them, in cairn (see
+[Moderating](moderating.md#kryphocron-and-umbrae-posts)).
 cairn stores those records encoded, as it captured them, and decodes them
 in memory each time it shows one. Decoded content and media bytes must
 never reach disk.

@@ -1203,3 +1203,83 @@ async fn open_reports_are_counted_past_what_is_listed(pool: PgPool) {
     assert_eq!(rows[0].0, last, "newest first");
     assert_eq!(rows[0].6, i64::try_from(MAX_REPORTS).unwrap() + 2);
 }
+
+/// `getDirectSubject` lists no blob CID of a closed post; once reported, it
+/// does.
+#[crate::testing::cairn_test]
+async fn a_closed_posts_blobs_are_not_listed(pool: PgPool) {
+    use crate::testing::fixtures::{EventFixture, TestSubject};
+    let t = setup(&pool, true).await;
+    let member = t.e.issuer(STRANGER);
+    let post = TestSubject::kryphocron_post(AUTHOR, "3kblobs");
+    EventFixture::new("modEventTakedown", &post)
+        .insert(&pool)
+        .await;
+    sqlx::query(
+        "INSERT INTO moderation_subject_status
+             (did, record_path, blob_cids, review_state, created_at, updated_at)
+         VALUES ($1, $2, '{bafkclosedblob}', 'closed', clock_timestamp(), clock_timestamp())
+         ON CONFLICT DO NOTHING",
+    )
+    .bind(&post.did)
+    .bind(&post.record_path)
+    .execute(&pool)
+    .await
+    .unwrap();
+    let body = json!({"labeler": SERVICE, "subject": {
+        "$type": "com.atproto.repo.strongRef", "uri": post.uri(),
+        "cid": "bafyreie5737gdxlw5i64vzichcalba3z2v5n6icifvx5xytvske7mr3hpm"}});
+    let a = ask(&t, &member, GET_DIRECT_SUBJECT, &body).await;
+    assert_eq!(a.status, 200, "{}", a.body);
+    assert_eq!(a.body["status"]["subjectBlobCids"], json!([]), "{}", a.body);
+    EventFixture::new("modEventReport", &post)
+        .insert(&pool)
+        .await;
+    let a = ask(&t, &member, GET_DIRECT_SUBJECT, &body).await;
+    assert_eq!(
+        a.body["status"]["subjectBlobCids"],
+        json!(["bafkclosedblob"]),
+        "{}",
+        a.body
+    );
+}
+
+/// A comment on a closed Umbrae repost reads nothing; a label after it reads
+/// the repost, so it is not refused for want of a version.
+#[cfg(feature = "umbrae")]
+#[crate::testing::cairn_test]
+async fn a_comment_on_a_closed_repost_reads_nothing_and_a_label_still_works(pool: PgPool) {
+    let t = setup(&pool, true).await;
+    let moderator = t.e.issuer(MODERATOR);
+    let at = |kind: &str, rkey: &str| {
+        format!(
+            "at:space/{AUTHOR}/tools.umbrae.space/3kgroupaaaaa2/{AUTHOR}/tools.umbrae.{kind}/{rkey}"
+        )
+    };
+    let repost = at("repost", "3kpostaaaaaa4");
+    let index = t.route.emit.intake.index.clone();
+    index.serve(
+        &repost,
+        &json!({"$type": "tools.umbrae.repost", "createdAt": "2026-01-01T00:00:00.000Z",
+                "subject": {"uri": at("post", "3kpostaaaaaa2"),
+                    "cid": "bafyreie5737gdxlw5i64vzichcalba3z2v5n6icifvx5xytvske7mr3hpm"}}),
+    );
+    let on = |event: Value| {
+        json!({"labeler": UMBRAE, "event": event, "subject": {
+            "$type": crate::xrpc::direct_report::UMBRAE_POST_REF, "uri": repost}})
+    };
+    let a = ask(&t, &moderator, EMIT_DIRECT_EVENT, &on(comment())).await;
+    assert_eq!(a.status, 200, "{}", a.body);
+    assert!(index.umbrae_calls.lock().unwrap().is_empty());
+    const HELD: &str = "SELECT count(*) FROM subject_snapshot";
+    assert_eq!(count(&pool, HELD).await, 0);
+    let a = ask(
+        &t,
+        &moderator,
+        EMIT_DIRECT_EVENT,
+        &on(label(&["spam"], &[])),
+    )
+    .await;
+    assert_eq!(a.status, 200, "{}", a.body);
+    assert_eq!(count(&pool, HELD).await, 1);
+}

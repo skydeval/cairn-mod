@@ -18,6 +18,7 @@ use super::actions::{
     ACTION_PATH, COVERS_MEDIA, GATED_CIDS_WARNING, PanelConfig, REREAD_PATH, SHARED_LEAD,
     SUSPENSION_PATH,
 };
+use super::kryphocron_tests::file_report;
 use super::oauth::{Client, EcKey};
 use super::*;
 use crate::auth::roles::{Role, add_member};
@@ -410,6 +411,7 @@ async fn a_historical_reveal_row_is_listed_and_warns_nothing(pool: PgPool) {
         .uri()
         .unwrap();
     let (m, _) = sign_in(&pool, MODERATOR, Role::Moderator).await;
+    file_report(&pool, &p1).await;
     let page = e.screen(&m, &p1).await;
     assert!(!page.contains("Reveal history"), "no rows, no section");
     sqlx::query(
@@ -528,6 +530,13 @@ async fn a_kryphocron_takedown_panel_shows_clear_media_only(pool: PgPool) {
     )
     .await;
 
+    // Closed: that every media file is covered, but no CID and no other post.
+    let page = e.screen(&m, &p).await;
+    assert!(form(&page, "action-takedown").contains(COVERS_MEDIA));
+    for leak in [&clear, &gated, SHARED_LEAD] {
+        assert!(!page.contains(leak), "{leak}: {page}");
+    }
+    file_report(&pool, &p).await;
     let page = e.screen(&m, &p).await;
     let td = form(&page, "action-takedown");
     assert!(td.contains(COVERS_MEDIA), "{td}");
@@ -639,6 +648,7 @@ async fn the_suspension_warning_reads_stored_checks(pool: PgPool) {
 async fn the_own_takedown_line_lists_covering_records_and_the_window(pool: PgPool) {
     use super::actions::{OWN_TAKEDOWN_COVERING, OWN_TAKEDOWN_WINDOW, media_facts};
     use crate::media::facts::{Row, words};
+    use crate::model::opened::Reader;
     use crate::testing::fixtures::OutboxFixture;
     let cid = blob(7);
     let bc = crate::model::cid::BlobCid::parse(&cid).unwrap();
@@ -650,7 +660,9 @@ async fn the_own_takedown_line_lists_covering_records_and_the_window(pool: PgPoo
         let (bc, row) = (bc.clone(), row.clone());
         async move {
             let mut c = pool.acquire().await.unwrap();
-            media_facts(&mut c, AUTHOR, &bc, &row).await.unwrap()
+            media_facts(&mut c, Reader::Member(MODERATOR), AUTHOR, &bc, &row)
+                .await
+                .unwrap()
         }
     };
     // A public post naming it, and a kryphocron post naming it only in its
@@ -728,7 +740,9 @@ async fn the_own_takedown_line_lists_covering_records_and_the_window(pool: PgPoo
         ..Row::default()
     };
     let mut c = pool.acquire().await.unwrap();
-    let line = media_facts(&mut c, AUTHOR, &bc, &other).await.unwrap();
+    let line = media_facts(&mut c, Reader::Member(MODERATOR), AUTHOR, &bc, &other)
+        .await
+        .unwrap();
     assert_eq!(line, crate::media::facts::facts_line(&bc, &other));
 }
 
@@ -785,6 +799,11 @@ async fn the_manual_reread_restarts_a_stopped_reread(pool: PgPool) {
     .execute(&pool)
     .await
     .unwrap();
+    // Closed: refused, and nothing changes.
+    let (s, _) = reread(&e, &m, &[("csrf", &m_csrf), ("subject", &uri)]).await;
+    assert_eq!(s, 403);
+    assert_eq!(reread_state(&pool, &uri).await, (false, false));
+    file_report(&pool, &uri).await;
     // Not stopped and no ended retry: not offered.
     assert!(form(&e.screen(&m, &uri).await, "action-reread").is_empty());
     sqlx::query(

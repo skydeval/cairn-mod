@@ -5,43 +5,31 @@
 //!   case of the list (`queue=`, `tab=`, `after=`, as Focus picks it). The
 //!   case's head and actions as on Focus, then the post as cairn holds it in
 //!   the place the conversation loads into, then "Review the author's other
-//!   replies". The first paint reads nothing over the network: the page
-//!   carries only the two partials' `hx-get` triggers.
-//! - **`GET /ui/work/thread/conversation?uri=`** ([`CONVERSATION_PATH`],
-//!   [`conversation`]): loaded once the page is shown. The posts above the
-//!   reported one, the reported one marked, then its replies, each as text
-//!   with its author (shown by handle) and its own actions.
+//!   replies" (not for a kryphocron post). The first paint reads nothing over
+//!   the network: the page carries only the partials' `hx-get` triggers.
+//! - **`GET /ui/work/thread/conversation?uri=&event=&page=`**
+//!   ([`CONVERSATION_PATH`], [`conversation`]): loaded once the page is shown.
+//!   The posts above the reported one, the reported one marked, then a public
+//!   post's replies, each as text with its author (shown by handle) and its
+//!   own actions.
 //!   - A public post: a live `app.bsky.feed.getPostThread` through the
 //!     hydration appviews ([`UiService::appview_thread`]).
-//!   - A kryphocron or Umbrae post: never the public appview. Its parent and
-//!     root from the versions cairn holds, its replies from E5
-//!     `replyParent` ([`ListBy::ReplyParent`]), only when the post has a
-//!     basis of its own in cairn's log, as the Context section rules
-//!     ([`own_basis`]). Each kryphocron post's text is decoded from what cairn
-//!     holds, for the moderation team only ([`preview::compact`]).
-//! - **`GET /ui/work/thread/author?did=&source=&cursor=`**
-//!   ([`AUTHOR_PATH`], [`author`]): loaded on request, one page at a time.
-//!   The account's public replies (`getAuthorFeed`,
-//!   [`UiService::appview_author_replies`]), or with `source=umbrae` (the
-//!   page asks for it on a kryphocron post's case) its kryphocron replies from E5
-//!   `author` ([`ListBy::Author`]) under the account basis.
-//! - **`GET /ui/work/thread/quotes?uri=&cursor=`** ([`QUOTES_PATH`],
-//!   [`quotes`]): loaded once the page is shown, one page at a time, for an
-//!   Umbrae post or a kryphocron post only ([`read_quotes`]). The posts
-//!   quoting it from E5 `quoteOf` ([`ListBy::QuoteOf`]), never the public
-//!   appview, only when the post has a basis of its own in cairn's log
-//!   ([`own_basis`]). An Umbrae post's quotes are kept only when they are
-//!   Umbrae posts in its own Umbrae, or in a community, in another member's
-//!   Umbrae of the same community. Each one's text comes from the versions
-//!   cairn holds, for the moderation team only. A public post's quotes are
-//!   not listed.
+//!   - A kryphocron or Umbrae post: from what cairn holds, never the public
+//!     appview or prism, and only while the post is open
+//!     ([`crate::model::opened`]). The posts above it that the report `event`
+//!     opened, ten at a time with "Show earlier posts", then the public posts
+//!     where they end. Its thread's root shows only as one of those, and the
+//!     replies below it and the posts quoting it are not listed.
+//! - **`GET /ui/work/thread/author?did=&cursor=`** ([`AUTHOR_PATH`],
+//!   [`author`]): loaded on request, one page at a time. The account's public
+//!   replies (`getAuthorFeed`, [`UiService::appview_author_replies`]).
 //! - **Each message's actions** are the registry's own offers on that post
 //!   ([`registry::offers`] from [`ActionPanel::offer`]): its label actions,
 //!   Escalate when an open report on it is visible to the member, and Open
 //!   ([`row_offers`]). They go back to this case.
 //!
 //! The partials list their messages in sections ([`Section`]), one per kind
-//! of related post: the conversation, the author's replies, the quotes.
+//! of related post: the conversation, the author's replies.
 //! Nothing here writes a row or logs a post's content.
 
 #![deny(clippy::wildcard_enum_match_arm)]
@@ -57,16 +45,15 @@ use sqlx::{PgConnection, PgPool};
 
 use super::{Actions, CaseView, Frame, focus};
 use crate::clients::appview::ThreadItem;
-use crate::clients::prism::e5::{ListAnswer, ListBy};
 use crate::error::Error;
 use crate::model::labeler::umbrae_gate;
+use crate::model::opened;
 use crate::model::queues::QueueAccess;
 use crate::model::reports::is_appeal;
 use crate::model::subject::{Subject, SubjectKind, UmbraeUri, is_umbrae_uri};
 use crate::ui::actions::ActionPanel;
-use crate::ui::capture::{account_basis, not_revealable, own_basis};
+use crate::ui::capture::not_revealable;
 use crate::ui::case::{Case, CaseFilter, CaseKey, CaseTab, Viewer};
-use crate::ui::context::{anchor_refs, no_account_basis};
 use crate::ui::layer::signed_in;
 use crate::ui::preview::{self, Viewing};
 use crate::ui::registry::{self, ActionId, CaseCtx, Offer, ReportCase};
@@ -76,7 +63,7 @@ use crate::ui::service::UiService;
 use crate::ui::session::Session;
 use crate::ui::status::StatusView;
 use crate::ui::subject::parse_shown;
-use crate::ui::{UiState, nav, no_store, render};
+use crate::ui::{UiState, no_store, render};
 
 #[cfg(test)]
 mod tests;
@@ -91,8 +78,6 @@ pub const PATH: &str = "/ui/work/thread";
 pub const CONVERSATION_PATH: &str = "/ui/work/thread/conversation";
 /// The author's replies partial.
 pub const AUTHOR_PATH: &str = "/ui/work/thread/author";
-/// The quotes partial.
-pub const QUOTES_PATH: &str = "/ui/work/thread/quotes";
 
 /// The public post collection.
 const FEED_POST: &str = "app.bsky.feed.post";
@@ -104,7 +89,6 @@ pub fn routes(r: Router<UiState>) -> Router<UiState> {
     r.route(PATH, get(thread))
         .route(CONVERSATION_PATH, get(conversation))
         .route(AUTHOR_PATH, get(author))
-        .route(QUOTES_PATH, get(quotes))
 }
 
 /// The lens's query.
@@ -186,24 +170,24 @@ fn link(path: &str, pairs: &[(&str, &str)]) -> String {
 }
 
 /// Whether `subject` is a post with a conversation: a public
-/// `app.bsky.feed.post` or a kryphocron post.
+/// `app.bsky.feed.post`, a kryphocron post or an Umbrae post (not a repost).
 #[must_use]
 pub fn is_post(subject: &Subject) -> bool {
     match subject.kind() {
         SubjectKind::Record(r) => r.collection() == FEED_POST || subject.is_kryphocron_post(),
-        SubjectKind::Account
-        | SubjectKind::Message { .. }
-        | SubjectKind::Convo { .. }
-        | SubjectKind::Umbrae(_) => false,
+        SubjectKind::Umbrae(h) => open_umbrae_post(h),
+        SubjectKind::Account | SubjectKind::Message { .. } | SubjectKind::Convo { .. } => false,
     }
 }
 
-/// Whether the Thread lens lists the posts quoting `subject`: an open
-/// Umbrae post (not a repost) or a kryphocron post. A public post's
-/// quotes are not listed.
-#[must_use]
-pub fn has_quotes(subject: &Subject) -> bool {
-    subject.is_kryphocron_post() || subject.umbrae_uri().is_some_and(open_umbrae_post)
+/// The post `uri` names, when it has a conversation ([`is_post`]).
+fn post_of(uri: &str) -> Option<Subject> {
+    if is_umbrae_uri(uri) {
+        Subject::umbrae_screen(uri)
+    } else {
+        Subject::record(uri).ok()
+    }
+    .filter(is_post)
 }
 
 /// Whether `h` is an Umbrae post this build parsed (not a repost).
@@ -233,10 +217,8 @@ pub struct ThreadTemplate<'a> {
     pub actions: Actions,
     /// The conversation partial's link, or empty (not a post).
     pub conversation: String,
-    /// The author's replies partial's link.
+    /// The author's replies partial's link, or empty (a kryphocron post).
     pub author: String,
-    /// The quotes partial's link, or empty (a public post, or not a post).
-    pub quotes: String,
     /// The empty state's words.
     pub empty: String,
 }
@@ -276,7 +258,7 @@ pub struct Section {
     pub rows: Vec<(Message, Actions)>,
 }
 
-/// The conversation, author and quotes partials.
+/// The conversation and author partials.
 #[derive(Template)]
 #[template(path = "work/thread_messages.html")]
 pub struct MessagesTemplate {
@@ -286,6 +268,10 @@ pub struct MessagesTemplate {
     pub next: String,
     /// The next page's button words.
     pub more: &'static str,
+    /// The link of the posts above these, or empty.
+    pub earlier_link: String,
+    /// What a page of earlier posts says where they end, or empty.
+    pub end: &'static str,
 }
 
 /// `GET /ui/work/thread`: the lens (see the module docs).
@@ -327,7 +313,7 @@ async fn screen(st: &UiState, s: &Session, q: &ThreadQuery) -> Result<Response, 
         let empty = "This case has no open reports you can see.".to_owned();
         (case, None, empty)
     };
-    let (actions, conversation, author, quotes) = match &case {
+    let (actions, conversation, author) = match &case {
         Some(c) => {
             let here = c.summary.key.to_param();
             let return_to = if q.case.is_empty() {
@@ -337,31 +323,27 @@ async fn screen(st: &UiState, s: &Session, q: &ThreadQuery) -> Result<Response, 
             };
             let actions = focus::actions_of(pool, s, c, &return_to, None).await?;
             let subject = parse_shown(&c.summary.key.subject, c.summary.key.convo.as_deref());
+            let event = c.anchor_event.to_string();
             let conversation = subject
                 .as_ref()
                 .filter(|x| is_post(x))
-                .map(|x| link(CONVERSATION_PATH, &[("uri", &x.to_param())]))
+                .map(|x| {
+                    let uri = x.to_param();
+                    if opened::is_guarded(&uri) {
+                        link(CONVERSATION_PATH, &[("uri", &uri), ("event", &event)])
+                    } else {
+                        link(CONVERSATION_PATH, &[("uri", &uri)])
+                    }
+                })
                 .unwrap_or_default();
-            let umbrae = subject.as_ref().is_some_and(Subject::is_kryphocron_post);
-            let did = c.summary.account_did.as_str();
-            let author = if umbrae {
-                link(AUTHOR_PATH, &[("did", did), ("source", "umbrae")])
+            let author = if subject.as_ref().is_some_and(Subject::is_kryphocron_post) {
+                String::new()
             } else {
-                link(AUTHOR_PATH, &[("did", did)])
+                link(AUTHOR_PATH, &[("did", &c.summary.account_did)])
             };
-            let quotes = subject
-                .as_ref()
-                .filter(|x| has_quotes(x))
-                .map(|x| link(QUOTES_PATH, &[("uri", &x.to_param())]))
-                .unwrap_or_default();
-            (actions, conversation, author, quotes)
+            (actions, conversation, author)
         }
-        None => (
-            Actions::default(),
-            String::new(),
-            String::new(),
-            String::new(),
-        ),
+        None => (Actions::default(), String::new(), String::new()),
     };
     let status = StatusView::gather(pool, &st.status).await?;
     Ok(no_store(render(
@@ -377,7 +359,6 @@ async fn screen(st: &UiState, s: &Session, q: &ThreadQuery) -> Result<Response, 
             actions,
             conversation,
             author,
-            quotes,
             empty,
         },
     )))
@@ -390,18 +371,16 @@ pub struct Fetched {
     /// The posts.
     pub items: Vec<ThreadItem>,
     /// Their text is cairn's own copy ([`preview::compact`]), not the
-    /// listing's: every kryphocron post, and a public one no appview answered
-    /// for.
+    /// listing's: every post of a kryphocron or Umbrae post's thread, and a
+    /// public one no appview answered for.
     pub stored: bool,
     /// A note above them, or empty.
     pub note: String,
     /// The next page's cursor.
     pub cursor: Option<String>,
-}
-
-/// Whether `uri` is a kryphocron post's URI.
-fn kryphocron_uri(uri: &str) -> bool {
-    Subject::record(uri).is_ok_and(|s| s.is_kryphocron_post())
+    /// More posts are open above these: the report event that opened them and
+    /// the next page.
+    pub earlier: Option<(i64, usize)>,
 }
 
 /// The reported post alone, at depth 0.
@@ -413,86 +392,71 @@ fn anchor_item(anchor: &Subject) -> ThreadItem {
     }
 }
 
-/// The conversation around the post `anchor` (see the module docs): a
-/// kryphocron post from what cairn holds and E5 only, a public one from the
-/// appviews.
+/// Page `page` of the conversation of the open kryphocron or Umbrae post
+/// `anchor`: the posts above it that the report event `viewed` opened, else
+/// the latest report that opened any ([`opened::event_for`]); the first page
+/// ends with the post itself.
 ///
 /// # Errors
 ///
-/// `403 NotRevealable` for a kryphocron post with no basis of its own, or a
-/// database error.
-pub async fn read_conversation(
-    svc: Option<&dyn UiService>,
+/// `403 NotRevealable` for a closed post, or a database error.
+pub async fn read_opened(
     conn: &mut PgConnection,
     anchor: &Subject,
+    viewed: Option<i64>,
+    page: usize,
+    viewing: Viewing<'_>,
 ) -> Result<Fetched, Error> {
     let a = anchor.to_param();
-    if anchor.is_kryphocron_post() {
-        if own_basis(&mut *conn, anchor).await?.is_none() {
-            return Err(not_revealable().into());
-        }
-        let mut items = Vec::new();
-        let refs = anchor_refs(&mut *conn, &a).await?;
-        let first = |rel: &str| refs.iter().find(|r| r.0 == rel).map(|r| r.1.clone());
-        let (root, parent) = (first("root"), first("parent"));
-        if let Some(r) = root.as_ref().filter(|r| parent.as_ref() != Some(*r)) {
-            items.push(ThreadItem {
-                uri: r.clone(),
-                author: nav::account_of(r),
-                depth: -2,
-                ..ThreadItem::default()
-            });
-        }
-        if let Some(p) = &parent {
-            items.push(ThreadItem {
-                uri: p.clone(),
-                author: nav::account_of(p),
-                depth: -1,
-                ..ThreadItem::default()
-            });
-        }
-        items.push(anchor_item(anchor));
-        let mut note = String::new();
-        match svc {
-            Some(svc) => match svc.list_e5(ListBy::ReplyParent(a.clone()), None).await {
-                ListAnswer::Page { posts, .. } => {
-                    items.extend(
-                        posts
-                            .into_iter()
-                            .filter(|p| kryphocron_uri(&p.uri) && p.uri != a)
-                            .map(|p| ThreadItem {
-                                author: nav::account_of(&p.uri),
-                                created_at: p.created_at.to_rfc3339(),
-                                parent: Some(a.clone()),
-                                depth: 1,
-                                uri: p.uri,
-                                ..ThreadItem::default()
-                            }),
-                    );
-                }
-                ListAnswer::Failed(_) => {
-                    "The replies could not be listed from prism.".clone_into(&mut note);
-                }
-            },
-            None => "cairn cannot list the replies here.".clone_into(&mut note),
-        }
-        return Ok(Fetched {
-            items,
-            stored: true,
-            note,
-            cursor: None,
-        });
+    if !viewing.closed(&mut *conn, &a).await?.is_empty() {
+        return Err(not_revealable().into());
     }
+    let mut out = Fetched {
+        stored: true,
+        ..Fetched::default()
+    };
+    if let Some((event, hops)) = opened::event_for(&mut *conn, &a, viewed).await? {
+        let chain = opened::chain(&mut *conn, event, hops, page).await?;
+        let mut uris = chain.uris;
+        if chain.more {
+            out.earlier = Some((event, page.saturating_add(1)));
+        } else {
+            uris.extend(opened::public_above(&mut *conn, event).await?);
+            if chain.at_limit {
+                preview::AT_LIMIT.clone_into(&mut out.note);
+            } else if chain.waiting {
+                preview::STILL_LOOKING.clone_into(&mut out.note);
+            }
+        }
+        out.items = uris
+            .into_iter()
+            .rev()
+            .map(|uri| ThreadItem {
+                author: preview::author_of(&uri),
+                depth: -1,
+                uri,
+                ..ThreadItem::default()
+            })
+            .collect();
+    }
+    if page == 0 {
+        out.items.push(anchor_item(anchor));
+    }
+    Ok(out)
+}
+
+/// The conversation around the public post `anchor`, from the appviews (see
+/// the module docs).
+pub async fn read_conversation(svc: Option<&dyn UiService>, anchor: &Subject) -> Fetched {
+    let a = anchor.to_param();
     let thread = match svc {
         Some(svc) => svc.appview_thread(&a).await,
         None => None,
     };
-    Ok(match thread {
+    match thread {
         Some(items) => Fetched {
             items,
-            stored: false,
-            note: String::new(),
-            cursor: None,
+            ..Fetched::default()
         },
         None => Fetched {
             items: vec![anchor_item(anchor)],
@@ -500,189 +464,34 @@ pub async fn read_conversation(
             note:
                 "The appview did not answer, so only the reported post is shown, as cairn holds it."
                     .to_owned(),
-            cursor: None,
+            ..Fetched::default()
         },
-    })
+    }
 }
 
-/// One page of `did`'s other replies: public ones from the appviews, or with
-/// `umbrae` the kryphocron ones from E5 under the account basis.
-///
-/// # Errors
-///
-/// `403 NoAccountBasis` for kryphocron replies of an account with no event in
-/// cairn's log, or a database error.
+/// One page of `did`'s other public replies, from the appviews.
 pub async fn read_author(
     svc: Option<&dyn UiService>,
-    conn: &mut PgConnection,
     did: &str,
-    umbrae: bool,
     cursor: Option<String>,
-) -> Result<Fetched, Error> {
+) -> Fetched {
     let Some(svc) = svc else {
-        return Ok(Fetched {
+        return Fetched {
             note: "cairn cannot list the author's replies here.".to_owned(),
             ..Fetched::default()
-        });
+        };
     };
-    if umbrae {
-        if !account_basis(&mut *conn, did).await? {
-            return Err(no_account_basis().into());
-        }
-        return Ok(
-            match svc.list_e5(ListBy::Author(did.to_owned()), cursor).await {
-                ListAnswer::Page { posts, cursor, .. } => Fetched {
-                    items: posts
-                        .into_iter()
-                        .filter(|p| kryphocron_uri(&p.uri) && nav::account_of(&p.uri) == did)
-                        .filter_map(|p| {
-                            let parent = p
-                                .value
-                                .0
-                                .pointer("/reply/parent/uri")
-                                .and_then(serde_json::Value::as_str)?
-                                .to_owned();
-                            Some(ThreadItem {
-                                author: did.to_owned(),
-                                created_at: p.created_at.to_rfc3339(),
-                                parent: Some(parent),
-                                depth: 1,
-                                uri: p.uri,
-                                ..ThreadItem::default()
-                            })
-                        })
-                        .collect(),
-                    stored: true,
-                    note: String::new(),
-                    cursor,
-                },
-                ListAnswer::Failed(_) => Fetched {
-                    note: "The author's kryphocron replies could not be listed from prism."
-                        .to_owned(),
-                    stored: true,
-                    ..Fetched::default()
-                },
-            },
-        );
-    }
-    Ok(match svc.appview_author_replies(did, cursor).await {
+    match svc.appview_author_replies(did, cursor).await {
         Some(page) => Fetched {
             items: page.posts,
-            stored: false,
-            note: String::new(),
             cursor: page.cursor,
+            ..Fetched::default()
         },
         None => Fetched {
             note: "The appview did not answer for the author's replies.".to_owned(),
             ..Fetched::default()
         },
-    })
-}
-
-/// The Umbrae an Umbrae record's URI is in: its owner, group type and group
-/// key (`at:space/<owner>/<type>/<key>/…`, or the old
-/// `at://<owner>/space/<type>/<key>/…`), or `None` for another shape.
-fn umbrae_of(uri: &str) -> Option<[&str; 3]> {
-    if let Some(rest) = uri.strip_prefix(crate::model::subject::umbrae_uri::PREFIX) {
-        let segs: Vec<&str> = rest.split('/').collect();
-        return match segs.as_slice() {
-            [owner, kind, key, _, _, _] => Some([*owner, *kind, *key]),
-            _ => None,
-        };
     }
-    let segs: Vec<&str> = uri.strip_prefix("at://")?.split('/').collect();
-    match segs.as_slice() {
-        [owner, "space", kind, key, _, _, _] => Some([*owner, *kind, *key]),
-        _ => None,
-    }
-}
-
-/// Whether two Umbrae records' Umbrae ([`umbrae_of`]) are one for a quote:
-/// the same Umbrae, or two members' Umbrae of one community (the same type
-/// and community key, each member writing in their own). Which community a
-/// key is, prism checks before it serves either.
-fn same_umbrae(a: Option<[&str; 3]>, b: Option<[&str; 3]>) -> bool {
-    match (a, b) {
-        (Some(a), Some(b)) => {
-            a == b
-                || (a[1] == b[1]
-                    && a[2] == b[2]
-                    && crate::model::subject::umbrae_uri::is_community_key(a[2]))
-        }
-        _ => false,
-    }
-}
-
-/// One page of the posts quoting `anchor` (see the module docs): from E5
-/// `quoteOf` only, never the public appview, for an Umbrae post or a
-/// kryphocron post with a basis of its own. An Umbrae post's quotes are kept
-/// only when they are Umbrae posts in its own Umbrae (or another member's
-/// Umbrae of the same community); a kryphocron post's only
-/// when they are kryphocron posts. A public post's are not listed, and nothing
-/// is read for it.
-///
-/// # Errors
-///
-/// `403 NotRevealable` for a post with no basis of its own, or a database
-/// error.
-pub async fn read_quotes(
-    svc: Option<&dyn UiService>,
-    conn: &mut PgConnection,
-    anchor: &Subject,
-    cursor: Option<String>,
-) -> Result<Fetched, Error> {
-    if !has_quotes(anchor) {
-        return Ok(Fetched {
-            note: "Quotes are listed here for Umbrae and kryphocron posts only.".to_owned(),
-            stored: true,
-            ..Fetched::default()
-        });
-    }
-    if own_basis(&mut *conn, anchor).await?.is_none() {
-        return Err(not_revealable().into());
-    }
-    let Some(svc) = svc else {
-        return Ok(Fetched {
-            note: "cairn cannot list the posts quoting it here.".to_owned(),
-            stored: true,
-            ..Fetched::default()
-        });
-    };
-    let a = anchor.to_param();
-    let umbrae = anchor.umbrae_uri().is_some();
-    let home = umbrae_of(&a);
-    Ok(
-        match svc.list_e5(ListBy::QuoteOf(a.clone()), cursor).await {
-            ListAnswer::Page { posts, cursor, .. } => Fetched {
-                items: posts
-                    .into_iter()
-                    .filter(|p| p.uri != a)
-                    .filter(|p| {
-                        if umbrae {
-                            UmbraeUri::parse_post(&p.uri).is_some()
-                                && same_umbrae(home, umbrae_of(&p.uri))
-                        } else {
-                            kryphocron_uri(&p.uri)
-                        }
-                    })
-                    .map(|p| ThreadItem {
-                        author: preview::author_of(&p.uri),
-                        created_at: p.created_at.to_rfc3339(),
-                        uri: p.uri,
-                        ..ThreadItem::default()
-                    })
-                    .collect(),
-                stored: true,
-                note: String::new(),
-                cursor,
-            },
-            ListAnswer::Failed(_) => Fetched {
-                note: "The posts quoting it could not be listed from prism.".to_owned(),
-                stored: true,
-                ..Fetched::default()
-            },
-        },
-    )
 }
 
 /// The actions a message row carries: of `offers` (the registry's on its
@@ -807,9 +616,12 @@ fn when(t: &str) -> String {
 async fn stored_text(
     conn: &mut PgConnection,
     uri: &str,
-    viewing: Viewing,
+    viewing: Viewing<'_>,
 ) -> Result<(String, String, String), sqlx::Error> {
     let t = preview::compact(conn, uri, viewing).await?;
+    if !t.closed.is_empty() {
+        return Ok((String::new(), t.closed.to_owned(), String::new()));
+    }
     Ok(match t.post {
         None if is_umbrae_uri(uri) => (String::new(), preview::NO_COPY.to_owned(), String::new()),
         None => (
@@ -817,7 +629,6 @@ async fn stored_text(
             "cairn holds no copy of this post. Open it to capture it.".to_owned(),
             String::new(),
         ),
-        Some(c) if c.hidden => (String::new(), preview::NOT_SHOWN.to_owned(), c.created),
         Some(c) if c.refused => (String::new(), preview::REFUSED.to_owned(), c.created),
         Some(c) => {
             let text: String = c.text.iter().map(|x| x.text.as_str()).collect();
@@ -829,16 +640,6 @@ async fn stored_text(
             (text, note, c.created)
         }
     })
-}
-
-/// The subject a message row acts on: a post, or an Umbrae post this build
-/// parsed (a closed one, or an Umbrae repost, gets no actions).
-fn row_subject(uri: &str) -> Option<Subject> {
-    if is_umbrae_uri(uri) {
-        return Subject::umbrae_screen(uri)
-            .filter(|s| s.umbrae_uri().is_some_and(open_umbrae_post));
-    }
-    Subject::record(uri).ok().filter(is_post)
 }
 
 /// The rows of `f` ([`Fetched`]), the post `reported` marked, their actions
@@ -866,7 +667,8 @@ async fn rows_of(
             reported: reported == Some(item.uri.as_str()),
             ..Message::default()
         };
-        let subject = row_subject(&item.uri);
+        // No actions on an Umbrae post this build cannot parse.
+        let subject = post_of(&item.uri);
         if !item.gone.is_empty() {
             m.note = format!("This post is {}.", item.gone);
         } else if f.stored
@@ -904,6 +706,8 @@ fn partial(sections: Vec<Section>, next: String, more: &'static str) -> Response
             sections,
             next,
             more,
+            earlier_link: String::new(),
+            end: "",
         },
     ))
 }
@@ -921,32 +725,8 @@ fn note_only(kind: &'static str, note: &str) -> Response {
     )
 }
 
-/// The words of a partial's refusal `e` (the partial of kind `kind`), or
-/// `None` for another error.
-fn refusal(kind: &str, e: &Error) -> Option<String> {
-    let Error::Xrpc(x) = e else {
-        return None;
-    };
-    if x.status() != StatusCode::FORBIDDEN {
-        return None;
-    }
-    let words = match x.body().error.as_ref() {
-        "NotRevealable" if kind == "quotes" => {
-            "This post has no basis of its own in cairn's log, so the posts quoting it are not listed."
-        }
-        "NotRevealable" => {
-            "This kryphocron post has no basis of its own in cairn's log, so its conversation is not listed."
-        }
-        "NoAccountBasis" => {
-            "This account has no event in cairn's log, so its kryphocron replies are not listed."
-        }
-        _ => "Not listed for you.",
-    };
-    Some(words.to_owned())
-}
-
-/// `GET /ui/work/thread/conversation?uri=`: the conversation partial (see
-/// the module docs).
+/// `GET /ui/work/thread/conversation?uri=&event=&page=`: the conversation
+/// partial (see the module docs).
 pub async fn conversation(
     State(st): State<UiState>,
     headers: HeaderMap,
@@ -956,37 +736,67 @@ pub async fn conversation(
         Ok(s) => s,
         Err(r) => return r,
     };
-    let uri = url::form_urlencoded::parse(raw.unwrap_or_default().as_bytes())
-        .find(|(k, _)| k == "uri")
-        .map(|(_, v)| v.trim().to_owned())
-        .unwrap_or_default();
-    let Some(anchor) = Subject::record(&uri).ok().filter(is_post) else {
+    let (mut uri, mut event, mut page) = (String::new(), None, 0_usize);
+    for (k, v) in url::form_urlencoded::parse(raw.unwrap_or_default().as_bytes()) {
+        match k.as_ref() {
+            "uri" => v.trim().clone_into(&mut uri),
+            "event" => event = v.trim().parse::<i64>().ok(),
+            "page" => page = v.trim().parse().unwrap_or(0),
+            _ => {}
+        }
+    }
+    let Some(anchor) = post_of(&uri) else {
         return note_only("conversation", "Not a post, so there is no conversation.");
     };
     let r = async {
         let mut conn = st.pool.acquire().await?;
-        let fetched = read_conversation(st.service.as_deref(), &mut conn, &anchor).await?;
         let a = anchor.to_param();
+        let fetched = if opened::is_guarded(&a) {
+            let viewing = Viewing::of(&mut conn, &s.did).await?;
+            read_opened(&mut conn, &anchor, event, page, viewing).await?
+        } else {
+            read_conversation(st.service.as_deref(), &anchor).await
+        };
         let back = case_link(&format!("r:{a}"));
         let rc = RowCtx::new(&st.pool, &mut conn, &s).await?;
         let rows = rows_of(&rc, &mut conn, &fetched, Some(&a), Some(&back)).await?;
-        Ok::<_, Error>(Section {
-            kind: "conversation",
-            title: "",
-            note: fetched.note,
-            rows,
+        let earlier_link = fetched.earlier.map_or_else(String::new, |(event, page)| {
+            link(
+                CONVERSATION_PATH,
+                &[
+                    ("uri", &a),
+                    ("event", &event.to_string()),
+                    ("page", &page.to_string()),
+                ],
+            )
+        });
+        Ok::<_, Error>(MessagesTemplate {
+            end: if page > 0 && earlier_link.is_empty() {
+                preview::NO_MORE
+            } else {
+                ""
+            },
+            earlier_link,
+            sections: vec![Section {
+                kind: "conversation",
+                title: "",
+                note: fetched.note,
+                rows,
+            }],
+            next: String::new(),
+            more: "",
         })
     };
     match r.await {
-        Ok(section) => partial(vec![section], String::new(), ""),
-        Err(e) => match refusal("conversation", &e) {
-            Some(words) => note_only("conversation", &words),
-            None => failed(e),
-        },
+        Ok(t) => no_store(render(StatusCode::OK, &t)),
+        Err(Error::Xrpc(e)) if e.status() == StatusCode::FORBIDDEN => {
+            note_only("conversation", opened::CLOSED_WORDS)
+        }
+        Err(e) => failed(e),
     }
 }
 
-/// `GET /ui/work/thread/author?did=&source=&cursor=`: one page of the
+/// `GET /ui/work/thread/author?did=&cursor=`: one page of the
 /// author's other replies (see the module docs).
 pub async fn author(
     State(st): State<UiState>,
@@ -997,12 +807,11 @@ pub async fn author(
         Ok(s) => s,
         Err(r) => return r,
     };
-    let (mut did, mut source, mut cursor) = (String::new(), String::new(), String::new());
+    let (mut did, mut cursor) = (String::new(), String::new());
     for (k, v) in url::form_urlencoded::parse(raw.unwrap_or_default().as_bytes()) {
         let v = v.trim().to_owned();
         match k.as_ref() {
             "did" => did = v,
-            "source" => source = v,
             "cursor" => cursor = v,
             _ => {}
         }
@@ -1011,21 +820,15 @@ pub async fn author(
         return note_only("author", "Not an account.");
     };
     let did = account.did().to_owned();
-    let umbrae = source == "umbrae";
     let r = async {
         let mut conn = st.pool.acquire().await?;
         let cursor = Some(cursor).filter(|c| !c.is_empty());
-        let fetched = read_author(st.service.as_deref(), &mut conn, &did, umbrae, cursor).await?;
+        let fetched = read_author(st.service.as_deref(), &did, cursor).await;
         // Each reply's actions go back to its own case.
         let rc = RowCtx::new(&st.pool, &mut conn, &s).await?;
         let rows = rows_of(&rc, &mut conn, &fetched, None, None).await?;
         let next = fetched.cursor.as_deref().map_or_else(String::new, |c| {
-            let mut pairs = vec![("did", did.as_str())];
-            if umbrae {
-                pairs.push(("source", "umbrae"));
-            }
-            pairs.push(("cursor", c));
-            link(AUTHOR_PATH, &pairs)
+            link(AUTHOR_PATH, &[("did", did.as_str()), ("cursor", c)])
         });
         Ok::<_, Error>((
             Section {
@@ -1043,71 +846,6 @@ pub async fn author(
     };
     match r.await {
         Ok((section, next)) => partial(vec![section], next, "More replies"),
-        Err(e) => match refusal("author", &e) {
-            Some(words) => note_only("author", &words),
-            None => failed(e),
-        },
-    }
-}
-
-/// `GET /ui/work/thread/quotes?uri=&cursor=`: one page of the posts quoting
-/// an Umbrae or kryphocron post (see the module docs).
-pub async fn quotes(
-    State(st): State<UiState>,
-    headers: HeaderMap,
-    RawQuery(raw): RawQuery,
-) -> Response {
-    let s = match signed_in(&st.pool, &headers).await {
-        Ok(s) => s,
-        Err(r) => return r,
-    };
-    let (mut uri, mut cursor) = (String::new(), String::new());
-    for (k, v) in url::form_urlencoded::parse(raw.unwrap_or_default().as_bytes()) {
-        let v = v.trim().to_owned();
-        match k.as_ref() {
-            "uri" => uri = v,
-            "cursor" => cursor = v,
-            _ => {}
-        }
-    }
-    let anchor = if is_umbrae_uri(&uri) {
-        Subject::umbrae_screen(&uri)
-    } else {
-        Subject::record(&uri).ok().filter(is_post)
-    };
-    let Some(anchor) = anchor else {
-        return note_only("quotes", "Not a post, so there are no quotes.");
-    };
-    let r = async {
-        let mut conn = st.pool.acquire().await?;
-        let cursor = Some(cursor).filter(|c| !c.is_empty());
-        let fetched = read_quotes(st.service.as_deref(), &mut conn, &anchor, cursor).await?;
-        let a = anchor.to_param();
-        let back = case_link(&format!("r:{a}"));
-        let rc = RowCtx::new(&st.pool, &mut conn, &s).await?;
-        let rows = rows_of(&rc, &mut conn, &fetched, None, Some(&back)).await?;
-        let next = fetched.cursor.as_deref().map_or_else(String::new, |c| {
-            link(QUOTES_PATH, &[("uri", a.as_str()), ("cursor", c)])
-        });
-        Ok::<_, Error>((
-            Section {
-                kind: "quotes",
-                title: "",
-                note: if fetched.note.is_empty() && rows.is_empty() {
-                    "No posts quoting it are listed.".to_owned()
-                } else {
-                    fetched.note
-                },
-                rows,
-            },
-            next,
-        ))
-    };
-    match r.await {
-        Ok((section, next)) => partial(vec![section], next, "More quotes"),
-        Err(e) => match refusal("quotes", &e) {
-            Some(words) => note_only("quotes", &words),
-            None => failed(e),
-        },
+        Err(e) => failed(e),
     }
 }

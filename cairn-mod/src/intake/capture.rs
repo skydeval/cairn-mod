@@ -548,18 +548,20 @@ where
         // Record events only (a record event's URI is set); each paired
         // with the status it folds into. An Umbrae post's events carry its
         // author's DID, and are left out: a public labeler's account
-        // takedown never captures or re-reads an Umbrae post.
+        // takedown never captures or re-reads an Umbrae post. A kryphocron
+        // post cairn does not read by itself is left out too.
         let rest: Vec<String> = sqlx::query_scalar(&format!(
             "SELECT e.subject_uri
              FROM moderation_event e
              LEFT JOIN moderation_subject_status s ON {}
              WHERE e.subject_did = $1 AND e.subject_uri IS NOT NULL AND e.subject_uri <> $2
-               AND NOT {}
+               AND NOT {} AND {}
              GROUP BY e.subject_uri
              ORDER BY bool_or(coalesce(s.review_state IN ('open', 'escalated'), false)) DESC,
                       max(e.id) DESC",
             crate::model::subject::sql::event_status_join("s", "e"),
             crate::model::subject::umbrae_uri_sql("e.subject_uri"),
+            crate::model::opened::followed_sql("e"),
         ))
         .bind(did)
         .bind(&profile)

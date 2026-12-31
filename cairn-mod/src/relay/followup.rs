@@ -327,12 +327,13 @@ async fn postpone(
 /// A database error.
 pub async fn tracked_uris_of(pool: &PgPool, did: &str) -> Result<Vec<String>, sqlx::Error> {
     sqlx::query_scalar(&format!(
-        "SELECT subject_uri FROM moderation_event
-         WHERE subject_did = $1 AND subject_uri IS NOT NULL AND NOT {}
+        "SELECT e.subject_uri FROM moderation_event e
+         WHERE e.subject_did = $1 AND e.subject_uri IS NOT NULL AND NOT {} AND {}
          UNION
          SELECT uri FROM report_snapshot WHERE uri LIKE 'at://' || $1 || '/%' AND NOT {}
          ORDER BY 1",
-        crate::model::subject::umbrae_uri_sql("subject_uri"),
+        crate::model::subject::umbrae_uri_sql("e.subject_uri"),
+        crate::model::opened::followed_sql("e"),
         crate::model::subject::UMBRAE_URI_SQL,
     ))
     .bind(did)

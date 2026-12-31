@@ -1219,13 +1219,16 @@ pub async fn wire_member(pool: &sqlx::PgPool, did: &str) -> Result<bool, sqlx::E
 /// # Errors
 ///
 /// The query failed.
-pub async fn on_moderation_team(pool: &sqlx::PgPool, did: &str) -> Result<bool, sqlx::Error> {
+pub async fn on_moderation_team<'e>(
+    conn: impl sqlx::PgExecutor<'e>,
+    did: &str,
+) -> Result<bool, sqlx::Error> {
     sqlx::query_scalar(
         "SELECT EXISTS (SELECT 1 FROM member_effective
                         WHERE did = $1 AND labeler_kind = 'moderation')",
     )
     .bind(did)
-    .fetch_one(pool)
+    .fetch_one(conn)
     .await
 }
 

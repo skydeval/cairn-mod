@@ -418,6 +418,34 @@ fn parse_legacy_segments(input: &str) -> Result<Parsed, UriError> {
     build(&rest)
 }
 
+/// The Umbrae a record's URI is in: its owner, group type and group key, in
+/// either form, or `None` for another shape.
+fn umbrae_of(uri: &str) -> Option<[&str; 3]> {
+    if let Some(rest) = uri.strip_prefix(PREFIX) {
+        let segs: Vec<&str> = rest.split('/').collect();
+        return match segs.as_slice() {
+            [owner, kind, key, _, _, _] => Some([*owner, *kind, *key]),
+            _ => None,
+        };
+    }
+    let segs: Vec<&str> = uri.strip_prefix(LEGACY_PREFIX)?.split('/').collect();
+    match segs.as_slice() {
+        [owner, "space", kind, key, _, _, _] => Some([*owner, *kind, *key]),
+        _ => None,
+    }
+}
+
+/// Whether two Umbrae records are in one Umbrae, or in two members' Umbrae
+/// of one community (the same type and community key, each member writing in
+/// their own). Which community a key is, prism checks before it serves
+/// either.
+pub fn same_umbrae(a: &str, b: &str) -> bool {
+    match (umbrae_of(a), umbrae_of(b)) {
+        (Some(a), Some(b)) => a == b || (a[1] == b[1] && a[2] == b[2] && is_community_key(a[2])),
+        _ => false,
+    }
+}
+
 /// Whether `key` has the shape of an Umbrae community key: `c-` and 32
 /// characters of `[a-z2-7]` (Umbrae's `is_community_skey`). Each member
 /// keeps their records for a community in their own Umbrae under it, so two

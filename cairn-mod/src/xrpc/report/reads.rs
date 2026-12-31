@@ -33,6 +33,7 @@ use super::views::{REPORT_COLUMNS, REPORT_FROM, ReportRow, report_by_id, report_
 use crate::auth::roles::{Grants, Permission, require};
 use crate::error::{Error, XrpcError};
 use crate::model::events::APPEAL_REASONS;
+use crate::model::opened::Reader;
 use crate::model::queues::QueueAccess;
 use crate::model::subject::{ReportKey, sql};
 use crate::xrpc::moderation::{Params, cursor, parse_cursor};
@@ -252,7 +253,7 @@ pub async fn query_reports_page(
     let (rows, next) = query_report_rows(&st.pool, st.origin.labeler_id, p).await?;
     let mut reports = Vec::with_capacity(rows.len());
     for r in &rows {
-        reports.push(report_view(st, r, None).await?);
+        reports.push(report_view(st, Reader::Member(did), r, None).await?);
     }
     let mut body = json!({"reports": reports});
     if let Some(c) = next {
@@ -281,7 +282,9 @@ pub async fn get_report_view(
     let access = QueueAccess::for_caller(&st.pool, did, role).await?;
     let privacy = crate::auth::privacy::Privacy::of(Some(role));
     match report {
-        Some(r) if access.can_access(r.queue_id) => Ok(report_view(st, &r, Some(privacy)).await?),
+        Some(r) if access.can_access(r.queue_id) => {
+            Ok(report_view(st, Reader::Member(did), &r, Some(privacy)).await?)
+        }
         _ => Err(not_found(format!("Report not found: {id}")).into()),
     }
 }
@@ -323,12 +326,12 @@ pub async fn get_report(
     }
 }
 
-/// The `getLatestReport` answer: the origin labeler's latest report.
+/// The `getLatestReport` answer for the caller `did`: the origin labeler's latest report.
 ///
 /// # Errors
 ///
 /// `400 NotFound` when there is no report, or a database error.
-pub async fn latest_report_view(st: &AppState) -> Result<Value, Error> {
+pub async fn latest_report_view(st: &AppState, did: &str) -> Result<Value, Error> {
     let row: Option<ReportRow> = sqlx::query_as(&format!(
         "SELECT {REPORT_COLUMNS} FROM {REPORT_FROM} WHERE r.labeler_id = $1
          ORDER BY r.id DESC LIMIT 1"
@@ -337,17 +340,18 @@ pub async fn latest_report_view(st: &AppState) -> Result<Value, Error> {
     .fetch_optional(&st.pool)
     .await?;
     match row {
-        Some(r) => Ok(json!({"report": report_view(st, &r, None).await?})),
+        Some(r) => Ok(json!({"report": report_view(st, Reader::Member(did), &r, None).await?})),
         None => Err(not_found("No report found".to_owned()).into()),
     }
 }
 
 /// `GET /xrpc/tools.ozone.report.getLatestReport`.
 pub async fn get_latest_report(State(st): State<AppState>, headers: HeaderMap) -> Response {
-    if let Err(e) = member(&st, &headers, GET_LATEST_REPORT).await {
-        return e.into_response();
-    }
-    match latest_report_view(&st).await {
+    let did = match member(&st, &headers, GET_LATEST_REPORT).await {
+        Ok((did, _)) => did,
+        Err(e) => return e.into_response(),
+    };
+    match latest_report_view(&st, &did).await {
         Ok(v) => axum::Json(v).into_response(),
         Err(e) => e.into_response(),
     }

@@ -726,7 +726,11 @@ async fn the_listener_indexes_every_issuer(pool: PgPool) {
     assert_eq!(row.revoked_by.as_deref(), Some(issuer.as_str()));
     assert_eq!(row.revoke_reason, None);
     assert_eq!(rows(&pool).await.len(), 1, "the other frames wrote nothing");
-    assert_eq!(store::cursor(&pool).await.unwrap(), Some(103));
+    // The cursor moves after the row is written.
+    until("the cursor follows the delete", || async move {
+        store::cursor(p).await.unwrap() == Some(103)
+    })
+    .await;
     // An invalid create is skipped and does not move the cursor.
     let mut bad = create_frame(
         &issuer,

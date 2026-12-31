@@ -97,15 +97,23 @@ async fn every_view(e: &Env, reports: &[i64], activities: &[i64], q: i32) -> Vec
     for id in reports {
         let r = report_by_id(pool, 1, *id).await.unwrap().unwrap();
         out.push(
-            report_view(&e.state, &r, Some(Privacy::Shown))
+            report_view(&e.state, Reader::Worker, &r, Some(Privacy::Shown))
                 .await
                 .unwrap(),
         );
-        out.push(report_view(&e.state, &r, None).await.unwrap());
+        out.push(
+            report_view(&e.state, Reader::Worker, &r, None)
+                .await
+                .unwrap(),
+        );
     }
     for id in activities {
         let a = activity_row(pool, *id).await;
-        out.push(activity_view(&e.state, &a, true).await.unwrap());
+        out.push(
+            activity_view(&e.state, Reader::Worker, &a, true)
+                .await
+                .unwrap(),
+        );
     }
     let claim = assignment(pool, Some(reports[0]), Some(q)).await;
     out.push(report_assignment_view(pool, &claim).await.unwrap());
@@ -222,7 +230,9 @@ async fn profile_exactly_for_dids_with_a_stored_account_snapshot(pool: PgPool) {
     let r = report_by_id(&pool, 1, id).await.unwrap().unwrap();
 
     // The author has a stored DID document, no profile record yet.
-    let v = report_view(&e.state, &r, None).await.unwrap();
+    let v = report_view(&e.state, Reader::Worker, &r, None)
+        .await
+        .unwrap();
     assert_eq!(
         v["subject"]["profile"],
         json!({"$type": "app.bsky.actor.defs#profileViewDetailed", "did": AUTHOR, "handle": "author.example"})
@@ -249,7 +259,9 @@ async fn profile_exactly_for_dids_with_a_stored_account_snapshot(pool: PgPool) {
         .from_pds()
         .insert(&pool)
         .await;
-    let v = report_view(&e.state, &r, None).await.unwrap();
+    let v = report_view(&e.state, Reader::Worker, &r, None)
+        .await
+        .unwrap();
     assert_eq!(v["subject"]["profile"]["displayName"], "Author Name");
     assert_eq!(v["subject"]["profile"]["description"], "about me");
     assert!(v["subject"]["profile"].get("avatar").is_none());
@@ -263,7 +275,9 @@ async fn profile_exactly_for_dids_with_a_stored_account_snapshot(pool: PgPool) {
     .execute(&pool)
     .await
     .unwrap();
-    let v = report_view(&e.state, &r, None).await.unwrap();
+    let v = report_view(&e.state, Reader::Worker, &r, None)
+        .await
+        .unwrap();
     assert_eq!(v["reporter"]["profile"]["handle"], "handle.invalid");
     assert!(v["reporter"]["repo"].is_object());
 }
@@ -276,7 +290,7 @@ async fn report_view_fields(pool: PgPool) {
     let q = queue(&pool, "q").await;
     let id = report(&pool, s.events[2], &s.public, q).await;
     let r = report_by_id(&pool, 1, id).await.unwrap().unwrap();
-    let v = report_view(&e.state, &r, Some(Privacy::Shown))
+    let v = report_view(&e.state, Reader::Worker, &r, Some(Privacy::Shown))
         .await
         .unwrap();
     assert_eq!(v["id"], id);
@@ -324,7 +338,7 @@ async fn report_view_fields(pool: PgPool) {
     )
     .await;
     let r = report_by_id(&pool, 1, id).await.unwrap().unwrap();
-    let v = report_view(&e.state, &r, Some(Privacy::Shown))
+    let v = report_view(&e.state, Reader::Worker, &r, Some(Privacy::Shown))
         .await
         .unwrap();
     assert_eq!(v["resolutionTimeSec"], 90);

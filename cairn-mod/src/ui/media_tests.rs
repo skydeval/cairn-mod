@@ -12,7 +12,7 @@ use sqlx::PgPool;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
 use super::kryphocron_tests::{
-    MODERATOR, PP, TRIAGE, env_with, event_on, post_with, sign_in, stored, uri,
+    MODERATOR, PP, TRIAGE, env_with, event_on, file_report, post_with, sign_in, stored, uri,
 };
 use crate::auth::roles::Role;
 use crate::intake::tests::AUTHOR;
@@ -21,6 +21,7 @@ use crate::media::kind::MediaType;
 use crate::media::kryphocron::{kryphocron_path, kryphocron_refs};
 use crate::media::{Media, MediaRequest, PathKind, Serve};
 use crate::model::cid::BlobCid;
+use crate::model::opened::Reader;
 use crate::testing::fixtures::{TestSubject, VersionFixture};
 use crate::testing::log_capture::Capture;
 
@@ -73,7 +74,7 @@ struct Fixture {
     post: String,
 }
 
-/// A content-form kryphocron post with the shape above, held, with a basis.
+/// A content-form kryphocron post with the shape above, held and reported.
 async fn kryphocron_post(pool: &PgPool, rkey: &str) -> Fixture {
     let (a, b, d) = (blob("image a"), blob("image b"), blob("video d"));
     let v = post_with(
@@ -143,7 +144,9 @@ async fn the_kryphocron_path_serves_a_decoded_posts_media(pool: PgPool) {
         "{screen}"
     );
     // The gate's set: every held and decoded ref, decode-only marked.
-    let refs = kryphocron_refs(&pool, AUTHOR).await.unwrap();
+    let refs = kryphocron_refs(&pool, Reader::Member(TRIAGE), AUTHOR)
+        .await
+        .unwrap();
     assert_eq!(refs.len(), 3, "one entry per CID, however spelled");
     assert!(refs[&f.a].stored_value && refs[&f.b].stored_value);
     assert!(!refs[&f.d].stored_value);
@@ -606,8 +609,8 @@ async fn umbrae_post(pool: &PgPool, image: &BlobCid, other: &BlobCid) -> String 
     uri
 }
 
-/// The Umbrae media route over HTTP: a member of the team gets an Umbrae
-/// post's image from prism's `getUmbraeBlob` alone, one call naming the post
+/// The Umbrae media route over HTTP: a member of the team gets a reported
+/// Umbrae post's image from prism's `getUmbraeBlob` alone, one call naming the post
 /// and the CID, its bytes checked against the CID; never through the
 /// ordinary fetch (a PDS or a `[media] sources` host). Refused before any
 /// fetch: an unreferenced CID, another DID, the kryphocron and public paths
@@ -631,6 +634,26 @@ async fn the_umbrae_path_serves_only_through_get_umbrae_blob(pool: PgPool) {
     let e = env_with(&pool, Media::new(rec.clone()).with_umbrae(fake.clone())).await;
     let uri = umbrae_post(&pool, &image, &other).await;
     let m = sign_in(&pool, MODERATOR, Role::Moderator).await;
+    // Nobody reported it: not found, and prism is not asked.
+    let r = get(&e, Some(&m.0), &umbrae_path(AUTHOR, &image)).await;
+    assert_eq!(r.status(), 404);
+    assert!(fake.asked.lock().unwrap().is_empty());
+    if cfg!(feature = "umbrae") {
+        file_report(&pool, &uri).await;
+    } else {
+        // This build files no report on it; one with Umbrae support did.
+        let event = file_report(&pool, AUTHOR).await;
+        sqlx::query(
+            "INSERT INTO opened_post
+                 (uri, event_id, reported_uri, reason, hops, climb, next_at)
+             VALUES ($1, $2, $1, 'evidence', 0, 'done', clock_timestamp())",
+        )
+        .bind(&uri)
+        .bind(event)
+        .execute(&pool)
+        .await
+        .unwrap();
+    }
 
     let r = get(&e, Some(&m.0), &umbrae_path(AUTHOR, &image)).await;
     if cfg!(feature = "umbrae") {

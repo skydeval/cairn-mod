@@ -29,7 +29,7 @@
 {% endfor %}</ul></section>{% endif %}
 {% if view.is_record %}<section class="card history">
 <h3>What cairn captured</h3>
-<p>Live state: {{ view.live }}</p>
+{% if !view.closed.is_empty() %}<p class="post-closed">{{ view.closed }}</p>{% else %}<p>Live state: {{ view.live }}</p>
 {% if view.did_unresolved %}<p class="did-unresolved">the author's DID no longer resolves; the live state shown is the last one cairn learned</p>{% endif %}
 {% if view.reread_due %}<p class="reread-due">prism's index has not yet been read for this post.</p>{% endif %}
 {% if !view.reread_stopped.is_empty() %}<p class="reread-stopped">{{ view.reread_stopped }}</p>{% endif %}
@@ -45,7 +45,7 @@
 {% for m in ver.media %}<div class="public-media">{% if m.kind == "image" %}<div class="veil">{% include "media_veil.html" %}<img src="{{ m.src }}" alt=""></div>{% else if m.kind == "video" %}<div class="veil">{% include "media_veil.html" %}<video controls preload="none" src="{{ m.src }}"></video></div>{% else %}<a href="{{ m.src }}">open media</a>{% endif %} <span class="media-cid">{{ m.cid }}</span>{% if !m.facts.is_empty() %} <span class="media-facts">{{ m.facts }}</span>{% endif %}</div>
 {% endfor %}
 </article>
-{% endfor %}
+{% endfor %}{% endif %}
 </section>
 <section class="card reports">
 <h3>Reports</h3>

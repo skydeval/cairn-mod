@@ -223,3 +223,37 @@ async fn the_migration_rewrites_keys_and_leaves_signed_and_chained_rows(pool: Pg
     .unwrap();
     assert_eq!(key.to_subject(), Subject::umbrae_screen(&new).unwrap());
 }
+
+/// An open post is one row under the new form, whichever spelling the report
+/// or the reader used, and the table takes no old form.
+#[cfg(feature = "umbrae")]
+#[crate::testing::cairn_test]
+async fn an_open_post_answers_to_both_spellings(pool: PgPool) {
+    use crate::model::opened::{Reader, may_read, may_read_among, open_reported};
+    let (old, new) = (old_form(), new_form());
+    let ev = event(&pool, &old).await;
+    let mut c = pool.acquire().await.unwrap();
+    let subject = Subject::umbrae_screen(&old).unwrap();
+    assert!(!may_read(&mut c, Reader::Worker, &subject).await.unwrap());
+    open_reported(&mut c, ev, &subject, None, false)
+        .await
+        .unwrap();
+    assert_eq!(one(&pool, "SELECT uri FROM opened_post").await, new);
+    let open = may_read_among(&mut c, Reader::Worker, &[&old, &new])
+        .await
+        .unwrap();
+    for spelled in [&old, &new] {
+        let s = Subject::umbrae_screen(spelled).unwrap();
+        assert!(may_read(&mut c, Reader::Worker, &s).await.unwrap());
+        assert!(open.has(spelled), "{spelled}");
+    }
+    sqlx::query(
+        "INSERT INTO opened_post (uri, event_id, reported_uri, reason, hops, climb, next_at)
+         VALUES ($1, $2, $1, 'reported', 0, 'done', clock_timestamp())",
+    )
+    .bind(&old)
+    .bind(ev)
+    .execute(&pool)
+    .await
+    .unwrap_err();
+}

@@ -269,13 +269,12 @@ pub struct Back {
 
 /// The screens of one subject (its own views, which never count as where it
 /// was opened from).
-const SUBJECT_VIEWS: [&str; 6] = [
+const SUBJECT_VIEWS: [&str; 5] = [
     "/ui/subject",
     "/ui/inbox",
     "/ui/subject/standing",
     "/ui/capture",
-    "/ui/context",
-    "/ui/kryphocron-posts",
+    super::context::ABOVE_PATH,
 ];
 
 /// The way back from a subject's screen: the query's `return_to`, else the
