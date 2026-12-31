@@ -43,8 +43,9 @@ pub const LABELS_ONLY_PATHS: [&str; 5] = [
 
 /// The `tools.ozone.*` routes the templates give a 200 s read timeout
 /// (`ui::LONG_READ_ROUTES` without the UI's).
-const LONG: [&str; 2] = [
+const LONG: [&str; 3] = [
     "/xrpc/tools.ozone.moderation.emitEvent",
+    "/xrpc/tools.ozone.moderation.emitEvents",
     "/xrpc/tools.ozone.report.refreshStats",
 ];
 

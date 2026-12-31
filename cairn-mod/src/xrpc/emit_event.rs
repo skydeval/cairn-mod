@@ -94,7 +94,7 @@ pub const EMIT_EVENT: &str = "tools.ozone.moderation.emitEvent";
 
 /// The body bound: the default, plus room for an email's 256 KiB `content`
 /// escaped in JSON (the decoded value is bounded on its own).
-const EMIT_JSON_LIMIT: usize =
+pub(super) const EMIT_JSON_LIMIT: usize =
     DEFAULT_JSON_LIMIT + 2 * crate::model::events::MAX_EMAIL_CONTENT_BYTES;
 
 /// The route's state.
@@ -500,7 +500,7 @@ pub(crate) fn authorize(role: Option<Grants>, ev: &Event) -> Result<Grants, Xrpc
 /// list refused, whoever asks. It lists every type of the union, so this
 /// refuses none; it is the one place a type the log holds but cairn does
 /// not write would be refused, for every caller of the service layer.
-fn authorize_live(role: Option<Grants>, ev: &Event) -> Result<Grants, XrpcError> {
+pub(super) fn authorize_live(role: Option<Grants>, ev: &Event) -> Result<Grants, XrpcError> {
     let g = authorize(role, ev)?;
     if ev.kind.written_live() {
         Ok(g)
@@ -513,7 +513,7 @@ fn authorize_live(role: Option<Grants>, ev: &Event) -> Result<Grants, XrpcError>
 }
 
 /// Step 4.
-fn check_values(
+pub(super) fn check_values(
     ev: &mut Event,
     raw_cids: &[String],
     mod_tool: Option<&Value>,
@@ -614,22 +614,47 @@ pub async fn admit_event<M, I, R, A, D>(
     let input: Input = read_json(body, EMIT_JSON_LIMIT)?;
     let raw_action = input.report_action.clone();
     let (mut ev, raw_cids, mod_tool) = parse(input, &caller.did)?;
-    st.app.chat_gate.check(&ev.subject)?;
-    let role = authorize_live(caller.role, &ev)?;
-    check_values(
+    let role = admit_read(
+        st,
+        caller.role,
         &mut ev,
         &raw_cids,
         mod_tool.as_ref(),
+        raw_action.as_ref(),
+    )?;
+    Ok((ev, role))
+}
+
+/// The chat gate and steps 3 and 4 for an event read from a request, with
+/// its raw `subjectBlobCids`, `modTool` and `reportAction`.
+///
+/// # Errors
+///
+/// Every refusal of steps 3 and 4.
+pub(super) fn admit_read<M, I, R, A, D>(
+    st: &EmitRoute<M, I, R, A, D>,
+    role: Option<Grants>,
+    ev: &mut Event,
+    raw_cids: &[String],
+    mod_tool: Option<&Value>,
+    report_action: Option<&Value>,
+) -> Result<Grants, XrpcError> {
+    st.app.chat_gate.check(&ev.subject)?;
+    let role = authorize_live(role, ev)?;
+    check_values(
+        ev,
+        raw_cids,
+        mod_tool,
         &st.reasons.get(),
         &st.label_values.get(),
     )?;
     // The `reportAction` checks, with the value checks.
-    if let Some(v) = raw_action.as_ref().filter(|v| !v.is_null()) {
-        let ra = crate::model::reports::action::parse(v, &ev)?;
-        ra.check(&ev, &st.app.chat_gate)?;
+    if let Some(v) = report_action.filter(|v| !v.is_null()) {
+        let ra = crate::model::reports::action::parse(v, ev)?;
+        ra.check(ev, &st.app.chat_gate)?;
         ev.report_action = Some(ra);
     }
-    Ok((ev, role))
+    Ok(role)
 }
 
 /// Steps 3 and 4 for an event built by another caller of the same service

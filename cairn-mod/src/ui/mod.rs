@@ -1048,14 +1048,15 @@ fn routes(state: UiState) -> Router {
 
 /// The routes the shipped proxy templates (`Caddyfile`,
 /// `deploy/nginx/cairn.conf`) give a read timeout of at least 200 s:
-/// `emitEvent` and cairn's email form posts, and
+/// `emitEvent`, `emitEvents` and cairn's email form posts, and
 /// `refreshStats` and cairn's stats refresh form, and the workspace's
 /// chunk posts. A trailing `/` is a prefix. cairn's email forms post under
 /// `/ui/email/` ([`compose`]); the stats refresh form posts to
 /// [`analytics::REFRESH_PATH`]; the workspace chunks post to
 /// [`workspace::SUBMIT_PATH`].
-pub const LONG_READ_ROUTES: [&str; 5] = [
+pub const LONG_READ_ROUTES: [&str; 6] = [
     "/xrpc/tools.ozone.moderation.emitEvent",
+    "/xrpc/tools.ozone.moderation.emitEvents",
     "/xrpc/tools.ozone.report.refreshStats",
     "/ui/email/",
     "/ui/analytics/refresh",

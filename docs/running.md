@@ -528,6 +528,7 @@ own proxy, load balancer or CDN.
   every path on that host.
 - **Long requests get a 200-second read timeout:**
   `/xrpc/tools.ozone.moderation.emitEvent`,
+  `/xrpc/tools.ozone.moderation.emitEvents`,
   `/xrpc/tools.ozone.report.refreshStats`, and the UI's `/ui/email/`,
   `/ui/analytics/refresh` and `/ui/workspace/run/` posts. Other routes
   keep the proxy's defaults.
@@ -793,6 +794,11 @@ example, show Umbrae labelers to the whole team.
 - the primary's signing key can't be loaded and no newer key for it is in
   the key directory (with one there, it starts unable to sign instead; see
   [Labeler keys](#labeler-keys)).
+
+**If you run your own nginx or Caddy**, compare its file with the new
+release's template. A route the template gives 200 seconds, such as
+`/xrpc/tools.ozone.moderation.emitEvents`, is cut off at the proxy's own limit
+(60 seconds in nginx) until you add it.
 
 ### Before adding a second moderation labeler
 

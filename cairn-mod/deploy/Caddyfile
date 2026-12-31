@@ -17,7 +17,8 @@
 # - subscribeLabels' WebSocket upgrade passes through reverse_proxy as is.
 # - Long requests (@long) get a 200 s read timeout, set explicitly so the
 #   bound is stated: emitEvent and cairn's email form posts (a send is
-#   bounded at about 146 s plus its transaction), and refreshStats
+#   bounded at about 146 s plus its transaction), emitEvents (up to 100
+#   subjects), and refreshStats
 #   and cairn's stats refresh form (synchronous, slower the older the
 #   days), and the workspace's chunk posts (up to 50 events each).
 #   Every other route keeps Caddy's defaults.
@@ -87,7 +88,7 @@
 	log_skip /ui/media/kryphocron/*
 	log_skip /ui/media/umbrae/*
 
-	@long path /xrpc/tools.ozone.moderation.emitEvent /xrpc/tools.ozone.report.refreshStats /ui/email/* /ui/analytics/refresh /ui/workspace/run/*
+	@long path /xrpc/tools.ozone.moderation.emitEvent /xrpc/tools.ozone.moderation.emitEvents /xrpc/tools.ozone.report.refreshStats /ui/email/* /ui/analytics/refresh /ui/workspace/run/*
 	handle @long {
 		reverse_proxy cairn:8080 {
 			transport http {
@@ -118,7 +119,7 @@
 # eu.cairn.example {
 #	header Strict-Transport-Security "max-age=31536000; includeSubDomains"
 #
-#	@long path /xrpc/tools.ozone.moderation.emitEvent /xrpc/tools.ozone.report.refreshStats
+#	@long path /xrpc/tools.ozone.moderation.emitEvent /xrpc/tools.ozone.moderation.emitEvents /xrpc/tools.ozone.report.refreshStats
 #	handle @long {
 #		reverse_proxy cairn:8080 {
 #			transport http {

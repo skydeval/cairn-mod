@@ -175,6 +175,7 @@ const READERS: &[(&str, &[(&str, usize)])] = &[
             ("xrpc/compat.rs", 3),
             ("xrpc/direct_moderation.rs", 2),
             ("xrpc/emit_event.rs", 4),
+            ("xrpc/emit_events.rs", 2),
             ("xrpc/moderation.rs", 3),
         ],
     ),

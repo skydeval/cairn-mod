@@ -25,6 +25,7 @@ use crate::workers::reverser::{Reverser, ReverserReport};
 use crate::xrpc::tests::env;
 
 mod age;
+mod bulk;
 mod cdn;
 mod chat;
 mod divert;

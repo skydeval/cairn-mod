@@ -25,6 +25,10 @@ backup you made before upgrading. See
   **`closeReports` takes `reportId` and `actionEventId`**: close the report
   you are looking at with the others, and link reports to an action already
   taken.
+- **`tools.ozone.moderation.emitEvents`** takes one action on up to 100
+  subjects, as the stock UI's workspace sends it with "Batch requests" on. If
+  you run your own proxy, give the route 200 seconds as the new templates do.
+  See [Integrations](docs/integrations.md#one-action-on-many-subjects).
 - **A divert closes its reports** with the takedown that follows it. Before,
   its `reportAction` did nothing.
 - **A scheduled takedown can close the account's reports when it is made**

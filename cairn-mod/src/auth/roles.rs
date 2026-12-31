@@ -773,7 +773,7 @@ pub const CALL_SITES: &[CallSite] = {
         ),
         // xrpc
         site(
-            "xrpc/emit_event.rs authorize: takedown, reverseTakedown",
+            "xrpc/emit_event.rs authorize (emitEvent, and emitEvents for each subject): takedown, reverseTakedown",
             M,
             P::Takedowns,
         ),
@@ -782,7 +782,11 @@ pub const CALL_SITES: &[CallSite] = {
             A,
             P::TakedownsFeedgen,
         ),
-        site("xrpc/emit_event.rs authorize: label", M, P::LabelsApply),
+        site(
+            "xrpc/emit_event.rs authorize: label (emitEvents: the whole request)",
+            M,
+            P::LabelsApply,
+        ),
         site(
             "xrpc/emit_event.rs authorize: label with a ! system value",
             M,
