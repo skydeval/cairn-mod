@@ -194,7 +194,7 @@ fn may_edit(tab: &str, role: Grants) -> bool {
     match tab {
         "sets" => role.has(Permission::Sets),
         "thresholds" | "integrations" => false,
-        _ => role.has(Permission::Settings),
+        _ => settings::may_configure(role),
     }
 }
 

@@ -798,6 +798,7 @@ where
                 }),
                 host: host.clone(),
                 detail: Some(detail),
+                email_db: None,
             },
             umbrae_evidence: None,
             labelers: &self.route.app.labelers,

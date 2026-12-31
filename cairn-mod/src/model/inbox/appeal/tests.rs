@@ -333,3 +333,43 @@ async fn the_closing_activity_and_its_outcome(pool: PgPool) {
     assert_eq!(out(json!({"resolution": "noAction"})).await, None);
     assert_eq!(out(json!({"actionEventId": "7"})).await, None);
 }
+
+/// An appeal somebody files on their own chat message says how it ended, and
+/// nothing of the message's takedown: Ozone says that of accounts and records
+/// only.
+#[crate::testing::cairn_test]
+async fn an_appeal_of_a_message_names_no_action(pool: PgPool) {
+    let message = Subject::message(AUTHOR, "c1", "m1").unwrap();
+    let account = Subject::account(AUTHOR).unwrap();
+    for (subject, shown) in [(message, false), (account, true)] {
+        let of = |kind| Event::new(kind, subject.clone(), "did:plc:modzaaaaaaaaaaaaaaaaaaaa");
+        let down = write(&pool, &of(EventType::Takedown)).await;
+        let mut appeal = of(EventType::Report);
+        appeal.report_type = Some(INBOX_APPEAL_REASON.to_owned());
+        let event_id = write(&pool, &appeal).await;
+        let up = write(&pool, &of(EventType::ReverseTakedown)).await;
+        let at = Utc::now();
+        let t = Ticket {
+            id: 1,
+            event_id,
+            status: "closed".to_owned(),
+            created_at: at,
+            updated_at: at,
+            closed_at: Some(at),
+            action_event_ids: Some(vec![down, up]),
+        };
+        let mut c = pool.acquire().await.unwrap();
+        let appealed = appealed_action(&mut c, &t).await.unwrap();
+        assert_eq!(appealed, shown.then_some("takedown"));
+        let r = resolution_of(&mut c, &t, Some(&json!({"actionEventId": up})))
+            .await
+            .unwrap();
+        assert_eq!(
+            r,
+            Some(Resolution {
+                outcome: Outcome::Approved,
+                action: shown.then_some("takedownReversed"),
+            })
+        );
+    }
+}

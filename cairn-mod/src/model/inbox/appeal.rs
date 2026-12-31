@@ -24,7 +24,8 @@
 //!   `action_event_ids`, when it is older than the ticket's event, on the
 //!   same subject and from after the inbox start; and for an approved appeal
 //!   whether its takedown was reversed or its label removed. Types only,
-//!   never which label.
+//!   never which label, and as in Ozone for an account or a record only: a
+//!   message's takedown is never shown to its author.
 //! - **The combined predicate** ([`AppealState::offered`], used by
 //!   `availableActions` and matched by the inbox appeal's checks): an account
 //!   or record, the window open, appeals not exhausted for the latest
@@ -282,11 +283,13 @@ pub fn action_event_id(meta: Option<&Value>) -> Option<i64> {
     meta?.get("actionEventId")?.as_i64()
 }
 
-/// `action` and one list of label values, of event `$1` when it is on the
-/// subject of event `$2`: its type, path and convo id.
+/// `action`, one list of label values, and whether the subject is an account
+/// or a record, of event `$1` when it is on the subject of event `$2`: its
+/// type, path and convo id.
 fn same_subject_sql(vals: &str) -> String {
     format!(
-        "SELECT e.action, e.{vals} FROM moderation_event e
+        "SELECT e.action, e.{vals}, e.subject_type IN ('account', 'record')
+         FROM moderation_event e
          JOIN moderation_event r ON r.id = $2
          WHERE e.id = $1 AND e.labeler_id = r.labeler_id
            AND e.subject_did = r.subject_did AND e.subject_type = r.subject_type
@@ -310,7 +313,7 @@ pub async fn appealed_action(
     let Some(id) = first.copied().filter(|id| *id < t.event_id) else {
         return Ok(None);
     };
-    let row: Option<(String, Vec<String>)> = sqlx::query_as(&format!(
+    let row: Option<(String, Vec<String>, bool)> = sqlx::query_as(&format!(
         "{} AND e.created_at >= {}",
         same_subject_sql("create_label_vals"),
         super::start::START_SQL
@@ -319,11 +322,14 @@ pub async fn appealed_action(
     .bind(t.event_id)
     .fetch_optional(conn)
     .await?;
-    Ok(row.and_then(|(action, create)| match action.as_str() {
-        "modEventTakedown" => Some("takedown"),
-        "modEventLabel" if super::action::non_blank(&create) => Some("label"),
-        _ => None,
-    }))
+    Ok(
+        row.and_then(|(action, create, shown)| match action.as_str() {
+            _ if !shown => None,
+            "modEventTakedown" => Some("takedown"),
+            "modEventLabel" if super::action::non_blank(&create) => Some("label"),
+            _ => None,
+        }),
+    )
 }
 
 /// The outcome a close with `meta` gives `t` (module docs).
@@ -367,12 +373,13 @@ pub async fn resolution_of(
     if !linked.contains(&id) || id <= t.event_id {
         return Ok(None);
     }
-    let row: Option<(String, Vec<String>)> = sqlx::query_as(&same_subject_sql("negate_label_vals"))
-        .bind(id)
-        .bind(t.event_id)
-        .fetch_optional(conn)
-        .await?;
-    Ok(row.map(|(action, negate)| {
+    let row: Option<(String, Vec<String>, bool)> =
+        sqlx::query_as(&same_subject_sql("negate_label_vals"))
+            .bind(id)
+            .bind(t.event_id)
+            .fetch_optional(conn)
+            .await?;
+    Ok(row.map(|(action, negate, shown)| {
         let did = match action.as_str() {
             "modEventReverseTakedown" => "takedownReversed",
             "modEventLabel" if super::action::non_blank(&negate) => "labelRemoved",
@@ -380,7 +387,7 @@ pub async fn resolution_of(
         };
         Resolution {
             outcome: Outcome::Approved,
-            action: Some(did),
+            action: shown.then_some(did),
         }
     }))
 }

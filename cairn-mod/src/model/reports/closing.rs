@@ -32,6 +32,8 @@
 #[cfg(test)]
 mod tests;
 
+use std::collections::BTreeMap;
+
 use chrono::{DateTime, Utc};
 use serde_json::Value;
 use sqlx::{PgConnection, Postgres, QueryBuilder};
@@ -258,6 +260,113 @@ pub fn push_among(qb: &mut QueryBuilder<'_, Postgres>, among: Among<'_>) {
 /// The ids of `rows`.
 pub fn ids_of(rows: &[Row]) -> Vec<i64> {
     rows.iter().map(|r| r.id).collect()
+}
+
+/// What a close or a `reportAction` asks for, past its subjects.
+#[derive(Debug, Clone)]
+pub struct Asked<'a> {
+    /// Report ids.
+    pub ids: &'a [i64],
+    /// Report types.
+    pub types: &'a [String],
+    /// Every type.
+    pub all: bool,
+    /// Reports under active review are taken by type too.
+    pub any_review: bool,
+    /// The subject.
+    pub key: ReportKey,
+}
+
+/// The report a preview is made from, as it is stored.
+#[derive(Debug, Clone)]
+pub struct Current {
+    /// Its id, status and reason.
+    pub row: Row,
+    /// What it is on.
+    pub key: ReportKey,
+    /// Somebody holds a permanent claim on it.
+    pub claimed: bool,
+}
+
+/// What the steps before one of a plan will have done to reports: the
+/// statuses they leave. Nothing is written.
+#[derive(Debug, Clone)]
+pub struct Ahead {
+    current: Current,
+    statuses: BTreeMap<i64, ReportStatus>,
+}
+
+impl Ahead {
+    /// Before the first step, on report `current`.
+    pub fn new(current: Current) -> Self {
+        let status = ReportStatus::parse(&current.row.status).unwrap_or(ReportStatus::Open);
+        Self {
+            statuses: BTreeMap::from([(current.row.id, status)]),
+            current,
+        }
+    }
+
+    /// The report's own status at this step.
+    pub fn status(&self) -> ReportStatus {
+        self.statuses[&self.current.row.id]
+    }
+
+    /// The report was stored as closed, not closed by a step.
+    pub fn was_closed(&self) -> bool {
+        self.current.row.status == ReportStatus::Closed.as_str()
+    }
+
+    /// The reports `ids` will have become `to`.
+    pub fn after(&mut self, ids: &[i64], to: ReportStatus) {
+        self.statuses.extend(ids.iter().map(|id| (*id, to)));
+    }
+
+    /// `rows`, the reports `asked` finds now, as it will find them at this
+    /// step.
+    pub fn apply(&self, rows: Vec<Row>, asked: &Asked<'_>) -> Vec<Row> {
+        let by_id = |id: i64| asked.ids.contains(&id);
+        let takes = |id: i64, status: ReportStatus| match status {
+            ReportStatus::Closed => false,
+            ReportStatus::Open | ReportStatus::Queued => true,
+            ReportStatus::Assigned | ReportStatus::Escalated => by_id(id) || asked.any_review,
+        };
+        let mut out: Vec<Row> = rows
+            .into_iter()
+            .filter_map(|mut r| match self.statuses.get(&r.id) {
+                None => Some(r),
+                Some(s) if takes(r.id, *s) => {
+                    s.as_str().clone_into(&mut r.status);
+                    Some(r)
+                }
+                Some(_) => None,
+            })
+            .collect();
+        // The report itself, stored closed and opened by a step: the read
+        // could not find it.
+        let c = &self.current;
+        let typed = asked.key == c.key
+            && (asked.any_review || !c.claimed)
+            && (asked.all || asked.types.contains(&c.row.report_type));
+        if self.was_closed() && (by_id(c.row.id) || typed) && takes(c.row.id, self.status()) {
+            let mut row = c.row.clone();
+            self.status().as_str().clone_into(&mut row.status);
+            out.push(row);
+            out.sort_unstable_by_key(|r| r.id);
+        }
+        out
+    }
+}
+
+/// The ids of those of `rows` whose status `action` changes; [`write()`]
+/// leaves the others out.
+pub fn would_change(rows: &[Row], action: ReportAction) -> Vec<i64> {
+    rows.iter()
+        .filter(|r| {
+            let from = ReportStatus::parse(&r.status).unwrap_or(ReportStatus::Open);
+            matches!(transition(from, action), Ok(Some(_)))
+        })
+        .map(|r| r.id)
+        .collect()
 }
 
 /// How an event joins a report's `action_event_ids`.

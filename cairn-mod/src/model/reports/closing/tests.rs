@@ -391,7 +391,7 @@ async fn a_named_report_closed_meanwhile_refuses_the_event(pool: PgPool) {
             MOD,
         )
     };
-    crate::model::reports::action::precheck(&pool, &ev)
+    crate::model::reports::action::precheck(&mut pool.acquire().await.unwrap(), &ev)
         .await
         .unwrap();
     let mut tx = OrderedTx::begin(&pool).await.unwrap();

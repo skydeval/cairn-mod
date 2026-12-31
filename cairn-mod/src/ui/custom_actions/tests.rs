@@ -282,6 +282,145 @@ async fn a_preview_checks_every_step_and_writes_nothing(pool: PgPool) {
     assert_eq!(written(&pool).await, 0);
 }
 
+/// `step`, acting on the report the action is opened from.
+fn closing(mut step: Value) -> Value {
+    step["reportAction"] = json!({"scope": "current"});
+    step
+}
+
+fn activity(id: &str, kind: &str) -> Value {
+    json!({"id": id, "type": "activity", "target": "report",
+           "activity": {"$type": format!("tools.ozone.report.defs#{kind}")}})
+}
+
+/// A preview knows the report's status at every step, as the steps before it
+/// leave it: what is sure to fail can't run, and the rest does.
+#[crate::testing::cairn_test]
+async fn a_preview_follows_the_reports_status(pool: PgPool) {
+    let e = env(&pool, true).await;
+    answer(&e);
+    let m = signed_in_as(&pool, MODERATOR, Role::Moderator).await;
+    let label = || {
+        closing(event(
+            "label",
+            "modEventLabel",
+            json!({"createLabelVals": ["parody"], "negateLabelVals": []}),
+        ))
+    };
+    let down = || event("down", "modEventTakedown", json!({}));
+    let mut rest = down();
+    rest["reportAction"] = json!({"scope": "matching", "types": [SPAM], "includeCurrent": true});
+    let (will, cant) = ("Will run", "Can't run");
+    let cases = [
+        (
+            "closed-by-event",
+            json!([comment("one", "x"), label()]),
+            [will, cant],
+            [will, will],
+        ),
+        (
+            "closed-twice",
+            json!([label(), closing(down())]),
+            [cant, cant],
+            [will, cant],
+        ),
+        (
+            "closed-then-closed",
+            json!([label(), activity("two", "closeActivity")]),
+            [cant, cant],
+            [will, cant],
+        ),
+        (
+            "reopened",
+            json!([activity("one", "reopenActivity"), comment("two", "x")]),
+            [will, will],
+            [cant, will],
+        ),
+        (
+            "escalated",
+            json!([activity("one", "escalationActivity"), comment("two", "x")]),
+            [cant, will],
+            [will, will],
+        ),
+        (
+            "reopened-then-closed",
+            json!([activity("one", "reopenActivity"), label()]),
+            [will, will],
+            [cant, will],
+        ),
+        (
+            "closed-then-the-rest",
+            json!([label(), rest]),
+            [cant, will],
+            [will, will],
+        ),
+    ];
+    offer(
+        &pool,
+        cases.iter().map(|c| action(c.0, c.1.clone())).collect(),
+    )
+    .await;
+    let n = std::cell::Cell::new(0);
+    let report = async |status: &'static str| {
+        n.set(n.get() + 1);
+        let post = TestSubject::public_post(AUTHOR, &format!("3k{}", n.get()));
+        ReportFixture::new(&post)
+            .status(status)
+            .insert(&pool)
+            .await
+            .0
+    };
+    for (name, _, on_closed, on_open) in &cases {
+        for (status, want) in [("closed", on_closed), ("open", on_open)] {
+            let id = report(status).await;
+            let (s, page) = preview(&e, &m, id, name).await;
+            assert_eq!(s, 200, "{name}: {page}");
+            assert_eq!(states(&page), want, "{name} on {status}: {page}");
+            if want.contains(&cant) {
+                assert!(!page.contains("name=\"digest\""), "{name}: {page}");
+                continue;
+            }
+            // What it says will run does run.
+            let (s, page) = press(&e, &m, id, name, &digest_of(&page)).await;
+            assert_eq!(s, 200, "{name}: {page}");
+            assert_eq!(
+                states(&page),
+                ["Done", "Done"],
+                "{name} on {status}: {page}"
+            );
+        }
+    }
+}
+
+/// Reports in a queue the member may not open close with the others; the
+/// preview and the results say so and never which.
+#[crate::testing::cairn_test]
+async fn a_closed_queues_reports_are_not_named(pool: PgPool) {
+    let e = env(&pool, true).await;
+    let m = signed_in_as(&pool, MODERATOR, Role::Moderator).await;
+    let strict = queue(&pool, "Closed queue", true).await;
+    let post = TestSubject::public_post(AUTHOR, "3kq");
+    let (id, _) = ReportFixture::new(&post).insert(&pool).await;
+    let (away, _) = ReportFixture::new(&post).queue(strict).insert(&pool).await;
+    let step = json!([{"id": "close", "type": "closeReports", "target": "subject",
+                       "reportTypes": [SPAM]}]);
+    offer(&pool, vec![action("a", step)]).await;
+    let (_, before) = preview(&e, &m, id, "a").await;
+    assert!(before.contains("comes in before you press Run"), "{before}");
+    let (_, after) = press(&e, &m, id, "a", &digest_of(&before)).await;
+    assert_eq!(states(&after), ["Done"], "{after}");
+    for page in [before, after] {
+        assert!(page.contains(&format!("#{id}")), "{page}");
+        assert!(page.contains("some in queues you"), "{page}");
+        assert!(!page.contains(&format!("#{away}")), "{page}");
+    }
+    let open: i64 = sqlx::query_scalar("SELECT count(*) FROM report WHERE status <> 'closed'")
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert_eq!(open, 0);
+}
+
 /// A run of every kind of step but `verify`: each through its own path, as
 /// the member, carrying the run's id; the reports it said it would close
 /// are closed.
@@ -320,8 +459,11 @@ async fn a_run_does_every_step_in_order(pool: PgPool) {
     .await;
     let (s, page) = preview(&e, &m, id, "all").await;
     assert_eq!(s, 200, "{page}");
-    assert!(page.contains(&format!("Reports: #{id}")), "{page}");
-    assert!(page.contains(&format!("Reports: #{rude}")), "{page}");
+    assert!(page.contains(&format!("Closes reports: #{id}")), "{page}");
+    assert!(
+        page.contains(&format!("Closes reports: #{rude}, and any other")),
+        "{page}"
+    );
     assert_eq!(written(&pool).await, 0);
     let digest = digest_of(&page);
     let (s, page) = press(&e, &m, id, "all", &digest).await;
@@ -835,4 +977,65 @@ async fn the_setting_is_ozones(pool: PgPool) {
     let (s, page) = save(&e, &a, &form).await;
     assert_eq!(s, 303, "{page}");
     assert_eq!(now_stored(&pool).await, good);
+}
+
+/// A role with `settings` that does not count as an admin's is told why it
+/// may not add an action, before it saves one it could never change.
+#[crate::testing::cairn_test]
+async fn a_settings_role_below_admin_is_refused_up_front(pool: PgPool) {
+    let e = env(&pool, true).await;
+    let m = signed_in_as(&pool, MODERATOR, Role::Moderator).await;
+    sqlx::query(
+        "WITH r AS (INSERT INTO role (name, rank, permissions, ozone_token, created_at,
+                                      updated_at, updated_by)
+                    VALUES ('tuner', (SELECT max(rank) + 1 FROM role), '{cases.view,settings}', $2,
+                            clock_timestamp(), clock_timestamp(), 'operator')
+                    RETURNING id)
+         UPDATE member_role SET role_id = (SELECT id FROM r) WHERE member_did = $1",
+    )
+    .bind(MODERATOR)
+    .bind(roles::TOKEN_MODERATOR)
+    .execute(&pool)
+    .await
+    .unwrap();
+    let (s, page) = e.get(editor::PATH, &m).await;
+    assert_eq!(s, 200);
+    assert!(page.contains("Ozone token is not admin"), "{page}");
+    assert!(!page.contains("?open="), "{page}");
+    let one = action("one", json!([comment("s", "x")])).to_string();
+    let (s, page) = save(&e, &m, &[("op", "add"), ("text", &one)]).await;
+    assert_eq!(s, 401);
+    assert!(page.contains("Ozone token is not admin"), "{page}");
+    assert_eq!(now_stored(&pool).await, Value::Null);
+    let (_, page) = e.get("/ui/configure/policies", &m).await;
+    assert!(!page.contains("id=\"add-policy\""), "{page}");
+}
+
+/// A save is over the value it was made from, whoever wrote since.
+#[crate::testing::cairn_test]
+async fn a_save_never_lands_on_a_newer_value(pool: PgPool) {
+    signed_in_as(&pool, ADMIN, Role::Admin).await;
+    let of = |id: &str| custom_actions::setting(vec![action(id, json!([comment("s", "x")]))]);
+    let (a, b, c) = (of("a"), of("b"), of("c"));
+    let over = async |value: &Value, was: Option<&Value>| {
+        let u = settings::Upsert {
+            key: SETTING_KEY.to_owned(),
+            scope: settings::Scope::Instance,
+            value: value.clone(),
+            description: None,
+            manager_role: Some(roles::TOKEN_ADMIN.to_owned()),
+        };
+        let role = Grants::from(Role::Admin);
+        settings::upsert_over(&pool, 1, SERVICE, ADMIN, role, &u, was)
+            .await
+            .unwrap()
+            .is_some()
+    };
+    assert!(!over(&b, Some(&a)).await, "no row to replace");
+    assert_eq!(now_stored(&pool).await, Value::Null);
+    assert!(over(&a, None).await);
+    assert!(!over(&b, None).await, "a row came first");
+    assert!(over(&b, Some(&a)).await);
+    assert!(!over(&c, Some(&a)).await, "changed since");
+    assert_eq!(now_stored(&pool).await, b);
 }

@@ -153,6 +153,21 @@ pub struct OutsideCalls {
     pub host: Option<String>,
     /// The `recorded` settlement's detail (the fired email's outcome).
     pub detail: Option<serde_json::Value>,
+    /// What an email holds while it checks and while it is recorded, and
+    /// never while it waits for the send: many emails at once then leave
+    /// database connections for everything else. `None`: no limit.
+    pub email_db: Option<std::sync::Arc<tokio::sync::Semaphore>>,
+}
+
+impl OutsideCalls {
+    /// One of [`Self::email_db`]'s permits, for as long as it is kept.
+    async fn email_db_turn(&self) -> Option<tokio::sync::SemaphorePermit<'_>> {
+        match &self.email_db {
+            // The semaphore is never closed.
+            Some(s) => s.acquire().await.ok(),
+            None => None,
+        }
+    }
 }
 
 /// How one emit runs.
@@ -601,6 +616,7 @@ where
     // Event types outside the arms take the common path.
     #[allow(clippy::wildcard_enum_match_arm)]
     pub async fn emit(&self, ev: &Event, opts: &EmitOptions<'_, I>) -> Result<Emitted, XrpcError> {
+        let turn = opts.outside.email_db_turn().await;
         let community_takedown = self
             .umbrae_layer(ev, opts)
             .await?
@@ -612,6 +628,7 @@ where
             community_takedown,
         )?;
         let Prelude { tracked, scoped_at } = self.prelude(ev, opts, true).await?;
+        drop(turn);
         // A divert sends before it records: only its own path
         // ([`Self::emit_divert`]) writes one.
         if ev.kind == EventType::Divert {
@@ -831,7 +848,7 @@ where
         // `reportAction`'s lock-free `ids` check, after
         // every check before it and before the external-id check (a
         // deliberate ordering) and any external read.
-        crate::model::reports::action::precheck(&self.pool, ev).await?;
+        crate::model::reports::action::precheck(&mut c, ev).await?;
         check_external_id(&mut c, ev).await.map_err(event_error)
     }
 
@@ -1564,6 +1581,8 @@ where
                 .await
                 .map_err(|error| Spent { error, attempts: 0 })?;
             }
+            // Taken before the recording budget starts.
+            let _turn = opts.outside.email_db_turn().await;
             let (ev, reads, feed) = (&ev, reads.as_ref(), &feed);
             let body = |mut tx: OrderedTx| async move {
                 let r = self.other_tx(&mut tx, ev, reads, opts, feed).await;

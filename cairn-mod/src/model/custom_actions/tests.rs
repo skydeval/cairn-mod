@@ -159,7 +159,7 @@ fn an_actions_fields_are_checked() {
                 [1.5],
                 ["7"],
                 [7, 7],
-                [7, 7.0],
+                [7.0],
                 [null],
                 [9_007_199_254_740_992_i64]
             ]),
@@ -185,7 +185,7 @@ fn an_actions_fields_are_checked() {
         "/helpText",
         json!("<b>Review</b>\n{{account}} **carefully**"),
     ));
-    let a = passes(with("/queueIds", json!([7.0, 12, -1])));
+    let a = passes(with("/queueIds", json!([7, 12, -1])));
     assert_eq!(a.queue_ids, Some(vec![7, 12, -1]));
     passes(with(
         "/allowedModeratorDids",
@@ -334,6 +334,8 @@ fn steps_are_checked() {
         ("modEventTakedown", json!({"targetServices": ["other"]})),
         ("modEventTakedown", json!({"strikeCount": -1})),
         ("modEventTakedown", json!({"durationInHours": 1.5})),
+        ("modEventTakedown", json!({"durationInHours": 24.0})),
+        ("modEventTakedown", json!({"strikeCount": 1.0})),
         (
             "modEventTakedown",
             json!({"strikeExpiresAt": "2027-02-30T10:00:00Z"}),

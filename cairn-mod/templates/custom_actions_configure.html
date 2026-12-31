@@ -19,9 +19,11 @@
 <p class="custom-buttons"><button>Save</button> <button class="secondary" name="format" value="1">Format</button> <a class="button secondary" href="{{ path }}">Cancel</a></p></form>
 </section>
 {% when None %}
-<p class="muted">A custom action is a list of steps your team runs from a report with one confirmation. It gives nobody a permission: every step runs as the person who pressed the button.{% if !edit %} Read only: admins edit this tab.{% endif %}</p>
+<p class="muted">A custom action is a list of steps your team runs from a report with one confirmation. It gives nobody a permission: every step runs as the person who pressed the button.{% if !edit && why_not.is_empty() %} Read only: admins edit this tab.{% endif %}</p>
+{% if !why_not.is_empty() %}<p class="note-warning">{{ why_not }}</p>{% endif %}
 {% if !invalid.is_empty() %}<p class="banner" role="alert">What is stored is not valid, so no custom action is offered. {{ invalid }}.{% if edit %} Open “Edit all as JSON” to correct it.{% endif %}</p>{% endif %}
-{% if edit %}<p class="custom-buttons">{% if invalid.is_empty() %}<a class="button" href="{{ path }}?open=add">Add</a> {% endif %}<a class="button secondary" href="{{ path }}?open=all">Edit all as JSON</a>{% if any %} <a class="button secondary" href="{{ export }}" download>Export</a>{% endif %}</p>{% endif %}
+{% if edit %}<p class="custom-buttons">{% if invalid.is_empty() %}<a class="button" href="{{ path }}?open=add">Add</a> {% endif %}<a class="button secondary" href="{{ path }}?open=all">Edit all as JSON</a></p>{% endif %}
+{% if may_export && any %}<p class="custom-buttons"><a class="button secondary" href="{{ export }}" download>Export</a></p>{% endif %}
 {% if actions.is_empty() && invalid.is_empty() %}<p class="empty">No custom actions yet.</p>{% endif %}
 <ol class="item-list settings">{% for a in actions %}<li class="item-card list-card setting-card" data-action-id="{{ a.id }}">
 <div class="item-head"><span class="setting-name">{{ a.name }}</span><code class="setting-key">{{ a.id }}</code>{% if a.enabled %}<span class="pill on">on</span>{% else %}<span class="pill">off</span>{% endif %}</div>

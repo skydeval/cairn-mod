@@ -42,7 +42,7 @@ use tokio::time::Instant;
 
 use super::create_report::parse_subject;
 use super::emit_event::{
-    EMIT_JSON_LIMIT, EmitRoute, admit_read, authorize_live, check_values, event_of, run_emit,
+    EMIT_JSON_LIMIT, EmitRoute, admit_read, authorize_live, check_values, event_of, run_emit_with,
 };
 use super::input::{read_json, unknown_field};
 use super::moderation::{event_rows_by_ids, event_views};
@@ -76,6 +76,11 @@ pub const AT_ONCE: usize = 8;
 /// the sends.
 pub const EMAILS_AT_ONCE: usize = 100;
 
+/// Email entries that use the database at once in the process: beside
+/// [`AT_ONCE`] others, no more than the pool holds. An email waiting for its
+/// send is not one of them.
+pub const EMAILS_IN_DB: usize = 2;
+
 /// When the last entry must have ended, from the request's start: the
 /// proxies' 200 s read timeout less a margin.
 pub const RUN_FOR: Duration = Duration::from_secs(150);
@@ -92,6 +97,7 @@ const OUT_OF_TIME: &str = "not attempted: the request ran out of time. Nothing w
 pub struct Permits {
     pub(super) entries: Arc<Semaphore>,
     pub(super) emails: Arc<Semaphore>,
+    pub(super) email_db: Arc<Semaphore>,
     pub(super) run_for: Duration,
 }
 
@@ -100,6 +106,7 @@ impl Default for Permits {
         Self {
             entries: Arc::new(Semaphore::new(AT_ONCE)),
             emails: Arc::new(Semaphore::new(EMAILS_AT_ONCE)),
+            email_db: Arc::new(Semaphore::new(EMAILS_IN_DB)),
             run_for: RUN_FOR,
         }
     }
@@ -379,7 +386,9 @@ where
         }
         emit.app.stop.refuse()?;
         let deadline = RequestBudget::start().deadline();
-        Ok(run_emit(emit.clone(), ev, role, deadline).await?.event_id)
+        let email_db = (self.kind == EventType::Email).then(|| self.st.permits.email_db.clone());
+        let emitted = run_emit_with(emit.clone(), ev, role, deadline, None, email_db).await?;
+        Ok(emitted.event_id)
     }
 
     /// One account's entries, in the request's order.

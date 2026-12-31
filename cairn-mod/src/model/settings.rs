@@ -270,6 +270,14 @@ pub fn manageable_roles(role: Role) -> &'static [&'static str] {
     }
 }
 
+/// Whether `role` may change the settings Configure keeps for admins, and
+/// change them again: `settings`, on a role that counts as an admin's in
+/// Ozone's roles. Without the second, a first save would lock its own author
+/// out.
+pub fn may_configure(role: Grants) -> bool {
+    role.has(Permission::Settings) && manageable_roles(role.token).contains(&ROLE_ADMIN)
+}
+
 /// The longest `expiryInDays` a severity level may set: a hundred years.
 pub const MAX_EXPIRY_DAYS: i64 = 36_500;
 
@@ -345,7 +353,39 @@ pub async fn upsert(
     role: impl Into<Grants>,
     u: &Upsert,
 ) -> Result<OptionRow, crate::error::Error> {
-    let role: Grants = role.into();
+    let r = write(pool, labeler_id, service_did, caller, role.into(), u, None).await?;
+    Ok(r.ok_or_else(XrpcError::internal)?)
+}
+
+/// [`upsert`] of an instance setting, in place of the value `was` (`None`: no
+/// row) and of no other: `Ok(None)`, with nothing written, when somebody else
+/// changed it.
+///
+/// # Errors
+///
+/// As [`upsert`].
+pub async fn upsert_over(
+    pool: &PgPool,
+    labeler_id: i64,
+    service_did: &str,
+    caller: &str,
+    role: Grants,
+    u: &Upsert,
+    was: Option<&Value>,
+) -> Result<Option<OptionRow>, crate::error::Error> {
+    write(pool, labeler_id, service_did, caller, role, u, Some(was)).await
+}
+
+/// [`upsert`], or with `over` [`upsert_over`].
+async fn write(
+    pool: &PgPool,
+    labeler_id: i64,
+    service_did: &str,
+    caller: &str,
+    role: Grants,
+    u: &Upsert,
+    over: Option<Option<&Value>>,
+) -> Result<Option<OptionRow>, crate::error::Error> {
     priority_gate(is_priority_key(&u.key), u.scope, role)?;
     let mut tx = crate::db::begin(pool).await?;
     let (owner, manager_role) = match u.scope {
@@ -428,6 +468,10 @@ pub async fn upsert(
     .execute(&mut *tx)
     .await?
     .rows_affected();
+    // Dropping the transaction undoes the insert.
+    if (inserted == 0 && over == Some(None)) || (inserted > 0 && matches!(over, Some(Some(_)))) {
+        return Ok(None);
+    }
     if inserted == 0 {
         // The stored role is checked again here: another writer may have
         // set the row since it was read.
@@ -439,7 +483,8 @@ pub async fn upsert(
             "UPDATE setting SET value = $3, updated_at = $7, description = $4,
                                 manager_role = $5, last_updated_by = $2
              WHERE labeler_id = $8 AND did = $2 AND scope = $6 AND key = $1
-               AND (manager_role IS NULL OR manager_role = ANY($9))",
+               AND (manager_role IS NULL OR manager_role = ANY($9))
+               AND ($10::jsonb IS NULL OR value = $10)",
         )
         .bind(&u.key)
         .bind(owner)
@@ -450,9 +495,13 @@ pub async fn upsert(
         .bind(now)
         .bind(labeler_id)
         .bind(roles)
+        .bind(over.flatten())
         .execute(&mut *tx)
         .await?
         .rows_affected();
+        if updated == 0 && over.is_some() {
+            return Ok(None);
+        }
         if updated == 0 {
             return Err(XrpcError::authentication_required_msg(format!(
                 "Not permitted to update setting {}",
@@ -472,7 +521,7 @@ pub async fn upsert(
         by = %caller,
         op = "upsert"
     );
-    Ok(row)
+    Ok(Some(row))
 }
 
 /// `removeOptions` in labeler `labeler_id`'s settings, by `caller`

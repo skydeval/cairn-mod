@@ -66,9 +66,11 @@ use crate::model::custom_actions::{
 use crate::model::events::{Event, EventType, mod_tool};
 use crate::model::inbox::policies::name_to_key;
 use crate::model::opened::{self, Reader};
+use crate::model::queues::QueueAccess;
 use crate::model::reports::action::{self, ReportActionSpec};
+use crate::model::reports::closing::{Ahead, Current, Row};
 use crate::model::reports::store::ReportRef;
-use crate::model::reports::{ActivityType, ReportStatus};
+use crate::model::reports::{ActivityType, ReportAction, ReportStatus, event_target, transition};
 use crate::model::subject::{Subject, SubjectKind, sql};
 use crate::model::{no_action, protected_tags, settings};
 use crate::verification::record::DEFAULT_BADGE;
@@ -340,27 +342,40 @@ impl Plan {
     }
 }
 
-fn s_of(n: usize) -> &'static str {
-    if n == 1 { "" } else { "s" }
-}
-
 fn hours(n: i64) -> String {
     format!("{n} hour{}", if n == 1 { "" } else { "s" })
 }
 
-/// `ids` as text, a long list cut short.
-fn report_list(ids: &[i64]) -> String {
-    let shown: Vec<String> = ids
+/// `ids` as `access` may see them: a long list cut short, and of reports in
+/// a queue the member may not open only that there are some.
+async fn report_list(
+    conn: &mut PgConnection,
+    access: &QueueAccess,
+    ids: &[i64],
+) -> Result<String, sqlx::Error> {
+    let seen: Vec<i64> = if access.hidden().is_empty() {
+        ids.to_vec()
+    } else {
+        sqlx::query_scalar(
+            "SELECT id FROM report WHERE id = ANY($1) AND NOT (queue_id = ANY($2)) ORDER BY id",
+        )
+        .bind(ids)
+        .bind(access.hidden())
+        .fetch_all(conn)
+        .await?
+    };
+    let mut parts: Vec<String> = seen
         .iter()
         .take(IDS_SHOWN)
         .map(|i| format!("#{i}"))
         .collect();
-    let more = ids.len().saturating_sub(IDS_SHOWN);
-    if more == 0 {
-        shown.join(", ")
-    } else {
-        format!("{} and {more} more", shown.join(", "))
+    if seen.len() > IDS_SHOWN {
+        parts.push(format!("{} more", seen.len() - IDS_SHOWN));
     }
+    if seen.len() < ids.len() {
+        parts.push("some in queues you can't open".to_owned());
+    }
+    Ok(parts.join(", "))
 }
 
 /// What a refusal says.
@@ -459,6 +474,7 @@ struct Planner<'a> {
     s: &'a Session,
     r: &'a ReportRow,
     facts: &'a Facts,
+    access: &'a QueueAccess,
 }
 
 impl Planner<'_> {
@@ -481,6 +497,7 @@ impl Planner<'_> {
         account: bool,
         event: &Value,
         reports: Option<&Reports>,
+        ahead: &Ahead,
     ) -> Result<Event, XrpcError> {
         let (subject, _) = self.on(account);
         let cid = self.facts.cid.clone().filter(|_| !account);
@@ -498,7 +515,7 @@ impl Planner<'_> {
                 note,
             } => {
                 let current = *include_current
-                    && ReportStatus::parse(&self.r.status) != Some(ReportStatus::Closed)
+                    && ahead.status() != ReportStatus::Closed
                     && types.contains(&self.r.report_type)
                     && *subject == self.facts.subject;
                 ReportActionSpec {
@@ -576,8 +593,38 @@ impl Planner<'_> {
         Ok(None)
     }
 
-    /// One step. A step to be skipped is described and not checked.
-    async fn step(&self, step: &custom_actions::Step) -> Result<Planned, Error> {
+    /// What a step does to reports, as a line: `ids` will become `to`.
+    /// `later`: one filed before the run is reached too.
+    async fn reports_line(
+        &self,
+        ids: &[i64],
+        to: ReportStatus,
+        later: bool,
+    ) -> Result<String, Error> {
+        let mut conn = self.st.pool.acquire().await?;
+        let list = report_list(&mut conn, self.access, ids).await?;
+        let does = if to == ReportStatus::Closed {
+            "Closes"
+        } else {
+            "Escalates"
+        };
+        Ok(match (ids.is_empty(), later) {
+            (true, false) => format!("{does} no report"),
+            (true, true) => {
+                format!("{does} no report now, but any that fits and comes in before you press Run")
+            }
+            (false, false) => format!("{does} reports: {list}"),
+            (false, true) => {
+                format!(
+                    "{does} reports: {list}, and any other that fits and comes in before you press Run"
+                )
+            }
+        })
+    }
+
+    /// One step, after what the steps before it do to reports (`ahead`, which
+    /// it adds to). A step to be skipped is described and not checked.
+    async fn step(&self, step: &custom_actions::Step, ahead: &mut Ahead) -> Result<Planned, Error> {
         let skip = condition_error(&step.when, &self.facts.state);
         let run = skip.is_none();
         let mut problem = None;
@@ -591,7 +638,7 @@ impl Planner<'_> {
             } => {
                 go_on = *continue_on_error;
                 let (title, mut lines) = describe(event, &self.on(*account).1);
-                let ev = self.event(*account, event, reports.as_ref());
+                let ev = self.event(*account, event, reports.as_ref(), ahead);
                 let ev = match ev {
                     Ok(ev) => ev,
                     Err(e) => {
@@ -606,14 +653,25 @@ impl Planner<'_> {
                     let note = match r {
                         Reports::Current { note } | Reports::Matching { note, .. } => note,
                     };
-                    if run && problem.is_none() {
-                        let mut conn = self.st.pool.acquire().await?;
-                        let ids = action::reach(&mut conn, &ev).await?;
-                        lines.push(if ids.is_empty() {
-                            "Reports: none that is open now".to_owned()
-                        } else {
-                            format!("Reports: {}", report_list(&ids))
-                        });
+                    if run
+                        && problem.is_none()
+                        && let Some((to, _)) = event_target(ev.kind)
+                    {
+                        let reached = {
+                            let mut conn = self.st.pool.acquire().await?;
+                            action::reach(&mut conn, &ev, ahead).await?
+                        };
+                        match reached {
+                            Ok(ids) => {
+                                let later = matches!(r, Reports::Matching { .. });
+                                lines.push(self.reports_line(&ids, to, later).await?);
+                                ahead.after(&ids, to);
+                            }
+                            Err(_) if ahead.status() == ReportStatus::Closed => {
+                                problem = Some(closed_words(ahead).to_owned());
+                            }
+                            Err(e) => problem = Some(words(&e)),
+                        }
                     }
                     if let Some(n) = note {
                         lines.push(format!("Note to the reporter: {n}"));
@@ -629,6 +687,16 @@ impl Planner<'_> {
                 problem = self.triage_problem(run);
                 let kind = activity["$type"].as_str().unwrap_or_default();
                 let activity = ActivityType::parse_caller(kind)?;
+                if run && problem.is_none() {
+                    match transition(ahead.status(), ReportAction::Activity(activity)) {
+                        Ok(Some(t)) => ahead.after(&[self.r.id], t.to),
+                        Ok(None) => {}
+                        Err(_) if ahead.status() == ReportStatus::Closed => {
+                            problem = Some(closed_words(ahead).to_owned());
+                        }
+                        Err(e) => problem = Some(words(&e.to_xrpc())),
+                    }
+                }
                 let title = match activity {
                     ActivityType::Close => "Close this report with no action",
                     ActivityType::Reopen => "Open this report again",
@@ -675,13 +743,13 @@ impl Planner<'_> {
                 };
                 let mut lines = vec![format!("Types: {}", types.join(", "))];
                 if run {
-                    let mut conn = self.st.pool.acquire().await?;
-                    let ids = req.reach(&mut conn, self.s.labeler_id).await?;
-                    lines.push(if ids.is_empty() {
-                        "Reports: none that is open now".to_owned()
-                    } else {
-                        format!("Reports: {}", report_list(&ids))
-                    });
+                    let ids = {
+                        let mut conn = self.st.pool.acquire().await?;
+                        req.reach(&mut conn, self.s.labeler_id, ahead).await?
+                    };
+                    let to = ReportStatus::Closed;
+                    lines.push(self.reports_line(&ids, to, true).await?);
+                    ahead.after(&ids, to);
                 }
                 if let Some(n) = internal_note {
                     lines.push(format!("Note for the team: {n}"));
@@ -722,6 +790,15 @@ impl Planner<'_> {
             .err()
             .filter(|_| run)
             .map(|e| words(&e))
+    }
+}
+
+/// Why a step can't act on the report, which is closed by then.
+fn closed_words(ahead: &Ahead) -> &'static str {
+    if ahead.was_closed() {
+        "This report is closed."
+    } else {
+        "A step before this one closes the report, so this step would fail."
     }
 }
 
@@ -806,6 +883,26 @@ fn refused(status: StatusCode, msg: &str) -> Response {
     no_store(page(status, "refused", msg))
 }
 
+/// Report `r` before the first step.
+async fn ahead_of(pool: &sqlx::PgPool, r: &ReportRow) -> Result<Ahead, sqlx::Error> {
+    let claimed: bool = sqlx::query_scalar(
+        "SELECT EXISTS (SELECT 1 FROM moderator_assignment WHERE report_id = $1 AND end_at IS NULL)",
+    )
+    .bind(r.id)
+    .fetch_one(pool)
+    .await?;
+    Ok(Ahead::new(Current {
+        row: Row {
+            id: r.id,
+            status: r.status.clone(),
+            report_type: r.report_type.clone(),
+            closure_pending: false,
+        },
+        key: r.key.clone(),
+        claimed,
+    }))
+}
+
 /// Action `action` worked out for `s` on report `r`, or the refusal.
 async fn plan(
     st: &UiState,
@@ -852,6 +949,10 @@ async fn plan(
     if let Some(why) = facts.refusal(s, r, &a) {
         return Err(refused(StatusCode::BAD_REQUEST, &why));
     }
+    let access = QueueAccess::for_caller(&st.pool, &s.did, s.role)
+        .await
+        .map_err(db)?;
+    let mut ahead = ahead_of(&st.pool, r).await.map_err(db)?;
     let planner = Planner {
         st,
         svc,
@@ -859,10 +960,11 @@ async fn plan(
         s,
         r,
         facts: &facts,
+        access: &access,
     };
     let mut steps = Vec::new();
     for step in &a.steps {
-        steps.push(planner.step(step).await.map_err(failed)?);
+        steps.push(planner.step(step, &mut ahead).await.map_err(failed)?);
     }
     let mut conn = st.pool.acquire().await.map_err(db)?;
     let digest = digest(&mut conn, s, r, &facts, &a, &steps)
@@ -1174,16 +1276,18 @@ impl Run {
                 let mut req = req.clone();
                 req.meta = Some(self.meta(&p.id));
                 let ids = close_reports_as(pool, labeler, &req, did).await?;
-                Ok(if ids.is_empty() {
-                    "No open report matched.".to_owned()
-                } else {
-                    format!(
-                        "Closed {} report{}: {}.",
-                        ids.len(),
-                        s_of(ids.len()),
-                        report_list(&ids)
-                    )
-                })
+                if ids.is_empty() {
+                    return Ok("No open report matched.".to_owned());
+                }
+                // They are closed: a failure to name them is not the step's.
+                let list = async {
+                    let access = QueueAccess::for_caller(pool, did, role).await?;
+                    report_list(&mut *pool.acquire().await?, &access, &ids).await
+                };
+                Ok(list.await.map_or_else(
+                    |_| "Closed the reports.".to_owned(),
+                    |list| format!("Closed reports: {list}."),
+                ))
             }
             Op::Verify(account) => {
                 let (v, item) = verifiable(self.verification.as_deref(), role, account).await?;
