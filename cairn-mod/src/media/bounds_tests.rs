@@ -12,8 +12,8 @@ use url::Url;
 use super::facts::{self, Row, clear_refs, refusal_from_row};
 use super::fetch::{Bounds, FAILURE_HEADER, TAIL};
 use super::fetch_tests::{
-    Behaviour, DID, Got, assert_same, cid_of, config, counts_when, fetch, fetcher, front, stub,
-    until, video,
+    Behaviour, DID, Got, Stub, assert_same, cid_of, config, counts_when, fetch, fetcher, front,
+    stub, until, video,
 };
 use super::kind::tests::png;
 use super::limits::Limits;
@@ -710,6 +710,48 @@ async fn a_blob_check_mismatch_records_no_size_and_tries_the_next_source(pool: P
     assert!(r.last_failure.is_none());
     // A worker check never enters the view failure memory.
     assert!(f.memory().failed(&(DID.to_owned(), c, 1)).is_none());
+}
+
+/// The check follows a source's redirect as a view does, and a 400 behind
+/// one is not taken as proof that the blob is gone.
+#[crate::testing::cairn_test]
+async fn a_blob_check_follows_a_redirect(pool: PgPool) {
+    use axum::http::{StatusCode, header};
+    use axum::response::IntoResponse as _;
+    let v = video(300_000);
+    let c = cid_of(&v);
+    let store = stub(Behaviour::serving(v.clone())).await;
+    let to = format!("http://{}/b", store.addr);
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let source = Stub {
+        addr: listener.local_addr().unwrap(),
+        ..store.clone()
+    };
+    tokio::spawn(async move {
+        let app = axum::Router::new().fallback(move || {
+            let to = to.clone();
+            async move { (StatusCode::FOUND, [(header::LOCATION, to)]).into_response() }
+        });
+        let _ = axum::serve(listener, app).await;
+    });
+    sqlx::query("INSERT INTO subject_blob (did, cid) VALUES ($1, $2)")
+        .bind(DID)
+        .bind(c.canonical())
+        .execute(&pool)
+        .await
+        .unwrap();
+    for (code, failure) in [(Some(400), Some("unavailable")), (None, None)] {
+        store.set(|b| b.status = code);
+        sqlx::query("UPDATE subject_blob SET last_failed_at = NULL, last_failure = NULL")
+            .execute(&pool)
+            .await
+            .unwrap();
+        let f = fetcher(&pool, config(&[&source]), &[], Bounds::default());
+        assert_eq!(f.blob_check_pass().await.unwrap(), 1);
+        let r = row(&pool, &c).await.unwrap();
+        assert_eq!(r.last_failure.as_deref(), failure);
+        assert_eq!(r.byte_size, code.is_none().then_some(300_000));
+    }
 }
 
 /// Blobs that stay under cairn's own takedown, more than a pass takes, hold
