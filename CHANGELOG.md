@@ -5,6 +5,54 @@ All notable changes to this project are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## 0.3.3 - 2026-12-31
+
+A security and privacy release: **update as soon as you can**, above all if
+your cairn moderates kryphocron or Umbrae posts.
+
+There is one database migration, and it runs in moments. After the start,
+cairn works through the reports it already has; until it reaches one, that
+report's kryphocron or Umbrae post shows as closed.
+
+### Security
+
+- **A kryphocron or Umbrae post opens to moderators only when it is
+  reported.** Any team member could open one nobody had reported, by going to
+  its page or through a report on its author's account, and could follow
+  quotes and replies out from a reported one. Now a report opens the
+  reported post and the posts above it in its thread, whoever wrote them, so
+  you can read what it answered. Everything else stays closed on every
+  screen, in media and in the API, and cairn doesn't fetch it unless you
+  label it or take it down. See
+  [Moderating](docs/moderating.md#kryphocron-and-umbrae-posts).
+- **Looking up account details at a PDS needs `privacy.view`.** With a PDS
+  connected (`[[enforcement.pds]]`), any team member could read what it tells
+  its moderators about an account: email addresses, account history and IP
+  matches. This was through the API only, never on cairn's own screens.
+- **No one can hand a setting to a role above their own.** Any member could
+  give a setting that had no manager role, or a new one, to a higher role,
+  and so lock others out of changing it. A setting is now also checked again
+  as it is written, in case someone else changed it in between.
+
+### Changed
+
+- **Cases on kryphocron and Umbrae posts show the thread above**, up to 50
+  posts, ten at a time. It was two.
+- **Labels and takedowns still work on a closed post.** Sending a closed post
+  to an outside review service doesn't, since that would share its images.
+- Copies cairn stored before this release stay in the database, closed unless
+  a report opens them.
+- **Check your custom roles**: one without `privacy.view` can no longer make
+  the account lookups above. The built-in admin and moderator roles have it.
+- **cairn-mod is no longer published on crates.io**: it's a server, not a
+  library. Use the container image, or build it from source
+  ([Running cairn](docs/running.md#building-from-source)).
+
+### Removed
+
+- The lists of an account's kryphocron posts, and of the replies to and quotes
+  of a kryphocron or Umbrae post.
+
 ## 0.3.2 - 2026-12-30
 
 A security release: **update as soon as you can.** It closes everything a
