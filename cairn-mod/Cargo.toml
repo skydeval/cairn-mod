@@ -3,6 +3,8 @@ name = "cairn-mod"
 version = "0.3.2"
 edition = "2024"
 rust-version = "1.90"
+# A server, not a library: it is released as a container image.
+publish = false
 license = "MIT OR Apache-2.0"
 description = "A moderation platform for the AT Protocol: many labelers in one instance, across public, kryphocron and Umbrae content"
 repository = "https://github.com/skydeval/cairn-mod"

@@ -1,8 +1,7 @@
 # cairn-mod
 
-[![crates.io](https://img.shields.io/crates/v/cairn-mod.svg)](https://crates.io/crates/cairn-mod)
 [![image](https://github.com/skydeval/cairn-mod/actions/workflows/image.yml/badge.svg)](https://github.com/skydeval/cairn-mod/pkgs/container/cairn-mod)
-[![license](https://img.shields.io/crates/l/cairn-mod.svg)](#license)
+[![license](https://img.shields.io/badge/license-MIT%20OR%20Apache--2.0-blue.svg)](#license)
 [![MSRV](https://img.shields.io/badge/MSRV-1.90-blue.svg)](https://blog.rust-lang.org/)
 
 cairn-mod is a moderation platform for the AT Protocol, written in Rust.

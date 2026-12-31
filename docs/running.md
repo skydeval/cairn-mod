@@ -254,13 +254,19 @@ A `config/cairn.toml` wins over the wizard's file from the next
 `docker compose up -d --force-recreate cairn`. Its key paths still point
 into the `cairn-config` volume, which is fine: leave them.
 
-### Installing with cargo
+### Building from source
 
-Without Docker, install the `cairn` binary from crates.io:
+Without Docker, build the `cairn` binary from a release's source (Rust 1.90
+or newer):
 
 ```sh
-cargo install cairn-mod --locked
+git clone https://github.com/skydeval/cairn-mod
+cd cairn-mod/cairn-mod
+git checkout v0.3.3   # the release you want
+cargo build --release --locked --bin cairn
 ```
+
+The binary is `target/release/cairn`.
 
 You then run Postgres and a proxy yourself, and configure cairn by file
 (below).
@@ -728,11 +734,11 @@ oauth_key_path = "/etc/cairn/oauth.key"
 Umbrae is an optional layer: labelers and posts that only a group's or
 community's members can see ([Labelers](labelers.md#the-umbrae-layer) explains it). It
 is a cargo feature, `umbrae`. The published image is built with it; it
-stays off until `[umbrae] enabled = true` is set. With cargo, add it at
-install time:
+stays off until `[umbrae] enabled = true` is set. From source, add
+it to the build:
 
 ```sh
-cargo install cairn-mod --locked --features umbrae
+cargo build --release --locked --bin cairn --features umbrae
 ```
 
 A build without the feature has no Umbrae support:

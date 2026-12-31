@@ -1,8 +1,8 @@
 //! cairn-mod: a moderation platform for the AT Protocol.
 //!
-//! This crate is an application, not a library meant for reuse: install the
-//! `cairn` binary (`cargo install cairn-mod`) or use the container image, and
-//! see the README for setup. The modules below are documented for
+//! This crate is an application, not a library meant for reuse: use the
+//! container image or build the `cairn` binary from source, and see the README
+//! for setup. The modules below are documented for
 //! contributors; their API can change in any release.
 //!
 //! One binary, `cairn`, with the subcommands `serve`, `migrate`, `admin …`
