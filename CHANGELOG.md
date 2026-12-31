@@ -71,7 +71,7 @@ backup you made before upgrading. See
   answers with a redirect, cairn follows it, so the media shows and can be
   diverted. At most 5 redirects, to https names at public addresses only, and
   nothing secret is sent along.
-- **Fixed:** the stock UI's activity-type filter on a moderator's history
+- The stock UI's activity-type filter on a moderator's history
   found no moderation events.
 
 ### Changed
@@ -102,6 +102,22 @@ backup you made before upgrading. See
   name an Umbrae post** on a public labeler, as other notes already can't.
 - **Closing many reports at once is faster**, and holds up other moderation
   actions for less time.
+
+### Fixed
+
+- **An appeal of something from before the inbox's start date** is accepted and
+  answered. It used to be saved and then answered with an error. The start date
+  only limits what the inbox shows.
+- **Appeals are always accepted**, even when the labeler's list of report
+  reasons leaves the appeal reasons out.
+- **Automatic language tags** go only on the record types your configuration
+  lists, and never on chat messages or conversations.
+- **Muting a reporter for 0 hours is permanent**, and shows as permanent.
+- **The verification listener misses nothing after an outage.** It saves its
+  position from the start and reads a little again when it reconnects.
+- **`queryStatuses` gives an account's real hosting status**, and its hosting
+  filters work.
+- **Gallery posts show their pictures.**
 
 ## 0.3.4 - 2026-12-31
 
