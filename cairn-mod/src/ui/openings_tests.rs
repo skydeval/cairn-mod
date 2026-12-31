@@ -352,6 +352,85 @@ async fn a_list_logs_a_post_only_when_its_layout_draws_it(pool: PgPool) {
     }
 }
 
+/// A reported Umbrae repost draws the post it reposts: the entry is that
+/// post's, `case` on a case's screen and `list` in a list, never the repost's.
+#[cfg(feature = "umbrae")]
+#[crate::testing::cairn_test]
+async fn a_repost_logs_the_post_it_shows(pool: PgPool) {
+    let e = env(&pool).await;
+    let m = sign_in(&pool, MODERATOR, Role::Moderator).await;
+    sign_in(&pool, TRIAGE, Role::Triage).await;
+    let umbrae = |who: &str, collection: &str, rkey: &str| {
+        format!("at:space/{OWNER}/tools.umbrae.space/3kgroupaaaaa2/{who}/{collection}/{rkey}")
+    };
+    let post = umbrae(AUTHOR, "tools.umbrae.post", "3kpostaaaaaa2");
+    let repost = umbrae(MODERATOR, "tools.umbrae.repost", "3kpostaaaaaa4");
+    let at = "2026-11-15T10:00:00.000Z";
+    let (cid, block) = stored(&json!({"$type": "tools.umbrae.post", "createdAt": at,
+        "langs": ["en"], "text": words("reposted")}));
+    let (repost_cid, repost_block) = stored(&json!({"$type": "tools.umbrae.repost",
+        "createdAt": at, "subject": {"uri": post, "cid": cid}}));
+    for (uri, did, cid, block) in [
+        (&post, AUTHOR, &cid, &block),
+        (&repost, MODERATOR, &repost_cid, &repost_block),
+    ] {
+        sqlx::query(
+            "INSERT INTO subject_snapshot
+                 (uri, did, cid, value_cbor, source, cid_source, provenance, e5_fallback,
+                  fetched_at, observed_at)
+             VALUES ($1, $2, $3, $4, 'prism_index', 'given', 'index', false,
+                     clock_timestamp(), clock_timestamp())",
+        )
+        .bind(uri)
+        .bind(did)
+        .bind(cid)
+        .bind(block)
+        .execute(&pool)
+        .await
+        .unwrap();
+    }
+    let event = file_report(&pool, &repost).await;
+    sqlx::query(
+        "INSERT INTO report (event_id, queue_id, is_muted, status, report_type, did, record_path,
+                             reporter_did, created_at, updated_at)
+         VALUES ($1, -1, false, 'open', 'tools.ozone.report.defs#reasonOther', $2, $3, $4,
+                 clock_timestamp(), clock_timestamp())",
+    )
+    .bind(event)
+    .bind(MODERATOR)
+    .bind(&repost)
+    .bind(PUBLIC_REPORTER)
+    .execute(&pool)
+    .await
+    .unwrap();
+    climb(&pool).await;
+    type Screen<'a> = (&'a str, Vec<(&'a str, &'a str)>, &'a str);
+    let screens: [Screen<'_>; 6] = [
+        ("/ui/subject", vec![("subject", &repost)], "case"),
+        ("/ui/work/focus", vec![], "case"),
+        ("/ui/work/stack", vec![], "case"),
+        ("/ui/work/thumb", vec![], "case"),
+        ("/ui", vec![], "list"),
+        ("/ui/reports", vec![], "list"),
+    ];
+    for (path, query, how) in screens {
+        empty(&pool).await;
+        let (status, html) = e.get(&m.0, path, &query).await;
+        assert_eq!(status, 200, "{path}: {html}");
+        assert!(html.contains(&words("reposted")), "{path}: {html}");
+        assert_eq!(
+            rows(&pool, MODERATOR).await,
+            [(
+                "3kpostaaaaaa2".to_owned(),
+                how.to_owned(),
+                Some(event),
+                false
+            )],
+            "{path}"
+        );
+    }
+}
+
 /// A POST that loads a case draws nothing of it, so it logs nothing.
 #[crate::testing::cairn_test]
 async fn a_post_that_loads_a_case_logs_nothing(pool: PgPool) {

@@ -23,7 +23,7 @@
 //! refusal that needs no fetch is reached by a request that would be
 //! refused anyway. Refusals carry no body.
 //!
-//! The two guarded routes write the openings log's entry ([`log_opening`])
+//! The two guarded routes write the openings log's entry (`log_opening`)
 //! once the gate passed: the kryphocron route before it streams, the Umbrae
 //! route once it holds the checked bytes.
 //!

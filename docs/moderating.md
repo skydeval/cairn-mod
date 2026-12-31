@@ -400,12 +400,14 @@ opened, and a note. It never holds what the post says. How is one of:
 - **Case, report or subject page**: at most one entry an hour for the same
   member and post.
 - **List**: a list showed the start of the post, or its images. The log leaves
-  these out until you choose **Include lists**.
+  these out until you choose **Include lists**. Home refreshes itself, so an
+  open tab can add one while nobody is looking.
 - **Image or video**: a file opened by its own address.
 
 A list, image or video adds no entry when the member already has one for that
 post from the last 24 hours. The owner's own openings are recorded too. Public
-posts never are. If cairn can't write the entry, it doesn't show the post.
+posts never are. If cairn can't write the entry, the page answers with an
+error instead of showing the post.
 
 **What the log can't tell you:**
 

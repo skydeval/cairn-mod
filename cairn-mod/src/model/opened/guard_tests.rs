@@ -262,6 +262,15 @@ const DRAWERS: &[(&str, &[(&str, usize)])] = &[
             ("ui/work/thumb.rs", 1),
         ],
     ),
+    ("CaseView::summary", &[("ui/work/stack.rs", 1)]),
+    (
+        "scan_list(",
+        &[
+            ("ui/work/focus.rs", 3),
+            ("ui/work/stack.rs", 2),
+            ("ui/work/thread.rs", 1),
+        ],
+    ),
     (
         "CaseQueue::gather(",
         &[

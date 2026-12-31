@@ -9,8 +9,8 @@
 //! **When it is on.** While two or more people are on the moderation team,
 //! asked in the insert itself. Down to one, it stops and keeps what is there.
 //!
-//! **Repeats write nothing.** A `case` entry covers its post for [`CASE_HOURS`],
-//! and any entry covers a later `list` or `image` one for [`GLANCE_HOURS`]. Both
+//! **Repeats write nothing.** A `case` entry covers its post for `CASE_HOURS`,
+//! and any entry covers a later `list` or `image` one for `GLANCE_HOURS`. Both
 //! count from the entry's own time and never move.
 //!
 //! **The order.** An entry is written on the connection the screen holds,

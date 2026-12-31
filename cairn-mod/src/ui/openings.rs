@@ -139,7 +139,7 @@ pub struct OpeningsForm {
     pub from: String,
     /// Through this day (UTC), or empty.
     pub to: String,
-    /// The entry the page starts after ([`cursor`]), or empty.
+    /// The entry the page starts after (`cursor`), or empty.
     pub before: String,
     /// An export's format: `csv` or `json`.
     pub format: String,

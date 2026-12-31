@@ -281,7 +281,7 @@ pub struct CaseSummary {
     pub oldest_at: DateTime<Utc>,
     /// The first [`MEDIA_SHOWN`] images and videos, veiled.
     pub media: Vec<MediaRef>,
-    /// The post the excerpt and media are from ([`content`]); none when the
+    /// The post the excerpt and media are from (`content`); none when the
     /// excerpt is a note.
     pub post: Option<String>,
     /// Restricted media (never sent before reveal): always false here.
