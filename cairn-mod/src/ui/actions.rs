@@ -362,11 +362,16 @@ pub struct LabelChoice {
 
 /// What the box on an acknowledge or takedown says where it closes reports: on
 /// an account, on a public labeler ([`crate::model::reports::action`]).
-pub const CASCADE_CLOSES: &str = "Also close the account's open reports and acknowledge its \
-     records and chats. Assigned, escalated and claimed reports stay open.";
+pub const CASCADE_CLOSES: &str = "Also close the account's open reports, and those on its \
+     posts and chats, appeals included, and acknowledge its records and chats. Assigned, escalated \
+     and claimed reports stay open.";
 /// What it says elsewhere, where it closes none.
 pub const CASCADE_ACKNOWLEDGES: &str =
     "Also acknowledge the account's records. Its reports stay open.";
+
+/// What it adds on a chat subject's report, whose event can be the account's.
+pub const CASCADE_APPLIED: &str = "With \"Apply to the account\", the account's open reports \
+     close too, and those on its posts and chats, appeals included.";
 
 /// Everything the action panels show; plain data.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]

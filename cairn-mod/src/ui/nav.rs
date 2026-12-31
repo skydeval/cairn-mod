@@ -133,6 +133,26 @@ pub fn with_outcome(to: &str, word: &str) -> String {
     }
 }
 
+/// The outcome word for an action that also closed `n` other reports.
+#[must_use]
+pub fn others_closed(n: usize) -> String {
+    format!("{OTHERS_CLOSED}{n}")
+}
+
+const OTHERS_CLOSED: &str = "others-closed-";
+
+/// The sentence of an [`others_closed`] word, or empty.
+fn others_words(word: &str) -> String {
+    match word
+        .strip_prefix(OTHERS_CLOSED)
+        .and_then(|n| n.parse::<u32>().ok())
+    {
+        Some(1) => "Done. 1 other report closed as no action.".to_owned(),
+        Some(n) => format!("Done. {n} other reports closed as no action."),
+        None => String::new(),
+    }
+}
+
 /// What [`scope`] reads from the request.
 #[derive(Debug, Clone, Default)]
 struct Here {
@@ -141,7 +161,7 @@ struct Here {
     /// The `Referer`'s path and query, same origin, checked.
     referer: Option<String>,
     /// The query's `outcome` sentence, or empty.
-    outcome: &'static str,
+    outcome: String,
     /// The query's `outcome` word, when it is a known one; else empty.
     outcome_word: &'static str,
     /// The query's `layer` ([`super::layer`]), or empty.
@@ -167,7 +187,7 @@ impl Here {
                     here.return_to = return_to(&v).map(str::to_owned);
                 } else if k == OUTCOME {
                     let known = OUTCOMES.iter().find(|(w, _)| *w == v);
-                    here.outcome = known.map_or("", |(_, s)| s);
+                    here.outcome = known.map_or_else(|| others_words(&v), |(_, s)| (*s).to_owned());
                     here.outcome_word = known.map_or("", |(w, _)| w);
                 } else if k == super::layer::PARAM {
                     here.layer = v.into_owned();
@@ -212,8 +232,8 @@ pub async fn scope(req: Request, next: Next) -> Response {
 /// The notice for the request's `?outcome=` word, or empty (an unknown word,
 /// or none).
 #[must_use]
-pub fn outcome() -> &'static str {
-    HERE.try_with(|h| h.outcome).unwrap_or_default()
+pub fn outcome() -> String {
+    HERE.try_with(|h| h.outcome.clone()).unwrap_or_default()
 }
 
 /// The request's `?outcome=` word when it is a known one, or empty: what a

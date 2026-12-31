@@ -798,10 +798,10 @@ p.entries-summary { margin: 0.25rem 0 0.5rem; }
    handle on each row, and the arrow buttons only without script. The drop
    line takes no room, so rows do not shift under the pointer. */
 .sort-handle, .sort-only { display: none; }
-/* The moment of a video a reporter pointed at (moment-1.js, which marks
-   <html> moment-js): the button shows where there is a video to move. */
+/* The moment of a video a reporter pointed at: moment-2.js marks a button
+   has-video while the reported version's own video is on the page. */
 .video-moment .moment-jump { display: none; }
-html.moment-js:has(main video) .video-moment .moment-jump { display: inline-flex; }
+.video-moment .moment-jump.has-video { display: inline-flex; }
 html.sort-js .sort-handle { display: inline-flex; }
 html.sort-js .sort-only { display: block; }
 html.sort-js .sort-fallback { display: none; }
@@ -813,7 +813,7 @@ button.sort-handle svg { display: block; }
 .sort-held { outline: 2px solid var(--accent); outline-offset: -2px; }
 .sort-indicator { list-style: none; height: 0; padding: 0 !important; margin: -1.5px 0; border: 0 !important; border-top: 3px solid var(--accent) !important; border-radius: 2px; pointer-events: none; }
 .sort-busy { opacity: 0.75; }
-.sort-live { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); clip-path: inset(50%); white-space: nowrap; }
+.sort-live, .closing-said { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); clip-path: inset(50%); white-space: nowrap; }
 p.sort-help { margin: 0.25rem 0 0.5rem; font-size: 0.85rem; }
 /* The Reasons tab: one section per group, in its order. */
 .reason-group { margin: 0 0 0.75rem; }

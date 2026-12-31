@@ -833,6 +833,11 @@ pub fn event_line(r: &EventRow, privacy: Privacy) -> EventLine {
         None => {}
     }
     detail.extend(age_assurance_detail(r));
+    let subject = r.key.view_subject(&r.meta).to_param();
+    let moment = (r.action == "modEventReport")
+        .then(|| super::moment::Moment::of(r.mod_tool.as_deref(), r.mod_tool_json.as_ref()))
+        .flatten()
+        .map(|m| m.of_version(Some(&subject), r.subject_cid.as_deref()));
     EventLine {
         id: r.id,
         at: when(Some(r.created_at)),
@@ -845,14 +850,12 @@ pub fn event_line(r: &EventRow, privacy: Privacy) -> EventLine {
         at_short: r.created_at.format("%b %-d, %H:%M").to_string(),
         changes: changes(r),
         client: r.from_client == Some(true),
-        subject: r.key.view_subject(&r.meta).to_param(),
+        subject,
         by: r.created_by.clone(),
         reason: r.report_type.clone().unwrap_or_default(),
         detail: detail.join(" "),
         comment: r.comment.clone().unwrap_or_default(),
-        moment: (r.action == "modEventReport")
-            .then(|| super::moment::Moment::of(r.mod_tool.as_deref(), r.mod_tool_json.as_ref()))
-            .flatten(),
+        moment,
         batch: batch_link(r.mod_tool.as_deref()),
         email: email_line(r, privacy),
         cdn: Vec::new(),

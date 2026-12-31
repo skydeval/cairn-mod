@@ -3,6 +3,22 @@
 
 use super::*;
 
+/// How many other reports closed is said where the next case opens.
+#[test]
+fn the_others_closed_are_counted() {
+    let words = |w: &str| others_words(w);
+    assert_eq!(
+        words(&others_closed(1)),
+        "Done. 1 other report closed as no action."
+    );
+    assert_eq!(
+        words(&others_closed(3)),
+        "Done. 3 other reports closed as no action."
+    );
+    assert_eq!(words("others-closed-<b>"), "");
+    assert_eq!(words("done"), "");
+}
+
 /// Only a path on cairn's own UI passes; everything that could leave the
 /// site, or climb out of `/ui`, does not.
 #[test]

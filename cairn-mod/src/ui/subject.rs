@@ -218,6 +218,9 @@ pub struct VersionLine {
     /// A public (`app.bsky.*`) version's media, through cairn's public path;
     /// a kryphocron post's show on its Post card.
     pub media: Vec<crate::media::kryphocron::MediaItem>,
+    /// The name of its video ([`super::moment::video_key`]), or empty when it
+    /// has none or more than one.
+    pub video: String,
 }
 
 /// The media of a stored public version: every blob ref, served from
@@ -961,7 +964,13 @@ async fn record_parts(
                 .await?;
             }
         }
+        let one_video = media.iter().filter(|m| m.kind == "video").count() == 1;
         v.versions.push(VersionLine {
+            video: if one_video {
+                super::moment::video_key(uri, &cid)
+            } else {
+                String::new()
+            },
             media,
             reported: reported.contains(&cid),
             cid,

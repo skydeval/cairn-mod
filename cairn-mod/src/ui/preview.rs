@@ -221,6 +221,8 @@ pub struct Author {
 /// One version of a record, as a client shows it.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct PostCard {
+    /// The record's URI.
+    pub uri: String,
     /// The version's CID.
     pub cid: String,
     /// `createdAt` as the record gives it, or empty.
@@ -265,6 +267,13 @@ pub struct PostCard {
 }
 
 impl PostCard {
+    /// The name of its video, which a reported moment asks for
+    /// ([`super::moment`]).
+    #[must_use]
+    pub fn video_key(&self) -> String {
+        super::moment::video_key(&self.uri, &self.cid)
+    }
+
     /// It draws the record's own content: it decoded, and is no repost.
     #[must_use]
     pub fn draws(&self) -> bool {
@@ -957,6 +966,7 @@ async fn card(
     let did = author_of(uri);
     let collection = collection_of(uri);
     let mut c = PostCard {
+        uri: uri.to_owned(),
         cid: cid.to_owned(),
         kryphocron: compat::is_kryphocron_collection(collection),
         umbrae: is_umbrae_uri(uri),

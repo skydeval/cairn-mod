@@ -10,11 +10,12 @@
 <input type="hidden" name="action" value="{{ action }}">{% endmacro %}
 {% macro drawer(id, title, hint) %}<details class="drawer" id="drawer-{{ id }}"><summary><span class="drawer-title">{{ title }}</span><span class="drawer-hint">{{ hint }}</span></summary>{% endmacro %}
 {% macro comment_input() %}<label>Comment <textarea name="comment"></textarea></label>{% endmacro %}
-{% macro report_fields(status, scope) %}{% call report_fields_by(status, scope, false) %}{% endmacro %}
+{% macro cascade_box() %}<label><input type="checkbox" name="cascade"> {{ panel.cascade_words() }}{% if let Some(rp) = report %}{% if rp.not_account && panel.account_too %} {{ crate::ui::actions::CASCADE_APPLIED }}{% endif %}{% endif %}</label>{% endmacro %}
+{% macro report_fields(status, scope) %}{% call report_fields_by(status, scope, "") %}{% endmacro %}
 {% macro report_fields_by(status, scope, settings) %}{% match report %}{% when Some with (rp) %}<input type="hidden" name="back" value="{{ rp.back }}">
 {% if rp.not_account && panel.account_too %}<label><input type="checkbox" name="apply_account"> Apply to the account</label>{% endif %}
-{% if status %}{% if settings && !rp.closing_url.is_empty() %}<div class="closing-fields" hx-get="{{ rp.closing_url }}" hx-trigger="load, change delay:100ms from:closest form" hx-include="closest form" hx-params="action,duration,duration_custom,policy,apply_account,closing_key" hx-target="this" hx-swap="innerHTML">{% endif %}<label>Reports <select name="scope"><option value="this"{% if scope == "this" %} selected{% endif %}>this report</option><option value="all"{% if scope == "all" %} selected{% endif %}>all eligible reports on the subject</option><option value="types"{% if scope == "types" %} selected{% endif %}>reports of these types</option></select></label>
-<label>Types <input name="types" value="{{ rp.types }}"></label>{% if settings && !rp.closing_url.is_empty() %}</div>{% endif %}
+{% if status %}{% if !settings.is_empty() && !rp.closing_url.is_empty() %}<div class="closing-fields" hx-get="{{ rp.closing_url }}" hx-trigger="load, change delay:100ms from:closest form, closing-changed from:closest form" hx-include="closest form" hx-params="action,duration,duration_custom,policy,apply_account,closing_key" hx-target="this" hx-swap="innerHTML">{% endif %}<label>Reports <select name="scope"><option value="this"{% if scope == "this" %} selected{% endif %}>this report</option><option value="all"{% if scope == "all" %} selected{% endif %}>all eligible reports on the subject, appeals included</option><option value="types"{% if scope == "types" %} selected{% endif %}>reports of these types</option></select></label>
+<label>Types <input name="types" value="{{ rp.types }}"></label>{% if !settings.is_empty() && !rp.closing_url.is_empty() %}</div><p class="closing-said" id="closing-said-{{ settings }}" aria-live="polite"></p>{% endif %}
 <label>Note to the reporter <textarea name="reporter_note"></textarea></label>
 {% if !rp.reporter_warning.is_empty() %}<p class="reporter-note-warning">{{ rp.reporter_warning }}</p>{% endif %}{% endif %}
 {% when None %}{% endmatch %}{% endmacro %}
@@ -25,7 +26,7 @@
 <div class="drawers">
 {% if panel.may("modEventAcknowledge") %}{% call drawer("acknowledge", "Acknowledge", "Mark the subject reviewed, changing nothing else.") %}<form method="post" action="{% call target() %}" class="action-acknowledge" hx-post="{% call target() %}">{% call hidden("modEventAcknowledge") %}
 {% call comment_input() %}
-{% if !panel.is_record %}<label><input type="checkbox" name="cascade"> {{ panel.cascade_words() }}</label>{% endif %}
+{% if !panel.is_record %}{% call cascade_box() %}{% endif %}
 {% call report_fields(true, "this") %}<button>Acknowledge</button></form></details>{% endif %}
 {% if panel.may("modEventEscalate") %}{% call drawer("escalate", "Escalate", "Flag the subject for a closer look by the team.") %}<form method="post" action="{% call target() %}" class="action-escalate" hx-post="{% call target() %}">{% call hidden("modEventEscalate") %}
 {% call comment_input() %}{% call report_fields(true, "this") %}<button>Escalate</button></form></details>{% endif %}
@@ -67,7 +68,7 @@
 <p class="muted audience-note">A label replaces the value's last label for everyone: choosing an audience for a value already applied to every member, or the reverse, changes who sees it.</p>{% endif %}
 {% for b in panel.blob_choices %}<label><input type="checkbox" name="blob" value="{{ b.cid }}"> {{ b.cid }}{% if b.gated %} (gated field){% endif %}</label>
 {% endfor %}{% if !panel.choice_warning.is_empty() %}<p class="gated-warning">{{ panel.choice_warning }}</p>{% endif %}
-{% call comment_input() %}{% call report_fields_by(true, "types", true) %}<button>Label</button></form></details>
+{% call comment_input() %}{% call report_fields_by(true, "types", "modEventLabel") %}<button>Label</button></form></details>
 {% endif %}
 {% if panel.can_mute %}
 {% call drawer("mute", "Mute", "Keep the subject's reports out of the queues for a while.") %}<form method="post" action="{% call target() %}" class="action-mute" hx-post="{% call target() %}">{% call hidden("modEventMute") %}
@@ -92,7 +93,7 @@
 {% call drawer("reverse", "Reverse takedown", panel.reverse_hint()) %}<form method="post" action="{% call target() %}" class="action-reverse" hx-post="{% call target() %}">{% call hidden("modEventReverseTakedown") %}
 {% for l in panel.reversal_preview %}<p class="strike-preview">{{ l }}</p>
 {% endfor %}{% if panel.scheduled_pending > 0 %}<label class="cancel-scheduled"><input type="checkbox" name="cancel_scheduled" checked> Also cancel {{ panel.scheduled_pending }} scheduled takedown(s) on this account, and reopen the reports they closed</label>
-{% endif %}{% call comment_input() %}{% call report_fields_by(true, "this", true) %}<button>Reverse takedown</button></form></details>
+{% endif %}{% call comment_input() %}{% call report_fields_by(true, "this", "modEventReverseTakedown") %}<button>Reverse takedown</button></form></details>
 {% else %}
 <details class="drawer danger" id="drawer-takedown"><summary><span class="drawer-title">Take down</span><span class="drawer-hint">{{ panel.takedown_hint() }}</span></summary><form method="post" action="{% call target() %}" class="action-takedown" hx-post="{% call target() %}">{% call hidden("modEventTakedown") %}
 {% if panel.is_record %}<p class="covers-media">{{ panel.covers_media }}</p>
@@ -103,7 +104,7 @@
 {% else %}{% if panel.suspension_url.is_empty() %}{% call duration_pick("takedown-duration", "Permanent") %}
 {% else %}<span class="duration-pick" hx-get="{{ panel.suspension_url }}" hx-trigger="change, input delay:300ms" hx-include="this" hx-target="#suspension-warning" hx-swap="innerHTML">{% call duration_pick("takedown-duration", "Permanent") %}</span>
 <div id="suspension-warning"></div>
-{% endif %}<label><input type="checkbox" name="cascade"> {{ panel.cascade_words() }}</label>{% endif %}
+{% endif %}{% call cascade_box() %}{% endif %}
 {% if !panel.policies.is_empty() || !panel.severities.is_empty() %}<div class="strike-pickers" hx-get="{{ panel.strike_url }}" hx-trigger="change" hx-include="this" hx-target="find .strike-preview-slot" hx-swap="innerHTML">
 {% if !panel.policies.is_empty() %}<label>Policy <select name="policy" required><option value="">pick one</option>{% for p in panel.policies %}<option value="{{ p }}">{{ p }}</option>{% endfor %}</select></label>{% endif %}
 {% if !panel.severities.is_empty() %}<label>Severity (sets the strikes) <select name="severity"><option value="">none</option>{% for s in panel.severities %}<option value="{{ s }}">{{ s }}</option>{% endfor %}</select></label>{% endif %}
@@ -112,7 +113,7 @@
 {% if !panel.auto_email_url.is_empty() %}<div class="auto-email-slot" hx-target="this" hx-get="{{ panel.auto_email_url }}" hx-trigger="change from:previous .strike-pickers" hx-include="previous .strike-pickers, #takedown-duration, #takedown-duration-custom" hx-swap="innerHTML"></div>{% endif %}{% endif %}
 {% if panel.push_choice %}<fieldset class="push-to"><legend>Push to</legend><input type="hidden" name="push_shown" value="1"><label><input type="checkbox" name="push" value="pds" checked> PDS</label> <label><input type="checkbox" name="push" value="appview" checked> AppView</label></fieldset>{% endif %}
 {% if !panel.cdn_note.is_empty() %}<p class="cdn-note">{{ panel.cdn_note }}</p>{% endif %}
-{% call comment_input() %}{% call report_fields_by(true, "types", true) %}<button class="danger">Take down</button></form></details>
+{% call comment_input() %}{% call report_fields_by(true, "types", "modEventTakedown") %}<button class="danger">Take down</button></form></details>
 {% endif %}{% endif %}
 {% if panel.revoke_credentials %}<details class="drawer danger" id="drawer-revoke-credentials"><summary><span class="drawer-title">Revoke credentials</span><span class="drawer-hint">End the account's sessions at its PDS.</span></summary><form method="post" action="/ui/subject/action" class="action-revoke-credentials" hx-post="/ui/subject/action">{% call hidden("revokeAccountCredentialsEvent") %}
 <p class="action-confirm">{{ crate::ui::actions::REVOKE_CONFIRM }}</p>

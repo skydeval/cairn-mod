@@ -1090,6 +1090,7 @@ async fn run_chunk(
         let Ok(scheduling) = Scheduling::parse(&scheduling) else {
             return Ok(Err("Pick when the takedown runs."));
         };
+        let closing = report_action.is_some();
         let req = Request {
             subjects: chunk.to_vec(),
             action,
@@ -1098,16 +1099,15 @@ async fn run_chunk(
         };
         return Ok(Ok(match svc.schedule(b.labeler, member, req).await {
             Ok(out) => {
-                let mut v: Vec<Outcome> = out
-                    .succeeded
-                    .iter()
-                    .map(|s| Outcome {
-                        resend: Vec::new(),
-                        subject: s.clone(),
-                        ok: true,
-                        text: "scheduled".to_owned(),
-                    })
-                    .collect();
+                let mut v = Vec::new();
+                for s in &out.succeeded {
+                    let text = if closing {
+                        scheduled_text(&st.pool, b.labeler, s).await
+                    } else {
+                        "scheduled".to_owned()
+                    };
+                    v.push(Outcome::new(s.clone(), true, text));
+                }
                 v.extend(out.failed.iter().map(|x| Outcome {
                     resend: Vec::new(),
                     subject: x.subject.clone(),
@@ -1151,6 +1151,28 @@ async fn run_chunk(
     Ok(Ok(outcomes.into_iter().collect::<Result<Vec<_>, _>>()?))
 }
 
+/// What a schedule of `did` that closes reports says: how many it closed. It
+/// is made whether or not they can be counted.
+async fn scheduled_text(pool: &PgPool, labeler_id: i64, did: &str) -> String {
+    let count = async {
+        let Some(row) = crate::model::scheduled::pending_for(pool, labeler_id, did).await? else {
+            return Ok(None);
+        };
+        let mut c = pool.acquire().await?;
+        let closed = crate::model::reports::scheduled::closed_by(&mut c, row.id).await?;
+        Ok::<_, sqlx::Error>(Some(closed.len()))
+    };
+    match count.await {
+        Ok(Some(1)) => "scheduled; 1 report closed".to_owned(),
+        Ok(Some(n)) => format!("scheduled; {n} reports closed"),
+        Ok(None) => "scheduled".to_owned(),
+        Err(e) => {
+            tracing::warn!(event = "scheduled_closures_uncounted", error = %e);
+            "scheduled; its closed reports could not be counted".to_owned()
+        }
+    }
+}
+
 /// The reports a form closes with a scheduled takedown, when it is made
 /// (`close`: empty or `none`, `all`, or `types` with `close_types`; and
 /// `close_note` to their reporters): the accounts' own, never an appeal, as
@@ -1173,6 +1195,14 @@ fn closing(f: &Fields) -> Result<Option<ReportActionSpec>, &'static str> {
             return Err(
                 "An appeal is answered on its own report: take its reason out of the list.",
             );
+        }
+        "types"
+            if !types
+                .iter()
+                .all(|t| crate::model::report_closure::is_reason_id(t)) =>
+        {
+            return Err("Write each reason as its full ID, such as \
+                 tools.ozone.report.defs#reasonMisleadingSpam.");
         }
         "types" => spec.types = types,
         _ => return Err("Pick which reports close."),

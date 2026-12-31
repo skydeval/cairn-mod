@@ -459,6 +459,7 @@ async fn a_scheduled_takedown_closes_the_accounts_reports(pool: PgPool) {
         ("scheduled", "none", "", "hello"),
         ("scheduled", "types", "", ""),
         ("scheduled", "types", appeal, ""),
+        ("scheduled", "types", "spam", ""),
     ] {
         let (code, _) = send(mode, close, types, note).await;
         assert_eq!(code, 400, "{mode} {close} {types} {note}");
@@ -466,7 +467,10 @@ async fn a_scheduled_takedown_closes_the_accounts_reports(pool: PgPool) {
     assert!(closed().await.is_empty());
     let (code, body) = send("scheduled", "types", SPAM, "We acted.").await;
     assert_eq!(code, 200, "{body}");
-    assert!(body.contains("1 of 1 done"), "{body}");
+    assert!(
+        body.contains("1 of 1 done") && body.contains("scheduled; 1 report closed"),
+        "{body}"
+    );
     assert_eq!(closed().await, [spam]);
     let note: Option<String> = sqlx::query_scalar("SELECT action_note FROM report WHERE id = $1")
         .bind(spam)

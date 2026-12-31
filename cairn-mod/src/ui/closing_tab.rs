@@ -5,12 +5,16 @@
 //! `GET` shows them to every member; `?rule=N` opens rule N in the form. A
 //! post needs `settings`, and goes through [`crate::model::settings::upsert`]
 //! as `upsertOption` does. Each form says which version of the settings it
-//! was drawn from (`stamp`), so an edit never lands on a list someone else
-//! has changed.
+//! was drawn from (`stamp`), so an edit of a list someone else has changed
+//! since is refused. The check is made just before the write, so of two saves
+//! at the same moment the later one can still replace the earlier.
 //!
 //! What `global` holds beside its exclusions has no form here: it is kept as
 //! it is, and the page says it is there. A rule is saved with its own answer
-//! for everything the form shows.
+//! for what the form shows, except an empty list of reasons: the format has
+//! no way to say "none of my own" there, so the lists `global` holds
+//! (`actioned.types`, `no-actioned.reportTypes`) stand in for it, and the
+//! form's labels say so.
 
 use askama::Template;
 use axum::body::Bytes;
@@ -109,6 +113,11 @@ struct TabTemplate<'a> {
     /// `global` holds more than those.
     more_global: bool,
     form: Form,
+    /// The reasons every rule closes with the action when it lists none,
+    /// comma-separated, or empty.
+    shared_types: String,
+    /// The same for the other reports.
+    shared_only: String,
     /// The labeler's reasons: ID and name.
     known: Vec<(String, String)>,
 }
@@ -441,6 +450,20 @@ pub async fn configure(
                 ),
                 more_global: more.actioned.is_some()
                     || more.no_actioned.is_some_and(|n| n != NoActioned::default()),
+                shared_types: config
+                    .global
+                    .actioned
+                    .as_ref()
+                    .and_then(|a| a.types.as_ref())
+                    .map(|v| v.join(", "))
+                    .unwrap_or_default(),
+                shared_only: config
+                    .global
+                    .no_actioned
+                    .as_ref()
+                    .and_then(|n| n.report_types.as_ref())
+                    .map(|v| v.join(", "))
+                    .unwrap_or_default(),
                 form: form(&config, q.rule.parse().unwrap_or(0), policies),
                 known,
             },

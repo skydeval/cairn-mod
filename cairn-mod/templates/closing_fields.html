@@ -2,7 +2,9 @@
 <p class="hint">Filled in from your labeler's report closing settings. You can change it.</p>
 {% endif %}<label>Reports <select name="scope">{% for s in scopes %}<option value="{{ s.0 }}"{% if s.2 %} selected{% endif %}>{{ s.1 }}</option>{% endfor %}</select></label>
 <label>Types <input name="types" value="{{ types }}"></label>
-{% if !reach.is_empty() %}<p class="hint">Reports of these types close on {{ reach }}. This report closes too.</p>{% endif %}
-{% if others %}<label><input type="checkbox" name="close_others" checked> Then close the other eligible reports on {% if all_owned %}the account and everything it owns{% else if on_account %}the account{% else %}this subject{% endif %} as no action</label>
-<p class="hint">Only with "this report" or "reports of these types". Assigned, escalated and claimed reports stay open, and so do appeals{% if !never.is_empty() %} and the reasons your labeler leaves out{% endif %}.</p>
-{% if !never.is_empty() %}<details><summary>Reasons left out</summary><ul>{% for r in never %}<li><code>{{ r }}</code></li>{% endfor %}</ul></details>{% endif %}{% endif %}
+{% if !reach.is_empty() %}<p class="hint closing-reach">"Reports of these types" closes the ones on {{ reach }}, and this report.{% if !only_this.is_empty() %} Other reports on {{ only_this }} stay open.{% endif %}</p>{% endif %}
+{% if !others_on.is_empty() %}<label><input type="checkbox" name="close_others" checked> Then close other eligible reports on {{ others_on }} as no action</label>
+<details class="closing-reasons"{% if reasons.len() <= LISTED_OPEN %} open{% endif %}><summary>Only for these reasons ({{ reasons.len() }})</summary><ul>{% for r in reasons %}<li><code>{{ r }}</code></li>{% endfor %}</ul></details>
+<p class="hint">With "reports of these types", the reasons under Types are left out of this. Other reports for this report's own reason (<code>{{ own }}</code>) are never closed as no action. Nor are appeals, or assigned, escalated and claimed reports: they stay open. It does nothing with "all eligible reports" or "keep every report open".</p>
+{% if !never.is_empty() %}<details><summary>Reasons your labeler leaves open</summary><ul>{% for r in never %}<li><code>{{ r }}</code></li>{% endfor %}</ul></details>{% endif %}{% endif %}
+<p id="closing-said-{{ form }}" hx-swap-oob="innerHTML">What this closes was filled in again.</p>

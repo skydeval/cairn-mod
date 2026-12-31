@@ -144,3 +144,28 @@ async fn an_unreadable_value_is_said(pool: PgPool) {
     assert_eq!(s, 200);
     assert!(html.contains("can't be read"), "{html}");
 }
+
+/// An emptied list falls back to the one every rule shares, and its label
+/// says so.
+#[crate::testing::cairn_test]
+async fn a_shared_list_is_named_where_a_rule_has_none(pool: PgPool) {
+    let e = env(&pool, false).await;
+    let a = signed_in_as(&pool, ADMIN, Role::Admin).await;
+    let (_, html) = e.get(PATH, &a).await;
+    assert!(
+        html.contains("(empty: the report's own)") && html.contains("(empty: every other)"),
+        "{html}"
+    );
+    let (s, _) = send(&e, &pool, &a, &[("op", "never"), ("never", "")]).await;
+    assert_eq!(s, 303);
+    sqlx::query("UPDATE setting SET value = $2 WHERE key = $1")
+        .bind(settings::REPORT_CLOSURE)
+        .bind(json!({"version": 1, "defaults": [], "global": {
+            "actioned": {"types": [SPAM]}, "no-actioned": {"reportTypes": [SPAM]}}}))
+        .execute(&pool)
+        .await
+        .unwrap();
+    let (_, html) = e.get(PATH, &a).await;
+    let shared = format!("(empty: the list shared by all rules, {SPAM})");
+    assert_eq!(html.matches(&shared).count(), 2, "{html}");
+}

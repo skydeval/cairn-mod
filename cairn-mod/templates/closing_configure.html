@@ -36,13 +36,13 @@
 <fieldset><legend>Reports closed with the action</legend>
 <label class="check"><input type="checkbox" name="actioned"{% if form.actioned %} checked{% endif %}> Close reports with the action</label>
 <p class="hint">Used for a takedown of a post or chat, and a permanent one of an account. Other actions keep the form's usual choice.</p>
-<label>Of these reasons, one per line (empty: the report's own) <textarea name="types" aria-describedby="closing-ids">{{ form.types }}</textarea></label>
+<label>Of these reasons, one per line (empty: {% if shared_types.is_empty() %}the report's own{% else %}the list shared by all rules, {{ shared_types }}{% endif %}) <textarea name="types" aria-describedby="closing-ids">{{ form.types }}</textarea></label>
 <fieldset><legend>For a permanent takedown of an account, on</legend>{% for k in form.kinds %}<label class="check"><input type="checkbox" name="kind" value="{{ k.0 }}"{% if k.2 %} checked{% endif %}> {{ k.1 }}</label>{% endfor %}</fieldset>
 </fieldset>
 <fieldset><legend>The other reports</legend>
 <label class="check"><input type="checkbox" name="others"{% if form.others %} checked{% endif %}> Close the other reports as no action</label>
 <label class="check"><input type="checkbox" name="all_owned"{% if form.all_owned %} checked{% endif %}> On everything the account owns (a permanent takedown of an account only)</label>
-<label>Only these reasons, one per line (empty: every other) <textarea name="only" aria-describedby="closing-ids">{{ form.only }}</textarea></label>
+<label>Only these reasons, one per line (empty: {% if shared_only.is_empty() %}every other{% else %}the list shared by all rules, {{ shared_only }}{% endif %}) <textarea name="only" aria-describedby="closing-ids">{{ form.only }}</textarea></label>
 <label>Never these reasons, one per line <textarea name="never" aria-describedby="closing-ids">{{ form.never }}</textarea></label>
 </fieldset>
 <button>{% if form.n > 0 %}Save rule {{ form.n }}{% else %}Add the rule{% endif %}</button></form></section>

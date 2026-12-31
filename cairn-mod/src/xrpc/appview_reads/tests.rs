@@ -669,6 +669,21 @@ async fn a_search_finds_public_posts_only(pool: PgPool) {
         KRYPHOCRON.to_owned(),
         format!("see {UMBRAE} now"),
         format!("url:{KRYPHOCRON}"),
+        UMBRAE.replacen("at:", "At:", 1),
+        UMBRAE.to_uppercase(),
+        KRYPHOCRON.replacen("at:", "AT:", 1),
+        KRYPHOCRON.to_uppercase(),
+        UMBRAE.replace(':', "%3A").replace('/', "%2F"),
+        KRYPHOCRON.replace(':', "%3a").replace('/', "%2f"),
+        KRYPHOCRON.replace(':', "%253A").replace('/', "%25252F"),
+        KRYPHOCRON.replace("at://", ""),
+        "TOOLS.kryphocron.feed.postPrivate/3k".to_owned(),
+        "author.example/tools.umbrae.post".to_owned(),
+        "see tools.umbrae.repost%2F3k".to_owned(),
+        "at://did:plc:authorzaaaaaaaaaaaaaaaaa/space/x/y".to_owned(),
+        "AT://did:plc:authorzaaaaaaaaaaaaaaaaa/Space/x/y".to_owned(),
+        "https://client.example/profile/a.example/ppost/3k".to_owned(),
+        "https://client.example/profile/a.example/HPOST/3k".to_owned(),
         String::new(),
         "a".repeat(MAX_SEARCH + 1),
     ] {
@@ -677,4 +692,36 @@ async fn a_search_finds_public_posts_only(pool: PgPool) {
     }
     assert_eq!(source.requests().len(), 1);
     assert_eq!(r.calls(), 0, "the other AppViews");
+    let cursor = search_posts(&r.state, "cats", Order::Top, Some(UMBRAE)).await;
+    assert_eq!(cursor.unwrap_err().status().as_u16(), 400);
+    assert_eq!(source.requests().len(), 1);
+    // Words alone name no post.
+    for q in [
+        "tools.umbrae.post",
+        "100%",
+        "50%off at:spacecraft",
+        "at: space",
+    ] {
+        assert!(!guarded_words(q), "{q}");
+    }
+
+    // An AppView that takes no search from cairn is not a passing fault.
+    let errors = [
+        (403, json!({"error": "Forbidden"})),
+        (501, json!({"error": "MethodNotImplemented"})),
+        (404, json!({"error": "XRPCNotSupported"})),
+        (500, json!({"error": "Oops"})),
+    ];
+    for (status, body) in errors {
+        source.script("GET", &path(SEARCH_POSTS), [Reply::json(status, &body)]);
+        let e = search_posts(&r.state, "cats", Order::Top, None)
+            .await
+            .unwrap_err();
+        assert_eq!(e.status().as_u16(), 502, "{status}");
+        assert_eq!(
+            e.body().error == SEARCH_NOT_ALLOWED,
+            status != 500,
+            "{status}"
+        );
+    }
 }

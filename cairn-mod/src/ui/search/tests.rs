@@ -47,6 +47,13 @@ impl UiService for Scripted {
             if q == "broken" {
                 return Err(XrpcError::internal());
             }
+            if q == "barred" {
+                return Err(XrpcError::new(
+                    StatusCode::BAD_GATEWAY,
+                    SEARCH_NOT_ALLOWED,
+                    None::<&str>,
+                ));
+            }
             Ok(Found {
                 posts: ["1", "2"]
                     .map(|k| FoundPost {
@@ -100,12 +107,24 @@ async fn found_posts_go_to_the_workspace(pool: PgPool) {
         .unwrap();
     assert!(raw.contains("cat") && !raw.contains("<b>"), "{raw}");
     assert!(
+        html.contains("author.example: <b>cat</b> 1\"")
+            && html.contains("author.example: <b>cat</b> 2\"")
+            && html.contains("Read from the AppView just now"),
+        "two posts, two names: {html}"
+    );
+    assert!(
         html.contains("cursor=c+2") && html.contains("Open the post"),
         "{html}"
     );
     let (s, html) = e.get("/ui/search?q=broken", &t).await;
     assert_eq!(s, 200);
     assert!(html.contains(UNREAD), "{html}");
+    assert!(!html.contains("Read from the AppView just now"), "{html}");
+    let (_, html) = e.get("/ui/search?q=barred", &t).await;
+    assert!(
+        html.contains(NOT_ALLOWED) && !html.contains(UNREAD),
+        "{html}"
+    );
 
     let one = format!("at://{DID}/app.bsky.feed.post/1");
     let two = format!("at://{DID}/app.bsky.feed.post/2");
