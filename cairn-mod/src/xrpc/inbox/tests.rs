@@ -155,7 +155,7 @@ pub(crate) fn account() -> Subject {
 }
 
 /// `getAccountStatus`: each standing from the account row, the
-/// epoch with no row, `expiresAt` during a running suspension only.
+/// epoch with no row, `expiresAt` for a suspension only, also past its end.
 #[crate::testing::cairn_test]
 async fn account_status(pool: PgPool) {
     let e = env(&pool).await;
@@ -197,16 +197,83 @@ async fn account_status(pool: PgPool) {
     .execute(&pool)
     .await
     .unwrap();
+    let ended: chrono::DateTime<chrono::Utc> = sqlx::query_scalar(
+        "SELECT suspend_until FROM moderation_subject_status WHERE did = $1 AND record_path = ''",
+    )
+    .bind(AUTHOR)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
     let v = get().await;
     assert_eq!(v["standing"], "atRisk");
-    assert!(v.get("expiresAt").is_none());
+    // Still a suspension, not a permanent takedown, until it is reversed.
+    let suspended = serde_json::json!({"state": "suspended", "expiresAt": time::serve(ended)});
+    assert_eq!(v["enforcement"], suspended);
+    assert_eq!(v["expiresAt"], time::serve(ended));
+    let (_, d) = e
+        .get(GET_ACTIONED_SUBJECT, &subject_q(AUTHOR), Some(&author))
+        .await;
+    assert_eq!(d["enforcement"]["state"], "suspended");
+    assert_eq!(d["enforcement"]["expiresAt"], time::serve(ended));
     write(
         &pool,
         &Event::new(EventType::ReverseTakedown, account(), MOD),
     )
     .await;
     write(&pool, &Event::new(EventType::Unmute, account(), MOD)).await;
-    assert_eq!(get().await["standing"], "good");
+    let v = get().await;
+    assert_eq!(v["standing"], "good");
+    assert_eq!(v["enforcement"], serde_json::json!({"state": "none"}));
+    // Strikes show as a yes or no, never as a count.
+    assert_eq!(v["hasActiveStrikes"], false);
+    sqlx::query(
+        "INSERT INTO account_strike (did, active_strike_count, total_strike_count)
+         VALUES ($1, 2, 2)",
+    )
+    .bind(AUTHOR)
+    .execute(&pool)
+    .await
+    .unwrap();
+    let v = get().await;
+    assert_eq!(v["hasActiveStrikes"], true);
+    assert_eq!(v["standing"], "good", "below every threshold");
+}
+
+/// An actioned account carries the handle and profile cairn has stored, and
+/// no `account` with neither.
+#[crate::testing::cairn_test]
+async fn an_account_shows_who_it_is(pool: PgPool) {
+    use serde_json::json;
+    let e = env(&pool).await;
+    let author = e.issuer(AUTHOR);
+    write(&pool, &Event::new(EventType::Takedown, account(), MOD)).await;
+    let get = || async {
+        e.get(GET_ACTIONED_SUBJECT, &subject_q(AUTHOR), Some(&author))
+            .await
+            .1
+    };
+    assert!(get().await.get("account").is_none());
+    let handle = |h: &'static str| {
+        sqlx::query(
+            "INSERT INTO stored_did_document (did, document, handle, resolved_at)
+             VALUES ($1, '{}', $2, clock_timestamp())
+             ON CONFLICT (did) DO UPDATE SET handle = EXCLUDED.handle",
+        )
+        .bind(AUTHOR)
+        .bind(h)
+        .execute(&pool)
+    };
+    handle("handle.invalid").await.unwrap();
+    assert!(get().await.get("account").is_none());
+    handle("author.example").await.unwrap();
+    assert_eq!(get().await["account"], json!({"handle": "author.example"}));
+    let profile = json!({"$type": "app.bsky.actor.profile", "displayName": "An author"});
+    let uri = format!("at://{AUTHOR}/app.bsky.actor.profile/self");
+    stored(&pool, &uri, &profile, true).await;
+    assert_eq!(
+        get().await["account"],
+        json!({"handle": "author.example", "profile": profile})
+    );
 }
 
 /// Expiry on the database clock with the host clock skewed.
@@ -1155,6 +1222,91 @@ async fn reporter_outcomes(pool: PgPool) {
     assert_eq!(v["reports"], json!([]));
     let (_, v) = e.get(LIST_REPORTS, "filter=resolved", Some(&r)).await;
     assert_eq!(v["reports"][0]["id"], id);
+}
+
+/// `getReport` says what is true now of the reported account and record; the
+/// list doesn't. A kryphocron post's own state is told to its author alone.
+#[crate::testing::cairn_test]
+async fn a_report_shows_its_subjects_state(pool: PgPool) {
+    use serde_json::json;
+    let e = env(&pool).await;
+    let r = e.issuer(REPORTER);
+    let s = crate::testing::TestSubject::public_post(AUTHOR, "1");
+    let on_post = filed(&pool, &s, REPORTER, SPAM, None).await;
+    let on_account = filed(
+        &pool,
+        &crate::testing::TestSubject::account(AUTHOR),
+        REPORTER,
+        SPAM,
+        None,
+    )
+    .await;
+    let get = |id: i64| {
+        let (e, r) = (&e, &r);
+        async move { e.get(GET_REPORT, &format!("id={id}"), Some(r)).await.1["report"].clone() }
+    };
+    let hosting = |path: &'static str, state: &'static str| {
+        sqlx::query(
+            "UPDATE moderation_subject_status SET hosting_status = $3
+             WHERE did = $1 AND record_path = $2",
+        )
+        .bind(AUTHOR)
+        .bind(path)
+        .bind(state)
+        .execute(&pool)
+    };
+    let mut suspend = Event::new(EventType::Takedown, account(), MOD);
+    suspend.duration_in_hours = Some(24);
+    write(&pool, &suspend).await;
+    let post_path = "app.bsky.feed.post/1";
+    // Nothing is known of either's hosting yet.
+    assert_eq!(
+        get(on_account).await["accountStatus"],
+        json!({"enforcement": "suspended"})
+    );
+    hosting("", "tombstoned").await.unwrap();
+    take_down(&pool, 1).await;
+    hosting(post_path, "deleted").await.unwrap();
+    let g = get(on_post).await;
+    assert_eq!(g["status"], "pending", "the report itself is still open");
+    assert_eq!(
+        g["accountStatus"],
+        json!({"enforcement": "suspended", "hosting": "deleted"})
+    );
+    assert_eq!(
+        g["subjectStatus"],
+        json!({"takendown": true, "deleted": true})
+    );
+    assert!(get(on_account).await.get("subjectStatus").is_none());
+    hosting(post_path, "active").await.unwrap();
+    write(&pool, &Event::new(EventType::ReverseTakedown, post(1), MOD)).await;
+    assert_eq!(
+        get(on_post).await["subjectStatus"],
+        json!({"takendown": false, "deleted": false})
+    );
+    let (_, v) = e.get(LIST_REPORTS, "", Some(&r)).await;
+    for item in v["reports"].as_array().unwrap() {
+        assert!(item.get("accountStatus").is_none() && item.get("subjectStatus").is_none());
+    }
+
+    // A kryphocron post, taken down and deleted: its reporter isn't told.
+    let k = crate::testing::TestSubject::kryphocron_post(AUTHOR, "p");
+    let theirs = filed(&pool, &k, REPORTER, SPAM, None).await;
+    let own = filed(&pool, &k, AUTHOR, SPAM, None).await;
+    let subject = Subject::record(&k.uri().unwrap()).unwrap();
+    write(&pool, &Event::new(EventType::Takedown, subject, MOD)).await;
+    hosting("tools.kryphocron.feed.postPrivate/p", "deleted")
+        .await
+        .unwrap();
+    let g = get(theirs).await;
+    assert!(g.get("subjectStatus").is_none(), "{g}");
+    assert_eq!(g["accountStatus"]["enforcement"], "suspended");
+    let author = e.issuer(AUTHOR);
+    let (_, g) = e.get(GET_REPORT, &format!("id={own}"), Some(&author)).await;
+    assert_eq!(
+        g["report"]["subjectStatus"],
+        json!({"takendown": true, "deleted": true})
+    );
 }
 
 /// No note, no other reporter, no

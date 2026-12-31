@@ -1,9 +1,12 @@
 //! `tools.ozone.inbox.getAccountStatus`.
 //!
-//! `{src, standing, updatedAt, expiresAt?}`: `updatedAt` the later of the
+//! `{src, standing, hasActiveStrikes, enforcement, updatedAt, expiresAt?}`:
+//! `enforcement` is what is in force on the account whatever its strikes say
+//! (`{state: none|suspended|takendown, expiresAt?}`,
+//! [`Enforcement`]); `updatedAt` the later of the
 //! account status row's `updated_at` and the last strike,
 //! or the Unix epoch with neither; `expiresAt` the
-//! running suspension's end. Standing is judged on one database clock read.
+//! suspension's end, also past it until the suspension is reversed. Standing is judged on one database clock read.
 //! The `did` preview applies ([`super::access`]).
 
 use axum::extract::{RawQuery, State};
@@ -14,7 +17,7 @@ use serde_json::{Value, json};
 use sqlx::PgPool;
 
 use super::{GET_ACCOUNT_STATUS, access, internal, time};
-use crate::model::inbox::standing::{account_state, derive, strike_terms, updated_at};
+use crate::model::inbox::standing::{Enforcement, account_state, derive, strike_terms, updated_at};
 use crate::xrpc::AppState;
 use crate::xrpc::moderation::Params;
 
@@ -36,12 +39,18 @@ pub async fn account_status(
     let strikes = strike_terms(&mut conn, labeler_id, did).await?;
     let standing = derive(row.as_ref(), strikes, now);
     let updated = updated_at(row.as_ref(), strikes);
+    let enforcement = row.as_ref().map_or(Enforcement::None, |r| {
+        Enforcement::of(r.takendown, r.suspend_until, now)
+    });
     let mut v = json!({
         "src": src,
         "standing": standing.as_str(),
+        "hasActiveStrikes": strikes.count > 0,
+        "enforcement": {"state": enforcement.as_str()},
         "updatedAt": time::serve(updated),
     });
-    if let Some(t) = row.as_ref().and_then(|r| r.running_suspension(now)) {
+    if let Some(t) = enforcement.expires_at() {
+        v["enforcement"]["expiresAt"] = time::serve(t).into();
         v["expiresAt"] = time::serve(t).into();
     }
     Ok(v)

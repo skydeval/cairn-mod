@@ -94,6 +94,8 @@ const MAPPED: &[&str] = &[
     "OZONE_INBOX_APPEAL_WINDOW_MONTHS",
     "OZONE_INBOX_START_AT",
     "OZONE_INBOX_POLICY_DEFAULT_URL",
+    "OZONE_INBOX_PUSH_ENABLED",
+    "OZONE_INBOX_APPEALABLE_TAGS",
     "OZONE_STATS_COMPUTER_INTERVAL_MINUTES",
     "OZONE_REPORTER_STATS_WINDOW_DAYS",
 ];
@@ -268,6 +270,10 @@ pub struct EnvPlan {
     pub appeal_window_months: Option<i64>,
     /// `[inbox] start_at`, as given.
     pub inbox_start_at: Option<String>,
+    /// `[inbox] appealable_tags`.
+    pub appealable_tags: Vec<String>,
+    /// `[inbox] push_enabled`.
+    pub inbox_push: bool,
     /// `[inbox] policy_default_url`, as given.
     pub policy_default_url: Option<String>,
     /// `[strikes] suspension`, as given.
@@ -864,6 +870,8 @@ pub(crate) fn check(env: &EnvFile, ctx: Context<'_>) -> Result<EnvPlan, Refusal>
             .get("OZONE_INBOX_APPEAL_WINDOW_MONTHS")
             .and_then(js_parse_int),
         inbox_start_at: env.get("OZONE_INBOX_START_AT").map(str::to_owned),
+        appealable_tags: js_list(env.get("OZONE_INBOX_APPEALABLE_TAGS")),
+        inbox_push: js_bool(env.get("OZONE_INBOX_PUSH_ENABLED")) == Some(true),
         policy_default_url: env.get("OZONE_INBOX_POLICY_DEFAULT_URL").map(str::to_owned),
         strike_suspension: env
             .get("NEXT_PUBLIC_STRIKE_SUSPENSION_CONFIG")
@@ -1207,6 +1215,8 @@ pub fn render(plan: &EnvPlan, r: &Render<'_>) -> String {
     if plan.appeal_window_months.is_some()
         || plan.inbox_start_at.is_some()
         || plan.policy_default_url.is_some()
+        || !plan.appealable_tags.is_empty()
+        || plan.inbox_push
     {
         s.push_str("\n[inbox]\n");
         if let Some(n) = plan.appeal_window_months {
@@ -1217,6 +1227,13 @@ pub fn render(plan: &EnvPlan, r: &Render<'_>) -> String {
         }
         if let Some(u) = &plan.policy_default_url {
             let _ = writeln!(s, "policy_default_url = {}", quote(u));
+        }
+        if !plan.appealable_tags.is_empty() {
+            let list: Vec<String> = plan.appealable_tags.iter().map(|t| quote(t)).collect();
+            let _ = writeln!(s, "appealable_tags = [{}]", list.join(", "));
+        }
+        if plan.inbox_push {
+            s.push_str("push_enabled = true\n");
         }
     }
     if let Some(v) = &plan.strike_suspension {
@@ -1362,6 +1379,8 @@ pub fn variable_of(key: &str) -> &'static str {
         ),
         ("inbox.start_at", "OZONE_INBOX_START_AT"),
         ("inbox.policy_default_url", "OZONE_INBOX_POLICY_DEFAULT_URL"),
+        ("inbox.appealable_tags", "OZONE_INBOX_APPEALABLE_TAGS"),
+        ("inbox.push_enabled", "OZONE_INBOX_PUSH_ENABLED"),
         ("strikes.suspension", "NEXT_PUBLIC_STRIKE_SUSPENSION_CONFIG"),
         ("tags.report_tags_disabled", "OZONE_REPORT_TAGS_DISABLED"),
         (

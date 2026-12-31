@@ -440,6 +440,12 @@ async fn write_batch(
         .filter(|(r, _)| r.closure_pending)
         .map(|(r, _)| r.id)
         .collect();
-    crate::model::inbox::producer::after_activities(conn, &activities, &were_pending).await?;
+    // Only `reportAction` appends its own event always.
+    let by_event = match part.link {
+        Link::Append(id) => Some(id),
+        Link::None | Link::AppendOnce(_) => None,
+    };
+    crate::model::inbox::producer::after_activities(conn, &activities, &were_pending, by_event)
+        .await?;
     Ok(())
 }

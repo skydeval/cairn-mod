@@ -8,17 +8,21 @@
 //! with the `did` preview semantics: nothing here moves a watermark or
 //! writes a row.
 //!
-//! - **Standing**: `getAccountStatus`, with `expiresAt`.
+//! - **Standing**: `getAccountStatus`, with `expiresAt`, whether the account
+//!   is suspended or taken down now and whether it has active strikes.
 //! - **Actioned subjects**: `listActionedSubjects` with its filter and sort;
 //!   each row expands (`<details>`) to `getActionedSubject`'s enforcement,
 //!   labels, action history with reversals, appeal state with
-//!   `appealableUntil` and outcome, and the reports summary. A kryphocron post
+//!   `appealableUntil`, what was appealed, the outcome and what was done, and
+//!   the reports summary. A kryphocron post
 //!   shows its URI and the clear fields of its newest stored snapshot, read
 //!   here from the snapshot (the inbox response carries none), never a
 //!   gated field; the subject link opens the subject screen, where a
 //!   kryphocron post shows decoded.
 //! - **Reports filed**: `listReports`, each expanding to `getReport`'s
-//!   resolution, linking to the report screen.
+//!   resolution and what is true now of the reported account and post
+//!   (`now_words`), linking to the report screen. As in the account's own
+//!   inbox, a kryphocron post's own state isn't shown.
 //! - **Notifications**: `listNotifications` with section, reason and unread
 //!   filters, and the three unread counts.
 //! - **Preferences**: read-only.
@@ -157,8 +161,12 @@ pub struct SubjectRow {
     pub appeal: String,
     /// `appealableUntil`, or empty.
     pub appealable_until: String,
+    /// What was appealed, in words, or empty.
+    pub appealed: String,
     /// The appeal outcome, or empty.
     pub outcome: String,
+    /// What an approval did, in words, or empty.
+    pub resolution_action: String,
     /// Read against the account's watermark.
     pub read: bool,
     /// The history, newest first.
@@ -182,6 +190,8 @@ pub struct FiledLine {
     pub status: String,
     /// The resolution's words, or empty.
     pub resolution: String,
+    /// What is true now of its subject (`now_words`).
+    pub now: Vec<&'static str>,
     /// When filed.
     pub created: String,
 }
@@ -214,6 +224,10 @@ pub struct InboxView {
     pub standing_updated: String,
     /// The running suspension's end, or empty.
     pub standing_expires: String,
+    /// What is in force on the account now, in words.
+    pub in_force: String,
+    /// Whether the account has active strikes.
+    pub active_strikes: bool,
     /// The actioned subjects.
     pub subjects: Vec<SubjectRow>,
     /// Their filter.
@@ -254,6 +268,58 @@ pub struct InboxView {
     pub notice: String,
     /// The CSRF token (the appeal forms).
     pub csrf: String,
+}
+
+/// What `getReport`'s `report` says is true now of the reported account and
+/// record, in the stock UI's words. Moderation's own state on the account
+/// comes before what its host says; empty when nothing is in force or known.
+fn now_words(report: &Value) -> Vec<&'static str> {
+    let mut out = Vec::new();
+    let account = &report["accountStatus"];
+    let hosting = account["hosting"].as_str();
+    let state = match account["enforcement"].as_str() {
+        None | Some("none") => hosting,
+        in_force => in_force,
+    };
+    match state {
+        Some("takendown") => out.push("Account taken down"),
+        Some("suspended") => out.push("Account suspended"),
+        _ => {}
+    }
+    match hosting {
+        Some("deleted") => out.push("Account deleted"),
+        Some("deactivated") => out.push("Account deactivated"),
+        _ => {}
+    }
+    if report["subjectStatus"]["takendown"] == true {
+        out.push("Content taken down by moderation");
+    }
+    if report["subjectStatus"]["deleted"] == true {
+        out.push("Content deleted");
+    }
+    out
+}
+
+/// What is in force on the account, from `getAccountStatus`'s `enforcement`.
+fn in_force_words(e: &Value) -> String {
+    match (e["state"].as_str(), e["expiresAt"].as_str()) {
+        (Some("takendown"), _) => "Account taken down".to_owned(),
+        (Some("suspended"), Some(t)) => format!("Account suspended until {t}"),
+        (Some("suspended"), None) => "Account suspended".to_owned(),
+        _ => "Nothing in force on the account".to_owned(),
+    }
+}
+
+/// An `appealedAction` or `resolutionAction` in words; empty for none.
+fn appeal_words(v: &Value) -> String {
+    match v.as_str() {
+        Some("takedown") => "a takedown",
+        Some("label") => "a label",
+        Some("takedownReversed") => "takedown reversed",
+        Some("labelRemoved") => "label removed",
+        _ => "",
+    }
+    .to_owned()
 }
 
 fn text(v: &Value) -> String {
@@ -520,6 +586,8 @@ impl InboxView {
         v.standing = text(&s["standing"]);
         v.standing_updated = text(&s["updatedAt"]);
         v.standing_expires = text(&s["expiresAt"]);
+        v.in_force = in_force_words(&s["enforcement"]);
+        v.active_strikes = s["hasActiveStrikes"] == true;
 
         let list = list_page(
             pool,
@@ -570,7 +638,9 @@ impl InboxView {
                 labels,
                 appeal: text(&d["appeal"]["state"]),
                 appealable_until: text(&d["appeal"]["appealableUntil"]),
+                appealed: appeal_words(&d["appeal"]["appealedAction"]),
                 outcome: text(&d["appeal"]["outcome"]),
+                resolution_action: appeal_words(&d["appeal"]["resolutionAction"]),
                 read: item["isRead"] == true,
                 actions: d["actions"]
                     .as_array()
@@ -632,6 +702,7 @@ impl InboxView {
                 reason_type: text(&item["reasonType"]),
                 status: text(&item["status"]),
                 resolution,
+                now: now_words(&g["report"]),
                 created: text(&item["createdAt"]),
             });
         }

@@ -18,6 +18,7 @@ pub mod access;
 pub mod appeal;
 pub mod cursor;
 pub mod notifications;
+pub mod push;
 pub mod record;
 pub mod reports;
 pub mod seen;
@@ -27,6 +28,8 @@ pub mod time;
 
 #[cfg(test)]
 mod labelers_tests;
+#[cfg(test)]
+mod push_tests;
 #[cfg(test)]
 pub(crate) mod tests;
 
@@ -165,7 +168,7 @@ pub(crate) fn internal(e: impl Into<Error>) -> Response {
     e.into_response()
 }
 
-/// The inbox read routes on the public origin.
+/// The inbox read routes on the public origin, and a push worker's.
 pub fn routes(r: Router<AppState>) -> Router<AppState> {
     r.route(
         &format!("/xrpc/{LIST_ACTIONED_SUBJECTS}"),
@@ -200,5 +203,17 @@ pub fn routes(r: Router<AppState>) -> Router<AppState> {
     .route(
         &format!("/xrpc/{GET_ACCOUNT_STATUS}"),
         get(status::get_account_status),
+    )
+    .route(
+        &format!("/xrpc/{}", push::CLAIM),
+        post(push::claim_push_notifications),
+    )
+    .route(
+        &format!("/xrpc/{}", push::ACK),
+        post(push::ack_push_notifications),
+    )
+    .route(
+        &format!("/xrpc/{}", push::GET_PREFERENCE),
+        get(push::get_push_preference),
     )
 }

@@ -694,8 +694,8 @@ async fn the_built_in_roles_and_wire_defaults(pool: PgPool) {
     let admin = &roles[1].4;
     // The original 26, with 0023's two splits, 0028's
     // `horizon.reveal`, 0030's seven, 0031's `horizon.umbrae_posts` and
-    // 0044's two.
-    assert_eq!(owner.len(), 39, "every permission");
+    // 0044's two and 0047's `inbox.push`.
+    assert_eq!(owner.len(), 40, "every permission");
     for p in admin {
         assert!(owner.contains(p), "{p}");
     }

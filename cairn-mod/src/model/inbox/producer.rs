@@ -22,7 +22,11 @@
 //!
 //! **Report-activity producer** ([`after_activities`]), after every
 //! `closeActivity` and `reopenActivity` the report layer writes, in the same transaction.
-//! Escalation, routing, claims, queue moves and notes write none.
+//! Escalation, routing, claims, queue moves and notes write none. An appeal
+//! approved by the very action that closes it writes none either, when that
+//! action already wrote its `actionReversed` to the same author: one thing
+//! happened, so the author is told once. An appeal closed later, by a link to
+//! an earlier action, still writes its own.
 //!
 //! **Before the inbox start** (`[inbox] start_at`, [`super::start`]) neither
 //! producer writes anything, and the report-activity producer writes
@@ -42,7 +46,7 @@ use serde_json::{Value, json};
 use sqlx::PgConnection;
 
 use super::action::{action_type, reason_for};
-use super::appeal::{Ticket, outcome_of};
+use super::appeal::{Outcome, Ticket, action_event_id, outcome_of};
 use super::standing::{Standing, standing};
 use super::store::{NewNotification, insert_notification, insert_notifications};
 use crate::model::events::{Event, EventType};
@@ -223,7 +227,7 @@ pub async fn after_activity(
     activity: &ActivityRow,
     were_pending: &[i64],
 ) -> Result<usize, sqlx::Error> {
-    after_activities(conn, std::slice::from_ref(activity), were_pending).await
+    after_activities(conn, std::slice::from_ref(activity), were_pending, None).await
 }
 
 /// A change its report's reporter may be told of.
@@ -262,6 +266,9 @@ struct Notice<'a> {
 /// of one: `were_pending` lists the reports closed that way before the
 /// change. [`after_execution`] tells the reporters when the schedule runs.
 ///
+/// `by_event` is the event whose own `reportAction` wrote the activities, if
+/// one did: an appeal it approved is not told twice (module docs).
+///
 /// The statements do not grow with the activities, but for an appeal's own
 /// reads. Returns how many notifications were written.
 ///
@@ -272,6 +279,7 @@ pub async fn after_activities(
     conn: &mut PgConnection,
     activities: &[ActivityRow],
     were_pending: &[i64],
+    by_event: Option<i64>,
 ) -> Result<usize, sqlx::Error> {
     let notices: Vec<Notice<'_>> = activities
         .iter()
@@ -291,7 +299,7 @@ pub async fn after_activities(
             })
         })
         .collect();
-    notify_reporters(conn, &notices).await
+    notify_reporters(conn, &notices, by_event).await
 }
 
 /// The notices of reports a schedule closed, once it has run at `at`:
@@ -317,13 +325,14 @@ pub async fn after_execution(
             at,
         })
         .collect();
-    notify_reporters(conn, &notices).await
+    notify_reporters(conn, &notices, None).await
 }
 
 /// The rules and the insert of [`after_activities`].
 async fn notify_reporters(
     conn: &mut PgConnection,
     notices: &[Notice<'_>],
+    by_event: Option<i64>,
 ) -> Result<usize, sqlx::Error> {
     if notices.is_empty() {
         return Ok(0);
@@ -375,7 +384,7 @@ async fn notify_reporters(
         if start.is_some() && is_appeal(&r.report_type) && !acted_after_start(conn, r).await? {
             continue;
         }
-        if let Some(new) = notification(conn, r, n).await? {
+        if let Some(new) = notification(conn, r, n, by_event).await? {
             out.push(new);
         }
     }
@@ -403,11 +412,29 @@ async fn acted_after_start(
     .await
 }
 
+/// Whether event `event_id` wrote its `actionReversed` to `recipient`.
+async fn told_of_reversal(
+    conn: &mut PgConnection,
+    event_id: i64,
+    recipient: &str,
+) -> Result<bool, sqlx::Error> {
+    sqlx::query_scalar(
+        "SELECT EXISTS (SELECT 1 FROM inbox_notification
+                        WHERE source_key = $1 AND recipient_did = $2
+                          AND reason = 'actionReversed')",
+    )
+    .bind(format!("moderation-event:{event_id}:action"))
+    .bind(recipient)
+    .fetch_one(conn)
+    .await
+}
+
 /// The notification `n` gives the reporter of `r`, if any.
 async fn notification<'r>(
     conn: &mut PgConnection,
     r: &'r ActivityReport,
     n: &Notice<'_>,
+    by_event: Option<i64>,
 ) -> Result<Option<NewNotification<'r>>, sqlx::Error> {
     // A chat report notifies nothing, as Ozone's report-activity producer
     // takes account and record subjects only.
@@ -437,7 +464,16 @@ async fn notification<'r>(
             action_event_ids: r.action_event_ids.clone(),
         };
         let mut target = json!({"$type": SUBJECT_REF, "subject": subject});
-        if let Some(o) = outcome_of(conn, &ticket, n.meta).await? {
+        let outcome = outcome_of(conn, &ticket, n.meta).await?;
+        // An approval's event is on the appeal's own subject (`outcome_of`).
+        if let Some(event) = by_event
+            && outcome == Some(Outcome::Approved)
+            && action_event_id(n.meta) == Some(event)
+            && told_of_reversal(conn, event, &r.created_by).await?
+        {
+            return Ok(None);
+        }
+        if let Some(o) = outcome {
             target["appealOutcome"] = o.as_str().into();
         }
         ("appealResolved", Section::Subjects, target)

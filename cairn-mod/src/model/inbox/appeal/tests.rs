@@ -256,6 +256,8 @@ async fn ticket_and_flag_disagree(pool: PgPool) {
 #[crate::testing::cairn_test]
 async fn the_closing_activity_and_its_outcome(pool: PgPool) {
     let applied = label(&pool, &["spam"], &[]).await;
+    let account = Subject::account(AUTHOR).unwrap();
+    let elsewhere = write(&pool, &Event::new(EventType::Takedown, account, AUTHOR)).await;
     let (t, ev) = ticket_row(&pool, INBOX_APPEAL_REASON, "closed").await;
     let negation = label(&pool, &[], &["spam"]).await;
     let relabel = label(&pool, &["rude"], &[]).await;
@@ -281,7 +283,25 @@ async fn the_closing_activity_and_its_outcome(pool: PgPool) {
         base,
     )
     .await;
-    assert_eq!(state(&pool).await.outcome, Some(Outcome::Approved));
+    let s = state(&pool).await;
+    assert_eq!(
+        s.resolution,
+        Some(Resolution {
+            outcome: Outcome::Approved,
+            action: Some("labelRemoved"),
+        })
+    );
+    // What it appealed is an event from before it, on its own subject.
+    assert_eq!(s.appealed_action, None);
+    for (first, want) in [(applied, Some("label")), (elsewhere, None)] {
+        sqlx::query("UPDATE report SET action_event_ids = $2 WHERE id = $1")
+            .bind(t)
+            .bind(vec![first, negation, relabel])
+            .execute(&pool)
+            .await
+            .unwrap();
+        assert_eq!(state(&pool).await.appealed_action, want);
+    }
     let mut c = pool.acquire().await.unwrap();
     let ticket = ticket(
         &mut c,

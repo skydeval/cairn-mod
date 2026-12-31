@@ -737,7 +737,7 @@ where
         plan: &crate::model::inbox::inbox_appeal::AppealPlan,
         reason: Option<String>,
         mod_tool: Option<Vec<u8>>,
-        window_months: u32,
+        rules: &crate::config::InboxConfig,
         service_did: &str,
         deadline: Instant,
     ) -> Result<Filed, XrpcError> {
@@ -784,7 +784,7 @@ where
             lock_for_event(&mut tx, report.subject.did())
                 .await
                 .map_err(event_error)?;
-            under_lock(&mut tx, plan, window_months).await?;
+            under_lock(&mut tx, plan, rules).await?;
             let mut ev = Event::new(
                 EventType::Report,
                 report.subject.clone(),

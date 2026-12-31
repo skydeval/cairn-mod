@@ -101,6 +101,7 @@ async fn migrations_apply_on_an_empty_database_and_are_idempotent(pool: PgPool) 
         "hosting_event",
         "inbox_notification",
         "inbox_notification_preference",
+        "inbox_push_outbox",
         "inbox_seen",
         "jti_seen",
         "label",

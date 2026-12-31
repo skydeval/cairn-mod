@@ -14,7 +14,8 @@
         "stats.moderators", "stats.refresh", "team.assign", "labeler.definitions",
         "labeler.setup", "labeler.publish", "horizon.reveal", "horizon.umbrae_posts",
         "verification.manage", "privacy.view", "divert", "age_assurance.override",
-        "age_assurance.purge", "credentials.revoke", "chat.context"
+        "age_assurance.purge", "credentials.revoke", "chat.context",
+        "inbox.push"
       ]
     },
     "permissionView": {

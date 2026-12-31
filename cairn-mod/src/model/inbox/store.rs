@@ -5,6 +5,10 @@
 //! NOTHING`. An insert error is returned, never swallowed: the caller's
 //! transaction fails with it (a deliberate divergence from Ozone's savepoint).
 //!
+//! The same statement queues a push for each notification it writes, while
+//! push is on, its recipient wants its category and it may leave cairn
+//! ([`super::push`]).
+//!
 //! **Failure injection**: a test, or a `stubs` build
 //! with `CAIRN_STUB_FAIL_NOTIFICATIONS_FOR` set, can make the insert fail for
 //! one recipient DID (`fail_for`), so a check can prove the whole
@@ -15,6 +19,7 @@ use chrono::{DateTime, Utc};
 use serde_json::Value;
 use sqlx::PgConnection;
 
+use super::push;
 use crate::xrpc::inbox::seen::Section;
 
 /// A notification to write.
@@ -90,16 +95,34 @@ pub async fn insert_notifications(
             "injected inbox_notification failure".into(),
         ));
     }
-    let done = sqlx::query(
-        "INSERT INTO inbox_notification
-             (recipient_did, reason, section, target, source_key, created_at, labeler_id)
-         SELECT u.recipient, u.reason, u.section, u.target, u.source_key, u.created_at, u.labeler
-         FROM unnest($1::text[], $2::text[], $3::text[], $4::jsonb[], $5::text[],
-                     $6::timestamptz[], $7::bigint[]) WITH ORDINALITY
-              AS u(recipient, reason, section, target, source_key, created_at, labeler, n)
-         ORDER BY u.n
-         ON CONFLICT (source_key) DO NOTHING",
-    )
+    let written: i64 = sqlx::query_scalar(&format!(
+        "WITH u AS (
+             SELECT * FROM unnest($1::text[], $2::text[], $3::text[], $4::jsonb[], $5::text[],
+                                  $6::timestamptz[], $7::bigint[], $8::text[], $9::bool[])
+                 WITH ORDINALITY
+                 AS u(recipient, reason, section, target, source_key, created_at, labeler,
+                      category, pushable, n)
+         ), written AS (
+             INSERT INTO inbox_notification
+                 (recipient_did, reason, section, target, source_key, created_at, labeler_id)
+             SELECT u.recipient, u.reason, u.section, u.target, u.source_key, u.created_at,
+                    u.labeler
+             FROM u ORDER BY u.n
+             ON CONFLICT (source_key) DO NOTHING
+             RETURNING id, source_key
+         ), queued AS (
+             INSERT INTO inbox_push_outbox (notification_id, labeler_id, created_at)
+             SELECT w.id, u.labeler, u.created_at
+             FROM written w
+             JOIN u ON u.source_key = w.source_key
+             LEFT JOIN inbox_notification_preference p ON p.did = u.recipient
+             WHERE {on} AND u.pushable AND {wanted}
+             ON CONFLICT (notification_id) DO NOTHING
+         )
+         SELECT count(*) FROM written",
+        on = push::ENABLED_SQL,
+        wanted = push::preference_sql("p", "u.category"),
+    ))
     .bind(ns.iter().map(|n| n.recipient).collect::<Vec<_>>())
     .bind(ns.iter().map(|n| n.reason).collect::<Vec<_>>())
     .bind(ns.iter().map(|n| n.section.as_str()).collect::<Vec<_>>())
@@ -107,7 +130,17 @@ pub async fn insert_notifications(
     .bind(ns.iter().map(|n| n.source_key.as_str()).collect::<Vec<_>>())
     .bind(ns.iter().map(|n| n.created_at).collect::<Vec<_>>())
     .bind(ns.iter().map(|n| n.labeler_id).collect::<Vec<_>>())
-    .execute(conn)
+    .bind(
+        ns.iter()
+            .map(|n| push::Category::of(n.reason, &n.target).as_str())
+            .collect::<Vec<_>>(),
+    )
+    .bind(
+        ns.iter()
+            .map(|n| push::pushable(&n.target))
+            .collect::<Vec<_>>(),
+    )
+    .fetch_one(conn)
     .await?;
-    Ok(usize::try_from(done.rows_affected()).unwrap_or(usize::MAX))
+    Ok(usize::try_from(written).unwrap_or(usize::MAX))
 }

@@ -653,16 +653,22 @@ The Queue and Activity screens can filter by age-assurance state.
 People outside the team see the results of moderation through an
 **inbox**, in a client that shows one (Horizon's app has one):
 
-- A **reporter** sees the outcome of their reports.
+- A **reporter** sees the outcome of their reports, and whether the account
+  or post they reported is now suspended, taken down or deleted.
 - An **author** sees what was done to their posts and account, the labels
-  on them, and their standing, and can appeal.
+  on them, their standing, and whether they have active strikes (not how
+  many), and can appeal.
 
 Nobody sees moderators' notes, who acted, or who reported. A reporter
-never sees which label was applied, only the type of action. The inbox
-holds no post content.
+never sees which label was applied, only the type of action. For a
+kryphocron post, a reporter isn't told whether the post itself is taken down
+or deleted now. A kryphocron post's content is never in the inbox.
 
 A team member can preview any account's inbox from the account's screen
-(**Inbox preview**). Looking never changes anything.
+(**Inbox preview**). Looking never changes anything. It also shows what is
+in force on the account now, whether it has active strikes, and under each
+report it filed, whether the reported account or post is suspended, taken
+down or deleted now.
 
 **Appeals.** An author may appeal a takedown or a label for six months
 after it (the operator can change the window). An appeal becomes a ticket
@@ -671,6 +677,15 @@ queue rules send appeals. One appeal at a time: a second is refused while
 one is waiting. A team member can appeal on an author's behalf. A
 labeler's list of report reasons doesn't affect appeals: they are always
 taken, whether or not the list has the appeal reason.
+
+The author sees what they appealed (a takedown or a label), and once it is
+decided, whether it was approved or denied. When it was approved, they also
+see whether the takedown was lifted or the label removed. If you lift the
+action and close the appeal in one step, they get one notice, not two.
+
+If you limit accounts with a tag of your own, the operator can list that tag
+(`[inbox] appealable_tags`). An account that has it can then appeal with no
+takedown or label. cairn never tells the account which tag it has.
 
 ## Roles and permissions
 
@@ -695,7 +710,7 @@ and instance-wide.
 |---|---|---|
 | `owner` | 0 | everything, always; can't be edited or deleted |
 | `admin` | 1 | everything except creating labelers, editing roles, the openings log, and Reveal in a client |
-| `moderator` | 2 | view and triage cases, manage queues, labels and system labels, takedowns, re-index notes, mutes, divert, scheduled actions, email, sets, link-safety rules, statistics, age-assurance override and purge, chat context, sensitive details, Umbrae posts in the client |
+| `moderator` | 2 | view and triage cases, manage queues, labels and system labels, takedowns, re-index notes, mutes, divert, scheduled actions, email, sets, link-safety rules, statistics, age-assurance override and purge, chat context, sensitive details, Umbrae posts in the client, collecting push notifications |
 | `triage` | 3 | view and triage cases, send email through the API, statistics, Umbrae posts in the client |
 | `verifier` | 4 | view cases, and grant and revoke verifications |
 
@@ -741,6 +756,7 @@ Per labeler:
 | `privacy.view` | read age-assurance IPs and user agents, email text, and the account details a PDS gives its moderators (emails, account history, IP matches) |
 | `age_assurance.override`, `age_assurance.purge` | override or purge an account's age assurance |
 | `chat.context` | read the messages around a reported chat message |
+| `inbox.push` | collect inbox notifications to push: for a [push worker](integrations.md#push-notifications)'s account |
 | `verification.manage` | grant and revoke verifications |
 | `team.assign` | assign and remove roles on this labeler |
 | `labeler.definitions` | edit the labeler's label definitions and reasons |

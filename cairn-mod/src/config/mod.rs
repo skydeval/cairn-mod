@@ -690,6 +690,14 @@ pub struct InboxConfig {
     /// which the inbox has not started; absent, no bound. A bad value
     /// fails the load (exit 78).
     pub start_at: Option<chrono::DateTime<chrono::Utc>>,
+    /// `appealable_tags` (Ozone's `OZONE_INBOX_APPEALABLE_TAGS`): tags whose
+    /// holder may appeal with nothing else to appeal; none by default. Not a
+    /// list of strings is exit 78.
+    pub appealable_tags: Vec<String>,
+    /// `push_enabled` (Ozone's `OZONE_INBOX_PUSH_ENABLED`): queue each new
+    /// notification for an outside push worker to collect. Off by default.
+    /// Not a boolean is exit 78.
+    pub push_enabled: bool,
 }
 
 /// `[team]`: the online-members window. Never set aside (Ozone asserts
@@ -722,6 +730,8 @@ impl Default for InboxConfig {
             appeal_window_months: 6,
             policy_default_url: NormalizedUrl::https(DEFAULT_POLICY_URL).expect("default"),
             start_at: None,
+            appealable_tags: Vec::new(),
+            push_enabled: false,
         }
     }
 }
