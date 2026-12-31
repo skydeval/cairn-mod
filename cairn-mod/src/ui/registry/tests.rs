@@ -1203,7 +1203,7 @@ async fn a_refusal_through_return_to_is_classics(pool: PgPool) {
 }
 
 /// Resolve, No-action and the Subject screen's Resolve, written, go on to
-/// the next case; a No-action that leaves this report open stays to say so.
+/// the next case.
 #[crate::testing::cairn_test]
 async fn written_decisions_go_on_to_the_next_case(pool: PgPool) {
     let e = env(&pool, true).await;
@@ -1267,17 +1267,20 @@ async fn written_decisions_go_on_to_the_next_case(pool: PgPool) {
     assert_eq!((s, loc.as_str()), (303, done.as_str()), "{body}");
     assert_eq!(status(c).await, "closed");
 
-    // Closing by scope skips a claimed report: it stays open, and the
-    // answer stays on it to say so.
+    // Closing by scope takes the report on screen even when it is claimed,
+    // and leaves another claimed one.
+    let (other, _) = ReportFixture::new(&account).insert(&pool).await;
     let (d, _) = ReportFixture::new(&account).insert(&pool).await;
-    let (s, _, body) = e
-        .post(
-            &format!("/ui/reports/{d}/claim"),
-            &m,
-            &[("csrf", m.csrf.as_str())],
-        )
-        .await;
-    assert_eq!(s, 303, "{body}");
+    for id in [other, d] {
+        let (s, _, body) = e
+            .post(
+                &format!("/ui/reports/{id}/claim"),
+                &m,
+                &[("csrf", m.csrf.as_str())],
+            )
+            .await;
+        assert_eq!(s, 303, "{body}");
+    }
     let (s, loc, body) = e
         .post(
             &format!("/ui/reports/{d}/no-action"),
@@ -1289,9 +1292,9 @@ async fn written_decisions_go_on_to_the_next_case(pool: PgPool) {
             ],
         )
         .await;
-    assert_eq!(s, 303, "{body}");
-    assert!(loc.starts_with(&format!("/ui/reports/{d}?")), "{loc}");
-    assert!(!loc.contains("/ui/work"), "{loc}");
+    assert_eq!((s, loc.as_str()), (303, done.as_str()), "{body}");
+    assert_eq!(status(d).await, "closed");
+    assert_ne!(status(other).await, "closed");
 }
 
 /// The divert is offered on a record whose panel carries a divert service

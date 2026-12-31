@@ -39,7 +39,7 @@ backup you made before upgrading. See
   If someone else closed one of the reports first, nothing is done and cairn
   says so. Before, the account was acted on and the reports stayed open.
 - **No-action on every report of a subject, or on chosen types, also closes
-  the report you are on**, when it is assigned, escalated or of another type.
+  the report you are on**, when it is assigned, escalated, claimed or of another type.
 - **`acknowledgeAccountSubjects` closes reports too**, as in Ozone: the
   account's open reports, and those on its posts and chats, close with the
   acknowledge or takedown. Assigned and escalated ones stay open. In the
