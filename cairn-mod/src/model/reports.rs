@@ -24,6 +24,7 @@ pub mod action;
 pub mod closing;
 pub mod links;
 pub mod router;
+pub mod scheduled;
 pub mod store;
 
 use serde_json::{Map, Value};
@@ -354,9 +355,10 @@ pub fn is_appeal(report_type: &str) -> bool {
 
 /// The keys the activity writer owns (Ozone's); they
 /// are removed from any caller or tool `meta`.
-pub const LIFECYCLE_KEYS: [&str; 13] = [
+pub const LIFECYCLE_KEYS: [&str; 14] = [
     "resolution",
     "actionEventId",
+    "scheduledActionId",
     "appealOutcome",
     "createdBy",
     "isAutomated",

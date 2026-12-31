@@ -41,10 +41,10 @@
 use serde_json::{Map, Value};
 use sqlx::{PgConnection, Postgres, QueryBuilder};
 
-use super::closing::{self, ActionNote, Among, Link, Part, ROW_COLUMNS, Row, Scope, Target, Timed};
+use super::closing::{self, ActionNote, Among, Link, Part, Row, Scope, Target, Timed, row_columns};
 use super::{
     ModToolRef, ReportAction, ReportStatus, check_no_nul, check_no_nul_all, event_target,
-    linked_activity_meta,
+    linked_activity_meta, scheduled,
 };
 use crate::db::OrderedTx;
 use crate::error::{Error, XrpcError};
@@ -194,7 +194,8 @@ async fn matching(
         return closing::matching(conn, &spec.target(ev), among).await;
     }
     let mut qb: QueryBuilder<Postgres> = QueryBuilder::new(format!(
-        "SELECT {ROW_COLUMNS} FROM report r WHERE r.labeler_id = "
+        "SELECT {} FROM report r WHERE r.labeler_id = ",
+        row_columns()
     ));
     // The subject's reports by its kind (a message's under its convo id,
     // a conversation's without a message, the account's by the account key).
@@ -217,7 +218,7 @@ async fn matching(
 }
 
 /// The `ids` check over the matched reports.
-fn check_ids(spec: &ReportActionSpec, matched: &[Row]) -> Result<(), XrpcError> {
+pub(super) fn check_ids(spec: &ReportActionSpec, matched: &[Row]) -> Result<(), XrpcError> {
     if spec.ids.is_empty() {
         return Ok(());
     }
@@ -379,6 +380,14 @@ fn tool_json(ev: &Event) -> Option<Value> {
     mod_tool::view(ev.mod_tool.as_deref(), ev.mod_tool_json.as_ref())
 }
 
+/// A `modTool`'s JSON, as the meta builder reads it.
+pub(super) fn tool_ref(tool: &Value) -> Option<ModToolRef<'_>> {
+    Some(ModToolRef {
+        name: tool.get("name")?.as_str()?,
+        meta: tool.get("meta").and_then(Value::as_object),
+    })
+}
+
 /// What the report-row step does past the event's own `reportAction`.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct Step {
@@ -417,7 +426,9 @@ pub async fn apply(tx: &mut OrderedTx, ev: &Event, event_id: i64) -> Result<usiz
 /// it cascades, every other eligible report on the account. All are locked
 /// once, together, and read again under their locks. A report both reach
 /// belongs to the `reportAction`, so it keeps that note; one the cascade
-/// closes has none. Returns the number of reports updated.
+/// closes has none. A fire then links the reports its schedule closed
+/// ([`super::scheduled`]); its schedule must be marked executed by now, or
+/// their reporters are not told. Returns the number of reports updated.
 ///
 /// # Errors
 ///
@@ -437,7 +448,7 @@ pub async fn apply_step(
         };
     }
     let cascade = step.cascade && cascades(tx.conn(), ev).await.map_err(db)?;
-    if spec.is_none() && !cascade {
+    if spec.is_none() && !cascade && step.fired.is_none() {
         return Ok(0);
     }
     let owned = Target {
@@ -457,6 +468,13 @@ pub async fn apply_step(
             .await
             .map_err(db)?;
         candidates.extend(closing::ids_of(&rows));
+    }
+    if let Some(id) = step.fired {
+        candidates.extend(scheduled::closed_by(tx.conn(), id).await.map_err(db)?);
+    }
+    if candidates.is_empty() && spec.is_none() {
+        timed.done(0);
+        return Ok(0);
     }
     candidates.sort_unstable();
     candidates.dedup();
@@ -484,13 +502,7 @@ pub async fn apply_step(
         return Ok(0);
     };
     let tool = tool_json(ev);
-    let tool_ref = tool.as_ref().and_then(|t| {
-        Some(ModToolRef {
-            name: t.get("name")?.as_str()?,
-            meta: t.get("meta").and_then(Value::as_object),
-        })
-    });
-    let meta = linked_activity_meta(activity, tool_ref, event_id);
+    let meta = linked_activity_meta(activity, tool.as_ref().and_then(tool_ref), event_id);
     let note = spec.and_then(|s| s.note.as_deref());
     let part = Part {
         action: ReportAction::Event(ev.kind),
@@ -502,6 +514,7 @@ pub async fn apply_step(
         meta,
         is_automated: step.fired.is_some() || spec.is_some_and(|s| s.is_automated),
         created_by: &ev.created_by,
+        schedule: None,
     };
     // A closeActivity's reporter notification is written with it, in the
     // event transaction.
@@ -518,6 +531,11 @@ pub async fn apply_step(
         .await
         .map_err(db)?
         .len();
+    if let Some(id) = step.fired {
+        updated += scheduled::executed(tx.conn(), id, &candidates, event_id, now)
+            .await
+            .map_err(db)?;
+    }
     timed.done(updated);
     Ok(updated)
 }
@@ -546,6 +564,38 @@ fn subject_type(v: &str) -> Option<SubjectType> {
         "conversation" => Some(SubjectType::Convo),
         _ => None,
     }
+}
+
+/// `scheduleAction`'s `reportAction`: which of an account's own reports the
+/// schedule closes when it is made.
+///
+/// # Errors
+///
+/// As [`parse`], and `400 InvalidRequest` when it selects nothing or more
+/// than the account's own reports.
+pub fn parse_scheduled(v: &Value) -> Result<ReportActionSpec, XrpcError> {
+    const ANY: &str = "did:plc:aaaaaaaaaaaaaaaaaaaaaaaa";
+    // Read as the takedown's own would be; what a schedule can't do is refused
+    // below, in its own words.
+    let ev = Event::new(
+        EventType::Takedown,
+        Subject::account(ANY).expect("a DID"),
+        ANY,
+    );
+    let spec = parse(v, &ev)?;
+    if spec.ids.is_empty() && spec.types.is_empty() && !spec.all {
+        return Err(XrpcError::invalid_request(
+            "reportAction must specify ids, types, or all",
+        ));
+    }
+    let sent = |k: &str| v.get(k).is_some_and(|x| !x.is_null());
+    if spec.all_owned || sent("subjects") || sent("subjectTypes") {
+        return Err(XrpcError::invalid_request(
+            "Scheduled report closure supports account reports only",
+        ));
+    }
+    check_no_nul_all("reportAction.types", &spec.types)?;
+    Ok(spec)
 }
 
 /// A `reportAction` JSON object, as `emitEvent` receives it on event `ev`;

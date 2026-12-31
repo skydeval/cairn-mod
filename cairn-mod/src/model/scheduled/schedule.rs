@@ -31,6 +31,8 @@ use super::{Outcome, Scheduling, TakedownAction, schedule_did};
 use crate::clients::pds::RecordSource;
 use crate::error::XrpcError;
 use crate::intake::{AuthorResolver, Intake, is_tracked};
+use crate::model::reports::action::ReportActionSpec;
+use crate::model::reports::store::check_notes;
 use crate::model::scope::MembershipSource;
 use crate::model::snapshot::chain::{AppviewSource, IndexSource};
 use crate::model::subject::Subject;
@@ -47,6 +49,8 @@ pub struct Request {
     pub action: TakedownAction,
     /// The validated schedule.
     pub scheduling: Scheduling,
+    /// The reports it closes when it is made, of each account.
+    pub report_action: Option<ReportActionSpec>,
 }
 
 /// Run `req` for `caller` in labeler `labeler_id`'s case space (module
@@ -54,6 +58,7 @@ pub struct Request {
 ///
 /// # Errors
 ///
+/// A refused note or comment ([`check_notes`]), before anything is written;
 /// `500` when the tracked-subject reads fail; every per-DID failure is
 /// listed in the answer instead.
 pub async fn schedule<M, I, R, A, D>(
@@ -84,6 +89,11 @@ where
             return Err(XrpcError::internal());
         }
     }
+    // The two texts its reports and its event show.
+    let note = req.report_action.as_ref().and_then(|a| a.note.as_deref());
+    let comment = req.action.comment.as_deref();
+    let notes = [("reportAction.note", note), ("comment", comment)];
+    check_notes(&intake.pool, labeler_id, &notes).await?;
     let mut out = Outcome::default();
     if req.subjects.is_empty() {
         return Ok(out);
@@ -127,16 +137,7 @@ where
 
     // Step 2.
     for did in &req.subjects {
-        schedule_did(
-            &intake.pool,
-            labeler_id,
-            caller,
-            did,
-            &req.action,
-            &req.scheduling,
-            &mut out,
-        )
-        .await;
+        schedule_did(&intake.pool, labeler_id, caller, did, req, &mut out).await;
     }
     Ok(out)
 }

@@ -291,6 +291,7 @@ async fn close_all_owned(pool: &PgPool, did: &str) -> Vec<i64> {
         meta,
         is_automated: false,
         created_by: MOD,
+        schedule: None,
     };
     let closed = write(tx.conn(), &rows, &part, now).await.unwrap();
     timed.done(closed.len());

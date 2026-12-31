@@ -109,6 +109,38 @@ pub async fn strikes(ctx: &mut Ctx<'_>, out: &mut Out<'_>) -> Result<u64, Refusa
     Ok(total)
 }
 
+/// The reports whose current closure an imported schedule made, linked to it
+/// (write pass only): the latest `closeActivity`, by id, names the schedule
+/// and its scheduling event, on the same account (Ozone's match). A schedule
+/// that was cancelled or failed is left out, or its reports would look
+/// pending for good. Returns the reports linked.
+///
+/// # Errors
+///
+/// A failed write.
+pub async fn scheduled_closures(out: &mut Out<'_>) -> Result<u64, Refusal> {
+    let Some(conn) = out.conn()? else {
+        return Ok(0);
+    };
+    let done = sqlx::query(
+        "UPDATE report r SET closing_schedule_id = s.id
+         FROM scheduled_action s
+         WHERE s.labeler_id = $1 AND s.report_event_id IS NOT NULL
+           AND s.status IN ('pending', 'executed')
+           AND r.labeler_id = $1 AND r.did = s.did AND r.status = 'closed'
+           AND (SELECT a.meta ->> 'scheduledActionId' = s.id::text
+                       AND a.meta ->> 'actionEventId' = s.report_event_id::text
+                FROM report_activity a
+                WHERE a.report_id = r.id AND a.activity_type = 'closeActivity'
+                ORDER BY a.id DESC LIMIT 1)",
+    )
+    .bind(PRIMARY)
+    .execute(conn)
+    .await
+    .map_err(|e| Refusal::target(&e))?;
+    Ok(done.rows_affected())
+}
+
 /// Every DID that is a subject of an imported event, status, report or
 /// outbox row, tracked (write pass only). Returns the rows added.
 ///

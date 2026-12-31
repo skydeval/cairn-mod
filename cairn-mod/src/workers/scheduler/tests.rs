@@ -20,7 +20,7 @@ use crate::xrpc::scheduled::tests::{MODERATOR, OTHER, Route, body, count, route}
 use crate::xrpc::tests::env;
 
 const PUB: &str = "did:web:mod.example";
-const PAST: &str = "2020-01-01T00:00:00Z";
+pub(super) const PAST: &str = "2020-01-01T00:00:00Z";
 
 fn t(s: &str) -> DateTime<Utc> {
     DateTime::parse_from_rfc3339(s).unwrap().to_utc()
@@ -57,7 +57,7 @@ fn the_randomized_gate() {
     assert!((0.0..1.0).contains(&d));
 }
 
-fn scheduler(
+pub(super) fn scheduler(
     r: &Route,
 ) -> Scheduler<
     crate::intake::tests::E1,
@@ -75,7 +75,7 @@ fn scheduler(
 }
 
 /// Schedule `did` with `action` at `scheduling`; the row's id.
-async fn sched(r: &Route, did: &str, action: Value, scheduling: Value) -> i64 {
+pub(super) async fn sched(r: &Route, did: &str, action: Value, scheduling: Value) -> i64 {
     let req =
         parse_schedule(&serde_json::to_vec(&body(&[did], action, scheduling)).unwrap()).unwrap();
     let deadline = Instant::now() + Duration::from_secs(10);
@@ -612,7 +612,9 @@ async fn skips_and_fails(pool: PgPool) {
     let r = route(e.state.clone(), &pool, scoped(Mode::Full));
     // The cancel race, settled in the fire's transaction.
     let id = sched(&r, AUTHOR, json!({}), json!({"executeAt": PAST})).await;
-    let out = scheduled::cancel(&pool, 1, MODERATOR, &[AUTHOR.to_owned()], None).await;
+    let out = scheduled::cancel(&pool, 1, MODERATOR, &[AUTHOR.to_owned()], None)
+        .await
+        .unwrap();
     assert_eq!(out.succeeded, [AUTHOR]);
     let ev = row(&pool, id).await.takedown().takedown_event(
         crate::model::subject::Subject::account(AUTHOR).unwrap(),

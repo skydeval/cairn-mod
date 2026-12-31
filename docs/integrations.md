@@ -507,6 +507,14 @@ escalation escalates them instead. It needs at least one of:
   checked and does nothing else to them.
 - A divert's reports close with the takedown that follows it, not with the
   divert.
+- **`scheduleAction`** (and `emitDirectEvent` with `schedule`) takes
+  `reportAction` with `ids`, `types`, `all`, `note` and `isAutomated`. It
+  closes reports on each account itself when the schedule is made, never an
+  appeal. An id that doesn't fit lists that account in `failed`, and nothing
+  is scheduled for it. Their reporters see them as pending until the takedown
+  happens. If it is cancelled or fails, they open again.
+  `listScheduledActions` shows the event that closed them as
+  `eventData.reportEventId`.
 - An Umbrae post's reports belong to its own labeler, so an account action
   never reaches them. An Umbrae labeler refuses `allOwned`, `subjects` and
   `subjectTypes`.

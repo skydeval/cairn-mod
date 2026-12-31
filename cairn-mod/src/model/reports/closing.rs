@@ -22,6 +22,10 @@
 //! notification producer. The number of statements follows the batches, not
 //! the reports: an event writes under the chain-tip lock, which every other
 //! event waits for.
+//!
+//! **Pending closures.** A report a schedule closed ([`super::scheduled`])
+//! is closed for the team at once, and for its reporter only when the
+//! takedown happens. [`PENDING_CLOSURE`] is that test, everywhere.
 
 #![deny(clippy::wildcard_enum_match_arm)]
 
@@ -41,6 +45,13 @@ use crate::model::subject::sql::{
 };
 use crate::model::subject::{ReportKey, SubjectType};
 use crate::xrpc::report::views::{ACTIVITY_COLUMNS, ActivityRow};
+
+/// The SQL test, on `report r`, for a closure whose schedule has not taken
+/// effect: its reporter still sees the report as pending. An imported
+/// schedule can be `executed` with no event, and nothing to show for it.
+pub const PENDING_CLOSURE: &str = "(r.status = 'closed' AND EXISTS (\
+     SELECT 1 FROM scheduled_action sa WHERE sa.id = r.closing_schedule_id \
+     AND (sa.status <> 'executed' OR sa.execution_event_id IS NULL)))";
 
 /// The most reports one statement writes.
 pub const BATCH: usize = 500;
@@ -198,10 +209,14 @@ pub struct Row {
     pub status: String,
     /// Its reason.
     pub report_type: String,
+    /// Closed by a schedule that has not taken effect.
+    pub closure_pending: bool,
 }
 
 /// The [`Row`] columns of `report r`.
-pub const ROW_COLUMNS: &str = "r.id, r.status, r.report_type";
+pub fn row_columns() -> String {
+    format!("r.id, r.status, r.report_type, {PENDING_CLOSURE} AS closure_pending")
+}
 
 /// The reports of `target` among `among`, ascending.
 ///
@@ -214,7 +229,7 @@ pub async fn matching(
     among: Among<'_>,
 ) -> Result<Vec<Row>, sqlx::Error> {
     let mut qb: QueryBuilder<Postgres> =
-        QueryBuilder::new(format!("SELECT {ROW_COLUMNS} FROM report r WHERE "));
+        QueryBuilder::new(format!("SELECT {} FROM report r WHERE ", row_columns()));
     target.push_where(&mut qb);
     push_among(&mut qb, among);
     qb.build_query_as().fetch_all(conn).await
@@ -286,6 +301,8 @@ pub struct Part<'a> {
     pub is_automated: bool,
     /// Who did it.
     pub created_by: &'a str,
+    /// The schedule whose closure it is; the report leaves any other.
+    pub schedule: Option<i64>,
 }
 
 /// The report rows' part of a transaction, timed in the debug log: from
@@ -380,6 +397,7 @@ async fn write_batch(
         }
         ClosedAtChange::Keep => {}
     }
+    qb.push(", closing_schedule_id = ").push_bind(part.schedule);
     push_link(&mut qb, part.link);
     if let ActionNote::Set(note) = part.action_note {
         qb.push(", action_note = ").push_bind(note);
@@ -417,6 +435,11 @@ async fn write_batch(
     .fetch_all(&mut *conn)
     .await?;
     // The reporters' notifications, in the same transaction.
-    crate::model::inbox::producer::after_activities(conn, &activities).await?;
+    let were_pending: Vec<i64> = batch
+        .iter()
+        .filter(|(r, _)| r.closure_pending)
+        .map(|(r, _)| r.id)
+        .collect();
+    crate::model::inbox::producer::after_activities(conn, &activities, &were_pending).await?;
     Ok(())
 }

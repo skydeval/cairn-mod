@@ -95,6 +95,7 @@ use crate::model::events::{APPEAL_REASONS, Event, EventType};
 use crate::model::labeler::registry::{Entry, Kind, Side};
 use crate::model::labeler::{reporting, umbrae_gate};
 use crate::model::reports::check_no_nul;
+use crate::model::reports::closing::PENDING_CLOSURE;
 use crate::model::scope::{E1Caller, MEMBERSHIP_BUDGET, MembershipSource};
 use crate::model::snapshot::chain::{AppviewSource, IndexSource};
 use crate::model::snapshot::e5::RequestBudget;
@@ -690,6 +691,8 @@ struct MineRow {
     key: EventKey,
     meta: Value,
     subject_cid: Option<String>,
+    /// Closed by a schedule that has not taken effect: still open here.
+    closure_pending: bool,
 }
 
 impl MineRow {
@@ -706,7 +709,7 @@ impl MineRow {
 
     fn to_json(&self) -> Option<Value> {
         let labeler = self.umbrae_id.as_ref().or(self.public_did.as_ref())?;
-        let state = if self.status.as_deref() == Some("closed") {
+        let state = if self.status.as_deref() == Some("closed") && !self.closure_pending {
             "closed"
         } else {
             "open"
@@ -742,7 +745,8 @@ async fn my_reports(
                 (SELECT i.did FROM labeler_identity i
                  WHERE i.labeler_id = l.id AND i.side = 'public') AS public_did,
                 e.report_type, e.created_at, r.status, r.updated_at,
-                h.uri AS umbrae_uri, h.cid AS umbrae_cid, {}, e.meta, e.subject_cid
+                h.uri AS umbrae_uri, h.cid AS umbrae_cid, {}, e.meta, e.subject_cid,
+                coalesce({PENDING_CLOSURE}, false) AS closure_pending
          FROM moderation_event e
          JOIN labeler l ON l.id = e.labeler_id
          LEFT JOIN report r ON r.event_id = e.id

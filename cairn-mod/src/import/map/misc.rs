@@ -591,11 +591,12 @@ pub const SCHEDULED_COPY: CopyTable = CopyTable {
             Src::Direct(SCH, "executionEventId"),
             false,
         ),
+        col("report_event_id", Src::Direct(SCH, "eventData"), false),
     ],
 };
 
 /// The keys a scheduled takedown's `eventData` holds.
-const EVENT_DATA_KEYS: [&str; 11] = [
+const EVENT_DATA_KEYS: [&str; 12] = [
     "$type",
     "comment",
     "durationInHours",
@@ -607,7 +608,16 @@ const EVENT_DATA_KEYS: [&str; 11] = [
     "emailSubject",
     "emailContent",
     "modTool",
+    // Kept in its own column.
+    "reportEventId",
 ];
+
+/// The scheduling event of a stored `eventData` that closed reports.
+fn report_event_id(v: &Value) -> Option<i64> {
+    v.get("reportEventId")
+        .and_then(Value::as_i64)
+        .filter(|id| *id > 0)
+}
 
 /// A stored `eventData` rebuilt through the fire's reader: the rebuilt
 /// value, its `modTool` bytes, and the unknown keys it dropped.
@@ -684,7 +694,7 @@ pub async fn scheduled(ctx: &mut Ctx<'_>, out: &mut Out<'_>) -> Result<(), Refus
                     "{k}: status {status:?} is not one Ozone writes"
                 )));
             }
-            let (data, tool) = match r.json("eventData")? {
+            let (data, tool, report_event) = match r.json("eventData")? {
                 None | Some(Value::Null) => {
                     items.push(DataItem::noted(
                         SCH,
@@ -692,7 +702,7 @@ pub async fn scheduled(ctx: &mut Ctx<'_>, out: &mut Out<'_>) -> Result<(), Refus
                         "scheduled_event_data_null",
                         json!({}),
                     ));
-                    (None, None)
+                    (None, None, None)
                 }
                 Some(v) => {
                     let (rebuilt, tool, unknown) = rebuild_event_data(&v);
@@ -704,7 +714,7 @@ pub async fn scheduled(ctx: &mut Ctx<'_>, out: &mut Out<'_>) -> Result<(), Refus
                             json!({"keys": unknown}),
                         ));
                     }
-                    (Some(rebuilt), tool)
+                    (Some(rebuilt), tool, report_event_id(&v))
                 }
             };
             batch.push(&[
@@ -725,6 +735,7 @@ pub async fn scheduled(ctx: &mut Ctx<'_>, out: &mut Out<'_>) -> Result<(), Refus
                 opt_time_field(&r, "lastExecutedAt", SCH, &sid, &mut items)?,
                 F::text_opt(r.text("lastFailureReason")?),
                 F::int8_opt(r.int("executionEventId")?),
+                F::int8_opt(report_event),
             ]);
         }
         out.copy(&SCHEDULED_COPY, batch).await?;

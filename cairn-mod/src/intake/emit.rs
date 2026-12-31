@@ -1281,18 +1281,20 @@ where
                 .map_err(event_error)?;
         }
         let written = write_event(tx, ev).await.map_err(event_error)?;
-        // The report-row step, then the auto-tagger,
-        // which a fire does not run, and its mark.
+        // A fire's mark comes before the report-row step, which tells the
+        // reporters of the reports its schedule closed only once it has run.
+        if let Some(id) = opts.scheduled {
+            crate::model::scheduled::mark_executed(tx, id, written.event_id)
+                .await
+                .map_err(event_error)?;
+        }
         let step = Step {
             cascade: opts.cascade,
             fired: opts.scheduled,
         };
         report_action(tx, ev, written.event_id, step).await?;
-        if let Some(id) = opts.scheduled {
-            crate::model::scheduled::mark_executed(tx, id, written.event_id)
-                .await
-                .map_err(event_error)?;
-        } else {
+        // The auto-tagger, which a fire does not run.
+        if opts.scheduled.is_none() {
             self.autotag(tx, ev, feed).await?;
         }
         let empty = CoveredSet::default();

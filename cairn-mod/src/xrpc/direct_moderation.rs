@@ -868,12 +868,15 @@ where
     let scheduling = input
         .scheduling
         .ok_or_else(|| invalid("a scheduled takedown needs scheduling"))?;
-    let body = json!({
+    let mut body = json!({
         "action": input.event,
         "subjects": [s.did()],
         "createdBy": a.did,
         "scheduling": scheduling,
     });
+    if let Some(ra) = input.report_action {
+        body["reportAction"] = ra;
+    }
     let req = super::scheduled::parse_schedule(body.to_string().as_bytes())?;
     let out = super::scheduled::run_schedule(&route.emit, a.seen.id, &a.did, req).await?;
     tracing::debug!(event = "direct_takedown_scheduled", labeler_id = a.seen.id);

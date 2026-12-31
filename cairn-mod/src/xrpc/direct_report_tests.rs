@@ -901,6 +901,45 @@ async fn reports_are_filed_and_listed_by_labeler(pool: PgPool) {
     assert_eq!(reports[0]["subject"]["$type"], UMBRAE_POST_REF);
     assert_eq!(reports[0]["subject"]["uri"], umbrae_uri());
     assert_eq!(reports[0]["state"], "open");
+    // Closed by a scheduled takedown, it is open here until that happens.
+    crate::model::reports::router::run_batch(&pool, SERVICE)
+        .await
+        .unwrap();
+    let event = reports[0]["id"].as_i64().unwrap();
+    let schedule: i64 = sqlx::query_scalar(
+        "INSERT INTO scheduled_action (action, did, execute_at, created_by, created_at,
+                                       updated_at, status)
+         VALUES ('takedown', $1, '2099-01-01', $1, clock_timestamp(), clock_timestamp(),
+                 'pending')
+         RETURNING id",
+    )
+    .bind(AUTHOR)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    let closed = sqlx::query(
+        "UPDATE report SET status = 'closed', closing_schedule_id = $1 WHERE event_id = $2",
+    )
+    .bind(schedule)
+    .bind(event)
+    .execute(&pool)
+    .await
+    .unwrap();
+    assert_eq!(closed.rows_affected(), 1);
+    for (status, by, want) in [
+        ("pending", None, "open"),
+        ("executed", None, "open"),
+        ("executed", Some(event), "closed"),
+    ] {
+        sqlx::query("UPDATE scheduled_action SET status = $1, execution_event_id = $2")
+            .bind(status)
+            .bind(by)
+            .execute(&pool)
+            .await
+            .unwrap();
+        let a = ask(&t, &who, GET_MY_DIRECT_REPORTS, &json!({})).await;
+        assert_eq!(a.body["reports"][0]["state"], want, "{status} {by:?}");
+    }
     assert_eq!(reports[1]["labeler"], UMBRAE);
     assert_eq!(reports[1]["subject"]["did"], AUTHOR);
     let page = ask(&t, &who, GET_MY_DIRECT_REPORTS, &json!({"limit": 1})).await;

@@ -346,6 +346,8 @@ pub async fn reassign_as(
                 is_automated: false,
                 created_by,
                 created_at: now,
+                // Neither reopens a closed report.
+                closure_was_pending: false,
             },
         )
         .await

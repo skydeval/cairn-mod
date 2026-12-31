@@ -13,6 +13,9 @@
 //! - [`list`]: `listScheduledActions` and [`view`]
 //!   (`scheduledActionView`).
 //! - [`cancel`]: `cancelScheduledActions`, one transaction per DID.
+//! - A schedule made with a `reportAction` closes reports of the account in
+//!   its own transaction, and a cancel or a failure opens them again in its
+//!   ([`crate::model::reports::scheduled`]).
 //! - [`claim_for_fire`], [`mark_executed`] and [`mark_failed`]: the
 //!   scheduler's row steps.
 //!
@@ -30,13 +33,17 @@ use serde::Deserialize;
 use serde_json::{Map, Value, json};
 use sqlx::{PgPool, Postgres, QueryBuilder};
 
-use crate::db::{OrderedTx, TxError};
+use crate::db::{OrderedTx, RowLock, TxError};
 use crate::error::XrpcError;
 use crate::model::events::{
     Event, EventError, EventType, ScheduleTimes, lock_for_event, mod_tool, truncate_ms, write_event,
 };
 use crate::model::reports::check_no_nul;
+use crate::model::reports::scheduled::{self as reports, Undone, Why};
+use crate::model::reports::store::check_notes;
 use crate::model::subject::Subject;
+
+use self::schedule::Request;
 
 /// The one scheduled action type's `$type` (Ozone's).
 pub const TAKEDOWN_TYPE: &str = "tools.ozone.moderation.scheduleAction#takedown";
@@ -438,8 +445,21 @@ fn subject_of(did: &str) -> Result<Subject, XrpcError> {
 enum DidRefusal {
     /// Listed with this message and `InvalidRequest`.
     Invalid(&'static str),
+    /// Listed with this message and no code (Ozone's for its
+    /// `reportAction`).
+    Reports(String),
     /// A database error: "Unknown error".
     Db(String),
+}
+
+impl DidRefusal {
+    /// A refusal of the report closing.
+    fn reports(e: &XrpcError) -> Self {
+        match (e.status().as_u16(), &e.body().message) {
+            (400, Some(m)) => Self::Reports(m.to_string()),
+            _ => Self::Db(e.to_string()),
+        }
+    }
 }
 
 impl From<EventError> for DidRefusal {
@@ -472,14 +492,17 @@ impl From<sqlx::Error> for DidRefusal {
 /// window refusals; the row; the `scheduleTakedownEvent` with the times as
 /// given and the tag event, both by `caller`, through the common event path
 /// (no label, outbox row, notification, auto-tagger or protected-tag check).
+/// Between the two, the reports of its `reportAction` close.
 async fn schedule_one(
     pool: &PgPool,
     labeler_id: i64,
     caller: &str,
     did: &str,
-    action: &TakedownAction,
-    scheduling: &Scheduling,
+    req: &Request,
 ) -> Result<(), DidRefusal> {
+    let Request {
+        action, scheduling, ..
+    } = req;
     let subject = subject_of(did).map_err(|_| DidRefusal::Invalid("subjects must be DIDs"))?;
     let mut tx = OrderedTx::begin(pool).await?;
     lock_for_event(&mut tx, did).await?;
@@ -494,11 +517,12 @@ async fn schedule_one(
     {
         return Err(DidRefusal::Invalid(BAD_WINDOW));
     }
-    sqlx::query(
+    let id: i64 = sqlx::query_scalar(
         "INSERT INTO scheduled_action
              (action, event_data, mod_tool, did, execute_at, execute_after, execute_until,
               randomize_execution, created_by, created_at, updated_at, status, labeler_id)
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $10, 'pending', $11)",
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $10, 'pending', $11)
+         RETURNING id",
     )
     .bind(ACTION_TAKEDOWN)
     .bind(action.event_data())
@@ -511,14 +535,27 @@ async fn schedule_one(
     .bind(caller)
     .bind(now)
     .bind(labeler_id)
-    .execute(tx.conn())
+    .fetch_one(tx.conn())
     .await?;
     let mut ev = Event::new(EventType::ScheduleTakedown, subject.clone(), caller);
     ev.labeler_id = labeler_id;
     ev.comment.clone_from(&action.comment);
     ev.schedule = scheduling.given;
     ev.mod_tool = action.mod_tool.as_ref().map(|(b, _)| b.clone());
-    write_event(&mut tx, &ev).await?;
+    let written = write_event(&mut tx, &ev).await?;
+    if let Some(spec) = &req.report_action {
+        let schedule = reports::Schedule {
+            labeler_id,
+            account: &subject,
+            id,
+            event_id: written.event_id,
+            mod_tool: action.mod_tool.as_ref().map(|(_, j)| j),
+            by: caller,
+        };
+        reports::close(&mut tx, &schedule, spec)
+            .await
+            .map_err(|e| DidRefusal::reports(&e))?;
+    }
     let mut tag = Event::new(EventType::Tag, subject, caller);
     tag.labeler_id = labeler_id;
     tag.add_tags = vec![SCHEDULED_TAG.to_owned()];
@@ -534,13 +571,13 @@ pub(crate) async fn schedule_did(
     labeler_id: i64,
     caller: &str,
     did: &str,
-    action: &TakedownAction,
-    scheduling: &Scheduling,
+    req: &Request,
     out: &mut Outcome,
 ) {
-    match schedule_one(pool, labeler_id, caller, did, action, scheduling).await {
+    match schedule_one(pool, labeler_id, caller, did, req).await {
         Ok(()) => out.succeeded.push(did.to_owned()),
         Err(DidRefusal::Invalid(m)) => out.fail(did, m, Some("InvalidRequest")),
+        Err(DidRefusal::Reports(m)) => out.fail(did, &m, None),
         Err(DidRefusal::Db(detail)) => {
             tracing::error!(event = "schedule_action_failed", did, error = %detail);
             out.fail(did, UNKNOWN_ERROR, None);
@@ -553,19 +590,22 @@ pub(crate) async fn schedule_did(
 /// (no lock, no row created); else the event path's locks, the DID's
 /// pending rows, the clock, every pending row `cancelled`, then the
 /// `cancelScheduledTakedownEvent {comment}` and the tag removal by
-/// `caller`, with no `modTool`, past the protected-tag check. No E1 call:
+/// `caller`, with no `modTool`, past the protected-tag check. The reports the
+/// rows closed open again, with `comment` in their internal note. No E1 call:
 /// a cancel is restorative, open in every mode and during either hold.
 ///
 /// # Errors
 ///
-/// None: every DID's failure is listed.
+/// A refused `comment` ([`check_notes`]), before the first DID; every DID's
+/// failure is listed.
 pub async fn cancel(
     pool: &PgPool,
     labeler_id: i64,
     caller: &str,
     subjects: &[String],
     comment: Option<&str>,
-) -> Outcome {
+) -> Result<Outcome, XrpcError> {
+    check_notes(pool, labeler_id, &[("comment", comment)]).await?;
     let mut out = Outcome::default();
     for did in subjects {
         match cancel_one(pool, labeler_id, caller, did, comment).await {
@@ -577,7 +617,7 @@ pub async fn cancel(
             }
         }
     }
-    out
+    Ok(out)
 }
 
 async fn cancel_one(
@@ -622,6 +662,17 @@ async fn cancel_one(
         .execute(tx.conn())
         .await
         .map_err(db)?;
+        let undone: Vec<Undone> = sqlx::query_as(
+            "SELECT id, report_event_id, mod_tool FROM scheduled_action
+             WHERE id = ANY($1) AND report_event_id IS NOT NULL ORDER BY id",
+        )
+        .bind(&ids)
+        .fetch_all(tx.conn())
+        .await
+        .map_err(db)?;
+        reports::reopen(&mut tx, &undone, Why::Cancelled(comment), caller)
+            .await
+            .map_err(|e| e.to_string())?;
         let mut ev = Event::new(EventType::CancelScheduledTakedown, subject.clone(), caller);
         ev.labeler_id = labeler_id;
         ev.comment = comment.map(str::to_owned);
@@ -685,12 +736,15 @@ pub struct Row {
     /// `labeler_id`: the case space it was scheduled in, and the labeler its
     /// fire acts as.
     pub labeler_id: i64,
+    /// `report_event_id`: the scheduling event, when the schedule was asked
+    /// to close reports.
+    pub report_event_id: Option<i64>,
 }
 
 /// The columns of [`Row`].
 pub const COLUMNS: &str = "id, action, event_data, mod_tool, did, execute_at, execute_after, \
      execute_until, randomize_execution, created_by, created_at, updated_at, status, \
-     last_executed_at, last_failure_reason, execution_event_id, labeler_id";
+     last_executed_at, last_failure_reason, execution_event_id, labeler_id, report_event_id";
 
 impl Row {
     /// The stored action, read back.
@@ -704,11 +758,15 @@ impl Row {
 
 /// `scheduledActionView` (Ozone's) for a reader of `privacy`:
 /// optional fields only when set; datetimes at millisecond precision in
-/// UTC; `eventData.emailContent` only with `privacy.view`.
+/// UTC; `eventData.emailContent` only with `privacy.view`, and
+/// `eventData.reportEventId` when the schedule closed reports.
 pub fn view(r: &Row, privacy: crate::auth::privacy::Privacy) -> Value {
     let t = crate::xrpc::compat::time;
     let mut data = r.event_data.clone().unwrap_or_else(|| json!({}));
     crate::auth::privacy::redact_event_data(privacy, &mut data);
+    if let (Some(id), Some(o)) = (r.report_event_id, data.as_object_mut()) {
+        o.insert("reportEventId".into(), id.into());
+    }
     let mut v = json!({
         "id": r.id,
         "action": r.action,
@@ -963,11 +1021,35 @@ pub async fn mark_executed(tx: &mut OrderedTx, id: i64, event_id: i64) -> Result
 /// UPDATE`, nothing when it is no longer `pending`, then one clock read and
 /// the update. Returns whether it marked the row.
 ///
+/// A row that closed reports opens them again in the same transaction, by
+/// its creator. That one takes the account's row and the chain-tip lock
+/// first, and stops a running purge of the account as any reopening does; it
+/// writes no event, so an account purged already stays so.
+///
 /// # Errors
 ///
 /// A database error.
 pub async fn mark_failed(pool: &PgPool, id: i64, reason: &str) -> Result<bool, TxError> {
     let mut tx = OrderedTx::begin(pool).await?;
+    // Set when the row is made, or never.
+    let closed: Option<(String, String, i64, Option<Vec<u8>>)> = sqlx::query_as(
+        "SELECT did, created_by, report_event_id, mod_tool FROM scheduled_action
+         WHERE id = $1 AND report_event_id IS NOT NULL",
+    )
+    .bind(id)
+    .fetch_optional(tx.conn())
+    .await?;
+    if let Some((did, ..)) = &closed {
+        tx.lock_tracked_account(did, RowLock::Update, false).await?;
+        sqlx::query(
+            "UPDATE tracked_account SET purging_at = NULL
+             WHERE did = $1 AND purging_at IS NOT NULL",
+        )
+        .bind(did)
+        .execute(tx.conn())
+        .await?;
+        tx.lock_chain_tip().await?;
+    }
     let status = tx.lock_scheduled_action(id).await?;
     if status.as_deref() != Some("pending") {
         tx.rollback().await?;
@@ -984,6 +1066,14 @@ pub async fn mark_failed(pool: &PgPool, id: i64, reason: &str) -> Result<bool, T
     .bind(reason)
     .execute(tx.conn())
     .await?;
+    if let Some((_, by, report_event_id, mod_tool)) = closed {
+        let undone = Undone {
+            id,
+            report_event_id,
+            mod_tool,
+        };
+        reports::reopen(&mut tx, &[undone], Why::Failed(reason), &by).await?;
+    }
     tx.commit().await?;
     Ok(true)
 }

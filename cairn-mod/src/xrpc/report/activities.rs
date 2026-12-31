@@ -237,6 +237,7 @@ async fn write(
             is_automated: req.is_automated,
             created_by,
             created_at: now,
+            closure_was_pending: state.closure_pending,
         },
     )
     .await

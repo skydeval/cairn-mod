@@ -943,6 +943,7 @@ async fn run_chunk(
             subjects: chunk.to_vec(),
             action,
             scheduling,
+            report_action: None,
         };
         return Ok(Ok(match svc.schedule(b.labeler, member, req).await {
             Ok(out) => {

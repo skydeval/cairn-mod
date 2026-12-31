@@ -315,6 +315,7 @@ async fn an_umbrae_labeler_refuses_takedowns_email_chat_and_kryphocron_posts(poo
             },
         )
         .unwrap(),
+        report_action: None,
     };
     let err = crate::model::scheduled::schedule::schedule(
         &h,

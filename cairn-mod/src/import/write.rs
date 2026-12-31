@@ -63,6 +63,7 @@ async fn passes(
     map::reports::assignments(ctx, out).await?;
     map::reports::stats(ctx, out).await?;
     map::misc::scheduled(ctx, out).await?;
+    map::finish::scheduled_closures(out).await?;
     map::misc::expiring_tags(ctx, out).await?;
     map::finish::strikes(ctx, out).await?;
     map::misc::inbox(ctx, out).await?;

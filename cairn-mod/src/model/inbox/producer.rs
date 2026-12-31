@@ -47,6 +47,7 @@ use super::standing::{Standing, standing};
 use super::store::{NewNotification, insert_notification, insert_notifications};
 use crate::model::events::{Event, EventType};
 use crate::model::labeler::umbrae_gate;
+use crate::model::reports::closing::PENDING_CLOSURE;
 use crate::model::reports::is_appeal;
 use crate::model::subject::{Enforceable, SubjectKind, SubjectType};
 use crate::xrpc::inbox::seen::Section;
@@ -209,6 +210,7 @@ struct ActivityReport {
     subject_type: SubjectType,
     subject_uri: Option<String>,
     subject_cid: Option<String>,
+    closure_pending: bool,
 }
 
 /// [`after_activities`] for one activity.
@@ -219,8 +221,9 @@ struct ActivityReport {
 pub async fn after_activity(
     conn: &mut PgConnection,
     activity: &ActivityRow,
+    were_pending: &[i64],
 ) -> Result<usize, sqlx::Error> {
-    after_activities(conn, std::slice::from_ref(activity)).await
+    after_activities(conn, std::slice::from_ref(activity), were_pending).await
 }
 
 /// A change its report's reporter may be told of.
@@ -254,6 +257,11 @@ struct Notice<'a> {
 ///   activity's. Only reports whose source event is a
 ///   `modEventReport`. No note text is read.
 ///
+/// A closure whose schedule has not taken effect writes nothing, the
+/// report being still pending for its reporter, and nor does the reopening
+/// of one: `were_pending` lists the reports closed that way before the
+/// change. [`after_execution`] tells the reporters when the schedule runs.
+///
 /// The statements do not grow with the activities, but for an appeal's own
 /// reads. Returns how many notifications were written.
 ///
@@ -263,12 +271,14 @@ struct Notice<'a> {
 pub async fn after_activities(
     conn: &mut PgConnection,
     activities: &[ActivityRow],
+    were_pending: &[i64],
 ) -> Result<usize, sqlx::Error> {
     let notices: Vec<Notice<'_>> = activities
         .iter()
         .filter_map(|a| {
             let close = match a.activity_type.as_str() {
                 "closeActivity" => true,
+                "reopenActivity" if were_pending.contains(&a.report_id) => return None,
                 "reopenActivity" => false,
                 _ => return None,
             };
@@ -284,6 +294,32 @@ pub async fn after_activities(
     notify_reporters(conn, &notices).await
 }
 
+/// The notices of reports a schedule closed, once it has run at `at`:
+/// `closures` pairs each report with its latest `closeActivity`, by whose id
+/// the notice goes, so a report has one however often this runs. The rest is
+/// [`after_activities`]' rules. Returns how many were written.
+///
+/// # Errors
+///
+/// A database error, which fails the transaction.
+pub async fn after_execution(
+    conn: &mut PgConnection,
+    closures: &[(i64, i64)],
+    at: DateTime<Utc>,
+) -> Result<usize, sqlx::Error> {
+    let notices: Vec<Notice<'_>> = closures
+        .iter()
+        .map(|(report_id, activity_id)| Notice {
+            report_id: *report_id,
+            activity_id: *activity_id,
+            close: true,
+            meta: None,
+            at,
+        })
+        .collect();
+    notify_reporters(conn, &notices).await
+}
+
 /// The rules and the insert of [`after_activities`].
 async fn notify_reporters(
     conn: &mut PgConnection,
@@ -293,13 +329,14 @@ async fn notify_reporters(
         return Ok(0);
     }
     let ids: Vec<i64> = notices.iter().map(|n| n.report_id).collect();
-    let reports: BTreeMap<i64, ActivityReport> = sqlx::query_as::<_, ActivityReport>(
+    let reports: BTreeMap<i64, ActivityReport> = sqlx::query_as::<_, ActivityReport>(&format!(
         "SELECT r.id, r.labeler_id, r.event_id, r.status, r.report_type, r.created_at, r.updated_at,
                 r.closed_at, r.action_event_ids, e.created_by, e.subject_did,
-                e.subject_type, e.subject_uri, e.subject_cid
+                e.subject_type, e.subject_uri, e.subject_cid,
+                {PENDING_CLOSURE} AS closure_pending
          FROM report r JOIN moderation_event e ON e.id = r.event_id
-         WHERE r.id = ANY($1) AND e.action = 'modEventReport'",
-    )
+         WHERE r.id = ANY($1) AND e.action = 'modEventReport'"
+    ))
     .bind(&ids)
     .fetch_all(&mut *conn)
     .await?
@@ -321,6 +358,11 @@ async fn notify_reporters(
             continue;
         };
         if umbrae.get(&r.labeler_id) != Some(&false) {
+            continue;
+        }
+        // Closed by a schedule that has not taken effect: nothing was
+        // resolved yet.
+        if n.close && r.closure_pending {
             continue;
         }
         // Nothing before the inbox has started, and nothing of a report

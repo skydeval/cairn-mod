@@ -218,6 +218,7 @@ fn the_view() {
         last_failure_reason: None,
         execution_event_id: None,
         labeler_id: 1,
+        report_event_id: None,
     };
     let v = view(&r, crate::auth::privacy::Privacy::Shown);
     assert_eq!(v["executeAt"], "2030-03-17T17:46:40.123Z");
@@ -659,7 +660,8 @@ async fn cancel_rows_and_events(pool: PgPool) {
         &["did:plc:neverzaaaaaaaaaaaaaaaaaa".to_owned()],
         None,
     )
-    .await;
+    .await
+    .unwrap();
     assert_eq!(
         out.failed[0].error_code.as_deref(),
         Some("NoPendingActions")
@@ -677,7 +679,9 @@ async fn cancel_rows_and_events(pool: PgPool) {
         .await
         .unwrap();
     let id = insert(&pool, DID, "pending", "2030-01-01T00:00:00Z").await;
-    let out = cancel(&pool, 1, MOD, &[DID.to_owned()], Some("restore")).await;
+    let out = cancel(&pool, 1, MOD, &[DID.to_owned()], Some("restore"))
+        .await
+        .unwrap();
     assert_eq!(out.succeeded, [DID]);
     let status: String = sqlx::query_scalar("SELECT status FROM scheduled_action WHERE id = $1")
         .bind(id)
@@ -709,7 +713,9 @@ async fn cancel_rows_and_events(pool: PgPool) {
             ),
         ]
     );
-    let out = cancel(&pool, 1, MOD, &[DID.to_owned()], None).await;
+    let out = cancel(&pool, 1, MOD, &[DID.to_owned()], None)
+        .await
+        .unwrap();
     assert_eq!(
         out.failed[0].error_code.as_deref(),
         Some("NoPendingActions")

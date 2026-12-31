@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## Unreleased
 
+Closing reports, as Ozone does it.
+
+There is one database migration. To go back to an older version, restore the
+backup you made before upgrading. See
+[Running cairn](docs/running.md#upgrading).
+
 ### Added
 
 - **An action on an account can close the reports on its posts and chats
@@ -21,6 +27,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   taken.
 - **A divert closes its reports** with the takedown that follows it. Before,
   its `reportAction` did nothing.
+- **A scheduled takedown can close the account's reports when it is made**
+  (`reportAction` on `scheduleAction`). Their reporters see them as pending
+  until the takedown happens. If it is cancelled or fails, the reports open
+  again with a note that says why. See
+  [Moderating](docs/moderating.md#scheduled-takedowns-and-batches).
 
 ### Changed
 
@@ -34,10 +45,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   acknowledge or takedown. Assigned and escalated ones stay open. In the
   panels it is the box that used to say "Also acknowledge the account's
   records". See [Moderating](docs/moderating.md#actions).
-- `reportAction` and `closeReports` refuse a key they don't know, instead of
-  ignoring it.
-- **A `closeReports` note can't name an Umbrae post** on a public labeler, as
-  other notes already can't.
+- `reportAction`, `closeReports` and `scheduleAction` refuse a key they don't
+  know, instead of ignoring it.
+- **A `closeReports` note, and the comment on a schedule or its cancel, can't
+  name an Umbrae post** on a public labeler, as other notes already can't.
 - **Closing many reports at once is faster**, and holds up other moderation
   actions for less time.
 

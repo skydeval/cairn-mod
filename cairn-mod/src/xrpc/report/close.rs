@@ -340,6 +340,7 @@ pub async fn close_reports_as(
         appeal_meta: meta(APPEAL_REASONS[0]),
         is_automated: req.is_automated,
         created_by,
+        schedule: None,
     };
     let mut all = Vec::new();
     let mut after = 0;

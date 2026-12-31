@@ -90,7 +90,7 @@
 {% if panel.can_takedown && !panel.is_message %}{% if panel.takendown %}
 {% call drawer("reverse", "Reverse takedown", "Lift the takedown and restore the subject.") %}<form method="post" action="{% call target() %}" class="action-reverse" hx-post="{% call target() %}">{% call hidden("modEventReverseTakedown") %}
 {% for l in panel.reversal_preview %}<p class="strike-preview">{{ l }}</p>
-{% endfor %}{% if panel.scheduled_pending > 0 %}<label class="cancel-scheduled"><input type="checkbox" name="cancel_scheduled" checked> Also cancel {{ panel.scheduled_pending }} scheduled takedown(s) on this account</label>
+{% endfor %}{% if panel.scheduled_pending > 0 %}<label class="cancel-scheduled"><input type="checkbox" name="cancel_scheduled" checked> Also cancel {{ panel.scheduled_pending }} scheduled takedown(s) on this account, and reopen the reports they closed</label>
 {% endif %}{% call comment_input() %}{% call report_fields(true, "this") %}<button>Reverse takedown</button></form></details>
 {% else %}
 <details class="drawer danger" id="drawer-takedown"><summary><span class="drawer-title">Take down</span><span class="drawer-hint">Take the subject down at its PDS and label it taken down, for a while or for good.</span></summary><form method="post" action="{% call target() %}" class="action-takedown" hx-post="{% call target() %}">{% call hidden("modEventTakedown") %}

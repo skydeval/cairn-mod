@@ -9,6 +9,7 @@ use chrono::{DateTime, Utc};
 use serde_json::Value;
 use sqlx::PgConnection;
 
+use super::closing::PENDING_CLOSURE;
 use super::{
     ActivityType, ClosedAtChange, ReportStatus, Transition, check_no_nul, closed_at_change,
 };
@@ -41,6 +42,10 @@ pub struct ReportState {
     pub queue_id: i32,
     /// Its labeler.
     pub labeler_id: i64,
+    /// The schedule that made its current closure.
+    pub closing_schedule_id: Option<i64>,
+    /// That schedule has not taken effect ([`PENDING_CLOSURE`]).
+    pub closure_pending: bool,
 }
 
 impl ReportState {
@@ -59,9 +64,11 @@ pub async fn report_state(
     conn: &mut PgConnection,
     id: i64,
 ) -> Result<Option<ReportState>, sqlx::Error> {
-    sqlx::query_as(
-        "SELECT id, event_id, status, report_type, did, queue_id, labeler_id FROM report WHERE id = $1",
-    )
+    sqlx::query_as(&format!(
+        "SELECT r.id, r.event_id, r.status, r.report_type, r.did, r.queue_id, r.labeler_id,
+                r.closing_schedule_id, {PENDING_CLOSURE} AS closure_pending
+         FROM report r WHERE r.id = $1"
+    ))
     .bind(id)
     .fetch_optional(conn)
     .await
@@ -137,8 +144,9 @@ pub enum ReportRef {
     Event(i64),
 }
 
-/// Write `t` on report `id`: `status`, `updated_at = now`, and `closed_at`
-/// by [`closed_at_change`] (`by_event` for a `reportAction`).
+/// Write `t` on report `id`: `status`, `updated_at = now`, `closed_at` by
+/// [`closed_at_change`] (`by_event` for a `reportAction`), and no schedule:
+/// a closure undone or made by hand is no schedule's.
 ///
 /// # Errors
 ///
@@ -156,7 +164,8 @@ pub async fn apply_transition(
         ClosedAtChange::Keep => "closed_at",
     };
     sqlx::query(&format!(
-        "UPDATE report SET status = $2, updated_at = $3, closed_at = {closed} WHERE id = $1"
+        "UPDATE report SET status = $2, updated_at = $3, closed_at = {closed},
+                closing_schedule_id = NULL WHERE id = $1"
     ))
     .bind(id)
     .bind(t.to.as_str())
@@ -187,6 +196,11 @@ pub struct NewActivity<'a> {
     pub created_by: &'a str,
     /// The transaction's report time.
     pub created_at: DateTime<Utc>,
+    /// The report was closed by a schedule that had not taken effect, as
+    /// read under its lock before the change
+    /// ([`ReportState::closure_pending`]): its reporter never saw it
+    /// resolved, so a reopening tells them nothing.
+    pub closure_was_pending: bool,
 }
 
 /// Insert `a` and return the stored row. A `closeActivity` or
@@ -220,6 +234,11 @@ pub async fn insert_activity(
     .bind(a.created_at)
     .fetch_one(&mut *conn)
     .await?;
-    crate::model::inbox::producer::after_activity(conn, &row).await?;
+    let was: &[i64] = if a.closure_was_pending {
+        &[a.report_id]
+    } else {
+        &[]
+    };
+    crate::model::inbox::producer::after_activity(conn, &row, was).await?;
     Ok(row)
 }

@@ -443,14 +443,14 @@ pub async fn cancel(State(st): State<UiState>, headers: HeaderMap, body: Bytes) 
         ));
     }
     let comment = f.text("comment");
-    if comment.as_deref().is_some_and(|c| c.contains('\0')) {
-        return no_store(page(
-            StatusCode::BAD_REQUEST,
-            "refused",
-            "The comment holds U+0000.",
-        ));
-    }
-    let out = scheduled::cancel(&st.pool, s.labeler_id, &s.did, &dids, comment.as_deref()).await;
+    let out =
+        match scheduled::cancel(&st.pool, s.labeler_id, &s.did, &dids, comment.as_deref()).await {
+            Ok(out) => out,
+            Err(e) => {
+                let why = e.body().message.clone().unwrap_or_default();
+                return no_store(page(e.status(), "refused", &why));
+            }
+        };
     tracing::info!(event = "ui_cancel_scheduled", by = %s.did, cancelled = out.succeeded.len(), failed = out.failed.len());
     // Back where the form was (checked, else this screen); a cancel that
     // partly failed says which, in place, with the way back.

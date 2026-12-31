@@ -21,7 +21,7 @@
 //! given: every status but `closed` may close.
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;
 
 use axum::body::Bytes;
 use axum::extract::State;
@@ -184,11 +184,13 @@ async fn close(
         meta,
         is_automated: req.is_automated,
         created_by,
+        schedule: None,
     };
     let row = Row {
         id,
         status: state.status,
         report_type: state.report_type,
+        closure_pending: state.closure_pending,
     };
     let closed = closing::write(tx.conn(), &[row], &part, now)
         .await

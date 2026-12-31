@@ -593,3 +593,84 @@ async fn a_post_that_does_not_exist_answers_the_same(pool: PgPool) {
     assert_eq!(answers[0], answers[1]);
     assert_eq!(answers[0].1, 0, "nothing is looked up");
 }
+
+/// Strict access filters lists; it stops no closing: an event by id or by
+/// scope, `closeReports` and a schedule all reach a strict queue's reports.
+#[crate::testing::cairn_test]
+async fn other_routes_reach_a_strict_queue(pool: PgPool) {
+    let e = env(&pool).await;
+    let r = route(e.state.clone(), &pool);
+    let t = e.member(TRIAGE, Role::Triage).await;
+    let m = e.member(MODERATOR, Role::Moderator).await;
+    let queue = crate::xrpc::report::close_one::tests::strict_queue(&pool).await;
+    let acct = TestSubject::account(AUTHOR);
+    let queued = async || {
+        ReportFixture::new(&acct)
+            .status("queued")
+            .queue(queue)
+            .insert(&pool)
+            .await
+            .0
+    };
+    let id = queued().await;
+    let ra = json!({"ids": [id]});
+    emit(&r, &t, &on_account("modEventAcknowledge", &ra))
+        .await
+        .unwrap();
+    assert_eq!(rep(&pool, id).await.status, "closed");
+    let id = queued().await;
+    let ra = json!({"allOwned": true});
+    emit(&r, &t, &on_account("modEventAcknowledge", &ra))
+        .await
+        .unwrap();
+    assert_eq!(rep(&pool, id).await.status, "closed");
+    let id = queued().await;
+    let (s, v) = e
+        .post(
+            "tools.ozone.report.closeReports",
+            &json!({"subject": AUTHOR}),
+            Some(&t),
+        )
+        .await;
+    assert_eq!((s, &v["reportIds"]), (200, &json!([id])));
+    let id = queued().await;
+    let mut b = crate::xrpc::scheduled::tests::body(
+        &[AUTHOR],
+        json!({}),
+        json!({"executeAt": "2099-01-01T00:00:00Z"}),
+    );
+    b["reportAction"] = json!({"all": true});
+    let out = crate::xrpc::scheduled::tests::schedule(&r, &m, &b)
+        .await
+        .unwrap();
+    assert_eq!(out.succeeded, [AUTHOR]);
+    assert_eq!(rep(&pool, id).await.status, "closed");
+}
+
+/// A report the router has not made a ticket yet is not closed with the
+/// others: it arrives open.
+#[crate::testing::cairn_test]
+async fn a_waiting_report_arrives_open(pool: PgPool) {
+    let e = env(&pool).await;
+    let r = route(e.state.clone(), &pool);
+    let t = e.member(TRIAGE, Role::Triage).await;
+    let ticket = add(&pool, &TestSubject::account(AUTHOR), "open", SPAM).await;
+    let subject = crate::model::subject::Subject::account(AUTHOR).unwrap();
+    let mut report = Event::new(EventType::Report, subject, TRIAGE);
+    report.report_type = Some(SPAM.to_owned());
+    let waiting = crate::xrpc::inbox::tests::write(&pool, &report).await;
+    let ra = json!({"allOwned": true});
+    emit(&r, &t, &on_account("modEventAcknowledge", &ra))
+        .await
+        .unwrap();
+    assert_eq!(closed(&pool).await, vec![ticket]);
+    crate::model::reports::router::run_batch(&pool, "did:web:mod.example")
+        .await
+        .unwrap();
+    let status: String = sqlx::query_scalar("SELECT status FROM report WHERE event_id = $1")
+        .bind(waiting)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert_ne!(status, "closed");
+}

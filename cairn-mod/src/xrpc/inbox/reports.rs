@@ -13,6 +13,9 @@
 //!   activity (the highest-id `closeActivity`) has a numeric
 //!   `meta.actionEventId` naming a public event, `lastActionTaken` and
 //!   `scope` from that event alone, never a nearby one.
+//! - **A report a scheduled takedown closed** stays `pending`, in the filters
+//!   too, until the takedown happens; then the takedown is what the report
+//!   shows, and its time is `resolvedAt`.
 //! - **`getReport`:** `{report, resolution?}`; `report` without `isRead`,
 //!   `lastActionTaken` and `scope`, plus `record` ([`super::record`]);
 //!   `resolution` when closed with a `closed_at`: `outcome` `actionTaken`
@@ -43,6 +46,7 @@ use crate::error::{Error, XrpcError};
 use crate::model::inbox::action::action_type_with;
 use crate::model::inbox::appeal::{APPEAL_REPORT_SQL, action_event_id, closing_activity};
 use crate::model::inbox::start;
+use crate::model::reports::closing::PENDING_CLOSURE;
 use crate::model::subject::keys::event_key_columns;
 use crate::model::subject::{EventKey, SubjectType};
 use crate::xrpc::AppState;
@@ -62,19 +66,37 @@ struct Row {
     key: EventKey,
     meta: Value,
     subject_cid: Option<String>,
+    closure_pending: bool,
+    fired_id: Option<i64>,
+    fired_at: Option<DateTime<Utc>>,
 }
+
+impl Row {
+    /// Closed, and by nothing still to come.
+    fn resolved(&self) -> bool {
+        self.status == "closed" && !self.closure_pending
+    }
+}
+
+/// The takedown of the schedule that closed the report (`fired`).
+const FIRED: &str = "LEFT JOIN LATERAL (
+        SELECT f.id, f.created_at FROM scheduled_action sa
+        JOIN moderation_event f ON f.id = sa.execution_event_id
+        WHERE sa.id = r.closing_schedule_id AND sa.status = 'executed') fired ON true";
 
 fn columns() -> String {
     format!(
         "r.id, r.labeler_id, r.status, r.report_type, r.created_at, r.updated_at, \
-         r.closed_at, e.comment, {}, e.meta, e.subject_cid",
+         r.closed_at, e.comment, {}, e.meta, e.subject_cid, \
+         {PENDING_CLOSURE} AS closure_pending, fired.id AS fired_id, \
+         fired.created_at AS fired_at",
         event_key_columns("e")
     )
 }
 
 fn whose() -> String {
     format!(
-        "FROM report r JOIN moderation_event e ON e.id = r.event_id
+        "FROM report r JOIN moderation_event e ON e.id = r.event_id {FIRED}
          WHERE NOT (r.{APPEAL_REPORT_SQL}) AND r.reporter_did = $1 AND e.created_by = $1
            AND r.labeler_id = $3 AND {}",
         start::visible_sql("r.created_at")
@@ -97,15 +119,22 @@ enum Link {
 }
 
 async fn link(pool: &PgPool, r: &Row) -> Result<Link, sqlx::Error> {
-    if r.status != "closed" {
+    if !r.resolved() {
         return Ok(Link::None);
     }
     let mut c = pool.acquire().await?;
-    let Some((_, meta)) = closing_activity(&mut c, r.id).await? else {
-        return Ok(Link::None);
-    };
-    let Some(id) = action_event_id(meta.as_ref()) else {
-        return Ok(Link::None);
+    let id = match r.fired_id {
+        // Closed by a schedule: what it did, not the scheduling.
+        Some(id) => id,
+        None => {
+            let Some((_, meta)) = closing_activity(&mut c, r.id).await? else {
+                return Ok(Link::None);
+            };
+            match action_event_id(meta.as_ref()) {
+                Some(id) => id,
+                None => return Ok(Link::None),
+            }
+        }
     };
     type Ev = (
         String,
@@ -158,7 +187,7 @@ fn base(src: &str, r: &Row) -> Value {
         "id": r.id,
         "reasonType": r.report_type,
         "subject": subject(r),
-        "status": if r.status == "closed" { "resolved" } else { "pending" },
+        "status": if r.resolved() { "resolved" } else { "pending" },
         "createdAt": serve(r.created_at),
         "updatedAt": serve(r.updated_at),
     });
@@ -199,7 +228,7 @@ pub async fn list(
     let after = p.one("cursor").map(cursor::decode_in).transpose()?;
     let w = watermarks(pool, did).await?.get(Section::Reports);
     let mut qb: QueryBuilder<Postgres> = QueryBuilder::new(format!(
-        "SELECT {} FROM report r JOIN moderation_event e ON e.id = r.event_id
+        "SELECT {} FROM report r JOIN moderation_event e ON e.id = r.event_id {FIRED}
          WHERE NOT (r.{APPEAL_REPORT_SQL}) AND e.created_by = r.reporter_did
            AND {} AND r.labeler_id = ANY(",
         columns(),
@@ -210,10 +239,12 @@ pub async fn list(
         .push_bind(did.to_owned());
     match filter {
         "pending" => {
-            qb.push(" AND r.status <> 'closed'");
+            qb.push(format!(" AND (r.status <> 'closed' OR {PENDING_CLOSURE})"));
         }
         "resolved" => {
-            qb.push(" AND r.status = 'closed'");
+            qb.push(format!(
+                " AND r.status = 'closed' AND NOT {PENDING_CLOSURE}"
+            ));
         }
         "unread" => {
             if let Some(w) = w {
@@ -313,8 +344,8 @@ pub async fn get(
         report["record"] = rec;
     }
     let mut body = json!({"report": report});
-    if r.status == "closed"
-        && let Some(closed) = r.closed_at
+    if r.resolved()
+        && let Some(closed) = r.fired_at.or(r.closed_at)
     {
         let mut res = json!({"resolvedAt": serve(closed)});
         match link(pool, &r).await? {

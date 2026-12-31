@@ -28,7 +28,7 @@ pub mod time;
 #[cfg(test)]
 mod labelers_tests;
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;
 
 use axum::Router;
 use axum::response::{IntoResponse, Response};

@@ -239,3 +239,86 @@ async fn the_account_screens_pending_schedule(pool: PgPool) {
     .unwrap();
     assert_eq!(removed, 1);
 }
+
+/// A report the schedule `id` closed.
+async fn closed_by(pool: &PgPool, id: i64) -> i64 {
+    let account = crate::testing::fixtures::TestSubject::account(DID);
+    let (report, event) = crate::testing::fixtures::ReportFixture::new(&account)
+        .status("closed")
+        .insert(pool)
+        .await;
+    sqlx::query("UPDATE report SET closing_schedule_id = $2 WHERE id = $1")
+        .bind(report)
+        .bind(id)
+        .execute(pool)
+        .await
+        .unwrap();
+    sqlx::query("UPDATE scheduled_action SET report_event_id = $2 WHERE id = $1")
+        .bind(id)
+        .bind(event)
+        .execute(pool)
+        .await
+        .unwrap();
+    report
+}
+
+async fn statuses(pool: &PgPool) -> (String, String) {
+    sqlx::query_as("SELECT s.status, r.status FROM scheduled_action s, report r")
+        .fetch_one(pool)
+        .await
+        .unwrap()
+}
+
+/// The form's comment may not name an Umbrae post: nothing is cancelled,
+/// and the page does not repeat it.
+#[crate::testing::cairn_test]
+async fn a_cancel_comment_naming_an_umbrae_post_is_refused(pool: PgPool) {
+    let e = env(&pool, false).await;
+    let m = signed_in_as(&pool, MODERATOR, Role::Moderator).await;
+    let id = row(&pool, DID, "2099-01-01T00:00:00Z", "pending").await;
+    closed_by(&pool, id).await;
+    let uri = format!("at://{DID}/space/tools.umbrae.post/3kg/{DID}/tools.umbrae.post/3kp");
+    for comment in [uri.as_str(), "a\0b"] {
+        let form = [
+            ("csrf", m.csrf.as_str()),
+            ("did", DID),
+            ("comment", comment),
+        ];
+        let (s, _, body) = e.post(CANCEL_PATH, &m, &form).await;
+        assert_eq!(s, 400, "{body}");
+        assert!(!body.contains("3kp"), "{body}");
+        let want = ("pending".to_owned(), "closed".to_owned());
+        assert_eq!(statuses(&pool).await, want);
+    }
+}
+
+/// Reversing the account's takedown with "Also cancel" opens the reports the
+/// schedule closed.
+#[crate::testing::cairn_test]
+async fn the_strikes_button_reopens_too(pool: PgPool) {
+    let e = env(&pool, true).await;
+    let m = signed_in_as(&pool, MODERATOR, Role::Moderator).await;
+    let id = row(&pool, DID, "2099-01-01T00:00:00Z", "pending").await;
+    closed_by(&pool, id).await;
+    let down = crate::model::events::Event::new(
+        crate::model::events::EventType::Takedown,
+        Subject::account(DID).unwrap(),
+        MODERATOR,
+    );
+    crate::xrpc::inbox::tests::act(&pool, &down).await;
+    let (_, page) = e.get(&format!("/ui/subject?subject={DID}"), &m).await;
+    assert!(
+        page.contains("and reopen the reports they closed"),
+        "{page}"
+    );
+    let form = [
+        ("csrf", m.csrf.as_str()),
+        ("subject", DID),
+        ("action", "modEventReverseTakedown"),
+        ("cancel_scheduled", "on"),
+    ];
+    let (s, _, body) = e.post(crate::ui::actions::ACTION_PATH, &m, &form).await;
+    assert!(s == 200 || s == 303, "{s} {body}");
+    let want = ("cancelled".to_owned(), "open".to_owned());
+    assert_eq!(statuses(&pool).await, want);
+}

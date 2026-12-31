@@ -951,6 +951,17 @@ pub(crate) async fn cancel_scheduled_with(
         Some(CANCEL_WITH_REVERSAL),
     )
     .await;
+    let out = match out {
+        Ok(out) => out,
+        Err(e) => {
+            steps.say(format!(
+                "Cancelling the scheduled takedowns failed: {}",
+                e.body().message.as_deref().unwrap_or_default()
+            ));
+            steps.failed = true;
+            return;
+        }
+    };
     tracing::info!(event = "ui_reversal_cancel_scheduled", by, did = %did, cancelled = out.succeeded.len());
     for x in &out.failed {
         steps.say(format!(

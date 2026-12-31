@@ -279,7 +279,8 @@ The **Actions** panel on a subject offers what your role allows.
   the PDS still serves it. The subject screen says which applies.
 - **Reverse takedown.** Lifts it. Reversing an account's takedown by hand
   also removes the strikes that takedown carried (you see a preview
-  first), and offers to cancel the account's pending scheduled takedowns.
+  first), and offers to cancel the account's pending scheduled takedowns,
+  which also reopens the reports those had closed.
   A suspension that simply runs out keeps its strikes.
 - **Label**, **Comment**, **Tag**, **Acknowledge**, **Escalate**,
   **Mute** and **Mute reporter**, **Set priority**, as in Ozone. A reporter
@@ -482,6 +483,14 @@ Workspace, and list and cancel schedules on the **Scheduled** screen.
   notification and any strike. It is attributed to whoever scheduled it.
 - It doesn't close the account's other open reports, even when the schedule
   asks for it (`acknowledgeAccountSubjects`).
+- **Through the API, a schedule can close reports when it is made**
+  (`reportAction`; cairn's own screens don't offer it): only reports on the
+  account itself, never on its posts or chats, and never an appeal. Until the
+  takedown happens, their reporters still see them as pending. Then they
+  hear the outcome.
+- **If the takedown is cancelled or fails, those reports open again**, with
+  a note that says why. That includes an account someone took down by hand in
+  the meantime. A report you reopened yourself is left as it is.
 - A schedule **fails**, with the reason on its row, when the account is
   already taken down or a protected tag forbids it.
 - It stays **pending** and is retried each minute while the account's PDS
@@ -896,6 +905,9 @@ no content, and are never purged.
   up to 31 days from the reports as they are now (it needs
   `stats.refresh`). A recomputed day can differ from its first figures,
   because a closure counts on the day of the report's current close.
+- **A report closed by a scheduled takedown** counts as acknowledged on the
+  day it was scheduled, or as a takedown if that happens before the day is
+  final. If the schedule is cancelled later, that day keeps its count.
 - **No figures exist for days before statistics were first computed**, or
   for days when the service was stopped. Recompute the days you want.
 

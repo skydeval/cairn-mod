@@ -227,10 +227,13 @@ failed, after it.
    or `listScheduledActions {statuses: ["pending"]}`.
 2. Cancel each whose schedule was cancelled, fired or failed after the
    backup, with a comment naming the restore. A takedown that fired after
-   the backup is already settled by step 6.
+   the backup is already settled by step 6. Cancelling also reopens the
+   reports a schedule had closed, even when its takedown did fire, so expect
+   some of them back for review.
 3. Re-schedule each made after the backup and still pending at the
    restore, with its original time or window. A time already passed fires
-   on the first tick after `restore-done`.
+   on the first tick after `restore-done`. It closes no reports unless you
+   send `reportAction` with it; the replay script doesn't.
 
 Both work during the hold. A re-scheduled row's creator is whoever
 re-schedules it, so the fire's protected-tag check and attribution follow

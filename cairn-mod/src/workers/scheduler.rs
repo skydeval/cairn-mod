@@ -970,4 +970,6 @@ async fn pause_point() {
 }
 
 #[cfg(test)]
+mod closure_tests;
+#[cfg(test)]
 mod tests;

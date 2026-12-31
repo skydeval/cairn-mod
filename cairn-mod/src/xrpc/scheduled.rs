@@ -8,7 +8,9 @@
 //!   `createdBy` a DID, then ignored (the caller is the creator); `action`
 //!   exactly `…scheduleAction#takedown` ("Invalid scheduled action type");
 //!   `scheduling` with `executeAt` or `executeAfter` ("Must specify an
-//!   execution schedule"); the takedown fields as an `emitEvent` takedown's;
+//!   execution schedule"); `reportAction`, which closes reports of the
+//!   accounts themselves only; the takedown fields as an `emitEvent`
+//!   takedown's; a field it does not know is refused;
 //!   then [`schedule::schedule`]. Always `200 {succeeded, failed}` once the
 //!   request is admitted. It carries the intake's source clients, so it is
 //!   its own router ([`routes`]), merged by `cairn serve`.
@@ -31,12 +33,13 @@ use axum::routing::post;
 use serde::Deserialize;
 use serde_json::{Value, json};
 
-use super::input::{DEFAULT_JSON_LIMIT, read_json};
+use super::input::{DEFAULT_JSON_LIMIT, read_json, read_known};
 use super::{AppState, caller};
 use crate::auth::roles::{Permission, require};
 use crate::clients::pds::RecordSource;
 use crate::error::XrpcError;
 use crate::intake::AuthorResolver;
+use crate::model::reports::action::parse_scheduled;
 use crate::model::scheduled::schedule::{self, Request};
 use crate::model::scheduled::{
     self, ListQuery, MAX_SUBJECTS, RawAction, RawList, RawScheduling, Scheduling, TAKEDOWN_TYPE,
@@ -79,7 +82,20 @@ struct ScheduleInput {
     scheduling: RawScheduling,
     #[serde(default)]
     mod_tool: Option<Value>,
+    #[serde(default)]
+    report_action: Option<Value>,
 }
+
+/// The fields of [`ScheduleInput`]. Those of `action` are not checked: the
+/// stock UI sends its whole event there.
+const SCHEDULE_FIELDS: [&str; 6] = [
+    "action",
+    "subjects",
+    "createdBy",
+    "scheduling",
+    "modTool",
+    "reportAction",
+];
 
 /// `scheduleAction`'s shape checks on a body, in order.
 ///
@@ -87,7 +103,7 @@ struct ScheduleInput {
 ///
 /// `400 InvalidRequest`.
 pub fn parse_schedule(body: &[u8]) -> Result<Request, XrpcError> {
-    let input: ScheduleInput = read_json(body, DEFAULT_JSON_LIMIT)?;
+    let input: ScheduleInput = read_known(body, DEFAULT_JSON_LIMIT, &SCHEDULE_FIELDS)?;
     check_dids(&input.subjects)?;
     Subject::account(&input.created_by).map_err(|_| invalid("createdBy must be a DID"))?;
     let raw: RawAction = serde_json::from_value(input.action)
@@ -96,11 +112,17 @@ pub fn parse_schedule(body: &[u8]) -> Result<Request, XrpcError> {
         return Err(invalid("Invalid scheduled action type"));
     }
     let scheduling = Scheduling::parse(&input.scheduling)?;
+    let report_action = input
+        .report_action
+        .as_ref()
+        .map(parse_scheduled)
+        .transpose()?;
     let action = TakedownAction::parse(&raw, input.mod_tool.as_ref())?;
     Ok(Request {
         subjects: input.subjects,
         action,
         scheduling,
+        report_action,
     })
 }
 
@@ -238,19 +260,14 @@ pub async fn cancel_scheduled_actions(
         require(c.role, Permission::Scheduled)?;
         let input: CancelInput = read_json(&body, DEFAULT_JSON_LIMIT)?;
         check_dids(&input.subjects)?;
-        if let Some(comment) = &input.comment {
-            crate::model::reports::check_no_nul("comment", comment)?;
-        }
-        Ok::<_, XrpcError>(
-            scheduled::cancel(
-                &st.pool,
-                st.origin.labeler_id,
-                &c.did,
-                &input.subjects,
-                input.comment.as_deref(),
-            )
-            .await,
+        scheduled::cancel(
+            &st.pool,
+            st.origin.labeler_id,
+            &c.did,
+            &input.subjects,
+            input.comment.as_deref(),
         )
+        .await
     }
     .await;
     match r {

@@ -29,7 +29,7 @@ async fn status(pool: &PgPool, id: i64) -> String {
         .unwrap()
 }
 
-async fn strict_queue(pool: &PgPool) -> i32 {
+pub(crate) async fn strict_queue(pool: &PgPool) -> i32 {
     sqlx::query_scalar(
         "INSERT INTO report_queue
              (name, subject_types, report_types, recommended_policies, recommended_labels,
