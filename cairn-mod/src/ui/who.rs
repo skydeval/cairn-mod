@@ -10,7 +10,8 @@
 //! once [`install`] has been given the sign-in flows (`cairn serve`).
 //!
 //! The line also names the labeler the session is working on, read at each
-//! request, so every screen says which labeler an action lands on.
+//! request, so every screen says which labeler an action lands on, and whether
+//! the member may open the Openings log, for its menu entry.
 
 use std::collections::HashMap;
 use std::sync::{LazyLock, Mutex, OnceLock, PoisonError};
@@ -20,6 +21,7 @@ use sqlx::PgPool;
 
 use super::Flows;
 use super::session::Session;
+use crate::auth::roles::Permission;
 use crate::clients::did::Freshness;
 
 /// How long a session's line is kept before it is read again.
@@ -38,6 +40,9 @@ struct Line {
     /// The name of the labeler the session works on (an Umbrae layer's
     /// labeler's name for its layer), read at each request.
     labeler: Option<String>,
+    /// Its instance role holds a permission of the openings log, read at each
+    /// request.
+    openings: bool,
     /// When the handle was last checked.
     at: Instant,
 }
@@ -83,19 +88,22 @@ pub async fn note(pool: &PgPool, s: &Session) -> Result<(), sqlx::Error> {
         Option<String>,
         Option<String>,
         Option<String>,
+        bool,
     );
     let row: Option<Row> = sqlx::query_as(
         "SELECT m.handle, ir.name, ir.built_in::text,
                 (SELECT coalesce(p.display_name, l.display_name) FROM labeler l
-                 LEFT JOIN labeler p ON p.id = l.umbrae_twin_of WHERE l.id = $2)
+                 LEFT JOIN labeler p ON p.id = l.umbrae_twin_of WHERE l.id = $2),
+                coalesce(ir.permissions && $3, false)
          FROM member m
          LEFT JOIN role ir ON ir.id = m.instance_role_id WHERE m.did = $1",
     )
     .bind(&s.did)
     .bind(s.labeler_id)
+    .bind([Permission::OpeningsView, Permission::OpeningsManage].map(Permission::id))
     .fetch_optional(pool)
     .await?;
-    let (stored, instance, built_in, labeler) = row.unwrap_or_default();
+    let (stored, instance, built_in, labeler, openings) = row.unwrap_or_default();
     let instance = instance.map(|n| (n, built_in.as_deref() == Some("owner")));
     let check = {
         let mut all = lines();
@@ -112,6 +120,7 @@ pub async fn note(pool: &PgPool, s: &Session) -> Result<(), sqlx::Error> {
                 handle: previous.as_ref().and_then(|p| p.handle.clone()),
                 instance,
                 labeler,
+                openings,
                 at: match &previous {
                     Some(p) if !check => p.at,
                     _ => Instant::now(),
@@ -182,6 +191,12 @@ pub fn labeler(csrf: impl AsRef<str>) -> String {
         .get(csrf.as_ref())
         .and_then(|l| l.labeler.clone())
         .unwrap_or_default()
+}
+
+/// Whether the menu shows the Openings log for that session: its member's
+/// instance role holds `openings.view` or `openings.manage`.
+pub fn openings(csrf: impl AsRef<str>) -> bool {
+    lines().get(csrf.as_ref()).is_some_and(|l| l.openings)
 }
 
 #[cfg(test)]
@@ -264,6 +279,7 @@ mod tests {
                 handle: Some("me.test".into()),
                 instance: Some(("owner".into(), true)),
                 labeler: Some("Example moderation".into()),
+                openings: true,
                 at: Instant::now(),
             },
         );
@@ -271,6 +287,8 @@ mod tests {
         assert_eq!(badge("a-session", "admin"), "owner");
         assert_eq!(labeler("a-session"), "Example moderation");
         assert_eq!(labeler("no-such-session"), "");
+        assert!(openings("a-session"));
+        assert!(!openings("no-such-session"));
         assert_eq!(
             name("a-session", "did:plc:someoneelsezaaaaaaaaaaaa"),
             "did:plc:someoneelsezaaaaaaaaaaaa"

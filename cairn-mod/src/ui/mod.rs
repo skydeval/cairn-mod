@@ -19,6 +19,8 @@
 //! - [`context`]: the Context section and the pages of an open post's
 //!   thread;
 //! - [`outbox`]: the Outbox screen and re-index note resolution;
+//! - [`openings`]: the Openings log screen, for the owner and whoever they
+//!   give it to;
 //! - [`labelers`]: Configure → Labelers, a labeler's pages and the
 //!   new-labeler wizard, under `/ui/configure/labelers`
 //!   and `/ui/labelers/`;
@@ -84,7 +86,10 @@
 //! `GET /ui/subject/suspension-warning`, `GET /ui/subject/strike-preview`,
 //! `POST /ui/subject/strike-retry`, `POST /ui/subject/reread`,
 //! `POST /ui/capture`, `GET /ui/thread-above`, `GET /ui/outbox`,
-//! `POST /ui/reindex-note/resolve`, `POST /ui/cdn/retry`, `GET /ui/configure`
+//! `POST /ui/reindex-note/resolve`, `POST /ui/cdn/retry`, `GET /ui/openings`
+//! with `GET /ui/openings/{id}`, its `edit` and `delete` posts,
+//! `GET /ui/openings/clear`, `POST /ui/openings/clear` and
+//! `GET /ui/openings/export`, `GET /ui/configure`
 //! and the Link safety
 //! routes under `/ui/configure/safelink` ([`safelink`]), the media routes
 //! `GET /ui/media/kryphocron/<did>/<cid>` and `GET /ui/media/public/<did>/<cid>`
@@ -126,6 +131,7 @@ pub mod live;
 pub mod manual;
 pub mod nav;
 pub mod oauth;
+pub mod openings;
 pub mod outbox;
 pub mod prefs;
 pub mod preview;
@@ -831,6 +837,21 @@ fn routes(state: UiState) -> Router {
         .route(context::ABOVE_PATH, get(context::above))
         .route(labels::LABELS_PATH, get(labels::screen).post(labels::write))
         .route(outbox::OUTBOX_PATH, get(outbox::outbox))
+        .route(openings::OPENINGS_PATH, get(openings::screen))
+        .route(
+            openings::CLEAR_PATH,
+            get(openings::confirm_clear).post(openings::clear),
+        )
+        .route(openings::EXPORT_PATH, get(openings::export))
+        .route("/ui/openings/{id}", get(openings::entry))
+        .route(
+            "/ui/openings/{id}/edit",
+            axum::routing::post(openings::edit),
+        )
+        .route(
+            "/ui/openings/{id}/delete",
+            axum::routing::post(openings::delete),
+        )
         .route(outbox::RESOLVE_PATH, axum::routing::post(outbox::resolve))
         .route(
             outbox::CDN_RETRY_PATH,
@@ -1275,6 +1296,8 @@ mod layout_tests;
 mod media_tests;
 #[cfg(test)]
 mod open_rule_tests;
+#[cfg(test)]
+mod openings_tests;
 #[cfg(test)]
 mod outbox_tests;
 #[cfg(test)]

@@ -1,0 +1,45 @@
+{% extends "screen.html" %}
+{% block title %}openings log{% endblock %}
+{% block nav %}{% let current = "openings" %}{% include "nav.html" %}{% endblock %}
+{% block banners %}{% include "status.html" %}{% endblock %}
+{% block eyebrow %}Service · Openings log{% endblock %}
+{% block content %}
+<h1>Openings log</h1>
+<p class="muted">Which member opened which kryphocron or Umbrae post in cairn, newest first. {{ crate::ui::openings::CLIENT_WORDS }}</p>
+{% if !recording %}<p class="banner openings-off">One person is on the moderation team, so nothing is recorded. Recording starts with the second.</p>{% endif %}
+<form method="get" action="/ui/openings" class="filters compact-filters openings-filters">
+<label>Member <select name="member"><option value="">any</option>
+{% for m in members %}<option value="{{ m.value }}"{% if m.selected %} selected{% endif %}>{{ m.words }}</option>
+{% endfor %}</select></label>
+<label>From <input type="date" name="from" value="{{ form.from }}"></label>
+<label>Through <input type="date" name="to" value="{{ form.to }}"></label>
+<label><input type="checkbox" name="filed" value="on"{% if !form.filed.is_empty() %} checked{% endif %}> Filed a report that opened it</label>
+<label><input type="checkbox" name="lists" value="on"{% if !form.lists.is_empty() %} checked{% endif %}> Include lists</label>
+<button class="secondary">Filter</button>
+</form>
+{% include "active_filters.html" %}
+{% if left_out > 0 %}<p class="openings-left-out">{{ left_out }} {% if left_out == 1 %}entry{% else %}entries{% endif %} from lists also {% if left_out == 1 %}matches{% else %}match{% endif %}. <a href="{{ with_lists }}">Include lists</a></p>{% endif %}
+{% if lines.is_empty() %}<p class="empty">{% if !active.is_empty() %}Nothing matches these filters.{% else if first %}No entries.{% else %}Nothing older.{% endif %}</p>
+{% else %}<div class="scroll" tabindex="0" role="region" aria-label="Entries"><table class="openings"><thead><tr><th scope="col">When (UTC)</th><th scope="col">Who</th><th scope="col">Post</th><th scope="col">Report</th><th scope="col">Filed a report that opened it</th><th scope="col">How</th><th scope="col">Note</th>{% if manage %}<th scope="col">Change</th>{% endif %}</tr></thead>
+<tbody>{% for l in lines %}<tr data-opening="{{ l.id }}"><td class="when">{{ l.at }}{% if !l.edited.is_empty() %}<br><span class="muted">edited {{ l.edited }}</span>{% endif %}</td><td><code class="did">{{ l.member }}</code></td><td><a href="{{ l.href }}" title="{{ l.uri }}">{{ l.kind }}</a> by <code class="did">{{ l.author }}</code></td><td>{% if l.report_href.is_empty() %}{{ l.report }}{% else %}<a href="{{ l.report_href }}">{{ l.report }}</a>{% endif %}</td><td>{% if l.filed %}Yes{% else %}No{% endif %}</td><td>{{ l.how }}</td><td>{{ l.note }}</td>{% if manage %}<td class="actions"><a class="button secondary" href="{{ l.edit }}" aria-label="Edit or delete entry {{ l.id }}">Edit</a></td>{% endif %}</tr>
+{% endfor %}</tbody></table></div>{% endif %}
+{% if !next.is_empty() %}<p class="activity-more"><a class="next" href="{{ next }}">Older entries</a></p>{% endif %}
+{% if manage %}<section class="card" id="openings-export">
+<h2>Export</h2>
+{% if too_many %}<p>{{ export }} entries match, and one export holds at most {{ crate::ui::openings::EXPORT_MAX }}. Choose narrower dates.</p>
+{% else %}<p class="hint">The entries these filters match{% if form.lists.is_empty() %}. Lists are left out{% endif %}.</p>
+<form method="get" action="/ui/openings/export" class="inline">
+<input type="hidden" name="member" value="{{ form.member }}"><input type="hidden" name="from" value="{{ form.from }}"><input type="hidden" name="to" value="{{ form.to }}">{% if !form.filed.is_empty() %}<input type="hidden" name="filed" value="on">{% endif %}{% if !form.lists.is_empty() %}<input type="hidden" name="lists" value="on">{% endif %}
+{% let without = form.lists.is_empty() %}<button class="secondary" name="format" value="csv">Export {{ export }} {% if export == 1 %}entry{% else %}entries{% endif %} as CSV{% if without %}, without lists{% endif %}</button>
+<button class="secondary" name="format" value="json">Export {{ export }} {% if export == 1 %}entry{% else %}entries{% endif %} as JSON{% if without %}, without lists{% endif %}</button>
+</form>{% endif %}
+</section>
+<section class="card" id="openings-clear">
+<h2>Clear</h2>
+<form method="get" action="/ui/openings/clear" class="stack">
+<label>Delete the entries from before <input type="date" name="before"></label>
+<p class="hint">UTC. Leave it empty to delete every entry, whatever the filters. The next page says how many before anything is deleted.</p>
+<button class="danger">Clear…</button>
+</form>
+</section>{% endif %}
+{% endblock %}

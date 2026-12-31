@@ -1,0 +1,17 @@
+{% extends "screen.html" %}
+{% block title %}clear the openings log{% endblock %}
+{% block nav %}{% let current = "openings" %}{% include "nav.html" %}{% endblock %}
+{% block banners %}{% include "status.html" %}{% endblock %}
+{% block eyebrow %}<a href="/ui/openings">Openings log</a> · Clear{% endblock %}
+{% block content %}
+<p class="back"><a href="/ui/openings">← Openings log</a></p>
+<h1>Clear the openings log</h1>
+<section class="card" id="openings-confirm">
+{% if count == 0 %}<p class="empty">{% if before.is_empty() %}The log is empty.{% else %}No entry is from before {{ before }}.{% endif %}</p>
+{% else %}<p>This deletes <strong>{{ count }}</strong> {% if count == 1 %}entry{% else %}entries{% endif %}{% if before.is_empty() %}: the whole log{% else %} from before {{ before }} (UTC){% endif %}, lists included. An entry written from now on stays.</p>
+<form method="post" action="/ui/openings/clear" class="stack">
+<input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="before" value="{{ before }}"><input type="hidden" name="newest" value="{{ newest }}">
+<button class="danger">Delete {{ count }} {% if count == 1 %}entry{% else %}entries{% endif %}</button>
+</form>{% endif %}
+</section>
+{% endblock %}
