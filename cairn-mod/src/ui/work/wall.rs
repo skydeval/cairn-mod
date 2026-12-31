@@ -48,7 +48,8 @@ use crate::error::Error;
 use crate::model::subject::Subject;
 use crate::ui::actions::{ActionPanel, Fields};
 use crate::ui::case::{
-    Case, CaseFilter, CaseKey, CaseKind, CaseQueue, CaseSummary, CaseTab, MediaRef, Viewer,
+    Case, CaseFilter, CaseKey, CaseKind, CaseQueue, CaseSummary, CaseTab, MediaRef, Viewer, drawn,
+    log_rows,
 };
 use crate::ui::layer::signed_in;
 use crate::ui::registry::{self, ActionId, CaseCtx, Form, Method, Offer, ReportCase};
@@ -548,6 +549,11 @@ async fn screen(st: &UiState, s: &Session, q: &WallQuery) -> Result<Response, Er
             .link(),
         })
         .collect();
+    let posts = cases
+        .iter()
+        .filter_map(|c| drawn(c.post.as_deref(), &c.excerpt, &c.media))
+        .collect();
+    log_rows(pool, s, posts).await?;
     let shown = u32::try_from(tiles.len()).unwrap_or(u32::MAX);
     let queue_name = match queue {
         Some(n) => queue_label(&queue_names(pool, &[n]).await?, n),

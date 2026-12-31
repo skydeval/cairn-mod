@@ -41,6 +41,16 @@ pub struct KryphocronRef {
     /// A stored version's value holds it (a held ref); else only decode
     /// output names it.
     pub stored_value: bool,
+    /// The open posts a version of which references it, newest first.
+    pub posts: Vec<String>,
+}
+
+impl KryphocronRef {
+    fn named_by(&mut self, uri: &str) {
+        if !self.posts.iter().any(|p| p == uri) {
+            self.posts.push(uri.to_owned());
+        }
+    }
 }
 
 /// The refs the kryphocron path serves `reader` for `did`: every blob ref of
@@ -65,11 +75,13 @@ pub async fn kryphocron_refs(
     uris.retain(|u| split_uri(u).is_some_and(|(d, c, _)| d == did && is_kryphocron_collection(c)));
     let open = opened::may_read_among(&mut conn, reader, &uris).await?;
     uris.retain(|u| open.has(u));
-    let rows: Vec<(String, Vec<u8>)> =
-        sqlx::query_as("SELECT uri, value_cbor FROM subject_snapshot WHERE uri = ANY($1)")
-            .bind(&uris)
-            .fetch_all(&mut *conn)
-            .await?;
+    let rows: Vec<(String, Vec<u8>)> = sqlx::query_as(
+        "SELECT uri, value_cbor FROM subject_snapshot WHERE uri = ANY($1)
+         ORDER BY observed_at DESC, id DESC",
+    )
+    .bind(&uris)
+    .fetch_all(&mut *conn)
+    .await?;
     drop(conn);
     let mut out: BTreeMap<BlobCid, KryphocronRef> = BTreeMap::new();
     for (uri, block) in rows {
@@ -79,12 +91,14 @@ pub async fn kryphocron_refs(
         for (cid, d) in blob_refs(&value) {
             let e = out.entry(cid).or_default();
             e.stored_value = true;
+            e.named_by(&uri);
             e.declared.mime_types.extend(d.mime_types);
             e.declared.size = e.declared.size.or(d.size);
         }
         if let Ok(decoded) = crate::decode::decode(crate::decode::registry(), &uri, &block).await {
             for (cid, d) in json_blob_refs(decoded.facets.iter().chain(decoded.embed.iter())) {
                 let e = out.entry(cid).or_default();
+                e.named_by(&uri);
                 e.declared.mime_types.extend(d.mime_types);
                 e.declared.size = e.declared.size.or(d.size);
             }

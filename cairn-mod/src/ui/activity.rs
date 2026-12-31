@@ -52,7 +52,7 @@ use axum::response::{IntoResponse, Redirect, Response};
 use serde::Deserialize;
 use sqlx::PgPool;
 
-use super::case::MediaRef;
+use super::case::{Content, MediaRef, drawn};
 use super::prefs::{Layout, NarrowLayout, Viewport, Work};
 use super::preview::{Author, Viewing};
 use super::screens::{
@@ -66,6 +66,7 @@ use crate::auth::privacy::Privacy;
 use crate::auth::roles::Permission;
 use crate::error::Error;
 use crate::model::events::EventType;
+use crate::model::openings::{self, How};
 use crate::xrpc::moderation::{
     self, ActivityFilters, ActivityShow, EVENT_TYPES, EventRow, HOSTING_TYPES, Params,
     UiEventFilters,
@@ -306,6 +307,28 @@ pub struct Card {
     pub excerpt: String,
     /// The post's first images and videos, veiled.
     pub media: Vec<MediaRef>,
+    /// The post they are from, when cairn shows its content.
+    pub post: Option<String>,
+}
+
+impl Card {
+    /// The post whose content the card draws in `shape`: the Thread lens and
+    /// the Board draw no media, and on the Media wall and the Board the event's
+    /// comment takes the excerpt's place.
+    fn opened(&self, shape: Shape) -> Option<String> {
+        let commented = !self.line.comment.is_empty();
+        let (text, media) = match shape {
+            Shape::Cards => (true, true),
+            Shape::Wall => (!commented, true),
+            Shape::Thread => (true, false),
+            Shape::Board => (!commented, false),
+        };
+        drawn(
+            self.post.as_deref(),
+            if text { &self.excerpt } else { "" },
+            if media { &self.media } else { &[] },
+        )
+    }
 }
 
 /// One Board column.
@@ -372,17 +395,23 @@ fn columns(cards: &[Card]) -> Vec<Column> {
     out
 }
 
-/// The cards of `rows` for session `s`: each subject's content read once.
-async fn cards_of(pool: &PgPool, s: &Session, rows: &[EventRow]) -> Result<Vec<Card>, sqlx::Error> {
+/// The cards of `rows` for session `s`: each subject's content read once, and
+/// what they draw in `shape` logged ([`openings`]).
+async fn cards_of(
+    pool: &PgPool,
+    s: &Session,
+    rows: &[EventRow],
+    shape: Shape,
+) -> Result<Vec<Card>, sqlx::Error> {
     let privacy = Privacy::of(Some(s.role));
     let mut conn = pool.acquire().await?;
     let viewing = Viewing::of(&mut conn, &s.did).await?;
-    let mut read: HashMap<String, (Author, String, Vec<MediaRef>)> = HashMap::new();
+    let mut read: HashMap<String, Content> = HashMap::new();
     let mut out = Vec::with_capacity(rows.len());
     for r in rows {
         let subject = r.key.view_subject(&r.meta);
         let key = subject.to_param();
-        let (author, excerpt, media) = if let Some(c) = read.get(&key) {
+        let (author, excerpt, media, post) = if let Some(c) = read.get(&key) {
             c.clone()
         } else {
             let c = super::case::content(&mut conn, &subject, viewing).await?;
@@ -399,8 +428,11 @@ async fn cards_of(pool: &PgPool, s: &Session, rows: &[EventRow]) -> Result<Vec<C
             author,
             excerpt,
             media,
+            post,
         });
     }
+    let posts = out.iter().filter_map(|c| c.opened(shape)).collect();
+    openings::show(&mut conn, &s.did, How::List, None, posts).await?;
     Ok(out)
 }
 
@@ -421,15 +453,15 @@ impl Laid {
     ///
     /// # Errors
     ///
-    /// Reading a subject's content failed.
+    /// Reading a subject's content, or logging it, failed.
     pub async fn of(
         pool: &PgPool,
         s: &Session,
         rows: &[EventRow],
         headers: &HeaderMap,
     ) -> Result<Self, sqlx::Error> {
-        let cards = cards_of(pool, s, rows).await?;
         let shape = Shape::of(super::prefs::current().work_layout(Viewport::of(headers), false));
+        let cards = cards_of(pool, s, rows, shape).await?;
         let columns = if shape == Shape::Board {
             columns(&cards)
         } else {

@@ -59,6 +59,7 @@ use super::session::Session;
 use crate::auth::roles::Grants;
 use crate::error::Error;
 use crate::model::labeler::umbrae_gate;
+use crate::model::openings::{self, How};
 use crate::model::queues::{QueueAccess, queue_not_found};
 use crate::model::reports::is_appeal;
 use crate::model::subject::{Subject, SubjectKind, UmbraeKind};
@@ -280,8 +281,28 @@ pub struct CaseSummary {
     pub oldest_at: DateTime<Utc>,
     /// The first [`MEDIA_SHOWN`] images and videos, veiled.
     pub media: Vec<MediaRef>,
+    /// The post the excerpt and media are from ([`content`]); none when the
+    /// excerpt is a note.
+    pub post: Option<String>,
     /// Restricted media (never sent before reveal): always false here.
     pub restricted: bool,
+}
+
+impl CaseSummary {
+    /// The post a row that draws only the excerpt opens ([`drawn`]).
+    #[must_use]
+    pub fn text_post(&self) -> Option<String> {
+        drawn(self.post.as_deref(), &self.excerpt, &[])
+    }
+}
+
+/// The post `post` when a row draws some of its `text` or `media`, for the
+/// openings log ([`crate::model::openings::show`]); a caller leaves out what
+/// its row does not draw.
+#[must_use]
+pub fn drawn(post: Option<&str>, text: &str, media: &[MediaRef]) -> Option<String> {
+    post.filter(|_| !text.is_empty() || !media.is_empty())
+        .map(str::to_owned)
 }
 
 /// One report of a case.
@@ -602,6 +623,10 @@ fn excerpt_of(card: &preview::PostCard) -> String {
     format!("{cut}…")
 }
 
+/// What [`content`] answers: the author, the excerpt, the media and the post
+/// they came from.
+pub(crate) type Content = (Author, String, Vec<MediaRef>, Option<String>);
+
 fn media_of(card: &preview::PostCard) -> Vec<MediaRef> {
     card.images
         .iter()
@@ -617,52 +642,65 @@ fn media_of(card: &preview::PostCard) -> Vec<MediaRef> {
         .collect()
 }
 
-/// The author, excerpt and media of `subject`, from stored rows only.
+/// The author, excerpt and media of `subject`, from stored rows only, and the
+/// post the last two came from: none when the excerpt is a note (a closed,
+/// uncaptured or unreadable post). It logs nothing: the screen that draws them
+/// does.
 pub(crate) async fn content(
     conn: &mut PgConnection,
     subject: &Subject,
     viewing: Viewing<'_>,
-) -> Result<(Author, String, Vec<MediaRef>), sqlx::Error> {
+) -> Result<Content, sqlx::Error> {
+    let of = |t: &preview::ThreadPost, uri: &str| {
+        t.post
+            .as_ref()
+            .filter(|c| c.draws())
+            .map(|_| uri.to_owned())
+    };
     let did = subject.did();
     match subject.kind() {
         SubjectKind::Record(r) => {
             let uri = format!("at://{did}/{}", r.path());
             let t = preview::compact(conn, &uri, viewing).await?;
             if !t.closed.is_empty() {
-                return Ok((t.author, t.closed.to_owned(), Vec::new()));
+                return Ok((t.author, t.closed.to_owned(), Vec::new(), None));
             }
+            let post = of(&t, &uri);
             let (excerpt, media) = t
                 .post
                 .as_ref()
                 .map(|c| (excerpt_of(c), media_of(c)))
                 .unwrap_or_default();
-            Ok((t.author, excerpt, media))
+            Ok((t.author, excerpt, media, post))
         }
         // An Umbrae post's own; an Umbrae repost's post's, under the
         // reposter's card. The subject's DID is the `<author>` segment.
         SubjectKind::Umbrae(h) => {
-            let mut t = preview::compact_by(conn, h.as_bind(), did, viewing).await?;
+            let mut uri = h.as_bind().to_owned();
+            let mut t = preview::compact_by(conn, &uri, did, viewing).await?;
             if t.closed.is_empty()
                 && h.kind() == Some(UmbraeKind::Repost)
                 && let Some(post) = preview::reposted_post(conn, h.as_bind()).await?
             {
                 let of = preview::compact(conn, &post, viewing).await?;
                 (t.post, t.closed) = (of.post, of.closed);
+                uri = post;
             }
             if !t.closed.is_empty() {
-                return Ok((t.author, t.closed.to_owned(), Vec::new()));
+                return Ok((t.author, t.closed.to_owned(), Vec::new(), None));
             }
+            let post = of(&t, &uri);
             let (excerpt, media) = t.post.as_ref().map_or_else(
                 || (preview::NO_COPY.to_owned(), Vec::new()),
                 |c| (excerpt_of(c), media_of(c)),
             );
-            Ok((t.author, excerpt, media))
+            Ok((t.author, excerpt, media, post))
         }
         // The account's card only, as the Post card shows for these.
         SubjectKind::Account | SubjectKind::Message { .. } | SubjectKind::Convo { .. } => {
             let uri = format!("at://{did}/{}", preview::PROFILE_PATH);
             let t = preview::compact(conn, &uri, viewing).await?;
-            Ok((t.author, String::new(), Vec::new()))
+            Ok((t.author, String::new(), Vec::new(), None))
         }
     }
 }
@@ -770,7 +808,7 @@ async fn summarize(
         let Some(anchor) = g.anchor() else {
             continue;
         };
-        let (author, excerpt, media) = content(&mut conn, &g.subject, viewing).await?;
+        let (author, excerpt, media, post) = content(&mut conn, &g.subject, viewing).await?;
         let reasons = reasons(&g.reports);
         let reporters: HashSet<&str> = g.reports.iter().map(|r| r.reporter_did.as_str()).collect();
         let st = status.get(&g.key.subject);
@@ -809,6 +847,7 @@ async fn summarize(
             viewers,
             oldest_at: rank.oldest,
             media,
+            post,
             restricted: false,
         });
     }
@@ -1021,7 +1060,41 @@ impl CaseIndex {
     }
 }
 
+/// Log that the rows of a list draw the content of `posts` for `s`
+/// ([`CaseSummary::text_post`], [`drawn`]).
+///
+/// # Errors
+///
+/// A database error: the list must not be shown.
+pub async fn log_rows(pool: &PgPool, s: &Session, posts: Vec<String>) -> Result<(), Error> {
+    let mut conn = pool.acquire().await?;
+    Ok(openings::show(&mut conn, &s.did, How::List, None, posts).await?)
+}
+
 impl Case {
+    /// Log that a screen draws this case's post for `s`: the post, its
+    /// reported version and the one it reposts, and with `above` the posts
+    /// above it. [`Case::load`] logs nothing, as many of its callers draw
+    /// nothing; each screen that draws the case asks for this once it is
+    /// chosen.
+    ///
+    /// # Errors
+    ///
+    /// A database error: the case must not be shown.
+    pub async fn log(&self, pool: &PgPool, s: &Session, above: bool) -> Result<(), Error> {
+        let Some(p) = &self.post else {
+            return Ok(());
+        };
+        let mut posts = p.posts();
+        posts.extend(p.reposted_posts());
+        if above {
+            posts.extend(p.above_posts());
+        }
+        let mut conn = pool.acquire().await?;
+        let viewed = Some(self.anchor_event);
+        Ok(openings::show(&mut conn, &s.did, How::Case, viewed, posts).await?)
+    }
+
     /// The case `key` names, for the session's member: `None` when it is
     /// not one they could see (another labeler's, closed, hidden by strict
     /// access, or on a labeler they don't see).

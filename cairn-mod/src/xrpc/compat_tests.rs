@@ -207,6 +207,12 @@ async fn no_compat_answer_carries_kryphocron_content(pool: PgPool) {
             crate::auth::roles::Role::Triage,
         )
         .await;
+    // A second member, so that the openings log is on.
+    e.member(
+        "did:plc:modzaaaaaaaaaaaaaaaaaaaa",
+        crate::auth::roles::Role::Moderator,
+    )
+    .await;
     let author = e.issuer(AUTHOR);
     let kryphocron_uris = [s.text.uri().unwrap(), s.encoded.uri().unwrap()];
     let mut calls: Vec<(&str, String)> = Vec::new();
@@ -294,6 +300,12 @@ async fn no_compat_answer_carries_kryphocron_content(pool: PgPool) {
     )
     .await;
     assert!(body.contains(NOTE));
+    // With no content in an answer, none is an opening.
+    let openings: i64 = sqlx::query_scalar("SELECT count(*) FROM post_opening")
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert_eq!(openings, 0);
 }
 
 /// Blank the ids and times in `v`, at every depth.

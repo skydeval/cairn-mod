@@ -30,7 +30,9 @@
 //!
 //! The partials list their messages in sections ([`Section`]), one per kind
 //! of related post: the conversation, the author's replies.
-//! Nothing here writes a row or logs a post's content.
+//! Nothing here logs a post's content. Drawing the content of a kryphocron or
+//! Umbrae post, on the page or in a partial, adds an entry to the openings log
+//! ([`crate::model::openings`]).
 
 #![deny(clippy::wildcard_enum_match_arm)]
 
@@ -48,6 +50,7 @@ use crate::clients::appview::ThreadItem;
 use crate::error::Error;
 use crate::model::labeler::umbrae_gate;
 use crate::model::opened;
+use crate::model::openings::{self, How};
 use crate::model::queues::QueueAccess;
 use crate::model::reports::is_appeal;
 use crate::model::subject::{Subject, SubjectKind, UmbraeUri, is_umbrae_uri};
@@ -345,6 +348,9 @@ async fn screen(st: &UiState, s: &Session, q: &ThreadQuery) -> Result<Response, 
         }
         None => (Actions::default(), String::new(), String::new()),
     };
+    if let Some(c) = &case {
+        c.log(pool, s, false).await?;
+    }
     let status = StatusView::gather(pool, &st.status).await?;
     Ok(no_store(render(
         StatusCode::OK,
@@ -643,16 +649,20 @@ async fn stored_text(
 }
 
 /// The rows of `f` ([`Fetched`]), the post `reported` marked, their actions
-/// going on to `back` (with `None`, each to its own post's case).
+/// going on to `back` (with `None`, each to its own post's case). Those whose
+/// text is cairn's own copy are logged ([`openings`]), as opened by the report
+/// event `viewed`.
 async fn rows_of(
     rc: &RowCtx<'_>,
     conn: &mut PgConnection,
     f: &Fetched,
+    viewed: Option<i64>,
     reported: Option<&str>,
     back: Option<&str>,
 ) -> Result<Vec<(Message, Actions)>, Error> {
     let viewing = Viewing::of(&mut *conn, &rc.s.did).await?;
     let mut out = Vec::with_capacity(f.items.len());
+    let mut posts = Vec::new();
     for item in &f.items {
         let mut m = Message {
             uri: item.uri.clone(),
@@ -678,6 +688,9 @@ async fn rows_of(
             // A kryphocron or Umbrae post's text only ever comes from cairn's
             // own copy.
             let (text, note, created) = stored_text(&mut *conn, &item.uri, viewing).await?;
+            if !text.trim().is_empty() {
+                posts.push(item.uri.clone());
+            }
             m.text = text;
             m.note = note;
             if m.when.is_empty() {
@@ -695,6 +708,7 @@ async fn rows_of(
         };
         out.push((m, actions));
     }
+    openings::show(&mut *conn, &rc.s.did, How::Case, viewed, posts).await?;
     Ok(out)
 }
 
@@ -759,7 +773,7 @@ pub async fn conversation(
         };
         let back = case_link(&format!("r:{a}"));
         let rc = RowCtx::new(&st.pool, &mut conn, &s).await?;
-        let rows = rows_of(&rc, &mut conn, &fetched, Some(&a), Some(&back)).await?;
+        let rows = rows_of(&rc, &mut conn, &fetched, event, Some(&a), Some(&back)).await?;
         let earlier_link = fetched.earlier.map_or_else(String::new, |(event, page)| {
             link(
                 CONVERSATION_PATH,
@@ -826,7 +840,7 @@ pub async fn author(
         let fetched = read_author(st.service.as_deref(), &did, cursor).await;
         // Each reply's actions go back to its own case.
         let rc = RowCtx::new(&st.pool, &mut conn, &s).await?;
-        let rows = rows_of(&rc, &mut conn, &fetched, None, None).await?;
+        let rows = rows_of(&rc, &mut conn, &fetched, None, None, None).await?;
         let next = fetched.cursor.as_deref().map_or_else(String::new, |c| {
             link(AUTHOR_PATH, &[("did", did.as_str()), ("cursor", c)])
         });

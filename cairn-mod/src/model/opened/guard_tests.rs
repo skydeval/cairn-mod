@@ -3,7 +3,7 @@
 //! here first: does it ask [`super::may_read`] before it reads, or is it a
 //! worker's, which shows nothing?
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
 /// For each term, the files that name it and how many lines of each do
@@ -207,6 +207,123 @@ const READERS: &[(&str, &[(&str, usize)])] = &[
     ),
 ];
 
+/// The functions that build what a screen shows of a post, read as
+/// [`READERS`] is. A screen that draws the content of a kryphocron or Umbrae
+/// post writes an entry of the openings log ([`crate::model::openings`]), so a
+/// new caller is looked at here first and added to [`LOGGED`]. The list cannot
+/// see a template that starts drawing what its screen already read.
+const DRAWERS: &[(&str, &[(&str, usize)])] = &[
+    (
+        "compact(",
+        &[
+            ("ui/case.rs", 3),
+            ("ui/context.rs", 1),
+            ("ui/preview.rs", 4),
+            ("ui/work/similar.rs", 1),
+            ("ui/work/thread.rs", 1),
+        ],
+    ),
+    (
+        "compact_by(",
+        &[
+            ("ui/case.rs", 1),
+            ("ui/context.rs", 1),
+            ("ui/preview.rs", 2),
+        ],
+    ),
+    (
+        "thread_above(",
+        &[("ui/context.rs", 2), ("ui/preview.rs", 2)],
+    ),
+    ("preview::gather(", &[("ui/case.rs", 1)]),
+    (
+        "case::content(",
+        &[("ui/activity.rs", 1), ("ui/subject_cards.rs", 1)],
+    ),
+    (
+        "Case::load(",
+        &[
+            ("ui/work/board.rs", 1),
+            ("ui/work/focus.rs", 3),
+            ("ui/work/inbox.rs", 2),
+            ("ui/work/rows.rs", 1),
+            ("ui/work/stack.rs", 2),
+            ("ui/work/thread.rs", 2),
+            ("ui/work/wall.rs", 1),
+        ],
+    ),
+    (
+        "CaseView::of",
+        &[
+            ("ui/work/focus.rs", 1),
+            ("ui/work/inbox.rs", 1),
+            ("ui/work/stack.rs", 1),
+            ("ui/work/thread.rs", 1),
+            ("ui/work/thumb.rs", 1),
+        ],
+    ),
+    (
+        "CaseQueue::gather(",
+        &[
+            ("ui/work/focus.rs", 1),
+            ("ui/work/inbox.rs", 1),
+            ("ui/work/rows.rs", 1),
+            ("ui/work/wall.rs", 1),
+        ],
+    ),
+    (".summaries(", &[("ui/home.rs", 1), ("ui/work/board.rs", 1)]),
+    (
+        "closed_today(",
+        &[("ui/case.rs", 1), ("ui/work/board.rs", 1)],
+    ),
+    (
+        "kryphocron_refs(",
+        &[("media/gate.rs", 1), ("media/kryphocron.rs", 1)],
+    ),
+    (
+        "umbrae_refs(",
+        &[
+            ("media/gate.rs", 1),
+            ("media/umbrae_blobs.rs", 1),
+            ("ui/context.rs", 2),
+        ],
+    ),
+];
+
+/// A file that logs what it draws.
+const RECORDS: &str = "records";
+
+/// Each file of [`DRAWERS`]: that it [`RECORDS`], or why it does not.
+const LOGGED: &[(&str, &str)] = &[
+    ("media/gate.rs", RECORDS),
+    ("media/kryphocron.rs", "defines the refs; the gate serves"),
+    ("media/umbrae_blobs.rs", "defines the refs; the gate serves"),
+    // The shared readers, which leave it to the screens, and what the screens
+    // call: `Case::log`, `log_rows`. A list's scan and a POST's case load draw
+    // nothing.
+    ("ui/case.rs", RECORDS),
+    ("ui/activity.rs", RECORDS),
+    ("ui/context.rs", RECORDS),
+    ("ui/home.rs", RECORDS),
+    ("ui/preview.rs", RECORDS),
+    ("ui/subject_cards.rs", RECORDS),
+    ("ui/work/board.rs", RECORDS),
+    ("ui/work/focus.rs", RECORDS),
+    ("ui/work/inbox.rs", RECORDS),
+    ("ui/work/rows.rs", RECORDS),
+    (
+        "ui/work/similar.rs",
+        "compares links and images; the wall draws the cases",
+    ),
+    ("ui/work/stack.rs", RECORDS),
+    ("ui/work/thread.rs", RECORDS),
+    ("ui/work/thumb.rs", RECORDS),
+    ("ui/work/wall.rs", RECORDS),
+];
+
+/// The calls that write an entry.
+const LOG_CALLS: [&str; 4] = ["openings::show(", "openings::image(", ".log(&", "log_rows("];
+
 fn walk(dir: &Path, root: &Path, out: &mut Vec<(String, String)>) {
     for e in std::fs::read_dir(dir).unwrap() {
         let p = e.unwrap().path();
@@ -227,27 +344,64 @@ fn walk(dir: &Path, root: &Path, out: &mut Vec<(String, String)>) {
     }
 }
 
-#[test]
-fn every_reader_of_a_stored_post_is_known() {
+/// Every source file read here, by its path under `src`.
+fn sources() -> Vec<(String, String)> {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
     let mut files = Vec::new();
     walk(&root, &root, &mut files);
-    for (term, known) in READERS {
-        let mut found = BTreeMap::new();
-        for (name, text) in &files {
-            let n = text
-                .lines()
-                .take_while(|l| l.trim() != "mod tests {")
-                .filter(|l| !l.trim_start().starts_with("//") && l.contains(term))
-                .count();
-            if n > 0 {
-                found.insert(name.as_str(), n);
-            }
+    files
+}
+
+/// The files naming `term` outside a comment or a test module, with how many
+/// lines do.
+fn naming<'a>(files: &'a [(String, String)], term: &str) -> BTreeMap<&'a str, usize> {
+    let mut found = BTreeMap::new();
+    for (name, text) in files {
+        let n = text
+            .lines()
+            .take_while(|l| l.trim() != "mod tests {")
+            .filter(|l| !l.trim_start().starts_with("//") && l.contains(term))
+            .count();
+        if n > 0 {
+            found.insert(name.as_str(), n);
         }
+    }
+    found
+}
+
+#[test]
+fn every_reader_of_a_stored_post_is_known() {
+    let files = sources();
+    for (term, known) in READERS {
         let known: BTreeMap<&str, usize> = known.iter().copied().collect();
         assert_eq!(
-            found, known,
+            naming(&files, term),
+            known,
             "`{term}`: a new reader asks `opened::may_read` first, then is listed here"
         );
+    }
+}
+
+#[test]
+fn every_screen_that_draws_a_post_is_known() {
+    let files = sources();
+    let mut drawers = BTreeSet::new();
+    for (term, known) in DRAWERS {
+        let known: BTreeMap<&str, usize> = known.iter().copied().collect();
+        assert_eq!(
+            naming(&files, term),
+            known,
+            "`{term}`: a screen that draws a post logs it, then is listed here"
+        );
+        drawers.extend(known.into_keys());
+    }
+    let listed: BTreeSet<&str> = LOGGED.iter().map(|(f, _)| *f).collect();
+    assert_eq!(drawers, listed, "each file says whether it logs");
+    let logging: BTreeSet<&str> = LOG_CALLS
+        .iter()
+        .flat_map(|c| naming(&files, c).into_keys())
+        .collect();
+    for (file, why) in LOGGED {
+        assert_eq!(logging.contains(file), *why == RECORDS, "{file}: {why}");
     }
 }

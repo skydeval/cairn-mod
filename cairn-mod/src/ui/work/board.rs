@@ -42,7 +42,9 @@ use serde::Deserialize;
 use super::focus::CaseQuery;
 use super::{Frame, KeyHelp, age};
 use crate::auth::roles::{Grants, Permission};
-use crate::ui::case::{Case, CaseIndex, CaseKey, CaseKind, CaseSummary, Viewer, closed_today};
+use crate::ui::case::{
+    Case, CaseIndex, CaseKey, CaseKind, CaseSummary, Viewer, closed_today, log_rows,
+};
 use crate::ui::layer::signed_in;
 use crate::ui::registry::{self, ActionId, CaseCtx, Offer, ReportCase};
 use crate::ui::report::{self, Offers};
@@ -425,6 +427,14 @@ pub async fn board(
         Ok(x) => x,
         Err(e) => return failed(e),
     };
+    let posts = done
+        .iter()
+        .chain(&summaries)
+        .filter_map(CaseSummary::text_post)
+        .collect();
+    if let Err(e) = log_rows(&st.pool, &s, posts).await {
+        return failed(e);
+    }
     let now = Utc::now();
     let columns = Column::ALL
         .into_iter()

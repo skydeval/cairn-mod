@@ -32,7 +32,7 @@ use axum::http::{HeaderMap, StatusCode};
 use axum::response::Response;
 use sqlx::PgPool;
 
-use super::case::{CaseFacts, CaseIndex, CaseKind, CaseSummary, Viewer};
+use super::case::{CaseFacts, CaseIndex, CaseKind, CaseSummary, Viewer, log_rows};
 use super::prefs::{self, Layout, Prefs, Section, Viewport, Work};
 use super::reports::{queue_label, queue_names};
 use super::screens::failed;
@@ -441,6 +441,11 @@ impl Home {
             }
         }
         let summaries = index.summaries(pool, v, &shown).await?;
+        let posts = summaries
+            .iter()
+            .filter_map(CaseSummary::text_post)
+            .collect();
+        log_rows(pool, s, posts).await?;
         let summary_of = |i: usize| {
             facts
                 .get(i)

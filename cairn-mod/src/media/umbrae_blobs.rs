@@ -47,7 +47,8 @@ pub fn umbrae_path(did: &str, cid: &BlobCid) -> String {
 
 /// The blobs the Umbrae path serves `reader` for `did`: every blob ref of
 /// each stored version of an Umbrae post by `did` (its `<author>` segment)
-/// the reader may read, with the post's URI text. A closed post is left out
+/// the reader may read, with the URI texts of the posts that name it, newest
+/// first. A closed post is left out
 /// before any version is read, so a blob it shares is an open post's, and one
 /// only it names answers as an unknown one does.
 ///
@@ -58,7 +59,7 @@ pub async fn umbrae_refs(
     pool: &PgPool,
     reader: Reader<'_>,
     did: &str,
-) -> Result<BTreeMap<BlobCid, String>, sqlx::Error> {
+) -> Result<BTreeMap<BlobCid, Vec<String>>, sqlx::Error> {
     let mut conn = pool.acquire().await?;
     let mut uris: Vec<String> = sqlx::query_scalar(&format!(
         "SELECT DISTINCT uri FROM subject_snapshot WHERE did = $1 AND {UMBRAE_URI_SQL}"
@@ -77,13 +78,16 @@ pub async fn umbrae_refs(
     .fetch_all(&mut *conn)
     .await?;
     drop(conn);
-    let mut out = BTreeMap::new();
+    let mut out: BTreeMap<BlobCid, Vec<String>> = BTreeMap::new();
     for (uri, block) in rows {
         let Ok(value) = decode_block(&block) else {
             continue;
         };
         for cid in blob_refs(&value).into_keys() {
-            out.entry(cid).or_insert_with(|| uri.clone());
+            let posts = out.entry(cid).or_default();
+            if !posts.contains(&uri) {
+                posts.push(uri.clone());
+            }
         }
     }
     Ok(out)

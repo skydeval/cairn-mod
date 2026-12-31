@@ -190,6 +190,8 @@ async fn migrations_apply_on_an_empty_database_and_are_idempotent(pool: PgPool) 
         "client_settings",
         // The posts reports opened (0043).
         "opened_post",
+        // The openings log (0044).
+        "post_opening",
     ];
     want.sort();
     assert_eq!(tables, want);

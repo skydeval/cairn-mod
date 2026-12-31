@@ -170,7 +170,7 @@ async fn an_umbrae_post_is_read_only_from_e5_by_post(pool: PgPool) {
     .await
     .unwrap();
     assert_eq!(refs.len(), 1);
-    assert_eq!(refs.values().next().unwrap(), &uri);
+    assert_eq!(*refs.values().next().unwrap(), [uri.as_str()]);
     // A public labeler's account takedown of the author captures its
     // profile and records, never the Umbrae post.
     let uris = h.account_capture_uris(AUTHOR).await.unwrap();

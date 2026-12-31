@@ -41,7 +41,9 @@ use crate::auth::roles::Grants;
 use crate::error::Error;
 use crate::model::subject::Subject;
 use crate::ui::actions::ActionPanel;
-use crate::ui::case::{Case, CaseFilter, CaseKind, CaseQueue, CaseSummary, CaseTab, Viewer};
+use crate::ui::case::{
+    Case, CaseFilter, CaseKind, CaseQueue, CaseSummary, CaseTab, Viewer, log_rows,
+};
 use crate::ui::layer::signed_in;
 use crate::ui::registry::{self, ActionId, CaseCtx, Offer, ReportCase};
 use crate::ui::report::Offers;
@@ -404,6 +406,8 @@ pub async fn rows(
     };
     let here = link(tab, queue);
     let mut rows = Vec::new();
+    // A row draws the case's excerpt alone, whatever its load read.
+    let mut posts = Vec::new();
     for sm in &list.cases {
         let case = match Case::load(&st.pool, &st.panel, &s, &sm.key).await {
             Ok(c) => c,
@@ -411,10 +415,14 @@ pub async fn rows(
         };
         // A case no longer the member's to see is left out.
         let Some(c) = case else { continue };
+        posts.extend(c.summary.text_post());
         match row_of(&st, &s, &c, &here).await {
             Ok(r) => rows.push(r),
             Err(e) => return failed(e),
         }
+    }
+    if let Err(e) = log_rows(&st.pool, &s, posts).await {
+        return failed(e);
     }
     let shown = u32::try_from(list.cases.len()).unwrap_or(u32::MAX);
     let more = list.remaining.saturating_sub(shown);

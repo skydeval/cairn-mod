@@ -23,6 +23,10 @@
 //! refusal that needs no fetch is reached by a request that would be
 //! refused anyway. Refusals carry no body.
 //!
+//! The two guarded routes write the openings log's entry ([`log_opening`])
+//! once the gate passed: the kryphocron route before it streams, the Umbrae
+//! route once it holds the checked bytes.
+//!
 //! **Logging.** The request is logged by path prefix only
 //! (`media_request`), with no token, DID, CID or byte count.
 
@@ -41,6 +45,7 @@ use super::{MediaRequest, PathKind};
 use crate::clients::hydration::MediaUrl;
 use crate::model::cid::BlobCid;
 use crate::model::opened::Reader;
+use crate::model::openings;
 use crate::model::record::{Declared, blob_refs, decode_block};
 use crate::ui::UiState;
 use crate::ui::session;
@@ -205,6 +210,20 @@ async fn pre_gate(
     }
 }
 
+/// Write the openings log's entry for media that `posts` name
+/// ([`openings::image`]): most often none, as the page showing the media wrote
+/// its own. A failed write is a `500`, and nothing is served.
+async fn log_opening(pool: &PgPool, member: &str, posts: &[String]) -> Result<(), Response> {
+    let wrote = async {
+        let mut conn = pool.acquire().await?;
+        openings::image(&mut conn, member, posts).await
+    };
+    wrote.await.map_err(|e| {
+        tracing::error!(event = "media_opening_failed", error = %crate::error::Error::from(e));
+        refusal(StatusCode::INTERNAL_SERVER_ERROR)
+    })
+}
+
 fn range_of(headers: &HeaderMap) -> Option<String> {
     headers
         .get(header::RANGE)
@@ -239,6 +258,9 @@ pub async fn kryphocron_route(
             return refusal(StatusCode::INTERNAL_SERVER_ERROR);
         }
     };
+    if let Err(r) = log_opening(&st.pool, &s.did, &r.posts).await {
+        return r;
+    }
     st.media
         .serve
         .serve(MediaRequest {
@@ -324,8 +346,8 @@ pub async fn umbrae_route(
         let reader = Reader::Member(&s.did);
         Ok::<_, sqlx::Error>(umbrae_refs(&st.pool, reader, &did).await?.remove(&cid))
     };
-    let uri = match gate.await {
-        Ok(Some(u)) => u,
+    let posts = match gate.await {
+        Ok(Some(p)) => p,
         Ok(None) => return refusal(StatusCode::NOT_FOUND),
         Err(e) => {
             tracing::error!(event = "media_gate_failed", error = %crate::error::Error::from(e));
@@ -333,7 +355,10 @@ pub async fn umbrae_route(
         }
     };
     // prism serves the blobs of Umbrae posts only (a repost has none).
-    let Some(uri) = crate::model::subject::UmbraeUri::parse_post(&uri) else {
+    let Some(uri) = posts
+        .first()
+        .and_then(|u| crate::model::subject::UmbraeUri::parse_post(u))
+    else {
         return refusal(StatusCode::NOT_FOUND);
     };
     let Some(bytes) = st.media.umbrae.get(&uri, &cid).await else {
@@ -347,6 +372,9 @@ pub async fn umbrae_route(
     let Some(ty) = MediaType::detect(&bytes[..bytes.len().min(HEAD_BYTES)]) else {
         return refusal(StatusCode::NOT_FOUND);
     };
+    if let Err(r) = log_opening(&st.pool, &s.did, &posts).await {
+        return r;
+    }
     let mut r = axum::body::Body::from(bytes).into_response();
     set_headers(r.headers_mut(), ty, PathKind::Umbrae, &cid);
     r

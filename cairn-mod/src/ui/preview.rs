@@ -74,6 +74,7 @@ use sqlx::PgConnection;
 use super::subject::SubjectView;
 use crate::model::cid::BlobCid;
 use crate::model::opened::{self, CLOSED_WORDS, Reader};
+use crate::model::openings::{self, How};
 use crate::model::record::{decode_block, value_to_json};
 use crate::model::subject::{
     Subject, SubjectKind, UmbraeKind, is_umbrae_uri, umbrae_author_segment,
@@ -259,6 +260,28 @@ pub struct PostCard {
     pub compact: bool,
 }
 
+impl PostCard {
+    /// It draws the record's own content: it decoded, and is no repost.
+    #[must_use]
+    pub fn draws(&self) -> bool {
+        !(self.unreadable || self.refused || self.repost)
+    }
+
+    /// The posts whose content this version of `uri` draws: its own, and the
+    /// quoted one's when its text shows.
+    fn posts(&self, uri: &str) -> Vec<String> {
+        if !self.draws() {
+            return Vec::new();
+        }
+        let quoted = self
+            .quote
+            .iter()
+            .filter(|q| q.captured && q.note.is_empty() && !q.text.is_empty())
+            .map(|q| q.uri.clone());
+        std::iter::once(uri.to_owned()).chain(quoted).collect()
+    }
+}
+
 /// A post above the focused one.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct ThreadPost {
@@ -273,6 +296,18 @@ pub struct ThreadPost {
     pub closed: &'static str,
     /// Its newest captured version, or `None` when cairn holds none.
     pub post: Option<PostCard>,
+}
+
+impl ThreadPost {
+    /// The posts whose content it draws, for the openings log
+    /// ([`crate::model::openings::show`]).
+    #[must_use]
+    pub fn posts(&self) -> Vec<String> {
+        self.post
+            .as_ref()
+            .map(|c| c.posts(&self.uri))
+            .unwrap_or_default()
+    }
 }
 
 /// The posts above a kryphocron or Umbrae post that its report opened.
@@ -316,6 +351,8 @@ pub const STILL_LOOKING: &str = "cairn is still looking for the post above.";
 /// The Post card.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Preview {
+    /// The record's or the Umbrae post's URI, or empty.
+    pub uri: String,
     /// A record or an Umbrae post (else an account's profile card).
     pub is_record: bool,
     /// An Umbrae post or repost: with no version held the card says
@@ -352,6 +389,36 @@ pub struct Preview {
     pub client_href: String,
     /// The client's name, for "Open in ...".
     pub client_name: String,
+}
+
+impl Preview {
+    /// The posts whose content the card draws, its reported version's quote
+    /// included, for the openings log ([`crate::model::openings::show`]). The
+    /// posts above it ([`Preview::above_posts`]) and the reposted one are left
+    /// to the screens that draw them.
+    #[must_use]
+    pub fn posts(&self) -> Vec<String> {
+        self.post
+            .iter()
+            .chain(&self.reported)
+            .flat_map(|c| c.posts(&self.uri))
+            .collect()
+    }
+
+    /// The posts whose content the thread above it draws.
+    #[must_use]
+    pub fn above_posts(&self) -> Vec<String> {
+        self.ancestors.iter().flat_map(ThreadPost::posts).collect()
+    }
+
+    /// The posts whose content the reposted post draws.
+    #[must_use]
+    pub fn reposted_posts(&self) -> Vec<String> {
+        self.reposted
+            .as_ref()
+            .map(ThreadPost::posts)
+            .unwrap_or_default()
+    }
 }
 
 /// The Post card, rendered.
@@ -1139,6 +1206,7 @@ pub async fn gather(
         }
     };
     p.collection = collection;
+    p.uri.clone_from(&uri);
     p.closed = viewing.closed(&mut *conn, &uri).await?;
     if !p.closed.is_empty() {
         return Ok(p);
@@ -1194,7 +1262,7 @@ pub async fn gather(
 }
 
 /// The Post card of `subject` for the member `viewer`, rendered (see
-/// [`gather`]); `horizon_url` is `[service] horizon_url`, the client while
+/// [`gather`]), with what it draws logged ([`crate::model::openings`]); `horizon_url` is `[service] horizon_url`, the client while
 /// none is set in the UI ([`super::client`]).
 ///
 /// # Errors
@@ -1212,6 +1280,16 @@ pub async fn render_for(
     let mut conn = pool.acquire().await?;
     let viewing = Viewing::of(&mut conn, viewer).await?;
     let mut p = gather(&mut conn, subject, view, reported, viewing).await?;
+    let mut posts = p.posts();
+    posts.extend(p.above_posts());
+    openings::show(
+        &mut conn,
+        viewer,
+        How::Case,
+        reported.map(|r| r.event),
+        posts,
+    )
+    .await?;
     let client = super::client::effective(pool, horizon_url).await?;
     p.client_href = super::client::link(client.as_ref(), subject);
     p.client_name = client.map(|c| c.name).unwrap_or_default();

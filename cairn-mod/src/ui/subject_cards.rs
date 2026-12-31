@@ -19,10 +19,11 @@ use axum::http::HeaderMap;
 use sqlx::PgPool;
 
 use super::activity::Shape;
-use super::case::MediaRef;
+use super::case::{Content, MediaRef, drawn};
 use super::prefs::Viewport;
 use super::preview::{Author, Viewing};
 use super::session::Session;
+use crate::model::openings::{self, How};
 use crate::model::subject::Subject;
 
 /// One chip on a card: a state, layer, reason, queue or tag.
@@ -109,6 +110,20 @@ pub struct Card {
     pub excerpt: String,
     /// The post's first images and videos, veiled.
     pub media: Vec<MediaRef>,
+    /// The post they are from, when cairn shows its content.
+    pub post: Option<String>,
+}
+
+impl Card {
+    /// The post whose content the card draws in `shape`: the Thread lens and
+    /// the Board draw no media.
+    fn opened(&self, shape: Shape) -> Option<String> {
+        let media = match shape {
+            Shape::Cards | Shape::Wall => self.media.as_slice(),
+            Shape::Thread | Shape::Board => &[],
+        };
+        drawn(self.post.as_deref(), &self.excerpt, media)
+    }
 }
 
 /// One Board column.
@@ -133,11 +148,12 @@ pub struct Laid {
 
 impl Laid {
     /// `rows` read for session `s` and laid out for this request's device;
-    /// on the Board in columns `names`.
+    /// on the Board in columns `names`. What the cards draw is logged
+    /// ([`openings`]).
     ///
     /// # Errors
     ///
-    /// Reading a subject's content failed.
+    /// Reading a subject's content, or logging it, failed.
     pub async fn of(
         pool: &PgPool,
         s: &Session,
@@ -147,11 +163,11 @@ impl Laid {
     ) -> Result<Self, sqlx::Error> {
         let mut conn = pool.acquire().await?;
         let viewing = Viewing::of(&mut conn, &s.did).await?;
-        let mut read: HashMap<String, (Author, String, Vec<MediaRef>)> = HashMap::new();
+        let mut read: HashMap<String, Content> = HashMap::new();
         let mut cards = Vec::with_capacity(rows.len());
         for row in rows {
             let subject = row.subject.to_param();
-            let (author, excerpt, media) = if let Some(c) = read.get(&subject) {
+            let (author, excerpt, media, post) = if let Some(c) = read.get(&subject) {
                 c.clone()
             } else {
                 let c = super::case::content(&mut conn, &row.subject, viewing).await?;
@@ -165,9 +181,12 @@ impl Laid {
                 author,
                 excerpt,
                 media,
+                post,
             });
         }
         let shape = Shape::of(super::prefs::current().work_layout(Viewport::of(headers), false));
+        let posts = cards.iter().filter_map(|c| c.opened(shape)).collect();
+        openings::show(&mut conn, &s.did, How::List, None, posts).await?;
         let columns = if shape == Shape::Board {
             let mut out: Vec<Column> = names
                 .iter()

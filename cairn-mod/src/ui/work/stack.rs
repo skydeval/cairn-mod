@@ -473,6 +473,11 @@ pub async fn stack(
         Ok(v) => v,
         Err(e) => return failed(e.into()),
     };
+    if let Some(c) = &shown.case
+        && let Err(e) = c.log(&st.pool, &s, false).await
+    {
+        return failed(e);
+    }
     let anchor = shown.case.as_ref().map_or(0, |c| c.summary.anchor_report);
     let open = CaseQuery {
         report: anchor.to_string(),

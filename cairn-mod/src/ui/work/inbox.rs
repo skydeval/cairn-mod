@@ -34,7 +34,9 @@ use super::{Actions, CaseView, Frame, Progress, chips};
 use crate::error::Error;
 use crate::model::subject::Subject;
 use crate::ui::actions::ActionPanel;
-use crate::ui::case::{Case, CaseFilter, CaseKey, CaseKind, CaseQueue, CaseTab, Viewer};
+use crate::ui::case::{
+    Case, CaseFilter, CaseKey, CaseKind, CaseQueue, CaseSummary, CaseTab, Viewer, log_rows,
+};
 use crate::ui::layer::signed_in;
 use crate::ui::registry::{self, CaseCtx, Offer, ReportCase};
 use crate::ui::reports::{queue_label, queue_names};
@@ -447,6 +449,20 @@ pub async fn pane(
             text: r.comment.clone(),
         })
         .collect();
+    // The open case first, so that its post gets no `list` entry too.
+    if let Some(c) = &case
+        && let Err(e) = c.log(&st.pool, &s, false).await
+    {
+        return failed(e);
+    }
+    let posts = list
+        .cases
+        .iter()
+        .filter_map(CaseSummary::text_post)
+        .collect();
+    if let Err(e) = log_rows(&st.pool, &s, posts).await {
+        return failed(e);
+    }
     let rows = rows(&list, open);
     let shown = u32::try_from(list.cases.len()).unwrap_or(u32::MAX);
     let more = list.remaining.saturating_sub(shown);

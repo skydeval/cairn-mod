@@ -246,6 +246,12 @@ permissions! {
     /// Read the configuration and labels-only audit.
     InstanceAudit = "instance.audit", Instance,
         "read the configuration and labels-only audit in the UI";
+    /// Read the openings log.
+    OpeningsView = "openings.view", Instance,
+        "read the openings log: who on the team opened which kryphocron or Umbrae post";
+    /// Edit, delete, clear and export the openings log.
+    OpeningsManage = "openings.manage", Instance,
+        "read, edit, delete, clear and export the openings log";
     /// The queue, events, subjects, snapshots and reports; always held.
     CasesView = "cases.view", Labeler,
         "the queue, events, subjects, snapshots (gated fields redacted), reports and the labeler's pages, read-only; always held";
@@ -437,18 +443,23 @@ pub const INSTANCE_SCOPE: Perms = Perms::of(&[
     Permission::InstanceRoles,
     Permission::InstanceMembers,
     Permission::InstanceAudit,
+    Permission::OpeningsView,
+    Permission::OpeningsManage,
 ]);
 
 /// The built-in `owner`: every permission.
 pub const OWNER_PERMS: Perms = Perms::all();
 
 /// The built-in `admin`: everything but `instance.labelers` and
-/// `instance.roles`, and `horizon.reveal`, which only `owner` holds by
-/// default.
+/// `instance.roles`, and `horizon.reveal`, `openings.view` and
+/// `openings.manage`, which only `owner` holds by default. The openings log
+/// covers the members holding `admin` too.
 pub const ADMIN_PERMS: Perms = Perms::all().minus_const(Perms::of(&[
     Permission::InstanceLabelers,
     Permission::InstanceRoles,
     Permission::HorizonReveal,
+    Permission::OpeningsView,
+    Permission::OpeningsManage,
 ]));
 
 /// The built-in `moderator`: every permission a moderator gate checks.
@@ -1070,6 +1081,17 @@ pub const CALL_SITES: &[CallSite] = {
             "ui/screens.rs team role changes (then the hierarchy)",
             A,
             P::TeamAssign,
+        ),
+        // The openings log: the member's instance role, on any labeler.
+        held(
+            "ui/openings.rs the openings log (openings.manage reads it too); ui/who.rs its menu entry",
+            &[],
+            P::OpeningsView,
+        ),
+        held(
+            "ui/openings.rs edit, delete, clear and export",
+            &[],
+            P::OpeningsManage,
         ),
         site("every ui page (signed_in)", T, P::CasesView),
     ]

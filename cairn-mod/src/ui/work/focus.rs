@@ -556,8 +556,13 @@ pub(super) struct Shown {
     pub(super) back: String,
 }
 
-/// The page of `shown` for `s`.
+/// The page of `shown` for `s`, the post it draws logged ([`Case::log`]).
 async fn page_of(st: &UiState, s: &Session, shown: &Shown) -> Response {
+    if let Some(c) = &shown.case
+        && let Err(e) = c.log(&st.pool, s, false).await
+    {
+        return failed(e);
+    }
     let status = match StatusView::gather(&st.pool, &st.status).await {
         Ok(v) => v,
         Err(e) => return Error::from(e).into_response(),

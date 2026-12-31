@@ -289,6 +289,7 @@ fn summary() -> CaseSummary {
             video: false,
             veiled: true,
         }],
+        post: None,
         restricted: false,
     }
 }

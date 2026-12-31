@@ -456,3 +456,61 @@ async fn the_lazy_partials_never_load_on_first_paint(pool: PgPool) {
     assert_eq!(s, 200);
     assert!(html.contains("cannot list the author's replies"), "{html}");
 }
+
+/// An author listing that names an open kryphocron post draws cairn's copy of
+/// it, so it writes the openings log's entry; a public post and a closed one
+/// in the same listing write none.
+#[crate::testing::cairn_test]
+async fn an_author_listing_logs_the_open_post_it_draws(pool: PgPool) {
+    add_member(&pool, MODERATOR, Role::Moderator).await.unwrap();
+    add_member(&pool, OTHER, Role::Triage).await.unwrap();
+    for rkey in ["open", "shut"] {
+        let (cid, block) = stored(&json!({"$type": "tools.kryphocron.feed.postPrivate",
+            "createdAt": "2026-01-02T00:00:00.000Z", "text": format!("words of {rkey}")}));
+        VersionFixture::new(&TestSubject::kryphocron_post(AUTHOR, rkey), &cid)
+            .value(block)
+            .insert(&pool)
+            .await;
+    }
+    let event = file_report(&pool, &kryphocron(AUTHOR, "open")).await;
+    let fetched = Fetched {
+        items: [
+            kryphocron(AUTHOR, "open"),
+            kryphocron(AUTHOR, "shut"),
+            post(AUTHOR, "public"),
+        ]
+        .into_iter()
+        .map(|uri| ThreadItem {
+            uri,
+            author: AUTHOR.to_owned(),
+            text: "the listing's words".to_owned(),
+            ..ThreadItem::default()
+        })
+        .collect(),
+        ..Fetched::default()
+    };
+    let token = crate::ui::session::create(&pool, MODERATOR).await.unwrap();
+    let mut headers = HeaderMap::new();
+    let cookie = format!("{}={token}", crate::ui::session::COOKIE);
+    headers.insert("cookie", cookie.parse().unwrap());
+    let s = crate::ui::session::current(&pool, &headers)
+        .await
+        .unwrap()
+        .unwrap();
+    let mut conn = pool.acquire().await.unwrap();
+    let rc = RowCtx::new(&pool, &mut conn, &s).await.unwrap();
+    let rows = rows_of(&rc, &mut conn, &fetched, None, None, None)
+        .await
+        .unwrap();
+    let texts: Vec<&str> = rows.iter().map(|(m, _)| m.text.as_str()).collect();
+    assert_eq!(texts, ["words of open", "", "the listing's words"]);
+    let got: Vec<(String, String, Option<i64>)> =
+        sqlx::query_as("SELECT uri, how, event_id FROM post_opening")
+            .fetch_all(&pool)
+            .await
+            .unwrap();
+    assert_eq!(
+        got,
+        [(kryphocron(AUTHOR, "open"), "case".to_owned(), Some(event))]
+    );
+}

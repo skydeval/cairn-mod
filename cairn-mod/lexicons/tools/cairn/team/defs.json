@@ -7,6 +7,7 @@
       "description": "A permission of cairn's fixed list. cases.view is in every role and cannot be removed.",
       "knownValues": [
         "instance.labelers", "instance.roles", "instance.members", "instance.audit",
+        "openings.view", "openings.manage",
         "cases.view", "cases.triage", "reports.manage", "reports.admin", "labels.apply",
         "labels.system", "takedowns", "takedowns.feedgen", "mutes", "reindex.resolve", "email",
         "email.send", "scheduled", "settings", "settings.admin", "sets", "safelink", "stats",

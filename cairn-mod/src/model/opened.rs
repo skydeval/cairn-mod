@@ -578,6 +578,28 @@ pub fn followed_sql(alias: &str) -> String {
     )
 }
 
+/// The scalar subquery of the event whose report opened the post `uri`, for
+/// the openings log ([`super::openings`]): `viewed` when it did, else the
+/// latest that did, a report before an appeal or a repost; NULL when none
+/// did. `uri` and `viewed` are SQL terms (a column, a bind).
+pub(super) fn report_sql(uri: &str, viewed: &str) -> String {
+    format!(
+        "(SELECT ro.event_id FROM opened_post ro WHERE ro.uri = {uri}
+          ORDER BY (ro.event_id = coalesce({viewed}, -1)) DESC,
+                   (ro.reason IN ('reported', 'evidence', 'above')) DESC, ro.event_id DESC
+          LIMIT 1)"
+    )
+}
+
+/// The SQL test that `member` filed a report that opened the post `uri`. An
+/// appeal is not counted: a member files one on the author's behalf.
+pub(super) fn filed_sql(uri: &str, member: &str) -> String {
+    format!(
+        "EXISTS (SELECT 1 FROM opened_post fo JOIN moderation_event fe ON fe.id = fo.event_id
+                 WHERE fo.uri = {uri} AND fo.reason <> 'appeal' AND fe.created_by = {member})"
+    )
+}
+
 /// Delete the rows of every post by `did` (its purge). An Umbrae post's
 /// author is its URI's author segment.
 ///

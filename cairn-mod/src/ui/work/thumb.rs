@@ -164,6 +164,11 @@ pub async fn thumb(
         Ok(c) => c,
         Err(e) => return failed(e.into()),
     };
+    if let Some(c) = &shown.case
+        && let Err(e) = c.log(&st.pool, &s, true).await
+    {
+        return failed(e);
+    }
     let (bar, sheet) = split(&shown.actions);
     let t = ThumbTemplate {
         status: &status,

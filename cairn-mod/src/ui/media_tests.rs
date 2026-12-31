@@ -710,3 +710,110 @@ async fn the_umbrae_path_serves_only_through_get_umbrae_blob(pool: PgPool) {
     assert!(off.asked.lock().unwrap().is_empty());
     assert!(rec.seen().is_empty());
 }
+
+/// The openings log's rows of `member`, as `(post, how)`, oldest first.
+async fn openings(pool: &PgPool, member: &str) -> Vec<(String, String)> {
+    sqlx::query_as("SELECT uri, how FROM post_opening WHERE member_did = $1 ORDER BY id")
+        .bind(member)
+        .fetch_all(pool)
+        .await
+        .unwrap()
+}
+
+/// The openings log covers media too: none is added for the media of a page
+/// already logged, one for a file asked for directly, and one for a file that
+/// several open posts name. A file not served writes none, and one whose entry
+/// can't be written is not served.
+#[crate::testing::cairn_test]
+async fn media_asked_for_directly_is_logged_once(pool: PgPool) {
+    let rec = Arc::new(Recording::default());
+    let e = env_with(&pool, Media::new(rec.clone())).await;
+    let old = kryphocron_post(&pool, "3kl1").await;
+    let x = sign_in(&pool, MODERATOR, Role::Moderator).await;
+    let t = sign_in(&pool, TRIAGE, Role::Triage).await;
+    // The page, then its media.
+    e.screen(&x.0, &old.post).await;
+    for c in [&old.a, &old.b, &old.d] {
+        let r = get(&e, Some(&x.0), &kryphocron_path(AUTHOR, c)).await;
+        assert_eq!(r.status(), 200);
+    }
+    assert_eq!(
+        openings(&pool, MODERATOR).await,
+        [(old.post.clone(), "case".to_owned())]
+    );
+    // The media alone, in two posts: the newer one's entry.
+    let new = kryphocron_post(&pool, "3kl2").await;
+    let stray = kryphocron_path(AUTHOR, &blob("not referenced"));
+    assert_eq!(get(&e, Some(&t.0), &stray).await.status(), 404);
+    assert!(openings(&pool, TRIAGE).await.is_empty());
+    for c in [&old.a, &old.a, &old.b] {
+        let r = get(&e, Some(&t.0), &kryphocron_path(AUTHOR, c)).await;
+        assert_eq!(r.status(), 200);
+    }
+    assert_eq!(
+        openings(&pool, TRIAGE).await,
+        [(new.post, "image".to_owned())]
+    );
+    // An entry for either post covers it.
+    get(&e, Some(&x.0), &kryphocron_path(AUTHOR, &old.a)).await;
+    assert_eq!(openings(&pool, MODERATOR).await.len(), 1);
+
+    let served = rec.seen().len();
+    for sql in [
+        "DELETE FROM post_opening",
+        "ALTER TABLE post_opening ADD CONSTRAINT full_disk CHECK (member_did = '')",
+    ] {
+        sqlx::query(sql).execute(&pool).await.unwrap();
+    }
+    let r = get(&e, Some(&x.0), &kryphocron_path(AUTHOR, &old.a)).await;
+    assert_eq!(r.status(), 500);
+    assert_eq!(rec.seen().len(), served, "the fetch was not reached");
+    let public = blob("public image");
+    public_post(&pool, "3kl3", &public).await;
+    let r = get(&e, Some(&x.0), &public_path(AUTHOR, &public)).await;
+    assert_eq!(r.status(), 200, "public media still loads");
+}
+
+/// An Umbrae post is logged as a kryphocron one is: its page, and its image
+/// asked for directly, once the checked bytes are in hand.
+#[cfg(feature = "umbrae")]
+#[crate::testing::cairn_test]
+async fn an_umbrae_post_and_its_image_are_logged(pool: PgPool) {
+    use crate::media::umbrae_blobs::umbrae_path;
+    let png = b"\x89PNG\r\n\x1a\nan Umbrae image".to_vec();
+    let image = BlobCid::from_cid(&Cid::for_raw(&png)).unwrap();
+    let other = blob("another Umbrae image");
+    let fake = Arc::new(FakeUmbraeBlobs {
+        reads: true,
+        bytes: png,
+        asked: Mutex::default(),
+    });
+    let rec = Arc::new(Recording::default());
+    let e = env_with(&pool, Media::new(rec).with_umbrae(fake)).await;
+    let post = umbrae_post(&pool, &image, &other).await;
+    file_report(&pool, &post).await;
+    let x = sign_in(&pool, MODERATOR, Role::Moderator).await;
+    let t = sign_in(&pool, TRIAGE, Role::Triage).await;
+    let html = e.screen(&x.0, &post).await;
+    assert!(html.contains("hidden"), "{html}");
+    assert_eq!(
+        openings(&pool, MODERATOR).await,
+        [(post.clone(), "case".to_owned())]
+    );
+    // Bytes that are not the CID's are not served, nor logged.
+    let r = get(&e, Some(&t.0), &umbrae_path(AUTHOR, &other)).await;
+    assert_eq!(r.status(), 404);
+    assert!(openings(&pool, TRIAGE).await.is_empty());
+    let r = get(&e, Some(&t.0), &umbrae_path(AUTHOR, &image)).await;
+    assert_eq!(r.status(), 200);
+    assert_eq!(openings(&pool, TRIAGE).await, [(post, "image".to_owned())]);
+    for sql in [
+        "DELETE FROM post_opening",
+        "ALTER TABLE post_opening ADD CONSTRAINT full_disk CHECK (member_did = '')",
+    ] {
+        sqlx::query(sql).execute(&pool).await.unwrap();
+    }
+    let r = get(&e, Some(&t.0), &umbrae_path(AUTHOR, &image)).await;
+    assert_eq!(r.status(), 500);
+    assert!(r.bytes().await.unwrap().is_empty());
+}

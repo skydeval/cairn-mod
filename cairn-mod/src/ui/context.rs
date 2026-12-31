@@ -33,12 +33,15 @@ use serde_json::Value;
 use sqlx::{PgConnection, PgPool};
 
 use super::layer::signed_in;
-use super::preview::{Above, CompactTemplate, SLOTS, Viewing, compact, compact_by, thread_above};
+use super::preview::{
+    Above, CompactTemplate, SLOTS, ThreadPost, Viewing, compact, compact_by, thread_above,
+};
 use super::session::Session;
 use super::{UiState, no_store, page, render};
 use crate::error::{Error, XrpcError};
 use crate::model::context;
 use crate::model::opened;
+use crate::model::openings::{self, How};
 use crate::model::record::{decode_block, value_to_json};
 use crate::model::subject::{Subject, SubjectKind, UmbraeUri};
 
@@ -60,6 +63,8 @@ pub struct PostEntry {
     pub relation: &'static str,
     /// The versions that name it.
     pub versions: Vec<String>,
+    /// The posts whose content it draws ([`ThreadPost::posts`]).
+    pub shown: Vec<String>,
 }
 
 /// One reference a post's versions make: `(relation, URI, CID, the versions
@@ -129,11 +134,12 @@ pub async fn above(
         let viewing = Viewing::of(&mut conn, &s.did).await?;
         let closed = viewing.closed(&mut conn, &q.post).await?;
         if !closed.is_empty() {
-            return Ok(Err(closed));
+            return Ok::<_, sqlx::Error>(Err(closed));
         }
-        thread_above(&mut conn, &q.post, Some(q.event), q.page, slot, viewing)
-            .await
-            .map(Ok)
+        let above = thread_above(&mut conn, &q.post, Some(q.event), q.page, slot, viewing).await?;
+        let posts = above.posts.iter().flat_map(ThreadPost::posts).collect();
+        openings::show(&mut conn, &s.did, How::Case, Some(q.event), posts).await?;
+        Ok(Ok(above))
     };
     match r.await {
         Ok(Ok(above)) => no_store(render(StatusCode::OK, &AboveTemplate { above: &above })),
@@ -284,6 +290,7 @@ pub async fn umbrae_named(
         let t = compact_by(&mut *conn, &uri, &author, viewing).await?;
         out.push(PostEntry {
             html: CompactTemplate { a: &t }.render().map_err(render_err)?,
+            shown: t.posts(),
             href: t.href,
             uri,
             cid,
@@ -295,8 +302,8 @@ pub async fn umbrae_named(
 }
 
 /// The Context section of `subject` for session `s`, a screen about the
-/// report event `viewed` (module docs), rendered; empty for a closed post and
-/// for any other subject.
+/// report event `viewed` (module docs), rendered, with what it draws logged
+/// ([`openings`]); empty for a closed post and for any other subject.
 ///
 /// # Errors
 ///
@@ -333,6 +340,7 @@ pub async fn section_for(
             let t = compact(&mut c, &quoted, viewing).await?;
             out.push(PostEntry {
                 html: CompactTemplate { a: &t }.render().map_err(render_err)?,
+                shown: t.posts(),
                 href: t.href,
                 uri: quoted,
                 cid,
@@ -342,6 +350,9 @@ pub async fn section_for(
         }
         out
     };
+    let mut posts: Vec<String> = above.posts.iter().flat_map(ThreadPost::posts).collect();
+    posts.extend(refs.iter().flat_map(|e| e.shown.iter().cloned()));
+    openings::show(&mut c, &s.did, How::Case, viewed, posts).await?;
     let capture = !umbrae && !opened::holds(&mut c, &uri).await?;
     ContextSectionTemplate {
         csrf: &s.csrf,
