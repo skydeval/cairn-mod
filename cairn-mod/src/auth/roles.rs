@@ -841,10 +841,10 @@ pub const CALL_SITES: &[CallSite] = {
             P::CredentialsRevoke,
         ),
         site("xrpc/pds_proxy.rs getAccountPreferences", M, P::Takedowns),
-        site(
+        held(
             "xrpc/pds_proxy.rs hosting.getAccountHistory, signature.findCorrelation, findRelatedAccounts, searchAccounts, admin.searchAccounts",
-            T,
-            P::CasesView,
+            &[A, M],
+            P::PrivacyView,
         ),
         site("xrpc/team.rs deleteMember", A, P::TeamAssign),
         site(

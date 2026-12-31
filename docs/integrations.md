@@ -685,7 +685,7 @@ What is served:
 | `tools.ozone.verification` | `grantVerifications`, `revokeVerifications`, `listVerifications` |
 | `tools.ozone.server` | `getConfig`, `getCapabilities` |
 | `chat.bsky.moderation` | the five chat context methods, when `[chat]` is set |
-| `tools.ozone.hosting`, `tools.ozone.signature`, `com.atproto.admin.searchAccounts` | passed through to the PDS named by `[enforcement] admin_pds` |
+| `tools.ozone.hosting`, `tools.ozone.signature`, `com.atproto.admin.searchAccounts` | passed through to the PDS named by `[enforcement] admin_pds`, for members holding `privacy.view` |
 
 Any other method answers `501 MethodNotImplemented`. A labels-only labeler
 serves only its DID document and the two label methods. A disabled labeler
@@ -716,6 +716,8 @@ Where cairn differs from Ozone:
   field clears it. The exception is the protected tags, the policies and the
   severity levels: only a holder of `settings` can write them, as on the
   Configure screen. Ozone lets any member write one that isn't set yet.
+- **Handing over a setting.** No one can hand a setting to a role above
+  their own.
 
 ## cairn's own methods
 

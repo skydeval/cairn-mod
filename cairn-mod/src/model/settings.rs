@@ -365,6 +365,19 @@ pub async fn upsert(
                 .as_deref()
                 .filter(|m| ROLES.contains(m))
                 .map(str::to_owned);
+            // The keys with a permission of their own passed it above, and
+            // their validators want `admin` here.
+            if let Some(m) = manager_role.as_deref()
+                && !needs_settings(&u.key)
+                && !is_priority_key(&u.key)
+                && !manageable_roles(role.token).contains(&m)
+            {
+                return Err(XrpcError::authentication_required_msg(format!(
+                    "Not permitted to assign manager role for {}",
+                    u.key
+                ))
+                .into());
+            }
             if u.value.is_null() && !is_priority_key(&u.key) {
                 return Err(XrpcError::invalid_request("Invalid value").into());
             }
@@ -403,10 +416,17 @@ pub async fn upsert(
     .await?
     .rows_affected();
     if inserted == 0 {
-        sqlx::query(
+        // The stored role is checked again here: another writer may have
+        // set the row since it was read.
+        let roles: Vec<String> = manageable_roles(role.token)
+            .iter()
+            .map(|r| (*r).to_owned())
+            .collect();
+        let updated = sqlx::query(
             "UPDATE setting SET value = $3, updated_at = $7, description = $4,
                                 manager_role = $5, last_updated_by = $2
-             WHERE labeler_id = $8 AND did = $2 AND scope = $6 AND key = $1",
+             WHERE labeler_id = $8 AND did = $2 AND scope = $6 AND key = $1
+               AND (manager_role IS NULL OR manager_role = ANY($9))",
         )
         .bind(&u.key)
         .bind(owner)
@@ -416,8 +436,17 @@ pub async fn upsert(
         .bind(u.scope.as_str())
         .bind(now)
         .bind(labeler_id)
+        .bind(roles)
         .execute(&mut *tx)
-        .await?;
+        .await?
+        .rows_affected();
+        if updated == 0 {
+            return Err(XrpcError::authentication_required_msg(format!(
+                "Not permitted to update setting {}",
+                u.key
+            ))
+            .into());
+        }
     }
     let row = get(&mut tx, labeler_id, owner, u.scope, &u.key)
         .await?

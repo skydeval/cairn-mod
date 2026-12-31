@@ -579,7 +579,7 @@ Per labeler:
 | `sets` | sets and their values |
 | `safelink` | change link-safety rules |
 | `stats`, `stats.moderators`, `stats.refresh` | read statistics; per-moderator statistics; recompute them |
-| `privacy.view` | read age-assurance IPs and user agents, and email text |
+| `privacy.view` | read age-assurance IPs and user agents, email text, and the account details a PDS gives its moderators (emails, account history, IP matches) |
 | `age_assurance.override`, `age_assurance.purge` | override or purge an account's age assurance |
 | `chat.context` | read the messages around a reported chat message |
 | `verification.manage` | grant and revoke verifications |

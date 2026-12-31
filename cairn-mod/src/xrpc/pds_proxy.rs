@@ -2,23 +2,23 @@
 //! capabilities:
 //!
 //! - `com.atproto.temp.revokeAccountCredentials {account}`
-//!   (`credentials.revoke`, the event's own permission, where Ozone's proxy
-//!   takes any member: the two have the same effect and this one leaves no
-//!   record): the account's PDS, resolved fresh, must be a configured
-//!   `[[enforcement.pds]]` target (`400 InvalidRequest` "PDS not
-//!   configured"); then the same call as the event's, and no event. A
-//!   failure answers `502 UpstreamFailure`;
+//!   (`credentials.revoke`, the event's own permission: the two have the
+//!   same effect and this one leaves no record): the account's PDS,
+//!   resolved fresh, must be a configured `[[enforcement.pds]]` target
+//!   (`400 InvalidRequest` "PDS not configured"); then the same call as the
+//!   event's, and no event. A failure answers `502 UpstreamFailure`;
 //! - `tools.ozone.moderation.getAccountPreferences?did=` (`takedowns`, since
-//!   it reads private settings; Ozone serves any member): the account's
+//!   it reads private settings): the account's
 //!   `app.bsky.actor.getPreferences` at its PDS, only when that PDS is a
 //!   configured target, with service auth for the DID the PDS's
 //!   `describeServer` names (Ozone's rule);
 //! - `tools.ozone.hosting.getAccountHistory`,
 //!   `tools.ozone.signature.findCorrelation`, `findRelatedAccounts`,
-//!   `searchAccounts` and `com.atproto.admin.searchAccounts` (`cases.view`):
-//!   passed with the caller's query to `[enforcement] admin_pds` (default
-//!   the first PDS target), or `400 InvalidRequest` "PDS not configured"
-//!   without targets;
+//!   `searchAccounts` and `com.atproto.admin.searchAccounts`
+//!   (`privacy.view`, since the PDS answers cairn as an admin, with emails
+//!   and IP matches): passed with the caller's query to `[enforcement]
+//!   admin_pds` (default the first PDS target), or `400 InvalidRequest`
+//!   "PDS not configured" without targets;
 //! - `tools.ozone.server.getCapabilities`, unauthenticated as in Ozone:
 //!   `{notifications: {channels: ["inApp"]}}`.
 //!
@@ -181,7 +181,7 @@ async fn proxied(
 ) -> Response {
     let r = async {
         let c = caller(&st, &headers, nsid).await?;
-        require(c.role, Permission::CasesView)?;
+        require(c.role, Permission::PrivacyView)?;
         let target = st
             .config
             .enforcement

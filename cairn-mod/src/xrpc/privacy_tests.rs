@@ -275,3 +275,56 @@ async fn privacy_view_alone_decides_the_email_bodies(pool: PgPool) {
     );
     assert_eq!(seen, hidden);
 }
+
+/// The account reads passed to a PDS, which answers cairn as an admin, are
+/// for holders of `privacy.view` alone: anyone else is refused before the
+/// target is looked at. The holders get the answer of an instance with no
+/// PDS target.
+#[crate::testing::cairn_test]
+async fn the_pds_account_reads_need_privacy_view(pool: PgPool) {
+    let e = env(&pool).await;
+    let mut readers = Vec::new();
+    for (did, role, holds) in [
+        ("did:plc:privadminzaaaaaaaaaaaaaa", Role::Admin, true),
+        ("did:plc:privmodzaaaaaaaaaaaaaaaa", Role::Moderator, true),
+        ("did:plc:privtriagezaaaaaaaaaaaaa", Role::Triage, false),
+        ("did:plc:privverifierzaaaaaaaaaaa", Role::Verifier, false),
+    ] {
+        readers.push((did, e.member(did, role).await, holds));
+    }
+    for (name, did, with) in [
+        (
+            "triage with privacy",
+            "did:plc:privcustomwithzaaaaaaaaa",
+            true,
+        ),
+        (
+            "admin without privacy",
+            "did:plc:privcustomoutzaaaaaaaaaa",
+            false,
+        ),
+    ] {
+        let i = e.member(did, Role::Triage).await;
+        let id = custom(&pool, name, with).await;
+        assign(&pool, did, id).await;
+        readers.push((did, i, with));
+    }
+    for nsid in crate::xrpc::pds_proxy::PROXIED {
+        for (did, who, holds) in &readers {
+            let (s, v) = e.get(nsid, "did=did:plc:x", Some(who)).await;
+            if *holds {
+                assert_eq!(
+                    (s, v["message"].as_str()),
+                    (400, Some("PDS not configured")),
+                    "{nsid} by {did}: {v}"
+                );
+            } else {
+                assert_eq!(
+                    (s, v["error"].as_str()),
+                    (401, Some("AuthenticationRequired")),
+                    "{nsid} by {did}: {v}"
+                );
+            }
+        }
+    }
+}

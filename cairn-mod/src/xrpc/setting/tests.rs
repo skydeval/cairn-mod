@@ -279,6 +279,41 @@ async fn the_setting_gates(pool: PgPool) {
     let mrow = opt(mkey, "instance", json!({}), Some(settings::ROLE_MODERATOR));
     assert_eq!(e.post(UPSERT_OPTION, &mrow, Some(&m)).await.0, 200);
     assert_eq!(e.post(UPSERT_OPTION, &mrow, Some(&t)).await.0, 401);
+    // Nobody hands a setting to a role above their own, on a new key or on
+    // one with no manager role.
+    let free = "tools.ozone.setting.free";
+    let unowned = opt(free, "instance", json!({"v": 1}), None);
+    assert_eq!(e.post(UPSERT_OPTION, &unowned, Some(&t)).await.0, 200);
+    for (who, role) in [
+        (&t, settings::ROLE_ADMIN),
+        (&t, settings::ROLE_MODERATOR),
+        (&m, settings::ROLE_ADMIN),
+        (&m, settings::ROLE_VERIFIER),
+    ] {
+        for k in ["tools.ozone.setting.unset", free] {
+            let b = opt(k, "instance", json!({"v": 2}), Some(role));
+            let (s, v) = e.post(UPSERT_OPTION, &b, Some(who)).await;
+            assert_eq!(s, 401, "{k} to {role}: {v}");
+            assert_eq!(
+                v["message"],
+                format!("Not permitted to assign manager role for {k}")
+            );
+        }
+    }
+    let kept: (Value, Option<String>) =
+        sqlx::query_as("SELECT value, manager_role FROM setting WHERE key = $1")
+            .bind(free)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    assert_eq!(kept, (json!({"v": 1}), None), "nothing written");
+    let own = opt(
+        free,
+        "instance",
+        json!({"v": 3}),
+        Some(settings::ROLE_TRIAGE),
+    );
+    assert_eq!(e.post(UPSERT_OPTION, &own, Some(&t)).await.0, 200);
     // The priority keys: admin only, instance only.
     let levels = json!({"high": {"name": "High", "targetResolutionMinutes": 60, "score": 90}});
     let pl = opt(
@@ -301,7 +336,7 @@ async fn the_setting_gates(pool: PgPool) {
             Some("Report priority settings must have instance scope")
         )
     );
-    assert_eq!(rows(&pool).await, 2, "no refused row written");
+    assert_eq!(rows(&pool).await, 3, "no refused row written");
     // Removing priorityLevels while mappings exist.
     assert_eq!(e.post(UPSERT_OPTION, &pl, Some(&a)).await.0, 200);
     let mapping = opt(
