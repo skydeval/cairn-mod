@@ -11,11 +11,13 @@
 //!   producer writes no notification ([`started_in`]), and an appeal is
 //!   refused ([`not_started`]).
 //! - **After it**, the notifications, reports and actions created before it
-//!   are left out ([`visible_sql`]), and an appeal is accepted only on an
-//!   action created at or after it.
+//!   are left out ([`visible_sql`]). It bounds what is shown, not what may be
+//!   appealed: an older action is appealable within the same window, and the
+//!   answer shows neither the action nor its dates.
 //!
 //! With no key set nothing changes: the bound is `-infinity`.
 
+use axum::http::StatusCode;
 use chrono::{DateTime, Utc};
 use sqlx::{PgConnection, PgPool};
 
@@ -130,16 +132,14 @@ pub async fn started_in(conn: &mut PgConnection, now: DateTime<Utc>) -> Result<b
         .await
 }
 
-/// `400 InvalidRequest`: an appeal before the inbox has started (Ozone's
+/// `403 NotAppealable`: an appeal before the inbox has started (Ozone's
 /// refusal).
 pub fn not_started() -> XrpcError {
-    XrpcError::invalid_request("Inbox has not started yet")
-}
-
-/// `400 InvalidRequest`: an appeal on an action from before the inbox
-/// started.
-pub fn before_start() -> XrpcError {
-    XrpcError::invalid_request("This action was taken before the inbox started")
+    XrpcError::new(
+        StatusCode::FORBIDDEN,
+        "NotAppealable",
+        Some("The moderation inbox has not started"),
+    )
 }
 
 #[cfg(test)]

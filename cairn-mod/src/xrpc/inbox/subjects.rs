@@ -30,7 +30,8 @@
 //!   not negated and unexpired, minus `!takedown`/`!suspend`. A kryphocron
 //!   post's values go to its author and a member's preview only, which is
 //!   who reads this endpoint. `scope` is `app` for `labeled`, else the
-//!   newest unreversed takedown's.
+//!   newest unreversed takedown's, absent when no listed action is one (it
+//!   predates the inbox start).
 //! - **The list** ([`list_page`]): filters `all`, `pending` (the ticket is
 //!   not closed), `resolved` (it is), `unread`; sort `updatedAt` (computed)
 //!   or `createdAt`, either direction, tie-break the status row id; keyset
@@ -58,8 +59,6 @@ use crate::error::{Error, XrpcError};
 use crate::model::inbox::action::{PUBLIC_EVENTS_SQL, action_type};
 use crate::model::inbox::appeal::{self, APPEAL_REPORT_SQL, AppealState};
 use crate::model::inbox::start;
-use crate::model::labels::identity::kind_for_uri;
-use crate::model::labels::{LabelerKind, active_rows};
 use crate::model::subject::{self as subj, StatusKey, SubjectKind, SubjectType, sql};
 use crate::xrpc::AppState;
 use crate::xrpc::compat::{self, STATUS_COLUMNS, STATUS_FROM, StatusRow};
@@ -74,7 +73,7 @@ pub const GET_ACTIONED_SUBJECT: &str = "tools.ozone.inbox.getActionedSubject";
 pub const LIST_EVENTS: i64 = 50;
 
 /// Label values never shown as labels (they are the takedown itself).
-const ENFORCEMENT_VALUES: [&str; 2] = ["!takedown", "!suspend"];
+pub(super) const ENFORCEMENT_VALUES: [&str; 2] = ["!takedown", "!suspend"];
 
 /// What a subject view is read against: one labeler's case space.
 #[derive(Debug, Clone)]
@@ -279,9 +278,11 @@ pub struct Subject {
     pub status: StatusRow,
     /// The listed actions, oldest first.
     pub actions: Vec<Action>,
-    /// The first listed action's time.
+    /// The first listed action's time; with none ([`appealed_subject`]) the
+    /// status row's, or the appeal's when that row predates the inbox start.
     pub created_at: DateTime<Utc>,
-    /// The newest public event's time, reversals included.
+    /// The newest shown public event's time, reversals included (the status
+    /// row's update with none).
     pub newest_event: DateTime<Utc>,
     /// The `enforcementView`.
     pub enforcement: Value,
@@ -425,28 +426,12 @@ async fn enforcement(
         SubjectKind::Account | SubjectKind::Convo { .. } => true,
         SubjectKind::Record(_) | SubjectKind::Message { .. } | SubjectKind::Umbrae(_) => false,
     };
-    let label_uri = subject.to_param();
-    // The labeler's own rows for the subject: a kryphocron
-    // post's labels are its twin's. Values only.
-    let src = match kind_for_uri(&label_uri) {
-        Ok(LabelerKind::Public) => Some(ctx.labeler.public.as_str()),
-        Ok(LabelerKind::Kryphocron) => ctx.labeler.kryphocron.as_deref(),
-        Err(_) => None,
-    };
-    let mut labels: Vec<String> = match src {
-        Some(src) => {
-            let mut conn = pool.acquire().await?;
-            active_rows(&mut conn, src, &label_uri, &[], Some(ctx.now))
-                .await?
-                .into_iter()
-                .map(|(_, v)| v)
-                .filter(|v| !ENFORCEMENT_VALUES.contains(&v.as_str()))
-                .collect()
-        }
-        None => Vec::new(),
-    };
-    labels.sort();
-    labels.dedup();
+    let mut conn = pool.acquire().await?;
+    let labels = ctx
+        .labeler
+        .active_labels(&mut conn, &subject.to_param(), ctx.now)
+        .await?;
+    drop(conn);
     let running = status.suspend_until.filter(|t| *t > ctx.now);
     let state = if account && status.takendown && running.is_none() {
         "takendown"
@@ -463,13 +448,16 @@ async fn enforcement(
         .iter()
         .rev()
         .find(|a| a.takedown_scope.is_some() && a.reversed_at.is_none())
-        .and_then(|a| a.takedown_scope)
-        .unwrap_or("network");
+        .and_then(|a| a.takedown_scope);
     let mut e = json!({"state": state});
     match state {
         "labeled" => e["scope"] = "app".into(),
         "none" => {}
-        _ => e["scope"] = takedown.into(),
+        _ => {
+            if let Some(scope) = takedown {
+                e["scope"] = scope.into();
+            }
+        }
     }
     if !labels.is_empty() {
         e["labels"] = json!(labels);
@@ -492,6 +480,17 @@ pub async fn load_subject(
     status: StatusRow,
     events: &[PublicEvent],
 ) -> Result<Option<Subject>, sqlx::Error> {
+    let s = compute(pool, ctx, status, events).await?;
+    Ok(Some(s).filter(|s| !s.actions.is_empty()))
+}
+
+/// The subject computed from `events` (oldest first), listed action or not.
+async fn compute(
+    pool: &PgPool,
+    ctx: &Ctx<'_>,
+    status: StatusRow,
+    events: &[PublicEvent],
+) -> Result<Subject, sqlx::Error> {
     let mut acts = actions(events, status.key.kind() == SubjectType::Account);
     // A takedown's policies, resolved against the
     // instance list; strings that resolve to nothing are not served.
@@ -507,10 +506,6 @@ pub async fn load_subject(
             );
         }
     }
-    let Some(first) = acts.first() else {
-        return Ok(None);
-    };
-    let created_at = first.created_at;
     let newest_event = events.last().map_or(status.updated_at, |e| e.created_at);
     let enforcement = enforcement(pool, ctx, &status, &acts).await?;
     let mut conn = pool.acquire().await?;
@@ -523,14 +518,20 @@ pub async fn load_subject(
         ctx.now,
     )
     .await?;
-    Ok(Some(Subject {
+    let created_at = match (acts.first(), &appeal.ticket) {
+        (Some(a), _) => a.created_at,
+        (None, _) if start::started_in(&mut conn, status.created_at).await? => status.created_at,
+        (None, Some(t)) => t.created_at,
+        (None, None) => ctx.now,
+    };
+    Ok(Subject {
         status,
         actions: acts,
         created_at,
         newest_event,
         enforcement,
         appeal,
-    }))
+    })
 }
 
 /// The SQL of the viewer's actioned subjects with their sort values: `id`,
@@ -756,6 +757,25 @@ pub async fn full_subject(
     };
     let events = public_events(pool, ctx.labeler.id, &status.key.to_subject(), None).await?;
     load_subject(pool, ctx, status, &events).await
+}
+
+/// [`full_subject`] for an appeal's answer: also a subject with no listed
+/// action, since the actions appealed may all predate the inbox start. `None`
+/// only without a status row.
+///
+/// # Errors
+///
+/// A database error.
+pub async fn appealed_subject(
+    pool: &PgPool,
+    ctx: &Ctx<'_>,
+    key: &StatusKey,
+) -> Result<Option<Subject>, sqlx::Error> {
+    let Some(status) = compat::status_row(pool, ctx.labeler.id, key).await? else {
+        return Ok(None);
+    };
+    let events = public_events(pool, ctx.labeler.id, &status.key.to_subject(), None).await?;
+    compute(pool, ctx, status, &events).await.map(Some)
 }
 
 /// The `getActionedSubject` answer for `viewer`.

@@ -662,7 +662,7 @@ also a startup error, because keys must be files.
 | `[assignments]` | `report_claim_minutes` | 5 | 1 to 1440. How long a temporary report claim lasts. |
 | `[inbox]` | `appeal_window_months` | 6 | 1 to 120. How long after an action its author may appeal. Strict. |
 | | `policy_default_url` | Bluesky's community guidelines | The https link an author sees for a takedown whose policy has no link of its own. Set it to your own guidelines. Strict. |
-| | `start_at` | none | A time (RFC 3339). The inbox shows nothing from before it. Strict. |
+| | `start_at` | none | A time (RFC 3339). The inbox shows nothing from before it. An older action can still be appealed, within the same window; its details stay out of the inbox. Strict. |
 | `[team]` | `online_window_secs` | 300 | A member counts as online with activity this recent. Strict. |
 | | `online_excluded_dids` | `[]` | Accounts never listed as online. Strict. |
 | `[strikes]` | `suspension` | none | Strike thresholds, `"count:hours,…"`. See [Moderating](moderating.md#strikes-and-standing). Strict. |

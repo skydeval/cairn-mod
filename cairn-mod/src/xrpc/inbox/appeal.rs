@@ -8,7 +8,9 @@
 //! appeal on the primary's origin (`filing_labelers`). After the
 //! commit, the answer is the subject's `subjectView` itself, `isRead`
 //! against the subject DID's `subjects` watermark, its `subject` the
-//! appealed subject with the CID the checks decided. The appeal writes no
+//! appealed subject with the CID the checks decided. When every action on it
+//! predates the inbox start, the view has no `latestAction` or `actionCount`
+//! and none of their dates. The appeal writes no
 //! notification; its ticket's close does.
 
 use std::sync::Arc;
@@ -22,7 +24,7 @@ use axum::routing::post;
 use serde_json::Value;
 
 use super::seen::{Section, watermarks};
-use super::subjects::{Ctx, action_view, full_subject};
+use super::subjects::{Ctx, action_view, appealed_subject};
 use super::{APPEAL_ACTIONED_SUBJECT, InboxLabeler, moderation_labelers};
 use crate::clients::pds::RecordSource;
 use crate::error::{Error, XrpcError};
@@ -209,7 +211,7 @@ where
             refused.get_or_insert_with(not_appealable);
             continue;
         };
-        let plan = match check(pool, l.id, &input, caller, member, &reasons, window, now).await {
+        let plan = match check(pool, l, &input, caller, member, &reasons, window, now).await {
             Ok(p) => p,
             Err(e) => {
                 refused.get_or_insert(e);
@@ -248,7 +250,7 @@ where
     let now = crate::xrpc::compat::db_now(pool).await.map_err(db)?;
     let ctx = Ctx::of(&st.app, now).with(&l);
     let did = plan.subject.did();
-    let s = full_subject(pool, &ctx, &plan.subject.status_key())
+    let s = appealed_subject(pool, &ctx, &plan.subject.status_key())
         .await
         .map_err(db)?
         .ok_or_else(XrpcError::internal)?;
@@ -259,8 +261,8 @@ where
     let mut v = s.base_view(&ctx.labeler.public, w, plan.cid.as_deref());
     if let Some(a) = s.actions.last() {
         v["latestAction"] = action_view(a);
+        v["actionCount"] = s.actions.len().into();
     }
-    v["actionCount"] = s.actions.len().into();
     Ok(v)
 }
 

@@ -12,6 +12,7 @@ use crate::intake::tests::{FakeIntake, intake, scoped};
 use crate::model::events::{Event, EventType};
 use crate::model::inbox::inbox_appeal::NSID;
 use crate::model::subject::Subject;
+use crate::xrpc::inbox::subjects::full_subject;
 use crate::xrpc::inbox::tests::{AUTHOR, MOD, account, act, on, post, take_down, write};
 use crate::xrpc::tests::env;
 
@@ -450,7 +451,7 @@ async fn a_reversal_between_the_checks_and_the_lock(pool: PgPool) {
     let now = crate::xrpc::compat::db_now(&pool).await.unwrap();
     let plan = check(
         &pool,
-        1,
+        &InboxLabeler::origin(&e.state),
         &input,
         AUTHOR,
         false,
@@ -820,4 +821,231 @@ async fn the_appeal_queue_fallbacks(pool: PgPool) {
         note.contains("authortag") && !note.contains("membertag"),
         "{note}"
     );
+}
+
+/// Set the inbox start to an hour ago and move every event and status row
+/// so far to a day ago, so they all predate it. Returns the start.
+async fn start_after_everything(pool: &PgPool) -> chrono::DateTime<chrono::Utc> {
+    for sql in [
+        "UPDATE moderation_event SET created_at = clock_timestamp() - interval '1 day'",
+        "UPDATE moderation_subject_status SET created_at = clock_timestamp() - interval '1 day'",
+    ] {
+        sqlx::query(sql).execute(pool).await.unwrap();
+    }
+    let start = crate::xrpc::compat::db_now(pool).await.unwrap() - chrono::TimeDelta::hours(1);
+    crate::model::inbox::start::publish(pool, Some(start))
+        .await
+        .unwrap();
+    start
+}
+
+fn at(v: &Value) -> chrono::DateTime<chrono::Utc> {
+    v.as_str().unwrap().parse().unwrap()
+}
+
+/// A subject-only appeal whose every action predates the inbox start is
+/// saved and answered with a view that shows none of them, nor their dates;
+/// the reads still do not show the subject.
+#[crate::testing::cairn_test]
+async fn a_subject_only_appeal_of_actions_before_the_start(pool: PgPool) {
+    use crate::xrpc::inbox::subjects::{GET_ACTIONED_SUBJECT, LIST_ACTIONED_SUBJECTS};
+    let e = env(&pool).await;
+    let r = route(&e.state, Mode::Community, &pool);
+    suspend(&pool).await;
+    let start = start_after_everything(&pool).await;
+    let v = appeal_as(&r, AUTHOR, false, &body(repo(), None, None))
+        .await
+        .unwrap();
+    assert_eq!(v["subject"]["did"], AUTHOR);
+    assert_eq!(v["appeal"]["state"], "pending");
+    assert!(v["appeal"].get("appealableUntil").is_none(), "{v}");
+    assert!(v.get("latestAction").is_none(), "{v}");
+    assert!(v.get("actionCount").is_none(), "{v}");
+    assert_eq!(v["availableActions"], json!([]));
+    // The enforcement is the present one; its takedown is not shown, so
+    // neither is that takedown's scope.
+    assert_eq!(v["enforcement"]["state"], "suspended");
+    assert!(v["enforcement"].get("scope").is_none(), "{v}");
+    assert!(at(&v["createdAt"]) > start, "{v}");
+    assert!(at(&v["updatedAt"]) > start, "{v}");
+    assert_eq!(state(&pool).await.1, 1, "one ticket");
+    let author = e.issuer(AUTHOR);
+    let (_, l) = e.get(LIST_ACTIONED_SUBJECTS, "", Some(&author)).await;
+    assert_eq!(l["subjects"], json!([]));
+    let (code_, d) = e
+        .get(
+            GET_ACTIONED_SUBJECT,
+            &format!("subject={AUTHOR}"),
+            Some(&author),
+        )
+        .await;
+    assert_eq!((code_, d["error"].as_str()), (400, Some("NotFound")));
+    // The saved appeal counts: a second is refused.
+    let before = state(&pool).await;
+    let err = appeal_as(&r, AUTHOR, false, &body(repo(), None, None))
+        .await
+        .unwrap_err();
+    assert_eq!(code(&err), (403, "AlreadyAppealed".into()));
+    assert_eq!(state(&pool).await, before);
+}
+
+/// With no start set, a subject whose only public event is not a listed
+/// action (a label event naming only `!takedown`) is answered too.
+#[crate::testing::cairn_test]
+async fn a_subject_only_appeal_of_an_unlisted_action(pool: PgPool) {
+    let e = env(&pool).await;
+    let r = route(&e.state, Mode::Community, &pool);
+    let mut ev = Event::new(EventType::Label, account(), MOD);
+    ev.create_label_vals = vec!["!takedown".into()];
+    write(&pool, &ev).await;
+    let v = appeal_as(&r, AUTHOR, false, &body(repo(), None, None))
+        .await
+        .unwrap();
+    assert_eq!(v["appeal"]["state"], "pending");
+    assert!(v.get("latestAction").is_none(), "{v}");
+}
+
+/// An action from before the inbox start is appealable by each reference,
+/// within the same window, and the answer keeps it out of sight.
+#[crate::testing::cairn_test]
+async fn actions_before_the_start_are_appealable(pool: PgPool) {
+    let e = env(&pool).await;
+    let r = route(&e.state, Mode::Community, &pool);
+    take_down(&pool, 1).await;
+    let p2 = post(2).uri().unwrap();
+    crate::xrpc::compat_tests::label_event(&e, &p2, Some("bafyreipost2"), &["spam"], &[]).await;
+    let old = take_down(&pool, 3).await;
+    let td = suspend(&pool).await;
+    start_after_everything(&pool).await;
+    sqlx::query(
+        "UPDATE moderation_event SET created_at = clock_timestamp() - interval '7 months'
+         WHERE id = $1",
+    )
+    .bind(old)
+    .execute(&pool)
+    .await
+    .unwrap();
+    let before = state(&pool).await;
+    let err = appeal_as(
+        &r,
+        AUTHOR,
+        false,
+        &body(strong(3), Some(action_ref(old)), None),
+    )
+    .await
+    .unwrap_err();
+    assert_eq!(code(&err), (403, "AppealWindowExpired".into()));
+    assert_eq!(state(&pool).await, before);
+    // The account last: its pending appeal would hold the posts'.
+    for (subject, action) in [
+        (strong(1), takedown_ref()),
+        (strong(2), label_ref("spam")),
+        (repo(), action_ref(td)),
+    ] {
+        let v = appeal_as(&r, AUTHOR, false, &body(subject, Some(action), None))
+            .await
+            .unwrap();
+        assert_eq!(v["appeal"]["state"], "pending", "{v}");
+        assert!(v["appeal"].get("appealableUntil").is_none(), "{v}");
+        assert!(v.get("latestAction").is_none(), "{v}");
+    }
+}
+
+/// With a start set, an appeal is refused, writing nothing, when its
+/// reference matches nothing, or when it names no action and the subject has
+/// no appealable action, no enforcement and no public action the inbox
+/// shows. One such action after the start is enough, as Ozone has it.
+#[crate::testing::cairn_test]
+async fn refusals_with_a_start(pool: PgPool) {
+    let e = env(&pool).await;
+    let r = route(&e.state, Mode::Community, &pool);
+    let mute = Event::new(EventType::MuteReporter, account(), MOD);
+    let muted = write(&pool, &mute).await;
+    start_after_everything(&pool).await;
+    let before = state(&pool).await;
+    for (what, action) in [
+        ("nothing to appeal", None),
+        ("no such event", Some(action_ref(muted + 1000))),
+        ("not an appealable event", Some(action_ref(muted))),
+        ("no takedown in force", Some(takedown_ref())),
+        ("a value never applied", Some(label_ref("spam"))),
+    ] {
+        let err = appeal_as(&r, AUTHOR, false, &body(repo(), action, None))
+            .await
+            .unwrap_err();
+        assert_eq!(code(&err), (403, "NotAppealable".into()), "{what}");
+        assert_eq!(state(&pool).await, before, "{what}");
+    }
+    write(&pool, &mute).await;
+    let v = appeal_as(&r, AUTHOR, false, &body(repo(), None, None))
+        .await
+        .unwrap();
+    assert_eq!(v["appeal"]["state"], "pending");
+    assert_eq!(v["actionCount"], 1, "the one after the start");
+}
+
+/// Active enforcement is enough for an appeal naming no action: a label in
+/// force whose event is not an appealable one, beside a hidden action.
+#[crate::testing::cairn_test]
+async fn enforcement_before_the_start_is_appealable(pool: PgPool) {
+    let e = env(&pool).await;
+    let r = route(&e.state, Mode::Community, &pool);
+    write(&pool, &Event::new(EventType::MuteReporter, account(), MOD)).await;
+    let now = crate::xrpc::compat::db_now(&pool).await.unwrap();
+    crate::testing::LabelFixture::new("did:web:mod.example", AUTHOR, "spam", now)
+        .insert(&pool)
+        .await;
+    start_after_everything(&pool).await;
+    let v = appeal_as(&r, AUTHOR, false, &body(repo(), None, None))
+        .await
+        .unwrap();
+    assert_eq!(v["enforcement"]["state"], "labeled");
+    assert_eq!(v["enforcement"]["labels"], json!(["spam"]));
+}
+
+/// Before the start the inbox takes no appeal at all.
+#[crate::testing::cairn_test]
+async fn no_appeal_until_the_inbox_starts(pool: PgPool) {
+    let e = env(&pool).await;
+    let r = route(&e.state, Mode::Community, &pool);
+    let td = suspend(&pool).await;
+    let now = crate::xrpc::compat::db_now(&pool).await.unwrap();
+    crate::model::inbox::start::publish(&pool, Some(now + chrono::TimeDelta::hours(1)))
+        .await
+        .unwrap();
+    let before = state(&pool).await;
+    let err = appeal_as(&r, AUTHOR, false, &body(repo(), Some(action_ref(td)), None))
+        .await
+        .unwrap_err();
+    assert_eq!(code(&err), (403, "NotAppealable".into()));
+    assert_eq!(state(&pool).await, before);
+}
+
+/// The reads offer an appeal of an action from before the start on a
+/// subject they show, without its date; once its window has closed the
+/// state is `expired`, still without the date.
+#[crate::testing::cairn_test]
+async fn the_reads_offer_a_hidden_action_without_its_date(pool: PgPool) {
+    use crate::xrpc::inbox::subjects::GET_ACTIONED_SUBJECT;
+    let e = env(&pool).await;
+    let author = e.issuer(AUTHOR);
+    let td = suspend(&pool).await;
+    start_after_everything(&pool).await;
+    write(&pool, &Event::new(EventType::MuteReporter, account(), MOD)).await;
+    let q = format!("subject={AUTHOR}");
+    let (_, v) = e.get(GET_ACTIONED_SUBJECT, &q, Some(&author)).await;
+    assert_eq!(v["actions"].as_array().map(Vec::len), Some(1), "{v}");
+    assert_eq!(v["availableActions"], json!(["appeal"]));
+    assert_eq!(v["appeal"], json!({"state": "none"}));
+    sqlx::query(
+        "UPDATE moderation_event SET created_at = clock_timestamp() - interval '7 months'
+         WHERE id = $1",
+    )
+    .bind(td)
+    .execute(&pool)
+    .await
+    .unwrap();
+    let (_, v) = e.get(GET_ACTIONED_SUBJECT, &q, Some(&author)).await;
+    assert_eq!(v["availableActions"], json!([]));
+    assert_eq!(v["appeal"], json!({"state": "expired"}));
 }

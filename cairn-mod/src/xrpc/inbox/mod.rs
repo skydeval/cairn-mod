@@ -33,13 +33,18 @@ mod tests;
 use axum::Router;
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
+use chrono::{DateTime, Utc};
+use sqlx::PgConnection;
 
 use super::AppState;
 use crate::error::Error;
 use crate::model::inbox::appeal::INBOX_APPEAL_REASON;
 use crate::model::labeler::PRIMARY;
 use crate::model::labeler::registry::{Kind, Side};
+use crate::model::labels::identity::kind_for_uri;
+use crate::model::labels::{LabelerKind, active_rows};
 
+use self::subjects::ENFORCEMENT_VALUES;
 pub use self::subjects::{GET_ACTIONED_SUBJECT, LIST_ACTIONED_SUBJECTS};
 
 /// `tools.ozone.inbox.getUnreadCount`.
@@ -86,6 +91,38 @@ impl InboxLabeler {
             kryphocron: st.origin.twin.clone(),
             reason_listed: st.reasons.get().accepts(INBOX_APPEAL_REASON),
         }
+    }
+
+    /// The label values active at `now` that this labeler has on `uri` (an
+    /// account's DID, or an at-URI), sorted, without `!takedown` and
+    /// `!suspend`: a kryphocron post's are its twin's.
+    ///
+    /// # Errors
+    ///
+    /// A database error.
+    pub async fn active_labels(
+        &self,
+        conn: &mut PgConnection,
+        uri: &str,
+        now: DateTime<Utc>,
+    ) -> Result<Vec<String>, sqlx::Error> {
+        let src = match kind_for_uri(uri) {
+            Ok(LabelerKind::Public) => Some(self.public.as_str()),
+            Ok(LabelerKind::Kryphocron) => self.kryphocron.as_deref(),
+            Err(_) => None,
+        };
+        let Some(src) = src else {
+            return Ok(Vec::new());
+        };
+        let mut labels: Vec<String> = active_rows(conn, src, uri, &[], Some(now))
+            .await?
+            .into_iter()
+            .map(|(_, v)| v)
+            .filter(|v| !ENFORCEMENT_VALUES.contains(&v.as_str()))
+            .collect();
+        labels.sort();
+        labels.dedup();
+        Ok(labels)
     }
 }
 

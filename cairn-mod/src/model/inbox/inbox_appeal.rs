@@ -9,7 +9,9 @@
 //! most 128 bytes; U+0000 refused in either; `modTool` as the report layer stores it. All
 //! before any transaction, writing nothing.
 //!
-//! **Checks**, in order, each refusing with no row ([`check`]): (1) the
+//! **Checks**, in order, each refusing with no row ([`check`]), once the
+//! inbox has started ([`super::start`], which bounds what the inbox shows and
+//! not what may be appealed): (1) the
 //! `tools.ozone.report.defs#reasonAppeal` token is a configured reason; (2)
 //! the subject parses and its collection is moderable; (3) the action
 //! resolves (an `actionRef`'s event; a `labelRef`'s newest label event on
@@ -19,7 +21,9 @@
 //! NotAppealable`; (4) a non-member must be the event's subject DID,
 //! the event must be appealable, and its window open (`403
 //! AppealWindowExpired`); (5) the subjects agree, and a non-member is the
-//! subject's DID; (6) the subject has a status row and a public action;
+//! subject's DID; (6) the subject has a status row and, with no action
+//! named, something to appeal: an appealable event, a public action the inbox
+//! shows, or an older public action and active enforcement;
 //! (7) the queue ([`select_queue`], outside any transaction); (7a) a
 //! lock-free pre-check of the eligibility decided under the chain-tip lock.
 //!
@@ -42,7 +46,7 @@ use sqlx::PgConnection;
 use super::action::PUBLIC_EVENTS_SQL;
 use super::appeal::{
     APPEAL_REPORT_SQL, INBOX_APPEAL_REASON, candidates, eligibility, flag_pending,
-    latest_appealable_after, window_open,
+    latest_appealable_after, latest_appealable_at, window_open,
 };
 use crate::db::OrderedTx;
 use crate::error::XrpcError;
@@ -54,6 +58,7 @@ use crate::model::reports::router::{
 };
 use crate::model::subject::keys::EVENT_KEY_COLUMNS;
 use crate::model::subject::{EventKey, Subject, SubjectKind, SubjectType};
+use crate::xrpc::inbox::InboxLabeler;
 
 /// The lexicon of the method, the prefix of its action `$type`s.
 pub const NSID: &str = "tools.ozone.inbox.appealActionedSubject";
@@ -393,7 +398,50 @@ impl AppealPlan {
     }
 }
 
-/// Steps 1–7a (module docs), in labeler `labeler_id`'s case space with its
+/// Step 6 with no action named: whether `subject` has something to appeal in
+/// `labeler`'s case space (Ozone's rule): an appealable event of any date, a
+/// public action the inbox shows, or an older public action while the subject
+/// is `enforced` or carries a label.
+async fn has_something_to_appeal(
+    conn: &mut PgConnection,
+    labeler: &InboxLabeler,
+    subject: &Subject,
+    enforced: bool,
+    now: DateTime<Utc>,
+) -> Result<bool, sqlx::Error> {
+    let events = subject.event_key();
+    if latest_appealable_at(conn, labeler.id, &events)
+        .await?
+        .is_some()
+    {
+        return Ok(true);
+    }
+    let p = events.pred("");
+    let (public, shown): (bool, bool) = p
+        .bind(
+            sqlx::query_as(&format!(
+                "SELECT count(*) > 0,
+                        coalesce(bool_or(action <> 'modEventReverseTakedown' AND {}), false)
+                 FROM moderation_event
+                 WHERE action IN {PUBLIC_EVENTS_SQL} AND labeler_id = $1 AND {}",
+                super::start::visible_sql("created_at"),
+                p.render(2)
+            ))
+            .bind(labeler.id),
+        )
+        .fetch_one(&mut *conn)
+        .await?;
+    if shown || !public {
+        return Ok(shown);
+    }
+    Ok(enforced
+        || !labeler
+            .active_labels(conn, &subject.to_param(), now)
+            .await?
+            .is_empty())
+}
+
+/// Steps 1–7a (module docs), in `labeler`'s case space with its
 /// `reasons`. `member` is whether the caller is an active member; `now` the
 /// request's database clock read.
 ///
@@ -404,7 +452,7 @@ impl AppealPlan {
 #[allow(clippy::too_many_arguments)]
 pub async fn check(
     pool: &sqlx::PgPool,
-    labeler_id: i64,
+    labeler: &InboxLabeler,
     input: &AppealInput,
     caller: &str,
     member: bool,
@@ -413,6 +461,7 @@ pub async fn check(
     now: DateTime<Utc>,
 ) -> Result<AppealPlan, XrpcError> {
     let db = |e: sqlx::Error| crate::error::Error::from(e).to_xrpc();
+    let labeler_id = labeler.id;
     let mut c = pool.acquire().await.map_err(db)?;
     // 0. The inbox has started (`[inbox] start_at`).
     if !super::start::started_in(&mut c, now).await.map_err(db)? {
@@ -445,13 +494,6 @@ pub async fn check(
         if !window_open(r.created_at, window_months, now) {
             return Err(window_expired());
         }
-        // Only an action taken at or after the inbox start.
-        if !super::start::started_in(&mut c, r.created_at)
-            .await
-            .map_err(db)?
-        {
-            return Err(super::start::before_start());
-        }
     }
     // 5. The appealed subject.
     let (subject, cid) = match &resolved {
@@ -471,22 +513,27 @@ pub async fn check(
     if !member && subject.did() != caller {
         return Err(not_appealable());
     }
-    // 6. A status row and a public action.
+    // 6. A status row, and with no action named something to appeal.
     let status = subject.status_key().pred("");
-    let events = subject.event_key().pred("");
-    let sql = format!(
-        "SELECT EXISTS (SELECT 1 FROM moderation_subject_status WHERE labeler_id = $1 AND {})
-            AND EXISTS (SELECT 1 FROM moderation_event
-                        WHERE action IN {PUBLIC_EVENTS_SQL} AND labeler_id = $1 AND {})",
-        status.render(2),
-        events.render(2 + status.params())
-    );
-    let actioned: bool = events
-        .bind(status.bind(sqlx::query_scalar(&sql).bind(labeler_id)))
-        .fetch_one(&mut *c)
+    let enforced: Option<bool> = status
+        .bind(
+            sqlx::query_scalar(&format!(
+                "SELECT takendown OR coalesce(suspend_until > $2, false)
+                 FROM moderation_subject_status WHERE labeler_id = $1 AND {}",
+                status.render(3)
+            ))
+            .bind(labeler_id)
+            .bind(now),
+        )
+        .fetch_optional(&mut *c)
         .await
         .map_err(db)?;
-    if !actioned {
+    let enforced = enforced.ok_or_else(not_appealable)?;
+    if resolved.is_none()
+        && !has_something_to_appeal(&mut c, labeler, &subject, enforced, now)
+            .await
+            .map_err(db)?
+    {
         return Err(not_appealable());
     }
     // 7. The queue, outside any transaction.

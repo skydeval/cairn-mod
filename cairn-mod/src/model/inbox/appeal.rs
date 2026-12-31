@@ -10,7 +10,8 @@
 //!   (a takedown, or a label with a non-blank `createLabelVals`) plus
 //!   `[inbox] appeal_window_months` calendar months, a month-end rollover
 //!   clamped to the month's last day (`chrono`'s `checked_add_months`), on
-//!   the database clock's values.
+//!   the database clock's values. For an event from before the inbox start
+//!   it decides the state and the offer but is not shown.
 //! - **The closing activity** of a closed ticket: its highest-id
 //!   `closeActivity` (ids follow the report-row lock in every report-layer path).
 //!   [`outcome_of`] reads one activity: `denied` by `meta.appealOutcome`;
@@ -353,7 +354,8 @@ pub struct AppealState {
     pub eligibility: Eligibility,
     /// The latest appealable event's time.
     pub latest_appealable_at: Option<DateTime<Utc>>,
-    /// `appealableUntil`.
+    /// `appealableUntil`; `None` also when that event predates the inbox
+    /// start, whose dates are not shown.
     pub appealable_until: Option<DateTime<Utc>>,
     /// The window is open at the read's "now".
     pub window_open: bool,
@@ -373,7 +375,7 @@ impl AppealState {
         match &self.ticket {
             Some(t) if t.is_closed() => "resolved",
             Some(_) => "pending",
-            None if self.appealable_until.is_some() && !self.window_open => "expired",
+            None if self.latest_appealable_at.is_some() && !self.window_open => "expired",
             None => "none",
         }
     }
@@ -438,15 +440,14 @@ pub async fn derive(
     {
         ticket = None;
     }
-    let mut latest = latest_appealable_at(conn, labeler_id, &subject.event_key()).await?;
-    // Only an action taken at or after the inbox start is appealable (the
-    // latest is before it only when every one is).
-    if let Some(t) = latest
-        && !super::start::started_in(conn, t).await?
-    {
-        latest = None;
-    }
+    // The inbox start does not bound what may be appealed, only whether the
+    // action's date is shown.
+    let latest = latest_appealable_at(conn, labeler_id, &subject.event_key()).await?;
     let until = latest.map(|t| window_end(t, window_months));
+    let shown_until = match latest {
+        Some(t) if super::start::started_in(conn, t).await? => until,
+        _ => None,
+    };
     let flag = flag_pending(conn, labeler_id, key).await?;
     let chat = match key.kind() {
         SubjectType::Message | SubjectType::Convo => true,
@@ -482,7 +483,7 @@ pub async fn derive(
         ticket,
         eligibility: elig,
         latest_appealable_at: latest,
-        appealable_until: until,
+        appealable_until: shown_until,
         window_open: until.is_some_and(|u| u > now),
         flag_pending: flag,
         reason_listed,
