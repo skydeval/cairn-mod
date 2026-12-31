@@ -28,6 +28,7 @@ Contents:
 - [PDS targets](#pds-targets)
 - [Aurora Locus](#aurora-locus)
 - [Link services](#link-services)
+- [Push notifications](#push-notifications)
 - [The Ozone-compatible API](#the-ozone-compatible-api)
 - [cairn's own methods](#cairns-own-methods)
 
@@ -471,6 +472,32 @@ subjectBlobCids?, reportAction?, scheduling?}`. `event` is read as
 Email, diverts, credential revocations and age-assurance overrides stay in
 cairn's own screens.
 
+## One action on many subjects
+
+`tools.ozone.moderation.emitEvents` `{event, subjects, createdBy, modTool?}`
+takes one event on up to 100 subjects. Each entry of `subjects` is `{subject,
+subjectBlobCids?, externalId?, reportAction?}`, and is handled as one
+`emitEvent`: the same checks, and its own success or failure. The answer is
+`{events, failedEvents}`, each in the order you sent them. A failed entry is
+`{error, errorName?, subject}`, and nothing was written for it unless the
+error says so.
+
+- **Types:** takedown, reverseTakedown, acknowledge, label, tag, report,
+  resolveAppeal, email and `revokeAccountCredentialsEvent`. Any other is
+  `UnsupportedEvent`.
+- **The whole request is refused**, with nothing written, for no subjects
+  (`EmptySubjects`), one named twice (`DuplicateSubjects`), a label value with a
+  space, comma, semicolon or quote (`InvalidLabel`), a label from somebody who
+  may not label, a protected tag the caller may not change, and anything else
+  wrong with the event itself. So is a field cairn doesn't act on, such as
+  `isReporterMuted` on a report.
+- **`createdBy`** must be the caller's own DID.
+- **Time.** cairn runs 8 subjects at once, over all these requests together.
+  After about two minutes it starts no more, and the rest come back as
+  `NotAttempted`: send them again. Emails all start in the first few seconds or
+  not at all.
+- Umbrae posts are refused one by one, as on `emitEvent`.
+
 ## Closing reports with an action
 
 `reportAction` on `emitEvent` and `emitDirectEvent` closes reports in the
@@ -736,6 +763,39 @@ UI never puts a rule URL in a request line.
 **After a database restore**, link services are ahead of cairn's rule
 history. See [Restoring the database](restoring.md#link-services).
 
+## Push notifications
+
+cairn can hand its inbox notifications to a **push worker**: a separate
+program that sends them to people's phones. cairn sends no push itself. Which
+devices an account has, and how to reach the push service, is the worker's
+business.
+
+It is off at first. Turn it on only when you run a worker; otherwise the
+waiting work just builds up. Set `push_enabled = true` under `[inbox]` and
+restart. `getCapabilities` then lists `push`. Turning it off again empties the
+queue at the next start.
+
+Give the worker an account on the team, with a role that holds `inbox.push`
+and nothing else. It works for the labeler whose host it calls. All three
+methods need `inbox.push`:
+
+| Method | What it does |
+|---|---|
+| `tools.ozone.inbox.claimPushNotifications` | gives up to `limit` (1 to 100, default 50) waiting notifications, oldest first, each with a `leaseToken` good for 60 seconds |
+| `tools.ozone.inbox.ackPushNotifications` | marks up to 100 as sent, by `id` and `leaseToken`; answers with the ids that counted |
+| `tools.ozone.inbox.getPushPreference` | whether `recipientDid` wants `reports`, `account` or `labels` |
+
+- **The same one can come twice**, when the worker stops between sending and
+  acknowledging. It should remember the ids it has sent.
+- **Work over an hour old is dropped**, not sent late.
+- **People turn pushes off** with the inbox preferences they already have.
+- A notification says what the account's own inbox says: which report, or
+  which post or account and what was done. It never has a post's text, a
+  moderator's name or a note.
+- **A notification about a kryphocron or Umbrae post is never handed out**,
+  not even its address. The one about a kryphocron post is still in the
+  account's inbox.
+
 ## The Ozone-compatible API
 
 For compatibility, each moderation labeler also serves Ozone's moderation
@@ -751,10 +811,10 @@ What is served:
 |---|---|
 | `com.atproto.moderation` | `createReport` |
 | `com.atproto.label` | `queryLabels`, `subscribeLabels` (on every labeler host) |
-| `tools.ozone.moderation` | `emitEvent`, `queryEvents`, `getEvent`, `queryStatuses`, `getRecord(s)`, `getRepo(s)`, `searchRepos`, `getSubjects`, `scheduleAction`, `listScheduledActions`, `cancelScheduledActions`, `getAccountPreferences`, `getReporterStats`, `getAccountTimeline` |
+| `tools.ozone.moderation` | `emitEvent`, `emitEvents`, `queryEvents`, `getEvent`, `queryStatuses`, `getRecord(s)`, `getRepo(s)`, `searchRepos`, `getSubjects`, `scheduleAction`, `listScheduledActions`, `cancelScheduledActions`, `getAccountPreferences`, `getReporterStats`, `getAccountTimeline` |
 | `tools.ozone.report` | `queryReports`, `getReport`, `getLatestReport`, `createActivity`, `listActivities`, `queryActivities`, `closeReports`, `closeReport`, `queryModeratorActivity`, `assignModerator`, `unassignModerator`, `getAssignments`, `reassignQueue`, `getLiveStats`, `getHistoricalStats`, `getStatGroupDetails`, `refreshStats` |
 | `tools.ozone.queue` | `listQueues`, `createQueue`, `updateQueue`, `deleteQueue`, `routeReports`, `assignModerator`, `unassignModerator`, `getAssignments` |
-| `tools.ozone.inbox` | the reporter's and author's inbox, with `appealActionedSubject` |
+| `tools.ozone.inbox` | the reporter's and author's inbox, with `appealActionedSubject`; a push worker's `claimPushNotifications`, `ackPushNotifications` and `getPushPreference` (see [Push notifications](#push-notifications)) |
 | `tools.ozone.setting`, `tools.ozone.set` | instance settings and sets |
 | `tools.ozone.team` | `listMembers`, `listOnlineMembers`, `addMember`, `updateMember`, `deleteMember` |
 | `tools.ozone.communication` | the email templates |
@@ -802,7 +862,10 @@ Where cairn differs from Ozone:
   needs a signed-in viewer, so there a record whose author blocks the
   labeler can come back as not found.
 - **Kryphocron posts.** The inbox serves a kryphocron post's address,
-  never its record.
+  never its record. `tools.ozone.inbox.getReport` leaves `subjectStatus` out
+  for a kryphocron post, unless the reporter is its author.
+- **An account in the inbox.** `getActionedSubject` serves the handle and
+  profile cairn already has, without asking anyone, so either can be missing.
 - **Umbrae never appears here.** Nothing about an Umbrae labeler, an
   Umbrae twin or an Umbrae post is served on these routes.
 - **Verification.** The verification methods handle the standard
@@ -812,6 +875,12 @@ Where cairn differs from Ozone:
   field clears it. The exception is the protected tags, the policies and the
   severity levels: only a holder of `settings` can write them, as on the
   Configure screen. Ozone lets any member write one that isn't set yet.
+- **Custom actions** are the setting `tools.ozone.setting.customActions`, in
+  Ozone's format, so both UIs show the same ones. Its `managerRole` must be
+  admin, and cairn refuses a value that isn't valid. cairn runs the steps on
+  the server, and names them in `modTool`: `cairn-ui/custom-action/<id>`, with
+  `batchId`, `workflowId`, `stepId`, `operationId` and `reportId` in `meta`.
+  The stock UI runs its own, in the browser.
 - **Handing over a setting.** No one can hand a setting to a role above
   their own.
 

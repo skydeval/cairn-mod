@@ -3,8 +3,8 @@
 //!
 //! - [`list`] for `listOptions`;
 //! - [`upsert`] for `upsertOption` with its gates and the validators
-//!   of the five keys Ozone's server checks, and of the report closing
-//!   settings, which its UI checks ([`validate`]);
+//!   of the five keys Ozone's server checks, of the custom actions, and of
+//!   the report closing settings, which its UI checks ([`validate`]);
 //! - [`remove`] for `removeOptions`;
 //! - the readers the server uses, each reading the instance row owned by the
 //!   service DID with no lock at the start of its request or batch:
@@ -20,6 +20,7 @@ use sqlx::{PgConnection, PgPool};
 
 use crate::auth::roles::{Grants, Permission, Role};
 use crate::error::XrpcError;
+use crate::model::custom_actions;
 use crate::xrpc::compat::time;
 
 /// `tools.ozone.setting.protectedTags`.
@@ -282,9 +283,17 @@ pub fn strike_expiry(from: DateTime<Utc>, days: i64) -> DateTime<Utc> {
 
 /// Whether `key` is one of the settings only a holder of `settings` may
 /// write at instance scope, as on the Configure screen: the protected tags,
-/// the policies, the severity levels and the report closing settings.
+/// the policies, the severity levels, the custom actions and the report
+/// closing settings.
 fn needs_settings(key: &str) -> bool {
-    [PROTECTED_TAGS, POLICY_LIST, SEVERITY_LEVELS, REPORT_CLOSURE].contains(&key)
+    [
+        PROTECTED_TAGS,
+        POLICY_LIST,
+        SEVERITY_LEVELS,
+        custom_actions::SETTING_KEY,
+        REPORT_CLOSURE,
+    ]
+    .contains(&key)
 }
 
 /// An `upsertOption` input.
@@ -592,6 +601,10 @@ fn as_num(v: &Value) -> Option<f64> {
 /// `protectedTags`, `policyList` and `severityLevels` ("Invalid value"),
 /// where Ozone's `typeof` test lets it through to an ill-defined result.
 ///
+/// The custom actions are checked here and not in [`validate_with`]: Ozone
+/// stores any value under their key, so an import brings what it finds. One
+/// that fails offers no actions, and the Configure screen says why.
+///
 /// # Errors
 ///
 /// `400 InvalidRequest` with Ozone's message; a database error (the cross-key
@@ -613,6 +626,14 @@ pub async fn validate(
         }
         super::report_closure::Config::parse(value)
             .map_err(|e| bad(format!("Invalid report closure settings: {e}")))?;
+        return Ok(());
+    }
+    if key == custom_actions::SETTING_KEY {
+        if manager_role != Some(ROLE_ADMIN) {
+            return Err(bad("Only admins should be able to configure custom actions").into());
+        }
+        custom_actions::read(value).map_err(bad)?;
+        return Ok(());
     }
     let partner_key = match key {
         PRIORITY_LEVELS => Some(REPORT_PRIORITY_LEVELS),

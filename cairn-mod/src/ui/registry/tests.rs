@@ -23,6 +23,7 @@ use crate::auth::roles::{Perms, Role};
 use crate::intake::tests::AUTHOR as KNOWN;
 use crate::model::labeler::registry::Kind;
 use crate::model::labeler::umbrae_gate::SUPPORTED;
+use crate::model::subject::SubjectKind;
 use crate::testing::fixtures::{ReportFixture, TestSubject};
 use crate::testing::labelers::{assign, umbrae_labeler};
 use crate::ui::actions::{ActionPanelTemplate, LabelChoice, LabelerFacts, PanelConfig};
@@ -398,12 +399,7 @@ fn server_refusal(c: &Case<'_>, o: &Offer) -> Option<String> {
             return Some(format!("{} refused by the Umbrae rule", ev.kind.action()));
         }
         let message = matches!(ev.subject.kind(), SubjectKind::Message { .. });
-        if message
-            && matches!(
-                ev.kind,
-                EventType::Label | EventType::Takedown | EventType::ReverseTakedown
-            )
-        {
+        if message && ev.kind == EventType::Label {
             return Some(format!("{} on a message", ev.kind.action()));
         }
         if c.facts.umbrae_id.is_none() && !c.facts.twin && ev.subject.is_kryphocron_post() {
@@ -536,6 +532,7 @@ fn run(c: &Case<'_>) -> (Vec<Offer>, Vec<ClassicForm>) {
                     actions: &actions,
                     resolve: &resolve,
                     preview: "",
+                    custom: "",
                     cards: crate::ui::layout::REPORT.cards,
                 }
                 .render()
@@ -823,7 +820,15 @@ fn the_registry_offers_nothing_classic_or_the_server_would_refuse() {
             ActionId::Label(1)
         ));
     }
-    // A message takes no label.
+    // A message takes a takedown and no label.
+    assert!(has(
+        "owner",
+        "moderation",
+        "message",
+        false,
+        open,
+        ActionId::Takedown
+    ));
     assert!(!has(
         "owner",
         "moderation",

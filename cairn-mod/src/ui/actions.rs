@@ -480,8 +480,9 @@ pub struct ActionPanel {
     /// "Apply to the account" is offered on a report about something else:
     /// not on an Umbrae layer, which acts on Umbrae posts only.
     pub account_too: bool,
-    /// A message: the panel shows no takedown or reversal of it.
-    pub is_message: bool,
+    /// A message or a conversation: a takedown or reversal of it is recorded
+    /// and does nothing more, which the forms say.
+    pub is_chat: bool,
     /// A conversation: a label on it labels the account's DID, which the
     /// label form says.
     pub labels_account: bool,
@@ -631,6 +632,25 @@ impl ActionPanel {
         }
     }
 
+    /// What the takedown form does, under its name.
+    pub fn takedown_hint(&self) -> &'static str {
+        if self.is_chat {
+            "Record that this breaks the rules, with any strikes on the account. It stays where \
+             it is, and nobody is told unless strikes change the account's standing."
+        } else {
+            "Take the subject down at its PDS and label it taken down, for a while or for good."
+        }
+    }
+
+    /// What the reversal form does, under its name.
+    pub fn reverse_hint(&self) -> &'static str {
+        if self.is_chat {
+            "Record that the takedown no longer stands, and take back its strikes."
+        } else {
+            "Lift the takedown and restore the subject."
+        }
+    }
+
     /// The permission part of the panel, from plain data: the subject's
     /// fields, the role's flags (`labels.apply`, `mutes`, the takedown
     /// check) and the selected labeler's gates: an Umbrae labeler takes
@@ -656,9 +676,8 @@ impl ActionPanel {
             moderation: l.moderation,
             ..Self::default()
         };
-        // A message takes no label and no takedown (`can_takedown` stays the
-        // member's permission, which a case's account takedown reads); a
-        // conversation's label is the account's. Both link to the account.
+        // A message takes no label; a conversation's label is the account's.
+        // Both link to the account.
         let link = |text: &str, p: &mut Self| {
             if let Ok(a) = Subject::account(subject.did()) {
                 p.account_link = super::nav::subject_link(&a);
@@ -668,11 +687,12 @@ impl ActionPanel {
         match subject.kind() {
             SubjectKind::Message { .. } => {
                 p.can_label = false;
-                p.is_message = true;
+                p.is_chat = true;
                 link("Act on the sender's account", &mut p);
             }
             SubjectKind::Convo { .. } => {
                 p.labels_account = true;
+                p.is_chat = true;
                 link("Act on the account", &mut p);
             }
             SubjectKind::Account | SubjectKind::Record(_) | SubjectKind::Umbrae(_) => {}
@@ -844,7 +864,7 @@ impl ActionPanel {
             && !self.umbrae
             && !cfg.targets.is_empty()
             && role.has(Permission::CredentialsRevoke);
-        self.push_choice = cfg.appview && self.can_takedown && !self.umbrae;
+        self.push_choice = cfg.appview && self.can_takedown && !self.umbrae && !self.is_chat;
     }
 
     /// The label choices: the labeler's active definitions `defs`, then the

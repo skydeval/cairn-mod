@@ -17,7 +17,9 @@
 //!   too, until the takedown happens; then the takedown is what the report
 //!   shows, and its time is `resolvedAt`.
 //! - **`getReport`:** `{report, resolution?}`; `report` without `isRead`,
-//!   `lastActionTaken` and `scope`, plus `record` ([`super::record`]);
+//!   `lastActionTaken` and `scope`, plus `record` ([`super::record`]) and,
+//!   for an account or a record, `accountStatus` and `subjectStatus`
+//!   (`statuses`);
 //!   `resolution` when closed with a `closed_at`: `outcome` `actionTaken`
 //!   (a linked public action), `noAction` (no numeric `actionEventId`, or it
 //!   names an acknowledge), else `other`; `actionTaken`, `scope`,
@@ -45,10 +47,11 @@ use super::{
 use crate::error::{Error, XrpcError};
 use crate::model::inbox::action::action_type_with;
 use crate::model::inbox::appeal::{APPEAL_REPORT_SQL, action_event_id, closing_activity};
+use crate::model::inbox::standing::Enforcement;
 use crate::model::inbox::start;
 use crate::model::reports::closing::PENDING_CLOSURE;
 use crate::model::subject::keys::event_key_columns;
-use crate::model::subject::{EventKey, SubjectType};
+use crate::model::subject::{EventKey, StatusKey, SubjectKind, SubjectType};
 use crate::xrpc::AppState;
 use crate::xrpc::moderation::Params;
 
@@ -159,21 +162,28 @@ async fn link(pool: &PgPool, r: &Row) -> Result<Link, sqlx::Error> {
     };
     // Ozone's `publicActionType`: a takedown removes content on every
     // subject but the account (an imported chat subject stored as the
-    // account included); a reversal restores content when it has a URI.
+    // account included); a reversal restores content when it has a URI. A
+    // message's takedown is an action taken, with no scope, and its reversal
+    // none.
     let removes = match ty {
         SubjectType::Account => ozone_type.is_some(),
         SubjectType::Record | SubjectType::Message | SubjectType::Convo => true,
     };
     let restores = uri.is_some();
-    let public =
-        action_type_with(&action, removes, restores, duration, &create, &negate).map(|t| {
-            let scope = match action.as_str() {
-                "modEventTakedown" => Some(takedown_scope(targets.as_deref())),
-                "modEventLabel" => Some("app"),
-                _ => None,
-            };
-            (t, scope)
-        });
+    let message = ty == SubjectType::Message
+        || ozone_type.as_deref() == Some("chat.bsky.convo.defs#messageRef");
+    let public = action_type_with(
+        &action, message, removes, restores, duration, &create, &negate,
+    )
+    .map(|t| {
+        let scope = match action.as_str() {
+            "modEventTakedown" if message => None,
+            "modEventTakedown" => Some(takedown_scope(targets.as_deref())),
+            "modEventLabel" => Some("app"),
+            _ => None,
+        };
+        (t, scope)
+    });
     Ok(Link::Event { action, public })
 }
 
@@ -312,6 +322,60 @@ pub fn not_found() -> XrpcError {
     )
 }
 
+/// Adds to `report` what labeler `labeler_id` holds now about the reported
+/// account (`accountStatus`) and, for a record, the record
+/// (`subjectStatus`), each left out without a status row. `viewer` is the
+/// reporter. Nothing says whether a kryphocron post is removed or deleted to
+/// anyone but its author, and nothing is said about an Umbrae post or its
+/// author.
+///
+/// # Errors
+///
+/// A database error.
+async fn statuses(
+    pool: &PgPool,
+    labeler_id: i64,
+    viewer: &str,
+    r: &Row,
+    report: &mut Value,
+) -> Result<(), sqlx::Error> {
+    let subject = r.key.to_subject();
+    let record = match subject.kind() {
+        SubjectKind::Account => false,
+        SubjectKind::Record(_) => !subject.is_kryphocron_post() || subject.did() == viewer,
+        SubjectKind::Message { .. } | SubjectKind::Convo { .. } | SubjectKind::Umbrae(_) => {
+            return Ok(());
+        }
+    };
+    let now = crate::xrpc::compat::db_now(pool).await?;
+    let account = StatusKey::new(subject.did(), "", "");
+    if let Some(s) = crate::xrpc::compat::status_row(pool, labeler_id, &account).await? {
+        let e = Enforcement::of(s.takendown, s.suspend_until, now);
+        report["accountStatus"] = json!({"enforcement": e.as_str()});
+        let hosting = match s.hosting_status.as_str() {
+            "tombstoned" => Some("deleted"),
+            h @ ("active" | "deleted" | "deactivated" | "suspended" | "takendown") => Some(h),
+            _ => None,
+        };
+        if let Some(h) = hosting {
+            report["accountStatus"]["hosting"] = h.into();
+        }
+    }
+    if record
+        && let Some(s) =
+            crate::xrpc::compat::status_row(pool, labeler_id, &subject.status_key()).await?
+    {
+        let e = Enforcement::of(s.takendown, s.suspend_until, now);
+        report["subjectStatus"] = json!({"takendown": e != Enforcement::None});
+        match s.hosting_status.as_str() {
+            "deleted" => report["subjectStatus"]["deleted"] = true.into(),
+            "active" => report["subjectStatus"]["deleted"] = false.into(),
+            _ => {}
+        }
+    }
+    Ok(())
+}
+
 /// The `getReport` answer for `did` in labeler `labeler_id` (`src` its
 /// public DID): another labeler's report is `400 NotFound`, as another
 /// reporter's is (per-item calls answer for the origin).
@@ -343,6 +407,7 @@ pub async fn get(
     {
         report["record"] = rec;
     }
+    statuses(pool, labeler_id, did, &r, &mut report).await?;
     let mut body = json!({"report": report});
     if r.resolved()
         && let Some(closed) = r.fired_at.or(r.closed_at)

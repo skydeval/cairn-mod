@@ -124,6 +124,7 @@ pub async fn public_action(
     }
     let public = action_type_with(
         &e.action,
+        e.key.kind() == SubjectType::Message,
         !account,
         e.key.record_uri().is_some(),
         e.duration_in_hours,

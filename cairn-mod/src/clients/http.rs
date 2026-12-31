@@ -398,14 +398,13 @@ impl HttpClient {
         false
     }
 
-    /// Where the redirect `status` with `headers`, answered at `current` in
-    /// a chain that began at `first`, leads: exactly one `Location`, which
+    /// Where the redirect `status` with `headers`, answered at `current`,
+    /// leads: exactly one `Location`, which
     /// names no user or password, at an https name (an IP address or plain
     /// http only under a policy that allows it). A stub origin is taken only
-    /// in a chain that began at one.
+    /// from one.
     pub(super) fn redirect_target(
         &self,
-        first: &Url,
         current: &Url,
         status: u16,
         headers: &HeaderMap,
@@ -422,7 +421,7 @@ impl HttpClient {
         if !next.username().is_empty() || next.password().is_some() {
             return Err(refused);
         }
-        if self.is_stub(first) && self.is_stub(&next) {
+        if self.is_stub(current) && self.is_stub(&next) {
             return Ok(next);
         }
         match next.scheme() {
@@ -677,7 +676,7 @@ impl HttpClient {
                 return Err(FetchError::Redirect(status));
             }
             // The redirect's own body is never read.
-            current = self.redirect_target(first, &current, status, response.headers())?;
+            current = self.redirect_target(&current, status, response.headers())?;
             followed += 1;
         }
     }
@@ -1019,7 +1018,7 @@ mod tests {
         let next = |to: &str| {
             let mut h = HeaderMap::new();
             h.insert(LOCATION, HeaderValue::from_str(to).unwrap());
-            client.redirect_target(&from, &from, 302, &h)
+            client.redirect_target(&from, 302, &h)
         };
         assert_eq!(
             next("https://store.example/b?sig=1#x").unwrap().as_str(),
@@ -1062,7 +1061,7 @@ mod tests {
         let to = format!("http://localhost:{}/blob", stub.addr().port());
         let mut h = HeaderMap::new();
         h.insert(LOCATION, HeaderValue::from_str(&to).unwrap());
-        let next = client.redirect_target(&from, &from, 302, &h).unwrap();
+        let next = client.redirect_target(&from, 302, &h).unwrap();
         let err = follow(&client, &next).await.unwrap_err();
         assert!(matches!(err, FetchError::BlockedAddress), "{err}");
         assert!(stub.requests().is_empty());

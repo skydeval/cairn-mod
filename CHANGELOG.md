@@ -9,12 +9,32 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 Closing the gaps with current Ozone.
 
-There is one database migration. To go back to an older version, restore the
+There are two database migrations. To go back to an older version, restore the
 backup you made before upgrading. See
 [Running cairn](docs/running.md#upgrading).
 
 ### Added
 
+- **The inbox says more about now.** `getAccountStatus` says whether the
+  account is suspended or taken down and whether it has active strikes;
+  `getReport` says whether the reported account or post is suspended, taken
+  down or deleted; `getActionedSubject` shows an account's handle and profile.
+  A suspension past its end stays a suspension until it is lifted.
+- **The Inbox preview shows it too**: what is in force on the account, whether
+  it has active strikes, the state now of each account and post it reported,
+  and what an appeal was about and led to.
+- **Appeals say what was appealed and what was done**: `appealedAction` and
+  `resolutionAction`.
+- **Appealable tags.** `[inbox] appealable_tags` lists tags whose holder may
+  appeal with no takedown or label, as Ozone's `OZONE_INBOX_APPEALABLE_TAGS`
+  does. The importer brings that setting over.
+- **Push notifications, through a worker you run.** With
+  `[inbox] push_enabled` on, a push worker can collect inbox notifications
+  with Ozone's `claimPushNotifications`, `ackPushNotifications` and
+  `getPushPreference`. It is off by default. The new permission `inbox.push`
+  allows it; owners, admins and moderators have it. A notification about a
+  kryphocron or Umbrae post is never handed out. See
+  [Integrations](docs/integrations.md#push-notifications).
 - **An action on an account can close the reports on its posts and chats
   too.** `reportAction` takes `allOwned`, `subjects` and `subjectTypes`, and
   the ids of reports on the account's records, as Ozone's does. Before, cairn
@@ -25,6 +45,19 @@ backup you made before upgrading. See
   **`closeReports` takes `reportId` and `actionEventId`**: close the report
   you are looking at with the others, and link reports to an action already
   taken.
+- **`tools.ozone.moderation.emitEvents`** takes one action on up to 100
+  subjects, as the stock UI's workspace sends it with "Batch requests" on. If
+  you run your own proxy, give the route 200 seconds as the new templates do.
+  See [Integrations](docs/integrations.md#one-action-on-many-subjects).
+- **Chat messages can be taken down**, as in Ozone: cairn records it, with its
+  reports and strikes, and it can be reversed. The chat service still shows
+  the message. See [Moderating](docs/moderating.md#chat).
+- **Custom actions.** Write your team's own list of steps under Configure, and
+  run it from a report with one confirmation, after a preview of what it will
+  do. Each step runs with your own permissions. They are stored in Ozone's
+  format, so they work in both UIs. If you run your own proxy, give
+  `/ui/custom-actions/run` 200 seconds. See
+  [Moderating](docs/moderating.md#custom-actions).
 - **A divert closes its reports** with the takedown that follows it. Before,
   its `reportAction` did nothing.
 - **A scheduled takedown can close the account's reports when it is made**
@@ -83,11 +116,11 @@ backup you made before upgrading. See
   answers with a redirect, cairn follows it, so the media shows and can be
   diverted. At most 5 redirects, to https names at public addresses only, and
   nothing secret is sent along.
-- The stock UI's activity-type filter on a moderator's history
-  found no moderation events.
 
 ### Changed
 
+- **One notice when you approve an appeal.** Lifting an action and closing its
+  appeal in one step sent the author two notices. Now they get the first only.
 - **cairn no longer uses a proxy named in the environment.** `HTTPS_PROXY`,
   `HTTP_PROXY` and `ALL_PROXY` are ignored, because a proxy got round the check
   that keeps cairn's requests off internal networks. If cairn could reach the
@@ -100,11 +133,13 @@ backup you made before upgrading. See
   the report you are on**, when it is assigned, escalated, claimed or of another type.
 - **`acknowledgeAccountSubjects` closes reports too**, as in Ozone: the
   account's open reports, and those on its posts and chats, close with the
-  acknowledge or takedown. Assigned and escalated ones stay open. In the
+  acknowledge or takedown. Assigned, escalated and claimed ones stay open. In the
   panels it is the box that used to say "Also acknowledge the account's
   records". A scheduled takedown now does it too, when it happens; before, it
-  ignored the box. **Schedules already waiting with the box ticked will do
-  it.** See [Moderating](docs/moderating.md#actions).
+  ignored the box. **A schedule already waiting that was sent with
+  `acknowledgeAccountSubjects`, by the stock UI or the API, will do it. One
+  made in cairn's Workspace never kept the box: cancel it and make it again
+  if you want it.** See [Moderating](docs/moderating.md#actions).
 - **`scheduleAction` now acts on `reportAction`**, which it used to ignore. An
   id that isn't an open report on the account itself, or is an appeal, puts
   that account in `failed`, and nothing is scheduled for it.
@@ -130,6 +165,8 @@ backup you made before upgrading. See
 - **`queryStatuses` gives an account's real hosting status**, and its hosting
   filters work.
 - **Gallery posts show their pictures.**
+- **The stock UI's activity-type filter on a moderator's history** finds
+  moderation events again.
 
 ## 0.3.4 - 2026-12-31
 

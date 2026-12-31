@@ -132,7 +132,7 @@ fn the_viewer_token_is_admin_moderator_or_triage() {
 
 #[test]
 fn the_permission_list_is_fixed_and_cases_view_is_labeler_scope() {
-    assert_eq!(Permission::ALL.len(), 39);
+    assert_eq!(Permission::ALL.len(), 40);
     for p in Permission::ALL {
         assert_eq!(Permission::parse(p.id()), Some(*p));
         assert!(!p.description().is_empty());

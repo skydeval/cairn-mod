@@ -870,6 +870,14 @@ where
         tracing::error!(event = "database_unreachable", error = %crate::error::Error::from(e));
         return ExitCode::from(exit::DATABASE);
     }
+    // `[inbox] push_enabled`, where the notification writer reads it; off, the
+    // queue is emptied.
+    if let Err(e) =
+        crate::model::inbox::push::publish(&pool, loaded.config.inbox.push_enabled).await
+    {
+        tracing::error!(event = "database_unreachable", error = %crate::error::Error::from(e));
+        return ExitCode::from(exit::DATABASE);
+    }
     // `[relays] hosting_events`: the switch's start step, which marks the
     // hosting-event cursor off, or starts it at the relay log's head on the
     // first start with it on.
@@ -1572,13 +1580,14 @@ where
     // `scheduleAction` (it reads untracked accounts through the
     // intake) and the scheduler, its own worker over the same event path.
     let schedule = xrpc::scheduled::routes(emit_route.clone());
+    let bulk_permits = xrpc::emit_events::Permits::default();
     let scheduler = crate::workers::scheduler::Scheduler::new(emit_route.clone())
         .with_background(upstreams.e5_scheduler);
     // The same intake routes on every other moderation labeler's origin, in
     // its context: its state (its `aud`) and its own
     // reasons and definitions.
     let moderation_routes: xrpc::ModerationRoutes = {
-        let emit_route = emit_route.clone();
+        let (emit_route, permits) = (emit_route.clone(), bulk_permits.clone());
         let (verifier, profiles) = (verifier.clone(), profiles.clone());
         Arc::new(
             move |st: &AppState, entry: &crate::model::labeler::registry::Entry| {
@@ -1600,6 +1609,10 @@ where
                     },
                 ))
                 .merge(xrpc::scheduled::routes(emit.clone()))
+                .merge(xrpc::emit_events::routes(xrpc::emit_events::BulkRoute {
+                    emit: emit.clone(),
+                    permits: permits.clone(),
+                }))
                 .merge(xrpc::emit_event::routes(emit))
                 // The one verifier, acting on this origin's labeler.
                 .merge(xrpc::verification::routes(
@@ -1624,7 +1637,11 @@ where
         xrpc::direct_moderation::routes(xrpc::direct_moderation::DirectModerationRoute {
             emit: emit_route.clone(),
         });
-    let emit = xrpc::emit_event::routes(emit_route);
+    let emit = xrpc::emit_events::routes(xrpc::emit_events::BulkRoute {
+        emit: emit_route.clone(),
+        permits: bulk_permits,
+    })
+    .merge(xrpc::emit_event::routes(emit_route));
     // The snapshot worker: its passes every 15 s, the retry
     // pass reading on the background E5 class.
     let mut worker = Worker::new();
@@ -2704,6 +2721,7 @@ mod tests {
         for path in [
             "/xrpc/com.atproto.moderation.createReport",
             "/xrpc/tools.ozone.moderation.emitEvent",
+            "/xrpc/tools.ozone.moderation.emitEvents",
             "/xrpc/tools.ozone.moderation.scheduleAction",
         ] {
             let (status, body) = send(post.clone(), "eu.mod.example", path).await;

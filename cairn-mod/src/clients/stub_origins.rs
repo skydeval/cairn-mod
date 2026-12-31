@@ -16,8 +16,8 @@
 //!   port, a private address, or plain http anywhere else is still refused;
 //! - an origin is an IP literal, so no DNS answer is trusted for it;
 //! - a redirect, where one is followed at all
-//!   ([`HttpClient::open_following`]), may lead to a stub origin only when
-//!   the first URL was at one: a public server cannot send a client to a
+//!   ([`HttpClient::open_following`]), may lead to a stub origin only from
+//!   another: a public server cannot send a client to a
 //!   stub.
 //!
 //! **The test run's containers.** A stub origin's host may also be a
@@ -430,7 +430,7 @@ mod tests {
         let next = |to: &str| {
             let mut h = HeaderMap::new();
             h.insert("location", to.parse().unwrap());
-            client.redirect_target(&public, &public, 302, &h)
+            client.redirect_target(&public, 302, &h)
         };
         assert!(matches!(next(&to), Err(FetchError::NotHttps)));
         for to in ["https://store.run.test/b", "https://store.run.test:8443/b"] {

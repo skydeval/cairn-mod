@@ -1,0 +1,45 @@
+{% extends "screen.html" %}
+{% block title %}custom actions{% endblock %}
+{% block nav %}{% let current = "configure" %}{% include "nav.html" %}{% endblock %}
+{% block banners %}{% include "status.html" %}{% endblock %}
+{% block eyebrow %}<a href="/ui/configure">Configure</a> · Custom actions{% endblock %}
+{% block content %}
+<p class="back">{% if editor.is_some() %}<a href="{{ path }}">← All custom actions</a>{% else %}<a href="/ui/configure">← Configure</a>{% endif %}</p>
+<h1>Configure</h1>
+{% let ctab = "custom-actions" %}{% include "configure_tabs.html" %}
+{% if saved %}<p class="notice" role="status">Saved.</p>{% endif %}
+{% match editor %}{% when Some with (e) %}
+<section class="card custom-editor">
+<h2>{{ e.title }}</h2>
+{% if !e.error.is_empty() %}<p class="banner" role="alert" id="custom-error">Not saved. {{ e.error }}</p>{% endif %}
+{% if e.op == "all" %}<p class="muted">This replaces every custom action. You can paste an export from here or from Ozone.</p>{% endif %}
+<form method="post" action="{{ path }}" class="stack"><input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="op" value="{{ e.op }}"><input type="hidden" name="id" value="{{ e.id }}"><input type="hidden" name="digest" value="{{ e.digest }}">
+<label>The JSON <textarea name="text" class="custom-json" rows="24" spellcheck="false" autocapitalize="off" autocomplete="off"{% if !e.error.is_empty() %} aria-invalid="true" aria-describedby="custom-error"{% endif %}>
+{{ e.text }}</textarea></label>
+<p class="custom-buttons"><button>Save</button> <button class="secondary" name="format" value="1">Format</button> <a class="button secondary" href="{{ path }}">Cancel</a></p></form>
+</section>
+{% when None %}
+<p class="muted">A custom action is a list of steps your team runs from a report with one confirmation. It gives nobody a permission: every step runs as the person who pressed the button.{% if !edit %} Read only: admins edit this tab.{% endif %}</p>
+{% if !invalid.is_empty() %}<p class="banner" role="alert">What is stored is not valid, so no custom action is offered. {{ invalid }}.{% if edit %} Open “Edit all as JSON” to correct it.{% endif %}</p>{% endif %}
+{% if edit %}<p class="custom-buttons">{% if invalid.is_empty() %}<a class="button" href="{{ path }}?open=add">Add</a> {% endif %}<a class="button secondary" href="{{ path }}?open=all">Edit all as JSON</a>{% if any %} <a class="button secondary" href="{{ export }}" download>Export</a>{% endif %}</p>{% endif %}
+{% if actions.is_empty() && invalid.is_empty() %}<p class="empty">No custom actions yet.</p>{% endif %}
+<ol class="item-list settings">{% for a in actions %}<li class="item-card list-card setting-card" data-action-id="{{ a.id }}">
+<div class="item-head"><span class="setting-name">{{ a.name }}</span><code class="setting-key">{{ a.id }}</code>{% if a.enabled %}<span class="pill on">on</span>{% else %}<span class="pill">off</span>{% endif %}</div>
+{% if !a.help.is_empty() %}<p class="setting-note custom-action-help">{{ a.help }}</p>{% endif %}
+{% for (label, v) in a.facts %}<p class="card-facts">{{ label }}: {{ v }}</p>
+{% endfor %}<ol class="custom-lines">{% for x in a.steps %}<li>{{ x }}</li>{% endfor %}</ol>
+{% if edit %}<div class="item-actions"><a class="button secondary" href="{{ a.edit }}" aria-label="Edit {{ a.name }}">Edit</a> <form method="post" action="{{ path }}" class="inline" hx-confirm="Remove {{ a.name }}?" hx-post="{{ path }}"><input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="op" value="remove"><input type="hidden" name="id" value="{{ a.id }}"><input type="hidden" name="digest" value="{{ a.digest }}"><button class="danger" aria-label="Remove {{ a.name }}">Remove</button></form></div>{% endif %}
+</li>
+{% endfor %}</ol>
+{% endmatch %}
+<details class="card custom-help"{% if editor.is_some() %} open{% endif %}><summary>How to write one</summary>
+<p>The format is Ozone's, so an action moves between the two unchanged.</p>
+<ul>
+<li><code>id</code> and <code>name</code> are each used once. <code>helpText</code> says when to use it. <code>enabled: false</code> switches it off.</li>
+<li><code>allowedRoles</code>, <code>allowedModeratorDids</code> (a handle is stored as its DID), <code>queueIds</code> (<code>-1</code> is Unmatched), <code>reportTypes</code>, <code>subjectTypes</code> (<code>account</code>, <code>record</code>) and <code>collections</code> narrow where it is offered.</li>
+<li><code>when</code>, on the action or on a step, needs tags, labels or an open appeal to be there or not: <code>requiredTags</code>, <code>absentTags</code>, <code>requiredLabels</code>, <code>absentLabels</code>, <code>appealed</code>, each on the <code>subject</code> or its <code>account</code>. An action whose conditions don't hold is not offered; such a step is skipped. They are read once, before the first step.</li>
+<li><code>actions</code> are the steps. A step of type <code>event</code> tags, labels, takes down, acknowledges, comments, escalates or resolves an appeal. <code>activity</code> closes, re-opens, escalates or notes the report. <code>closeReports</code> closes the open reports of the types you list. <code>verify</code> verifies the account.</li>
+<li><code>reportAction</code> on an event also acts on reports: <code>{"scope": "current"}</code> on this one, or <code>{"scope": "matching", "types": [...]}</code> on the subject's open ones.</li>
+<li>A failed step stops the run. <code>continueOnError: true</code>, on a tag or label step, goes on.</li>
+</ul></details>
+{% endblock %}

@@ -528,8 +528,10 @@ own proxy, load balancer or CDN.
   every path on that host.
 - **Long requests get a 200-second read timeout:**
   `/xrpc/tools.ozone.moderation.emitEvent`,
+  `/xrpc/tools.ozone.moderation.emitEvents`,
   `/xrpc/tools.ozone.report.refreshStats`, and the UI's `/ui/email/`,
-  `/ui/analytics/refresh` and `/ui/workspace/run/` posts. Other routes
+  `/ui/analytics/refresh`, `/ui/workspace/run/` and
+  `/ui/custom-actions/run` posts. Other routes
   keep the proxy's defaults.
 - **Pass the client's address in `X-Forwarded-For`**, as the last entry, as
   the shipped templates do. cairn reads it to limit what one address can
@@ -671,6 +673,8 @@ also a startup error, because keys must be files.
 | `[inbox]` | `appeal_window_months` | 6 | 1 to 120. How long after an action its author may appeal. Strict. |
 | | `policy_default_url` | Bluesky's community guidelines | The https link an author sees for a takedown whose policy has no link of its own. Set it to your own guidelines. Strict. |
 | | `start_at` | none | A time (RFC 3339). The inbox shows nothing from before it. An older action can still be appealed, within the same window; its details stay out of the inbox. Strict. |
+| | `appealable_tags` | `[]` | Tags on an account that its owner may appeal when there is no takedown or label to appeal. The answer never names the tag. Strict. |
+| | `push_enabled` | `false` | Queues each inbox notification for a push worker. Turn it on only with a worker: see [Push notifications](integrations.md#push-notifications). Strict. |
 | `[team]` | `online_window_secs` | 300 | A member counts as online with activity this recent. Strict. |
 | | `online_excluded_dids` | `[]` | Accounts never listed as online. Strict. |
 | `[strikes]` | `suspension` | none | Strike thresholds, `"count:hours,…"`. See [Moderating](moderating.md#strikes-and-standing). Strict. |
@@ -794,6 +798,11 @@ example, show Umbrae labelers to the whole team.
 - the primary's signing key can't be loaded and no newer key for it is in
   the key directory (with one there, it starts unable to sign instead; see
   [Labeler keys](#labeler-keys)).
+
+**If you run your own nginx or Caddy**, compare its file with the new
+release's template. A route the template gives 200 seconds, such as
+`/xrpc/tools.ozone.moderation.emitEvents`, is cut off at the proxy's own limit
+(60 seconds in nginx) until you add it.
 
 ### Before adding a second moderation labeler
 

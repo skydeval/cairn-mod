@@ -14,14 +14,14 @@ use crate::outside::pds::PdsCalls;
 /// The PDS side, scripted: the account's PDS and the call's outcome, with
 /// every revocation asked.
 #[derive(Debug)]
-struct FakeCalls {
+pub(super) struct FakeCalls {
     pds: Option<url::Url>,
     outcome: Mutex<PushOutcome>,
     asked: Mutex<Vec<(String, String)>>,
 }
 
 impl FakeCalls {
-    fn at(pds: &str) -> Self {
+    pub(super) fn at(pds: &str) -> Self {
         Self {
             pds: Some(url::Url::parse(pds).unwrap()),
             outcome: Mutex::new(PushOutcome::Success),

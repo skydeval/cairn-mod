@@ -375,6 +375,21 @@ pub async fn precheck(pool: &sqlx::PgPool, ev: &Event) -> Result<(), XrpcError> 
     check_ids(spec, &matched)
 }
 
+/// The reports `ev`'s `reportAction` would change now, ascending, read with
+/// no lock: what a preview shows. None for an event that changes no report.
+///
+/// # Errors
+///
+/// A database error.
+pub async fn reach(conn: &mut PgConnection, ev: &Event) -> Result<Vec<i64>, sqlx::Error> {
+    match &ev.report_action {
+        Some(spec) if event_target(ev.kind).is_some() => Ok(closing::ids_of(
+            &matching(conn, ev, spec, Among::Any).await?,
+        )),
+        _ => Ok(Vec::new()),
+    }
+}
+
 /// The event's `modTool`, decoded, as the meta builder reads it.
 fn tool_json(ev: &Event) -> Option<Value> {
     mod_tool::view(ev.mod_tool.as_deref(), ev.mod_tool_json.as_ref())

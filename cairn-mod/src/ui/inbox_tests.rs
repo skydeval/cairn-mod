@@ -71,6 +71,27 @@ async fn the_tab_shows_each_section_and_writes_nothing(pool: PgPool) {
     let mut f = ReportFixture::new(&other).reason("tools.ozone.report.defs#reasonRudeness");
     f.reporter = AUTHOR.into();
     let (rid, _) = f.insert(&pool).await;
+    // Its account is taken down and its post is gone; a kryphocron post of
+    // the same account that was taken down and deleted isn't told of.
+    let theirs = Subject::account("did:plc:someoneelsezaaaaaaaaaaaa").unwrap();
+    write(&pool, &Event::new(EventType::Takedown, theirs.clone(), MOD)).await;
+    let mut k = ReportFixture::new(&TestSubject::kryphocron_post(
+        "did:plc:someoneelsezaaaaaaaaaaaa",
+        "k",
+    ));
+    k.reporter = AUTHOR.into();
+    k.insert(&pool).await;
+    for s in [&other, &TestSubject::kryphocron_post(theirs.did(), "k")] {
+        let s = Subject::record(&s.uri().unwrap()).unwrap();
+        write(&pool, &Event::new(EventType::Acknowledge, s, MOD)).await;
+    }
+    sqlx::query(
+        "UPDATE moderation_subject_status SET hosting_status = 'deleted'
+         WHERE did = 'did:plc:someoneelsezaaaaaaaaaaaa' AND record_path <> ''",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
 
     // The post taken down is closed until someone reports it: none of its
     // fields show.
@@ -87,6 +108,10 @@ async fn the_tab_shows_each_section_and_writes_nothing(pool: PgPool) {
     for want in [
         "<h2>Standing</h2>",
         "class=\"standing\">atRisk until ",
+        "class=\"in-force\">Account suspended until ",
+        "No active strikes.",
+        "class=\"subject-now\">Now: Account taken down, Content deleted</p>",
+        "class=\"subject-now\">Now: Account taken down</p>",
         "<h2>Actioned subjects</h2>",
         &public.uri().unwrap(),
         "contentRemoved",
@@ -103,6 +128,11 @@ async fn the_tab_shows_each_section_and_writes_nothing(pool: PgPool) {
     ] {
         assert!(html.contains(want), "{want}: {html}");
     }
+    assert_eq!(
+        html.matches("Content ").count(),
+        1,
+        "only the public post's"
+    );
     assert!(!html.contains(GATED), "{html}");
     // The tab's own markup: no inline style or script (the CSP refuses
     // both; the layout's htmx script is the shell's).

@@ -82,7 +82,8 @@
 //! `GET /ui/team/online` ([`online`]), `GET /ui/reports`,
 //! `GET /ui/reports/{id}` with its
 //! `claim`, `unclaim`, `view`, `viewers`, `activity`, `reassign`, `action`,
-//! `resolve` and `no-action` routes, `POST /ui/subject/resolve`, `GET /ui/queues` with its `create`, `update`,
+//! `resolve`, `no-action` and `custom-action` routes, `POST /ui/custom-actions/run`
+//! ([`custom_actions`]), `POST /ui/subject/resolve`, `GET /ui/queues` with its `create`, `update`,
 //! `delete`, `route`, `join` and `leave` posts, `GET /ui/analytics`,
 //! `GET /ui/analytics/detail`, `GET /ui/analytics/history`, `POST /ui/analytics/refresh`,
 //! `GET /ui/events` and `GET /ui/events/batch/{batch}` (redirects to
@@ -125,6 +126,7 @@ pub mod compose;
 pub mod configure;
 pub mod context;
 pub mod csv;
+pub mod custom_actions;
 pub mod email;
 pub mod flag;
 pub mod handles;
@@ -729,6 +731,22 @@ fn routes(state: UiState) -> Router {
             axum::routing::post(report_actions::no_action),
         )
         .route(
+            "/ui/reports/{id}/custom-action",
+            get(custom_actions::preview),
+        )
+        .route(
+            custom_actions::RUN_PATH,
+            axum::routing::post(custom_actions::run),
+        )
+        .route(
+            custom_actions::editor::PATH,
+            get(custom_actions::editor::configure).post(custom_actions::editor::post),
+        )
+        .route(
+            custom_actions::editor::EXPORT_PATH,
+            get(custom_actions::editor::export),
+        )
+        .route(
             "/ui/reports/{id}/layout",
             axum::routing::post(report::layout_order),
         )
@@ -1066,18 +1084,20 @@ fn routes(state: UiState) -> Router {
 
 /// The routes the shipped proxy templates (`Caddyfile`,
 /// `deploy/nginx/cairn.conf`) give a read timeout of at least 200 s:
-/// `emitEvent` and cairn's email form posts, and
-/// `refreshStats` and cairn's stats refresh form, and the workspace's
-/// chunk posts. A trailing `/` is a prefix. cairn's email forms post under
+/// `emitEvent`, `emitEvents` and cairn's email form posts, and
+/// `refreshStats` and cairn's stats refresh form, the workspace's
+/// chunk posts, and a custom action's run ([`custom_actions::RUN_PATH`]). A trailing `/` is a prefix. cairn's email forms post under
 /// `/ui/email/` ([`compose`]); the stats refresh form posts to
 /// [`analytics::REFRESH_PATH`]; the workspace chunks post to
 /// [`workspace::SUBMIT_PATH`].
-pub const LONG_READ_ROUTES: [&str; 5] = [
+pub const LONG_READ_ROUTES: [&str; 7] = [
     "/xrpc/tools.ozone.moderation.emitEvent",
+    "/xrpc/tools.ozone.moderation.emitEvents",
     "/xrpc/tools.ozone.report.refreshStats",
     "/ui/email/",
     "/ui/analytics/refresh",
     "/ui/workspace/run/",
+    "/ui/custom-actions/run",
 ];
 
 /// The read timeout the templates set on [`LONG_READ_ROUTES`].

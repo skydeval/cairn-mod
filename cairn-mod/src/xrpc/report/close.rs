@@ -241,6 +241,24 @@ impl CloseRequest {
         })
     }
 
+    /// The reports a close would reach now in labeler `labeler_id`'s case
+    /// space, ascending, read with no lock: what a preview shows. A message
+    /// is not narrowed to a conversation.
+    ///
+    /// # Errors
+    ///
+    /// A database error.
+    pub async fn reach(
+        &self,
+        conn: &mut sqlx::PgConnection,
+        labeler_id: i64,
+    ) -> Result<Vec<i64>, sqlx::Error> {
+        let target = self.target(labeler_id, self.key.clone());
+        Ok(closing::ids_of(
+            &closing::matching(conn, &target, Among::Any).await?,
+        ))
+    }
+
     /// The reports `self` reaches in labeler `labeler_id`'s case space, with
     /// `key` its [`CloseRequest::narrowed`] subject.
     fn target(&self, labeler_id: i64, key: ReportKey) -> Target {

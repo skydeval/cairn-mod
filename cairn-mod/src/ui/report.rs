@@ -395,6 +395,9 @@ pub struct ReportTemplate<'a> {
     pub resolve: &'a str,
     /// The Post card ([`super::preview`]), rendered.
     pub preview: &'a str,
+    /// The custom actions offered here ([`super::custom_actions`]),
+    /// rendered, or empty.
+    pub custom: &'a str,
     /// The member's order of the cards ([`super::layout::REPORT`]).
     pub cards: &'a [super::layout::Card],
 }
@@ -834,6 +837,10 @@ pub async fn report(
         Ok(p) => p,
         Err(e) => return e.into_response(),
     };
+    let custom = match super::custom_actions::section(&st, &s, &r).await {
+        Ok(c) => c,
+        Err(e) => return e.into_response(),
+    };
     let cards = match super::layout::order(&st.pool, &s.did, &super::layout::REPORT).await {
         Ok(c) => c,
         Err(e) => return Error::from(e).into_response(),
@@ -852,6 +859,7 @@ pub async fn report(
             actions: &actions,
             resolve: &resolve,
             preview: &preview,
+            custom: &custom,
             cards: &cards,
         },
     ))

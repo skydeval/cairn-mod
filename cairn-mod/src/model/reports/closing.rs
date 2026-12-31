@@ -1,6 +1,6 @@
 //! Closing reports: the one test of which reports an action reaches
 //! ([`Target`], [`matching`]) and the one writer that changes their status
-//! ([`write`]), shared by `reportAction` ([`super::action`]) and
+//! ([`write()`]), shared by `reportAction` ([`super::action`]) and
 //! `closeReports` ([`crate::xrpc::report::close`]).
 //!
 //! **Which reports.** A report matches a [`Target`] when all of these hold:
@@ -280,7 +280,7 @@ pub enum ActionNote<'a> {
     Set(Option<&'a str>),
 }
 
-/// What [`write`] does to each report.
+/// What [`write()`] does to each report.
 #[derive(Debug, Clone)]
 pub struct Part<'a> {
     /// The change, which gives the new status and the activity.
@@ -373,7 +373,7 @@ fn push_link(qb: &mut QueryBuilder<'_, Postgres>, link: Link) {
     }
 }
 
-/// One batch of [`write`]; every change has the one target `part` gives.
+/// One batch of [`write()`]; every change has the one target `part` gives.
 async fn write_batch(
     conn: &mut PgConnection,
     batch: &[(&Row, Transition)],
@@ -440,6 +440,12 @@ async fn write_batch(
         .filter(|(r, _)| r.closure_pending)
         .map(|(r, _)| r.id)
         .collect();
-    crate::model::inbox::producer::after_activities(conn, &activities, &were_pending).await?;
+    // Only `reportAction` appends its own event always.
+    let by_event = match part.link {
+        Link::Append(id) => Some(id),
+        Link::None | Link::AppendOnce(_) => None,
+    };
+    crate::model::inbox::producer::after_activities(conn, &activities, &were_pending, by_event)
+        .await?;
     Ok(())
 }

@@ -6,7 +6,7 @@ use sqlx::PgPool;
 
 use crate::db::OrderedTx;
 use crate::model::events::{Event, EventType, write_event};
-use crate::model::inbox::appeal::{self, Outcome};
+use crate::model::inbox::appeal::{self, Outcome, Resolution};
 use crate::model::reports::ActivityType;
 use crate::model::reports::action::ReportActionSpec;
 use crate::model::reports::store::ReportRef;
@@ -218,9 +218,11 @@ async fn a_failed_notification_fails_the_activity(pool: PgPool) {
     assert_eq!((status.as_str(), acts), ("open", 0));
 }
 
-/// `reportAction` closes inside the event transaction notify too; an appeal
-/// ticket answered by a reverseTakedown reads `approved`, the same outcome
-/// `getActionedSubject` derives from that close.
+/// `reportAction` closes inside the event transaction notify too. An appeal
+/// ticket answered by a reverseTakedown reads `approved`, with what was
+/// appealed and what was done; its author gets one notice, `actionReversed`.
+/// Linked to an earlier event by a separate close, `appealResolved` is
+/// written too.
 #[crate::testing::cairn_test]
 async fn report_action_closes_and_the_appeal_outcome(pool: PgPool) {
     let subject = Subject::record(&post().uri().unwrap()).unwrap();
@@ -244,29 +246,36 @@ async fn report_action_closes_and_the_appeal_outcome(pool: PgPool) {
         note: Some("ACTION-NOTE-MARKER".into()),
         ..ReportActionSpec::default()
     });
-    write(td).await;
+    let td = write(td).await;
     let (ticket, _) = report(&pool, &post(), AUTHOR, Some(APPEAL)).await;
-    let mut rev = Event::new(EventType::ReverseTakedown, subject, MOD);
+    sqlx::query("UPDATE report SET action_event_ids = ARRAY[$2::bigint] WHERE id = $1")
+        .bind(ticket)
+        .bind(td)
+        .execute(&pool)
+        .await
+        .unwrap();
+    let mut rev = Event::new(EventType::ReverseTakedown, subject.clone(), MOD);
     rev.report_action = Some(ReportActionSpec {
         ids: vec![ticket],
         ..ReportActionSpec::default()
     });
     write(rev).await;
+    // The report activities' notices: the reporter's alone.
     let got = notes(&pool).await;
-    let mine: Vec<_> = got
-        .iter()
-        .filter(|g| g.1 != "actionTaken" && g.1 != "actionReversed")
-        .collect();
-    assert_eq!(mine.len(), 2, "{got:?}");
+    assert_eq!(got.len(), 1, "{got:?}");
     assert_eq!(
-        (mine[0].0.as_str(), mine[0].1.as_str()),
+        (got[0].0.as_str(), got[0].1.as_str()),
         (REPORTER, "reportResolved")
     );
-    assert_eq!(
-        (mine[1].0.as_str(), mine[1].1.as_str()),
-        (AUTHOR, "appealResolved")
-    );
-    assert_eq!(mine[1].2["appealOutcome"], "approved");
+    let reversed: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM inbox_notification
+         WHERE recipient_did = $1 AND reason = 'actionReversed'",
+    )
+    .bind(AUTHOR)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(reversed, 1);
     let now = crate::xrpc::compat::db_now(&pool).await.unwrap();
     let mut c = pool.acquire().await.unwrap();
     let s = appeal::derive(
@@ -278,6 +287,35 @@ async fn report_action_closes_and_the_appeal_outcome(pool: PgPool) {
     )
     .await
     .unwrap();
-    assert_eq!(s.outcome, Some(Outcome::Approved));
+    assert_eq!(
+        s.resolution,
+        Some(Resolution {
+            outcome: Outcome::Approved,
+            action: Some("takedownReversed"),
+        })
+    );
+    assert_eq!(s.appealed_action, Some("takedown"));
+    drop(c);
+    // A second takedown's appeal, answered by a reversal and then closed
+    // apart with a link to it.
+    write(Event::new(EventType::Takedown, subject.clone(), MOD)).await;
+    let (second, _) = report(&pool, &post(), AUTHOR, Some(APPEAL)).await;
+    let later = write(Event::new(EventType::ReverseTakedown, subject, MOD)).await;
+    let req = CloseRequest {
+        key: crate::model::subject::ReportKey::record(AUTHOR, "app.bsky.feed.post/1"),
+        include_all_owned: false,
+        report_id: Some(second),
+        action_event_id: Some(later),
+        report_types: Vec::new(),
+        excluded_report_types: Vec::new(),
+        internal_note: None,
+        is_automated: false,
+        meta: None,
+    };
+    close_reports_as(&pool, 1, &req, MOD).await.unwrap();
+    let got = notes(&pool).await;
+    assert_eq!(got.len(), 2, "{got:?}");
+    assert_eq!(got[1].1, "appealResolved");
+    assert_eq!(got[1].2["appealOutcome"], "approved");
     assert!(!serde_json::to_string(&got).unwrap().contains("MARKER"));
 }

@@ -1432,6 +1432,27 @@ fn the_appview_headers_team_and_inbox_keys_load() {
     assert!(set_aside_keys(&l).contains(&"enforcement.appview[0].headers_file"));
     assert_eq!(l.config.team.online_window_secs, 60);
     assert_eq!(l.config.team.online_excluded_dids.len(), 1);
+    let c = ok(&set(
+        "inbox",
+        r#"appealable_tags = [" limited ", "", "limited", "b"]"#,
+    ))
+    .config;
+    assert_eq!(c.inbox.appealable_tags, ["limited", "b"]);
+    assert!(!c.inbox.push_enabled, "off by default");
+    assert!(
+        ok(&set("inbox", "push_enabled = true"))
+            .config
+            .inbox
+            .push_enabled
+    );
+    err(&set("inbox", r#"push_enabled = "true""#));
+    for bad in [r#"appealable_tags = "limited""#, "appealable_tags = [1]"] {
+        let e = err(&set("inbox", bad));
+        assert!(
+            matches!(&e, ConfigError::Invalid { key, .. } if key == "inbox.appealable_tags"),
+            "{bad}: {e:?}"
+        );
+    }
     let c = ok(&set("inbox", "start_at = \"2026-01-01T00:00:00Z\"")).config;
     assert_eq!(
         c.inbox.start_at.unwrap().to_rfc3339(),

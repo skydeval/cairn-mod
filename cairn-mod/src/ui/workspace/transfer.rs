@@ -83,7 +83,7 @@ pub struct Imported {
     /// Subjects that were there already.
     pub already: u64,
     /// The refused items, each cut to a readable length, with the reason:
-    /// the first [`REFUSED_SHOWN`].
+    /// the first `REFUSED_SHOWN`.
     pub refused: Vec<(String, &'static str)>,
     /// Refused items not listed.
     pub more_refused: usize,

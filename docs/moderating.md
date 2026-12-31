@@ -20,6 +20,7 @@ Contents:
 - [Working cases: the layouts](#working-cases-the-layouts)
 - [Resolving a report](#resolving-a-report)
 - [Actions](#actions)
+- [Custom actions](#custom-actions)
 - [Manual labeling](#manual-labeling)
 - [Kryphocron and Umbrae posts](#kryphocron-and-umbrae-posts)
 - [Strikes and standing](#strikes-and-standing)
@@ -173,8 +174,9 @@ Activity with the same filters and with reports and hosting changes shown.
 
 **Who is online** lists the members of this labeler's team who were active in
 the last few minutes (five, unless your operator changed it): they acted on
-something, worked on a report, have a report open now, or just signed in. **Tell
-your moderators it exists.**
+something, worked on a report, have a report open now, or just signed in. A takedown they
+scheduled earlier doesn't list them when it runs. **Tell your moderators it
+exists.**
 
 Only the team sees it. It says who, never when, where from, or what someone
 opened, and cairn records nothing extra for it: a member who is only reading
@@ -400,6 +402,68 @@ PDS doesn't answer is marked "not answering since …" and retried for a day.
 One it refuses is retried up to ten times. After that the push is marked
 `dead`, and the operator retries it once the cause is fixed.
 
+## Custom actions
+
+A custom action is your team's own list of steps for a kind of report: label
+the post, take it down for a day, close the appeals, leave a note. A report's
+page lists the ones that fit it and your role.
+
+**Running one.** Press its name. The preview says what each step will do, on
+what, and which reports it closes. A step whose condition doesn't hold is
+marked "Will skip". If any step can't run, the preview says why and there is
+nothing to press. Otherwise press **Run**.
+
+- Every step runs as you, with your own permissions. A custom action never
+  lets you do something your role can't.
+- Each step is saved on its own. If one fails, the run stops, and the steps
+  before it stay done. The page then shows each step as done, failed, skipped
+  or not run.
+- A run also stops if you sign out or lose your role, or after a minute.
+- If the action, the post or your own last work on it changed since the
+  preview, nothing runs and you see the preview again. So refreshing the
+  results page never repeats a step.
+- A takedown uses the strikes and length written in the action. It doesn't
+  add up the account's other strikes for you, as the Actions panel does.
+- They run from one report at a time, on accounts and records, kryphocron
+  posts included. Chat and Umbrae reports have none.
+
+**Writing one.** Configure, **Custom actions** lists them for everyone;
+holders of `settings` can change them. **Add** starts from a small example
+that is switched off. Each action is a piece of JSON in Ozone's own format,
+and "How to write one" on that page explains every field. This one labels a
+post and closes the report:
+
+```json
+{
+  "id": "label-post",
+  "name": "Label post and close the report",
+  "helpText": "For parody posts that may stay up.",
+  "allowedRoles": [
+    "tools.ozone.team.defs#roleModerator",
+    "tools.ozone.team.defs#roleAdmin"
+  ],
+  "subjectTypes": ["record"],
+  "collections": ["app.bsky.feed.post"],
+  "actions": [
+    {
+      "id": "apply-label",
+      "type": "event",
+      "target": "subject",
+      "event": {
+        "$type": "tools.ozone.moderation.defs#modEventLabel",
+        "createLabelVals": ["parody"],
+        "negateLabelVals": []
+      },
+      "reportAction": { "scope": "current" }
+    }
+  ]
+}
+```
+
+To limit an action to certain people, list them in `allowedModeratorDids`; you
+can type handles. **Export** saves all of them as a file, and **Edit all as
+JSON** takes that file, or one from Ozone, and replaces what is there.
+
 ## Manual labeling
 
 **Manual labeling** in the menu pulls a subject up by its address, to
@@ -580,7 +644,7 @@ Workspace, and list and cancel schedules on the **Scheduled** screen.
   notification and any strike. It is attributed to whoever scheduled it.
 - When the box to also close the account's open reports is ticked
   (`acknowledgeAccountSubjects`), they close when the takedown happens, not
-  before. Assigned and escalated ones stay open.
+  before. Assigned, escalated and claimed ones stay open.
 - **A schedule can close reports when it is made**: pick them under Scheduled
   in the Workspace, all of the account's open reports or those with the
   reasons you list, with a note to the reporters. Through the API it is
@@ -647,11 +711,15 @@ Chat messages and conversations can be reported, acknowledged, escalated,
 commented on, tagged and muted like any other subject. cairn keeps no
 message content, only the ids.
 
-- **A message** takes no takedown and no label: act on the sender's
-  account instead (its panel links there).
-- **A conversation's takedown** marks the conversation taken down and does
-  nothing else. A label on a conversation labels the account.
-- **Nobody is notified** about a chat subject.
+- **A takedown on a message or a conversation** marks it taken down in cairn
+  and does nothing else: the chat service still shows it. It closes reports,
+  can carry strikes for the account, and can be reversed. To stop the sender,
+  act on their account; the panel links there.
+- **Labels:** a message takes none. A label on a conversation labels the
+  account.
+- **What people are told:** the reporter of a message sees that action was
+  taken, but not that the message was removed. The account is told about a
+  strike only when it changes their standing.
 - **Queues** can route chat reports by the `message` and `conversation`
   subject types.
 
@@ -701,16 +769,22 @@ The Queue and Activity screens can filter by age-assurance state.
 People outside the team see the results of moderation through an
 **inbox**, in a client that shows one (Horizon's app has one):
 
-- A **reporter** sees the outcome of their reports.
+- A **reporter** sees the outcome of their reports, and whether the account
+  or post they reported is now suspended, taken down or deleted.
 - An **author** sees what was done to their posts and account, the labels
-  on them, and their standing, and can appeal.
+  on them, their standing, and whether they have active strikes (not how
+  many), and can appeal.
 
 Nobody sees moderators' notes, who acted, or who reported. A reporter
-never sees which label was applied, only the type of action. The inbox
-holds no post content.
+never sees which label was applied, only the type of action. For a
+kryphocron post, a reporter isn't told whether the post itself is taken down
+or deleted now. A kryphocron post's content is never in the inbox.
 
 A team member can preview any account's inbox from the account's screen
-(**Inbox preview**). Looking never changes anything.
+(**Inbox preview**). Looking never changes anything. It also shows what is
+in force on the account now, whether it has active strikes, and under each
+report it filed, whether the reported account or post is suspended, taken
+down or deleted now.
 
 **Appeals.** An author may appeal a takedown or a label for six months
 after it (the operator can change the window). An appeal becomes a ticket
@@ -719,6 +793,15 @@ queue rules send appeals. One appeal at a time: a second is refused while
 one is waiting. A team member can appeal on an author's behalf. A
 labeler's list of report reasons doesn't affect appeals: they are always
 taken, whether or not the list has the appeal reason.
+
+The author sees what they appealed (a takedown or a label), and once it is
+decided, whether it was approved or denied. When it was approved, they also
+see whether the takedown was lifted or the label removed. If you lift the
+action and close the appeal in one step, they get one notice, not two.
+
+If you limit accounts with a tag of your own, the operator can list that tag
+(`[inbox] appealable_tags`). An account that has it can then appeal with no
+takedown or label. cairn never tells the account which tag it has.
 
 ## Roles and permissions
 
@@ -743,7 +826,7 @@ and instance-wide.
 |---|---|---|
 | `owner` | 0 | everything, always; can't be edited or deleted |
 | `admin` | 1 | everything except creating labelers, editing roles, the openings log, and Reveal in a client |
-| `moderator` | 2 | view and triage cases, manage queues, labels and system labels, takedowns, re-index notes, mutes, divert, scheduled actions, email, sets, link-safety rules, statistics, age-assurance override and purge, chat context, sensitive details, Umbrae posts in the client |
+| `moderator` | 2 | view and triage cases, manage queues, labels and system labels, takedowns, re-index notes, mutes, divert, scheduled actions, email, sets, link-safety rules, statistics, age-assurance override and purge, chat context, sensitive details, Umbrae posts in the client, collecting push notifications |
 | `triage` | 3 | view and triage cases, send email through the API, statistics, Umbrae posts in the client |
 | `verifier` | 4 | view cases, and grant and revoke verifications |
 
@@ -789,6 +872,7 @@ Per labeler:
 | `privacy.view` | read age-assurance IPs and user agents, email text, and the account details a PDS gives its moderators (emails, account history, IP matches) |
 | `age_assurance.override`, `age_assurance.purge` | override or purge an account's age assurance |
 | `chat.context` | read the messages around a reported chat message |
+| `inbox.push` | collect inbox notifications to push: for a [push worker](integrations.md#push-notifications)'s account |
 | `verification.manage` | grant and revoke verifications |
 | `team.assign` | assign and remove roles on this labeler |
 | `labeler.definitions` | edit the labeler's label definitions and reasons |
@@ -1030,7 +1114,9 @@ no content, and are never purged.
 - **Moderator history** (it needs `stats.moderators`) lists what one member
   did, newest first: their moderation events and their work on reports,
   with their notes. Choose a period, or a start and an end or length in UTC,
-  and the types to list. Automated work is left out. It never shows what a
+  and the types to list. Automated work is left out. What a schedule of theirs
+  did when it ran is marked "Scheduled earlier". The figures above the list
+  count the reports assigned to the member, whoever closed them. It never shows what a
   post says, or which posts the member opened.
 - **No figures exist for days before statistics were first computed**, or
   for days when the service was stopped. Recompute the days you want.

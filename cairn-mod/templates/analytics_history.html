@@ -31,14 +31,14 @@
 <h2>Summary of <code class="did">{{ member }}</code></h2>
 {% if let Some(t) = totals %}<section class="card overview">
 {% for c in t.cards %}<div class="stat"><span class="l">{{ c.label }}</span><span class="n">{{ c.value }}</span></div>
-{% endfor %}<p class="muted">Whole UTC days, {{ t.days }}, whatever the types.{% if umbrae %} Umbrae reports are in the history, not in these figures.{% endif %}{% if !t.partial.is_empty() %} {{ t.partial }}{% endif %}</p>
+{% endfor %}<p class="muted">Whole UTC days, {{ t.days }}, whatever the types. They count the reports assigned to this member, whoever closed them. Reports they closed without being assigned are only in the history.{% if umbrae %} Umbrae reports are in the history, not in these figures.{% endif %}{% if !t.partial.is_empty() %} {{ t.partial }}{% endif %}</p>
 </section>{% endif %}
 <h2>History</h2>
 {% if !newest.is_empty() %}<p><a href="{{ newest }}">Newest entries</a></p>{% endif %}
 {% if entries.is_empty() %}<p class="empty">Nothing in this range{% if chosen > 0 %} of these types{% endif %}.</p>
 {% else %}<ol class="event-list history">{% for e in entries %}
 <li><article class="card event-card">
-<p class="event-chips"><span class="chip action">{{ e.title }}</span>{% match e.what %}{% when crate::ui::analytics::What::Event with (l) %}{% if l.client %} <span class="chip client">from a client</span>{% endif %}{% for ch in l.changes %} <span class="chip {{ ch.class }}">{{ ch.text }}</span>{% endfor %}{% if !l.batch.is_empty() %} <a class="chip batch" href="{{ l.batch }}">batch</a>{% endif %}{% when crate::ui::analytics::What::Activity with (l, outcome, _) %}{% if !l.change.is_empty() %} <span class="chip">{{ l.change }}</span>{% endif %}{% if !outcome.is_empty() %} <span class="chip">{{ outcome }}</span>{% endif %}{% endmatch %}</p>
+<p class="event-chips"><span class="chip action">{{ e.title }}</span>{% if e.scheduled %} <span class="chip">Scheduled earlier</span>{% endif %}{% match e.what %}{% when crate::ui::analytics::What::Event with (l) %}{% if l.client %} <span class="chip client">from a client</span>{% endif %}{% for ch in l.changes %} <span class="chip {{ ch.class }}">{{ ch.text }}</span>{% endfor %}{% if !l.batch.is_empty() %} <a class="chip batch" href="{{ l.batch }}">batch</a>{% endif %}{% when crate::ui::analytics::What::Activity with (l, outcome, _) %}{% if !l.change.is_empty() %} <span class="chip">{{ l.change }}</span>{% endif %}{% if !outcome.is_empty() %} <span class="chip">{{ outcome }}</span>{% endif %}{% endmatch %}</p>
 <p class="event-by"><time datetime="{{ e.at }}">{{ e.shown }}</time> · {% match e.what %}{% when crate::ui::analytics::What::Event with (_) %}Moderation event{% when crate::ui::analytics::What::Activity with (_, _, _) %}Work on a report{% endmatch %} · <a href="{{ e.href }}">{{ e.about }}</a></p>
 {% match e.what %}{% when crate::ui::analytics::What::Event with (l) %}{% if !l.comment.is_empty() %}<p class="event-comment">{{ l.comment }}</p>
 {% endif %}{% match l.email %}{% when Some with (m) %}{% include "email_event.html" %}{% when None %}{% endmatch %}{% when crate::ui::analytics::What::Activity with (l, _, action) %}{% if !l.internal_note.is_empty() %}<p class="event-by">Internal note</p><p class="event-comment">{{ l.internal_note }}</p>

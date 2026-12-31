@@ -141,6 +141,7 @@ async fn event_keys(pool: &sqlx::PgPool, q: &Query<'_>) -> Result<Vec<Key>, sqlx
              WHERE labeler_id = ANY($1) AND created_by = $2
                AND created_at >= $3 AND created_at < $4
                AND (cardinality($5::text[]) = 0 OR action = ANY($5))
+               AND coalesce(mod_tool_json #>> '{meta,isAutomated}', '') <> 'true'
                AND ($6::timestamptz IS NULL OR (created_at, 'event'::text, id) < ($6, $7::text, $8))
              ORDER BY created_at DESC, id DESC LIMIT $9",
         )

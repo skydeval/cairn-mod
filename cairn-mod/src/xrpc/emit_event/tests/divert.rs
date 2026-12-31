@@ -396,7 +396,11 @@ async fn a_divert_closes_with_its_takedown(pool: PgPool) {
 
     // One report closed while the blobs are on their way.
     let racing = async {
-        while fake.asked.lock().unwrap().is_empty() {
+        // Bounded: a request refused before the send would wait here for good.
+        for _ in 0..12_000 {
+            if !fake.asked.lock().unwrap().is_empty() {
+                break;
+            }
             tokio::time::sleep(std::time::Duration::from_millis(5)).await;
         }
         sqlx::query("UPDATE report SET status = 'closed' WHERE id = $1")
@@ -408,7 +412,9 @@ async fn a_divert_closes_with_its_takedown(pool: PgPool) {
     };
     let sent = body(json!({"ids": [a, b]}));
     let (out, ()) = tokio::join!(emit(&r, &m, &sent), racing);
-    assert_eq!(status_of(&out.unwrap_err()).0, 400);
+    let refused = status_of(&out.unwrap_err());
+    assert_eq!(refused.0, 400, "{refused:?}");
+    assert!(!fake.asked.lock().unwrap().is_empty(), "{refused:?}");
     let actions: Vec<String> = sqlx::query_scalar(
         "SELECT action FROM moderation_event WHERE action <> 'modEventReport' ORDER BY id",
     )

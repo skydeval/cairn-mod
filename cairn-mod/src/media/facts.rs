@@ -257,7 +257,7 @@ pub fn refusal_from_row(row: &Row, image_path: bool, cfg: &MediaConfig) -> Optio
 pub fn words(kind: &str) -> &'static str {
     match kind {
         "unavailable" => {
-            "Not available now: the source timed out, refused the connection, failed or redirected. Try again."
+            "Not available now: the source timed out, refused the connection, failed, or redirected somewhere cairn does not follow. Try again."
         }
         "gone" => {
             "No longer available: the source answered that the blob is not found or taken down."

@@ -10,6 +10,7 @@
 <h1>Report {{ r.id }}</h1>
 {% if !r.notice.is_empty() %}<p class="notice" data-notice>{{ r.notice }}</p>{% endif %}
 <p class="report-nav"><a class="list" href="{{ r.list }}">Back to the list</a>{% if !r.prev.is_empty() %} · <a class="prev" href="{{ r.prev }}">Previous report</a>{% endif %}{% if !r.next.is_empty() %} · <a class="next" href="{{ r.next }}">Next report</a>{% endif %}</p>
+{{ custom|safe }}
 <div class="layout-bar">
 <p class="sort-help muted sort-only" id="layout-help">Drag a card by its handle to arrange this page your way; the order is saved for you on every device. From the keyboard: focus a handle, then Space picks the card up, the arrow keys move it and Space drops it (Escape puts it back); or Alt+↑ and Alt+↓ move it at once.</p>
 <form id="report-layout" method="post" action="/ui/reports/{{ r.id }}/layout" hx-post="/ui/reports/{{ r.id }}/layout" hx-target="#layout-state" data-quiet hidden>{% call back() %}</form>

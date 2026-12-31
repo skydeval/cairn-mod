@@ -150,6 +150,31 @@ impl Outcome {
         }
     }
 
+    /// Its name and hint on `subject`: a chat subject's takedown is only
+    /// recorded.
+    fn words(self, subject: &Subject) -> (&'static str, &'static str) {
+        if self == Self::PostRemoved {
+            match subject.kind() {
+                SubjectKind::Message { .. } => {
+                    return (
+                        "Message taken down",
+                        "Records the decision, with any strikes; the message stays where it is. \
+                         The reporter sees: resolved, action taken.",
+                    );
+                }
+                SubjectKind::Convo { .. } => {
+                    return (
+                        "Conversation taken down",
+                        "Records the decision, with any strikes; the conversation stays where it is. \
+                         The reporter sees: resolved, content removed.",
+                    );
+                }
+                SubjectKind::Account | SubjectKind::Record(_) | SubjectKind::Umbrae(_) => {}
+            }
+        }
+        (self.title(), self.hint())
+    }
+
     /// An account outcome (its event is the account's).
     pub fn is_account(self) -> bool {
         matches!(self, Self::Suspended | Self::TakenDown)
@@ -287,21 +312,26 @@ pub fn outcomes(role: Grants, subject: &Subject, panel: &ActionPanel) -> Vec<Out
         .into_iter()
         .filter(|o| match o {
             Outcome::NoAction => panel.may(EventType::Acknowledge.action()),
-            // A record's takedown, or a conversation's (the event and its
-            // status only); a message is never taken down.
+            // A record's takedown, or a chat subject's (the event and its
+            // status only).
             Outcome::PostRemoved => {
                 matches!(
                     subject.kind(),
-                    SubjectKind::Record(_) | SubjectKind::Convo { .. }
+                    SubjectKind::Record(_)
+                        | SubjectKind::Message { .. }
+                        | SubjectKind::Convo { .. }
                 ) && panel.can_takedown
             }
             Outcome::Suspended | Outcome::TakenDown => account_ok,
             Outcome::Labeled => panel.can_label && !panel.label_choices.is_empty(),
         })
-        .map(|o| OutcomeChoice {
-            value: o.value(),
-            title: o.title(),
-            hint: o.hint(),
+        .map(|o| {
+            let (title, hint) = o.words(subject);
+            OutcomeChoice {
+                value: o.value(),
+                title,
+                hint,
+            }
         })
         .collect()
 }
