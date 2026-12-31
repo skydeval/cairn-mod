@@ -661,6 +661,8 @@ pub struct EventLine {
     pub detail: String,
     /// The comment, or empty.
     pub comment: String,
+    /// The moment of the video a report points at.
+    pub moment: Option<super::moment::Moment>,
     /// Its batch page, or empty.
     pub batch: String,
     /// An email event's block, else `None`.
@@ -848,6 +850,9 @@ pub fn event_line(r: &EventRow, privacy: Privacy) -> EventLine {
         reason: r.report_type.clone().unwrap_or_default(),
         detail: detail.join(" "),
         comment: r.comment.clone().unwrap_or_default(),
+        moment: (r.action == "modEventReport")
+            .then(|| super::moment::Moment::of(r.mod_tool.as_deref(), r.mod_tool_json.as_ref()))
+            .flatten(),
         batch: batch_link(r.mod_tool.as_deref()),
         email: email_line(r, privacy),
         cdn: Vec::new(),

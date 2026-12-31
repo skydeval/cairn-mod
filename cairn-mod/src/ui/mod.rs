@@ -140,6 +140,7 @@ pub mod layout;
 pub mod lifecycle;
 pub mod live;
 pub mod manual;
+pub mod moment;
 pub mod nav;
 pub mod network;
 pub mod oauth;
@@ -926,6 +927,7 @@ fn routes(state: UiState) -> Router {
         .route(screens::HTMX_PATH, get(screens::htmx))
         .route(live::SCRIPT_PATH, get(live::script))
         .route(sort::SCRIPT_PATH, get(sort::script))
+        .route(moment::SCRIPT_PATH, get(moment::script))
         .route(assets::css_href(), get(assets::css))
         .route("/ui/static/fonts/{name}", get(assets::font))
         .route(

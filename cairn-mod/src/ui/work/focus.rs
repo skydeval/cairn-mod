@@ -294,6 +294,8 @@ pub struct ReportLine {
     pub ago: String,
     /// The reporter's comment, or empty.
     pub comment: String,
+    /// The moment of the video a report points at.
+    pub moment: Option<crate::ui::moment::Moment>,
     /// Its status, when not plain `open`.
     pub status: String,
     /// Its queue.
@@ -491,6 +493,7 @@ pub(super) fn report_lines(c: &Case) -> Vec<ReportLine> {
             reason: short_reason(&r.reason),
             ago: format!("{} ago", age(r.created_at, now)),
             comment: r.comment.clone(),
+            moment: r.moment.clone(),
             status: if r.status == "open" {
                 String::new()
             } else {

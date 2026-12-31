@@ -318,6 +318,8 @@ pub struct CaseReport {
     pub reporter: String,
     /// The reporter's comment, or empty.
     pub comment: String,
+    /// The moment of the video a report points at.
+    pub moment: Option<super::moment::Moment>,
     /// When reported.
     pub created_at: DateTime<Utc>,
     /// Its status.
@@ -1164,6 +1166,11 @@ impl Case {
         qids.sort_unstable();
         qids.dedup();
         let names = queue_names(pool, &qids).await?;
+        let events: Vec<i64> = g.reports.iter().map(|r| r.event_id).collect();
+        let mut moments = {
+            let mut conn = pool.acquire().await?;
+            super::moment::of_events(&mut conn, &events).await?
+        };
         let reports = g
             .reports
             .iter()
@@ -1172,6 +1179,7 @@ impl Case {
                 reason: r.report_type.clone(),
                 reporter: r.reporter_did.clone(),
                 comment: r.comment.clone().unwrap_or_default(),
+                moment: moments.remove(&r.event_id),
                 created_at: r.created_at,
                 status: r.status.clone(),
                 queue: queue_label(&names, r.queue_id),

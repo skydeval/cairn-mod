@@ -28,10 +28,13 @@ backup you made before upgrading. See
 - **A divert closes its reports** with the takedown that follows it. Before,
   its `reportAction` did nothing.
 - **A scheduled takedown can close the account's reports when it is made**
-  (in the Workspace, and `reportAction` on `scheduleAction`). Their reporters see them as pending
-  until the takedown happens. If it is cancelled or fails, the reports open
-  again with a note that says why. See
+  (in the Workspace, and `reportAction` on `scheduleAction`). Their reporters
+  see them as pending until the takedown happens. If it is cancelled or fails,
+  the reports open again with a note that says why. See
   [Moderating](docs/moderating.md#scheduled-takedowns-and-batches).
+- **The moment of a video a reporter pointed at** is shown with the report,
+  with a button that plays the video from there. See
+  [Moderating](docs/moderating.md#a-reported-moment-in-a-video).
 - **Choose which reports close by default.** Configure → Report closing holds
   rules, shared with Ozone's UI, that fill in which reports a label, a takedown
   or its reversal closes, and which others close as no action. You can always

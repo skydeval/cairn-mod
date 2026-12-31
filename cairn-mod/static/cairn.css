@@ -798,6 +798,10 @@ p.entries-summary { margin: 0.25rem 0 0.5rem; }
    handle on each row, and the arrow buttons only without script. The drop
    line takes no room, so rows do not shift under the pointer. */
 .sort-handle, .sort-only { display: none; }
+/* The moment of a video a reporter pointed at (moment-1.js, which marks
+   <html> moment-js): the button shows where there is a video to move. */
+.video-moment .moment-jump { display: none; }
+html.moment-js:has(main video) .video-moment .moment-jump { display: inline-flex; }
 html.sort-js .sort-handle { display: inline-flex; }
 html.sort-js .sort-only { display: block; }
 html.sort-js .sort-fallback { display: none; }

@@ -215,6 +215,8 @@ pub struct ReportDetail {
     pub reporter: String,
     /// The reporter's comment, or empty.
     pub comment: String,
+    /// The moment of the video a report points at.
+    pub moment: Option<super::moment::Moment>,
     /// The DID or at-URI.
     pub subject: String,
     /// When reported.
@@ -651,6 +653,9 @@ pub async fn gather(
         }
         None => None,
     };
+    let moment = super::moment::of_events(&mut conn, &[r.event_id])
+        .await?
+        .remove(&r.event_id);
     drop(conn);
     let offers = Offers::of(r);
     Ok(ReportDetail {
@@ -669,6 +674,7 @@ pub async fn gather(
         queue: queue_label(&names, r.queue_id),
         reporter: r.reporter_did.clone(),
         comment: r.comment.clone().unwrap_or_default(),
+        moment,
         subject: r.key.to_param(),
         created: when(Some(r.created_at)),
         updated: when(Some(r.updated_at)),

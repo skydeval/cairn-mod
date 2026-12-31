@@ -313,6 +313,13 @@ goes through the same path as the matching action below, so policies,
 strikes and enforcement are the same. Outcomes your role can't perform
 aren't offered. Appeals have their own flow.
 
+### A reported moment in a video
+
+When the reporter's app says which moment of a video they mean, the report
+shows it, such as "at 1:23", on its page, in its case and in the subject's
+events. **Go to 1:23** shows the video on the page and plays it from there. An
+app sends it with the report as `modTool.meta.videoTimestampSeconds`.
+
 ### Which reports close by default
 
 **Configure → Report closing** holds rules that fill in, on a report's page,
