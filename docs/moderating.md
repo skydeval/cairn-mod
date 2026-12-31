@@ -20,6 +20,7 @@ Contents:
 - [Working cases: the layouts](#working-cases-the-layouts)
 - [Resolving a report](#resolving-a-report)
 - [Actions](#actions)
+- [Custom actions](#custom-actions)
 - [Manual labeling](#manual-labeling)
 - [Kryphocron and Umbrae posts](#kryphocron-and-umbrae-posts)
 - [Strikes and standing](#strikes-and-standing)
@@ -351,6 +352,68 @@ The **Outbox** screen shows each push to a PDS and its state. A push the
 PDS doesn't answer is marked "not answering since …" and retried for a day.
 One it refuses is retried up to ten times. After that the push is marked
 `dead`, and the operator retries it once the cause is fixed.
+
+## Custom actions
+
+A custom action is your team's own list of steps for a kind of report: label
+the post, take it down for a day, close the appeals, leave a note. A report's
+page lists the ones that fit it and your role.
+
+**Running one.** Press its name. The preview says what each step will do, on
+what, and which reports it closes. A step whose condition doesn't hold is
+marked "Will skip". If any step can't run, the preview says why and there is
+nothing to press. Otherwise press **Run**.
+
+- Every step runs as you, with your own permissions. A custom action never
+  lets you do something your role can't.
+- Each step is saved on its own. If one fails, the run stops, and the steps
+  before it stay done. The page then shows each step as done, failed, skipped
+  or not run.
+- A run also stops if you sign out or lose your role, or after a minute.
+- If the action, the post or your own last work on it changed since the
+  preview, nothing runs and you see the preview again. So refreshing the
+  results page never repeats a step.
+- A takedown uses the strikes and length written in the action. It doesn't
+  add up the account's other strikes for you, as the Actions panel does.
+- They run from one report at a time, on accounts and records, kryphocron
+  posts included. Chat and Umbrae reports have none.
+
+**Writing one.** Configure, **Custom actions** lists them for everyone;
+holders of `settings` can change them. **Add** starts from a small example
+that is switched off. Each action is a piece of JSON in Ozone's own format,
+and "How to write one" on that page explains every field. This one labels a
+post and closes the report:
+
+```json
+{
+  "id": "label-post",
+  "name": "Label post and close the report",
+  "helpText": "For parody posts that may stay up.",
+  "allowedRoles": [
+    "tools.ozone.team.defs#roleModerator",
+    "tools.ozone.team.defs#roleAdmin"
+  ],
+  "subjectTypes": ["record"],
+  "collections": ["app.bsky.feed.post"],
+  "actions": [
+    {
+      "id": "apply-label",
+      "type": "event",
+      "target": "subject",
+      "event": {
+        "$type": "tools.ozone.moderation.defs#modEventLabel",
+        "createLabelVals": ["parody"],
+        "negateLabelVals": []
+      },
+      "reportAction": { "scope": "current" }
+    }
+  ]
+}
+```
+
+To limit an action to certain people, list them in `allowedModeratorDids`; you
+can type handles. **Export** saves all of them as a file, and **Edit all as
+JSON** takes that file, or one from Ozone, and replaces what is there.
 
 ## Manual labeling
 

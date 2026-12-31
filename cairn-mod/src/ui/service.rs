@@ -4,8 +4,8 @@
 //! [`UiService`] erases them so [`super::UiState`] stays one type, and a
 //! test can stand in its own.
 
-use std::collections::HashMap;
-use std::sync::{Mutex, PoisonError};
+use std::collections::{HashMap, HashSet};
+use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
 use futures_util::future::BoxFuture;
@@ -65,6 +65,23 @@ pub trait UiService: Send + Sync + 'static {
                 Box::pin(async { Err(crate::model::labeler::umbrae_gate::audience_not_umbrae()) })
             }
         }
+    }
+
+    /// Whether [`Self::emit`] would take `ev` as far as it can be told
+    /// before it reads or writes anything: the role check and the value
+    /// checks ([`emit_event::admit_parsed`]). A service that emits nothing
+    /// takes nothing.
+    ///
+    /// # Errors
+    ///
+    /// Every refusal of those checks.
+    fn check(&self, _role: Grants, _ev: Event, _raw_cids: Vec<String>) -> Result<(), XrpcError> {
+        Err(XrpcError::internal())
+    }
+
+    /// The server's stop, for work that outlives its request.
+    fn stop(&self) -> crate::outside::Stop {
+        crate::outside::Stop::default()
     }
 
     /// [`Self::emit`] for a `modEventEmail`, with the
@@ -283,6 +300,14 @@ where
         })
     }
 
+    fn check(&self, role: Grants, mut ev: Event, raw_cids: Vec<String>) -> Result<(), XrpcError> {
+        emit_event::admit_parsed(self, Some(role), &mut ev, &raw_cids)
+    }
+
+    fn stop(&self) -> crate::outside::Stop {
+        self.app.stop.clone()
+    }
+
     fn emit_email(
         &self,
         role: Grants,
@@ -461,13 +486,45 @@ fn appview_hosts(h: &crate::config::HydrationConfig) -> Vec<url::Url> {
 
 /// The once-per-5-minutes gate of the subject screen's refresh, per
 /// subject, on the process's monotonic clock (an in-memory pace, never
-/// stored or compared with a stored time).
+/// stored or compared with a stored time); and what runs one at a time per
+/// member ([`Self::start`]).
 #[derive(Debug, Default)]
 pub struct RefreshGate {
     last: Mutex<HashMap<String, Instant>>,
+    running: Mutex<HashSet<String>>,
+}
+
+/// Something running under a key of a [`RefreshGate`], until dropped.
+#[derive(Debug)]
+pub struct Running {
+    gate: Arc<RefreshGate>,
+    key: String,
+}
+
+impl Drop for Running {
+    fn drop(&mut self) {
+        self.gate
+            .running
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .remove(&self.key);
+    }
 }
 
 impl RefreshGate {
+    /// Start what `key` names; `None` while it is already running.
+    pub fn start(self: &Arc<Self>, key: &str) -> Option<Running> {
+        let new = self
+            .running
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .insert(key.to_owned());
+        new.then(|| Running {
+            gate: Arc::clone(self),
+            key: key.to_owned(),
+        })
+    }
+
     /// Whether `key` may be refreshed now; when it may, the time is taken.
     pub fn take(&self, key: &str) -> bool {
         let now = Instant::now();

@@ -297,6 +297,21 @@ pub async fn current(pool: &PgPool, headers: &HeaderMap) -> Result<Option<Sessio
     })
 }
 
+/// Whether `s` is still signed in: not signed out, ended or expired since.
+///
+/// # Errors
+///
+/// A database error.
+pub async fn alive(pool: &PgPool, s: &Session) -> Result<bool, sqlx::Error> {
+    sqlx::query_scalar(
+        "SELECT EXISTS (SELECT 1 FROM ui_session
+                        WHERE token_hash = $1 AND expires_at > clock_timestamp())",
+    )
+    .bind(s.key())
+    .fetch_one(pool)
+    .await
+}
+
 /// End a session.
 ///
 /// # Errors

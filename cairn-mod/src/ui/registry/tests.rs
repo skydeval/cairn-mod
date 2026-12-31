@@ -532,6 +532,7 @@ fn run(c: &Case<'_>) -> (Vec<Offer>, Vec<ClassicForm>) {
                     actions: &actions,
                     resolve: &resolve,
                     preview: "",
+                    custom: "",
                     cards: crate::ui::layout::REPORT.cards,
                 }
                 .render()

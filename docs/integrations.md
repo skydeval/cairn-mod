@@ -829,6 +829,12 @@ Where cairn differs from Ozone:
   field clears it. The exception is the protected tags, the policies and the
   severity levels: only a holder of `settings` can write them, as on the
   Configure screen. Ozone lets any member write one that isn't set yet.
+- **Custom actions** are the setting `tools.ozone.setting.customActions`, in
+  Ozone's format, so both UIs show the same ones. Its `managerRole` must be
+  admin, and cairn refuses a value that isn't valid. cairn runs the steps on
+  the server, and names them in `modTool`: `cairn-ui/custom-action/<id>`, with
+  `batchId`, `workflowId`, `stepId`, `operationId` and `reportId` in `meta`.
+  The stock UI runs its own, in the browser.
 - **Handing over a setting.** No one can hand a setting to a role above
   their own.
 

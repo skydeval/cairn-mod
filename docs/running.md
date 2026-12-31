@@ -530,7 +530,8 @@ own proxy, load balancer or CDN.
   `/xrpc/tools.ozone.moderation.emitEvent`,
   `/xrpc/tools.ozone.moderation.emitEvents`,
   `/xrpc/tools.ozone.report.refreshStats`, and the UI's `/ui/email/`,
-  `/ui/analytics/refresh` and `/ui/workspace/run/` posts. Other routes
+  `/ui/analytics/refresh`, `/ui/workspace/run/` and
+  `/ui/custom-actions/run` posts. Other routes
   keep the proxy's defaults.
 - **Pass the client's address in `X-Forwarded-For`**, as the last entry, as
   the shipped templates do. cairn reads it to limit what one address can

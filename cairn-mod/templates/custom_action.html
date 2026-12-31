@@ -1,0 +1,27 @@
+{% extends "screen.html" %}
+{% block title %}custom action{% endblock %}
+{% block nav %}{% let current = "reports" %}{% include "nav.html" %}{% endblock %}
+{% block banners %}{% include "status.html" %}{% endblock %}
+{% block eyebrow %}<a href="/ui/reports">Reports</a> · <a href="{{ report_href }}">Report {{ report }}</a> · Custom action{% endblock %}
+{% block content %}
+<p class="back"><a href="{{ report_href }}">← Report {{ report }}</a></p>
+<h1>{{ name }}</h1>
+{% if !help.is_empty() %}<p class="custom-action-help">{{ help }}</p>{% endif %}
+{% if !notice.is_empty() %}<p class="banner" role="alert">{{ notice }}</p>{% endif %}
+{% if !warning.is_empty() %}<p class="note-warning">{{ warning }}</p>{% endif %}
+<p>On <a href="{{ subject_href }}">{{ subject }}</a>, from report {{ report }}.</p>
+{% if !summary.is_empty() %}<p class="custom-action-summary" role="status"><strong>{{ summary }}</strong></p>{% endif %}
+<section class="card">
+<h2>{% if summary.is_empty() %}What it will do{% else %}What it did{% endif %}</h2>
+<ol class="item-list custom-steps">{% for x in steps %}<li class="item-card list-card" data-step="{{ x.id }}"><div class="item-head"><span class="pill {{ x.tone }} state">{{ x.state }}</span> <strong>{{ x.title }}</strong> <code>{{ x.id }}</code></div>
+{% if !x.lines.is_empty() %}<ul class="custom-lines">{% for l in x.lines %}<li>{{ l }}</li>{% endfor %}</ul>{% endif %}
+{% if !x.note.is_empty() %}<p class="step-note">{{ x.note }}</p>{% endif %}</li>
+{% endfor %}</ol>
+</section>
+{% if summary.is_empty() %}
+{% if runs %}<p class="muted">The steps run in order, as you. Each is saved on its own, so if one fails, those before it stay done.</p>
+<form method="post" action="{{ run_path }}" class="custom-run"><input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="report" value="{{ report }}"><input type="hidden" name="action" value="{{ id }}"><input type="hidden" name="digest" value="{{ digest }}"><button>Run {{ name }}</button> <a class="button secondary" href="{{ report_href }}">Cancel</a></form>
+{% else %}<p class="banner" role="alert">A step can't run, so nothing will. The step above says why.</p>
+<p><a class="button secondary" href="{{ report_href }}">Back to the report</a></p>{% endif %}
+{% else %}<p><a class="button" href="{{ report_href }}">Back to the report</a>{% if !batch_href.is_empty() %} <a class="button secondary" href="{{ batch_href }}">See its events in Activity</a>{% endif %}</p>{% endif %}
+{% endblock %}

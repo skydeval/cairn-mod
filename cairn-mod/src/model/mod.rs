@@ -6,6 +6,7 @@ pub mod age_assurance;
 pub mod autotag;
 pub mod cid;
 pub mod context;
+pub mod custom_actions;
 pub mod events;
 pub mod expiring_tags;
 pub mod hosting;
