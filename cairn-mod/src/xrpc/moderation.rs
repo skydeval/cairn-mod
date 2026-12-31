@@ -135,6 +135,14 @@ impl Params {
             .map(|(_, v)| v.as_str())
     }
 
+    /// Whether `k` (or `k[]`) was given with an empty value, which
+    /// [`Self::one`] and [`Self::all`] pass over.
+    pub fn has_empty(&self, k: &str) -> bool {
+        self.0
+            .iter()
+            .any(|(n, v)| v.is_empty() && n.strip_suffix("[]").unwrap_or(n) == k)
+    }
+
     /// Every non-empty value of `k` (also `k[]`).
     pub fn all(&self, k: &str) -> Vec<String> {
         let alt = format!("{k}[]");

@@ -55,6 +55,7 @@ async fn every_report_layer_and_stats_nsid_is_routed_and_others_are_501(pool: Pg
     for nsid in [
         "tools.ozone.report.getLiveStats",
         "tools.ozone.report.getHistoricalStats",
+        "tools.ozone.report.getStatGroupDetails",
         "tools.ozone.moderation.getReporterStats",
         "tools.ozone.moderation.getAccountTimeline",
     ] {

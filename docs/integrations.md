@@ -675,7 +675,7 @@ What is served:
 | `com.atproto.moderation` | `createReport` |
 | `com.atproto.label` | `queryLabels`, `subscribeLabels` (on every labeler host) |
 | `tools.ozone.moderation` | `emitEvent`, `queryEvents`, `getEvent`, `queryStatuses`, `getRecord(s)`, `getRepo(s)`, `searchRepos`, `getSubjects`, `scheduleAction`, `listScheduledActions`, `cancelScheduledActions`, `getAccountPreferences`, `getReporterStats`, `getAccountTimeline` |
-| `tools.ozone.report` | `queryReports`, `getReport`, `getLatestReport`, `createActivity`, `listActivities`, `queryActivities`, `closeReports`, `queryModeratorActivity`, `assignModerator`, `unassignModerator`, `getAssignments`, `reassignQueue`, `getLiveStats`, `getHistoricalStats`, `refreshStats` |
+| `tools.ozone.report` | `queryReports`, `getReport`, `getLatestReport`, `createActivity`, `listActivities`, `queryActivities`, `closeReports`, `queryModeratorActivity`, `assignModerator`, `unassignModerator`, `getAssignments`, `reassignQueue`, `getLiveStats`, `getHistoricalStats`, `getStatGroupDetails`, `refreshStats` |
 | `tools.ozone.queue` | `listQueues`, `createQueue`, `updateQueue`, `deleteQueue`, `routeReports`, `assignModerator`, `unassignModerator`, `getAssignments` |
 | `tools.ozone.inbox` | the reporter's and author's inbox, with `appealActionedSubject` |
 | `tools.ozone.setting`, `tools.ozone.set` | instance settings and sets |

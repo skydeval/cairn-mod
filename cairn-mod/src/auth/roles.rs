@@ -971,7 +971,7 @@ pub const CALL_SITES: &[CallSite] = {
             P::ReportsAdmin,
         ),
         site(
-            "xrpc/report/stats.rs live and historical stats",
+            "xrpc/report/stats.rs live and historical stats, getStatGroupDetails",
             T,
             P::Stats,
         ),

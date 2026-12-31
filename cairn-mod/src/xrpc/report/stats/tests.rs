@@ -403,3 +403,202 @@ fn cursors() {
     assert!(parse_history_cursor("+1::2").is_err());
     assert!(parse_history_cursor("1:: 2").is_err());
 }
+
+/// `getStatGroupDetails`: at most one group, the right to it, a live queue
+/// the caller may see, and 1 to 120 ordered days.
+#[crate::testing::cairn_test]
+async fn stat_group_details_refusals(pool: PgPool) {
+    let e = env(&pool).await;
+    let t = e
+        .member("did:plc:tzaaaaaaaaaaaaaaaaaaaaaa", Role::Triage)
+        .await;
+    let a = e
+        .member("did:plc:azaaaaaaaaaaaaaaaaaaaaaa", Role::Admin)
+        .await;
+    let x = e.issuer("did:plc:xzaaaaaaaaaaaaaaaaaaaaaa");
+    let nsid = GET_STAT_GROUP_DETAILS;
+    assert_eq!(e.get(nsid, "", None).await.0, 401);
+    assert_eq!(e.get(nsid, "", Some(&x)).await.0, 401);
+    let moderator = "moderatorDid=did:plc:mzaaaaaaaaaaaaaaaaaaaaaa";
+    let one = "Select at most one stat group";
+    for q in [
+        "queueId=0".to_owned(),
+        format!("queueId=-1&{moderator}"),
+        format!("{moderator}&reportTypes=x"),
+        "queueId=1&reportTypes=x".to_owned(),
+    ] {
+        let (s, v) = e.get(nsid, &q, Some(&t)).await;
+        assert_eq!((s, &v["message"]), (400, &json!(one)), "{q}");
+    }
+    let (s, v) = e.get(nsid, moderator, Some(&t)).await;
+    assert_eq!(
+        (s, &v["error"], &v["message"]),
+        (403, &json!("Forbidden"), &json!("Unauthorized"))
+    );
+    assert_eq!(e.get(nsid, moderator, Some(&a)).await.0, 200);
+
+    // A deleted, a missing, a strict and another labeler's queue.
+    let l2 = e.second_labeler().await;
+    let (deleted, strict, other) = (
+        queue(&pool, "deleted").await,
+        queue(&pool, "strict").await,
+        queue(&pool, "other").await,
+    );
+    for (sql, id) in [
+        (
+            "UPDATE report_queue SET deleted_at = clock_timestamp() WHERE id = $1",
+            deleted,
+        ),
+        (
+            "UPDATE report_queue SET strict_access = true WHERE id = $1",
+            strict,
+        ),
+        (
+            "UPDATE report_queue SET labeler_id = 2 WHERE id = $1",
+            other,
+        ),
+    ] {
+        sqlx::query(sql).bind(id).execute(&pool).await.unwrap();
+    }
+    for id in [deleted, strict, other, 987_654] {
+        let (s, v) = e.get(nsid, &format!("queueId={id}"), Some(&t)).await;
+        assert_eq!((s, &v["error"]), (400, &json!("QueueNotFound")), "{id}");
+    }
+    let q = format!("queueId={strict}");
+    assert_eq!(e.get(nsid, &q, Some(&a)).await.0, 200);
+    let q = format!("queueId={other}");
+    assert_eq!(l2.get(nsid, &q, Some(&t)).await.0, 200);
+
+    let range = "Date range must be ordered and include at most 120 calendar days";
+    for q in [
+        "startDate=2026-01-02T00:00:00Z&endDate=2026-01-01T00:00:00Z",
+        "startDate=2026-01-01T00:00:00Z&endDate=2026-05-01T00:00:00Z",
+        "startDate=2999-01-01T00:00:00Z",
+    ] {
+        let (s, v) = e.get(nsid, q, Some(&t)).await;
+        assert_eq!((s, &v["message"]), (400, &json!(range)), "{q}");
+    }
+    let q = "startDate=2026-01-01T00:00:00Z&endDate=2026-04-30T23:59:59Z";
+    assert_eq!(e.get(nsid, q, Some(&t)).await.0, 200, "120 days");
+
+    let many = vec!["reportTypes=x"; 101].join("&");
+    for q in [
+        "queueId=-2",
+        "queueId=99999999999",
+        "queueId=",
+        "reportTypes=",
+        "moderatorDid=nope",
+        "startDate=junk",
+        many.as_str(),
+    ] {
+        let (s, v) = e.get(nsid, q, Some(&t)).await;
+        assert_eq!((s, &v["error"]), (400, &json!("InvalidRequest")), "{q}");
+    }
+}
+
+/// `getStatGroupDetails` counts unmuted reports of any status by reason in
+/// whole UTC days, for the group asked, without the hidden queues' and
+/// without another labeler's.
+#[crate::testing::cairn_test]
+async fn stat_group_details_counts(pool: PgPool) {
+    const RUDE: &str = "com.atproto.moderation.defs#reasonRude";
+    let e = env(&pool).await;
+    let t = e
+        .member("did:plc:tzaaaaaaaaaaaaaaaaaaaaaa", Role::Triage)
+        .await;
+    let a = e
+        .member("did:plc:azaaaaaaaaaaaaaaaaaaaaaa", Role::Admin)
+        .await;
+    let l2 = e.second_labeler().await;
+    let who = TestSubject::account("did:plc:szaaaaaaaaaaaaaaaaaaaaaa");
+    let d = day();
+    let next = d + TimeDelta::days(1);
+    let (open, strict) = (queue(&pool, "open").await, queue(&pool, "strict").await);
+    sqlx::query("UPDATE report_queue SET strict_access = true WHERE id = $1")
+        .bind(strict)
+        .execute(&pool)
+        .await
+        .unwrap();
+
+    let first = R::new(&who, SPAM, at(d, 0, 0))
+        .queue(open)
+        .insert(&pool)
+        .await;
+    crate::stats::testkit::close(&pool, first, at(d, 1, 0), &[], "noAction").await;
+    crate::stats::testkit::assign(
+        &pool,
+        first,
+        "did:plc:azaaaaaaaaaaaaaaaaaaaaaa",
+        at(d, 0, 5),
+    )
+    .await;
+    R::new(&who, SPAM, at(next, 23, 59)).insert(&pool).await;
+    R::new(&who, RUDE, at(d, 12, 0)).insert(&pool).await;
+    R::new(&who, RUDE, at(d, 13, 0))
+        .queue(strict)
+        .insert(&pool)
+        .await;
+    R::new(&who, RUDE, at(d, 14, 0)).muted().insert(&pool).await;
+    // Outside the days, and another labeler's.
+    R::new(&who, SPAM, at(next + TimeDelta::days(1), 0, 0))
+        .insert(&pool)
+        .await;
+    let theirs = R::new(&who, SPAM, at(d, 12, 0)).insert(&pool).await;
+    sqlx::query("UPDATE report SET labeler_id = 2 WHERE id = $1")
+        .bind(theirs)
+        .execute(&pool)
+        .await
+        .unwrap();
+
+    // The last day's time does not count: whole UTC days, both included.
+    let days = format!("startDate={d}T22:00:00Z&endDate={next}T01:00:00Z");
+    let (s, v) = e.get(GET_STAT_GROUP_DETAILS, &days, Some(&t)).await;
+    assert_eq!(s, 200, "{v}");
+    assert_eq!(v["startDate"], format!("{d}T00:00:00.000Z"));
+    assert_eq!(v["endDate"], format!("{next}T00:00:00.000Z"));
+    assert!(v["computedAt"].as_str().unwrap().ends_with('Z'), "{v}");
+    let row = |t: &str, n: i64| json!({"reportType": t, "inboundCount": n});
+    let want = |rows: Vec<Value>, total: i64| json!({"totalCount": total, "stats": rows});
+    assert_eq!(
+        v["reportTypeBreakdown"],
+        want(vec![row(SPAM, 2), row(RUDE, 1)], 3)
+    );
+    let rude = RUDE.replace('#', "%23");
+    for (who, q, rows, total) in [
+        // An admin sees the strict queue's report too; equal counts go by
+        // reason.
+        (&a, String::new(), vec![row(RUDE, 2), row(SPAM, 2)], 4),
+        (&t, format!("queueId={open}"), vec![row(SPAM, 1)], 1),
+        (&t, "queueId=-1".into(), vec![row(RUDE, 1), row(SPAM, 1)], 2),
+        (&a, format!("queueId={strict}"), vec![row(RUDE, 1)], 1),
+        (
+            &a,
+            "moderatorDid=did:plc:azaaaaaaaaaaaaaaaaaaaaaa".into(),
+            vec![row(SPAM, 1)],
+            1,
+        ),
+        (
+            &t,
+            format!("reportTypes={rude}&reportTypes=none"),
+            vec![row(RUDE, 1)],
+            1,
+        ),
+    ] {
+        let (s, v) = e
+            .get(GET_STAT_GROUP_DETAILS, &format!("{days}&{q}"), Some(who))
+            .await;
+        assert_eq!(
+            (s, &v["reportTypeBreakdown"]),
+            (200, &want(rows, total)),
+            "{q}"
+        );
+    }
+    let (_, v) = l2.get(GET_STAT_GROUP_DETAILS, &days, Some(&t)).await;
+    assert_eq!(v["reportTypeBreakdown"], want(vec![row(SPAM, 1)], 1));
+    // No dates: today alone.
+    let today = db_today(&pool).await;
+    let (_, v) = e.get(GET_STAT_GROUP_DETAILS, "", Some(&t)).await;
+    assert_eq!(v["startDate"], format!("{today}T00:00:00.000Z"));
+    assert_eq!(v["startDate"], v["endDate"]);
+    assert_eq!(v["reportTypeBreakdown"], want(vec![], 0));
+}

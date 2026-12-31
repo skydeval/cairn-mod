@@ -13,8 +13,8 @@
 //!   `getAssignments`.
 //! - [`queues`]: `listQueues`, `createQueue`, `updateQueue`.
 //! - [`moves`]: `deleteQueue`, `reassignQueue`, `routeReports`.
-//! - [`stats`]: `getLiveStats`, `getHistoricalStats`, `refreshStats`,
-//!   `moderation.getReporterStats` and `moderation.getAccountTimeline`.
+//! - [`stats`]: `getLiveStats`, `getHistoricalStats`, `getStatGroupDetails`,
+//!   `refreshStats`, `moderation.getReporterStats` and `moderation.getAccountTimeline`.
 //!
 //! [`routes`] adds them to the public origin's router. Every handler is a
 //! report-layer call: no E1 call, no mode check, no admission.
@@ -89,6 +89,10 @@ pub fn routes(r: Router<AppState>) -> Router<AppState> {
         .route(
             &x(stats::GET_HISTORICAL_STATS),
             get(stats::get_historical_stats),
+        )
+        .route(
+            &x(stats::GET_STAT_GROUP_DETAILS),
+            get(stats::get_stat_group_details),
         )
         .route(&x(stats::REFRESH_STATS), post(stats::refresh_stats))
         .route(

@@ -1,6 +1,6 @@
 //! The stats calls:
-//! `tools.ozone.report.getLiveStats`, `getHistoricalStats`, `refreshStats`,
-//! and `tools.ozone.moderation.getReporterStats` and `getAccountTimeline`.
+//! `tools.ozone.report.getLiveStats`, `getHistoricalStats`,
+//! `getStatGroupDetails`, `refreshStats`, and `tools.ozone.moderation.getReporterStats` and `getAccountTimeline`.
 //!
 //! Every call needs an active team member (triage+, `401` otherwise);
 //! `moderatorDid` needs an admin (`403 Forbidden` "Unauthorized", as
@@ -10,6 +10,10 @@
 //! `moderation_event` and `hosting_event`: no E1, E5, prism, PDS or
 //! appview call, no mode check, and the timeline's only network call
 //! is the PLC audit log.
+//!
+//! `getStatGroupDetails` counts the reports themselves, when asked: unmuted
+//! ones received in a range of UTC days, in any status, by reason, leaving
+//! out those in a strict queue the caller isn't a member of.
 
 #[cfg(test)]
 mod tests;
@@ -26,8 +30,10 @@ use serde_json::{Value, json};
 use crate::auth::roles::Role;
 use crate::auth::roles::{Grants, Permission, require};
 use crate::error::{Error, XrpcError};
+use crate::model::queues::{QueueAccess, queue_not_found};
+use crate::stats::compute::day_bounds;
 use crate::stats::groups::Group;
-use crate::stats::read::{self, HistoryQuery};
+use crate::stats::read::{self, BreakdownQuery, HistoryQuery};
 use crate::stats::view::{historical_stats, live_stats};
 use crate::xrpc::moderation::Params;
 use crate::xrpc::{AppState, caller};
@@ -36,12 +42,19 @@ use crate::xrpc::{AppState, caller};
 pub const GET_LIVE_STATS: &str = "tools.ozone.report.getLiveStats";
 /// `tools.ozone.report.getHistoricalStats`.
 pub const GET_HISTORICAL_STATS: &str = "tools.ozone.report.getHistoricalStats";
+/// `tools.ozone.report.getStatGroupDetails`.
+pub const GET_STAT_GROUP_DETAILS: &str = "tools.ozone.report.getStatGroupDetails";
 /// `tools.ozone.report.refreshStats`.
 pub const REFRESH_STATS: &str = "tools.ozone.report.refreshStats";
 /// `tools.ozone.moderation.getReporterStats`.
 pub const GET_REPORTER_STATS: &str = "tools.ozone.moderation.getReporterStats";
 /// `tools.ozone.moderation.getAccountTimeline`.
 pub const GET_ACCOUNT_TIMELINE: &str = "tools.ozone.moderation.getAccountTimeline";
+
+/// The most calendar days one `getStatGroupDetails` covers.
+pub const MAX_DETAILS_DAYS: i64 = 120;
+/// The most reasons one `getStatGroupDetails` takes.
+pub const MAX_DETAILS_TYPES: usize = 100;
 
 /// `403 Forbidden` "Unauthorized" (Ozone's).
 pub fn forbidden() -> XrpcError {
@@ -197,6 +210,119 @@ pub async fn get_historical_stats(
         Err(e) => return e.into_response(),
     };
     answer(historical_stats_body(&st, role, &Params::parse(q.as_deref())).await)
+}
+
+/// The group a `getStatGroupDetails` call by a holder of `grants` selects:
+/// at most one of `queueId`, `moderatorDid` and `reportTypes`.
+fn details_group(grants: Grants, p: &Params) -> Result<Group, XrpcError> {
+    for k in [
+        "queueId",
+        "moderatorDid",
+        "reportTypes",
+        "startDate",
+        "endDate",
+    ] {
+        if p.has_empty(k) {
+            return Err(XrpcError::invalid_request(format!("{k} must not be empty")));
+        }
+    }
+    let types = p.all("reportTypes");
+    if types.len() > MAX_DETAILS_TYPES {
+        return Err(XrpcError::invalid_request(format!(
+            "reportTypes takes at most {MAX_DETAILS_TYPES} values"
+        )));
+    }
+    let queue = p.int("queueId")?;
+    if queue.is_some_and(|q| q < -1) {
+        return Err(XrpcError::invalid_request("queueId must be at least -1"));
+    }
+    let selected = [
+        queue.is_some(),
+        p.one("moderatorDid").is_some(),
+        !types.is_empty(),
+    ];
+    if selected.iter().filter(|s| **s).count() > 1 || queue == Some(0) {
+        return Err(XrpcError::invalid_request("Select at most one stat group"));
+    }
+    requested_group(grants, p)
+}
+
+/// The `getStatGroupDetails` answer for the member `did` with `grants`.
+///
+/// # Errors
+///
+/// A bad parameter, more than one group or a bad range (`400`), a queue
+/// that is missing or hidden from the caller (`400 QueueNotFound`),
+/// `moderatorDid` from a non-admin (`403`), or a database error.
+pub async fn stat_group_details_body(
+    st: &AppState,
+    did: &str,
+    grants: impl Into<Grants>,
+    p: &Params,
+) -> Result<Value, Error> {
+    let grants: Grants = grants.into();
+    let labeler_id = st.origin.labeler_id;
+    let group = details_group(grants, p)?;
+    let start = p.time("startDate")?.map(|t| t.date_naive());
+    let end = p.time("endDate")?.map(|t| t.date_naive());
+    let access = QueueAccess::for_caller(&st.pool, did, grants).await?;
+    if let Some(q) = group.queue_id.filter(|q| *q > 0) {
+        access.assert_queue(q)?;
+        if !read::queue_exists(&st.pool, labeler_id, q).await? {
+            return Err(queue_not_found().into());
+        }
+    }
+    let computed_at = crate::xrpc::compat::db_now(&st.pool).await?;
+    let today = computed_at.date_naive();
+    let (start, end) = (start.unwrap_or(today), end.unwrap_or(today));
+    let days = (end - start).num_days() + 1;
+    if !(1..=MAX_DETAILS_DAYS).contains(&days) {
+        return Err(XrpcError::invalid_request(format!(
+            "Date range must be ordered and include at most {MAX_DETAILS_DAYS} calendar days"
+        ))
+        .into());
+    }
+    let rows = read::breakdown(
+        &st.pool,
+        labeler_id,
+        &BreakdownQuery {
+            group: &group,
+            hidden: access.hidden(),
+            start,
+            end,
+        },
+    )
+    .await?;
+    let midnight = |d| crate::xrpc::compat::time(day_bounds(d).0);
+    Ok(json!({
+        "computedAt": crate::xrpc::compat::time(computed_at),
+        "startDate": midnight(start),
+        "endDate": midnight(end),
+        "reportTypeBreakdown": {
+            "totalCount": rows.iter().map(|(_, n)| n).sum::<i64>(),
+            "stats": rows
+                .iter()
+                .map(|(t, n)| json!({"reportType": t, "inboundCount": n}))
+                .collect::<Vec<_>>(),
+        },
+    }))
+}
+
+/// `GET /xrpc/tools.ozone.report.getStatGroupDetails`.
+pub async fn get_stat_group_details(
+    State(st): State<AppState>,
+    headers: HeaderMap,
+    RawQuery(q): RawQuery,
+) -> Response {
+    let c = match caller(&st, &headers, GET_STAT_GROUP_DETAILS).await {
+        Ok(c) => c,
+        Err(e) => return e.into_response(),
+    };
+    let grants = match require(c.role, Permission::Stats) {
+        Ok(g) => g,
+        Err(e) => return e.into_response(),
+    };
+    answer(stat_group_details_body(&st, &c.did, grants, &Params::parse(q.as_deref())).await)
 }
 
 #[derive(Debug, Deserialize)]
