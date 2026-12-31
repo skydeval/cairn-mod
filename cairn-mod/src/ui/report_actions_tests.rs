@@ -366,12 +366,16 @@ async fn denying_an_appeal_and_no_action_scopes(pool: PgPool) {
     assert_eq!(status_of(&pool, fresh).await, "closed");
     assert_eq!(status_of(&pool, open).await, "closed");
     assert_eq!(status_of(&pool, elsewhere).await, "assigned");
-    // A note naming an Umbrae post is refused, and nothing closes.
-    let note = format!("at://{AUTHOR}/space/tools.umbrae.post/3kg/{AUTHOR}/tools.umbrae.post/3kp");
-    let (s, _, body) = no_action(&e, &t, elsewhere, &[("scope", "all"), ("note", &note)]).await;
-    assert_eq!(s, 400, "{body}");
-    assert!(!body.contains("3kp"), "{body}");
-    assert_eq!(status_of(&pool, elsewhere).await, "assigned");
+    // A note naming an Umbrae post is refused, and nothing closes (a build
+    // without Umbrae support knows of none).
+    if cfg!(feature = "umbrae") {
+        let note =
+            format!("at://{AUTHOR}/space/tools.umbrae.post/3kg/{AUTHOR}/tools.umbrae.post/3kp");
+        let (s, _, body) = no_action(&e, &t, elsewhere, &[("scope", "all"), ("note", &note)]).await;
+        assert_eq!(s, 400, "{body}");
+        assert!(!body.contains("3kp"), "{body}");
+        assert_eq!(status_of(&pool, elsewhere).await, "assigned");
+    }
     // A report closed by someone else in between is said to be left out.
     let text = crate::ui::report::notice_text("skipped", "1", "closed");
     assert!(text.contains("This report was not among them"), "{text}");

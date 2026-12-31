@@ -387,6 +387,10 @@ async fn a_divert_closes_with_its_takedown(pool: PgPool) {
             "UmbraePostUriInText",
         ),
     ] {
+        // A build without Umbrae support knows of no Umbrae post.
+        if code == "UmbraePostUriInText" && !cfg!(feature = "umbrae") {
+            continue;
+        }
         let err = emit(&r, &m, &body(ra.clone())).await.unwrap_err();
         assert_eq!(status_of(&err), (400, code.to_owned()), "{ra}");
     }

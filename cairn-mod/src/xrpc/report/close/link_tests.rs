@@ -281,6 +281,7 @@ async fn a_failed_batch_leaves_the_earlier_ones(pool: PgPool) {
 
 /// A note that names an Umbrae post is refused before anything closes; an
 /// Umbrae labeler's own notes may.
+#[cfg(feature = "umbrae")]
 #[crate::testing::cairn_test]
 async fn a_note_with_an_umbrae_uri_is_refused(pool: PgPool) {
     let e = env(&pool).await;

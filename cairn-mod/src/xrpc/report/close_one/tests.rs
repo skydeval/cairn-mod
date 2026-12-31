@@ -279,6 +279,7 @@ async fn two_closers_one_true(pool: PgPool) {
 }
 
 /// The note is checked where the report closes.
+#[cfg(feature = "umbrae")]
 #[crate::testing::cairn_test]
 async fn a_note_with_an_umbrae_uri_is_refused(pool: PgPool) {
     let e = env(&pool).await;

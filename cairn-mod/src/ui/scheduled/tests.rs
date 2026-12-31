@@ -271,6 +271,7 @@ async fn statuses(pool: &PgPool) -> (String, String) {
 
 /// The form's comment may not name an Umbrae post: nothing is cancelled,
 /// and the page does not repeat it.
+#[cfg(feature = "umbrae")]
 #[crate::testing::cairn_test]
 async fn a_cancel_comment_naming_an_umbrae_post_is_refused(pool: PgPool) {
     let e = env(&pool, false).await;

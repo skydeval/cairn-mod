@@ -280,7 +280,11 @@ async fn the_requests_refusals(pool: PgPool) {
     let note = closing(&[AUTHOR], LATER, json!({"all": true, "note": umbrae}));
     let mut comment = closing(&[AUTHOR], LATER, json!({"all": true}));
     comment["action"]["comment"] = umbrae.into();
-    for b in [note, comment] {
+    // A build without Umbrae support knows of no Umbrae post.
+    for b in [note, comment]
+        .into_iter()
+        .filter(|_| cfg!(feature = "umbrae"))
+    {
         let err = schedule(&r, &m, &b).await.unwrap_err();
         assert_eq!(&*err.body().error, "UmbraePostUriInText");
     }
@@ -388,6 +392,7 @@ async fn taken_down(pool: &PgPool) {
 
 /// A cancel's comment may not name an Umbrae post: nothing is cancelled and
 /// nothing opens.
+#[cfg(feature = "umbrae")]
 #[crate::testing::cairn_test]
 async fn a_cancel_comment_with_an_umbrae_uri_is_refused(pool: PgPool) {
     let (e, r, m) = setup(&pool).await;
