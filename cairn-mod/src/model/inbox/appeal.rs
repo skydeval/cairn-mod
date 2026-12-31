@@ -19,6 +19,12 @@
 //!   `action_event_ids`, above the ticket's event id, on the same subject:
 //!   `approved` for a reverseTakedown or a label with a non-blank
 //!   `negateLabelVals`, else `denied`; else none.
+//! - **What was appealed, and what an approval did** ([`appealed_action`],
+//!   [`Resolution`]): the type of the first event in the ticket's
+//!   `action_event_ids`, when it is older than the ticket's event, on the
+//!   same subject and from after the inbox start; and for an approved appeal
+//!   whether its takedown was reversed or its label removed. Types only,
+//!   never which label.
 //! - **The combined predicate** ([`AppealState::offered`], used by
 //!   `availableActions` and matched by the inbox appeal's checks): an account
 //!   or record, the window open, appeals not exhausted for the latest
@@ -93,6 +99,16 @@ impl Outcome {
             Self::Denied => "denied",
         }
     }
+}
+
+/// A decision: the outcome, and for an approval by a linked event what that
+/// event did.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Resolution {
+    /// The outcome.
+    pub outcome: Outcome,
+    /// `takedownReversed` or `labelRemoved`.
+    pub action: Option<&'static str>,
 }
 
 /// Ozone's `AppealEligibility`.
@@ -266,6 +282,50 @@ pub fn action_event_id(meta: Option<&Value>) -> Option<i64> {
     meta?.get("actionEventId")?.as_i64()
 }
 
+/// `action` and one list of label values, of event `$1` when it is on the
+/// subject of event `$2`: its type, path and convo id.
+fn same_subject_sql(vals: &str) -> String {
+    format!(
+        "SELECT e.action, e.{vals} FROM moderation_event e
+         JOIN moderation_event r ON r.id = $2
+         WHERE e.id = $1 AND e.labeler_id = r.labeler_id
+           AND e.subject_did = r.subject_did AND e.subject_type = r.subject_type
+           AND left(e.subject_record_path, 64) = left(r.subject_record_path, 64)
+           AND cairn_key_digest(e.subject_record_path) = cairn_key_digest(r.subject_record_path)
+           AND e.subject_record_path = r.subject_record_path
+           AND coalesce(e.subject_convo_id, '') = coalesce(r.subject_convo_id, '')"
+    )
+}
+
+/// What `t` appealed, when known: `takedown` or `label` (module docs).
+///
+/// # Errors
+///
+/// A database error.
+pub async fn appealed_action(
+    conn: &mut PgConnection,
+    t: &Ticket,
+) -> Result<Option<&'static str>, sqlx::Error> {
+    let first = t.action_event_ids.as_deref().and_then(<[i64]>::first);
+    let Some(id) = first.copied().filter(|id| *id < t.event_id) else {
+        return Ok(None);
+    };
+    let row: Option<(String, Vec<String>)> = sqlx::query_as(&format!(
+        "{} AND e.created_at >= {}",
+        same_subject_sql("create_label_vals"),
+        super::start::START_SQL
+    ))
+    .bind(id)
+    .bind(t.event_id)
+    .fetch_optional(conn)
+    .await?;
+    Ok(row.and_then(|(action, create)| match action.as_str() {
+        "modEventTakedown" => Some("takedown"),
+        "modEventLabel" if super::action::non_blank(&create) => Some("label"),
+        _ => None,
+    }))
+}
+
 /// The outcome a close with `meta` gives `t` (module docs).
 ///
 /// # Errors
@@ -276,12 +336,29 @@ pub async fn outcome_of(
     t: &Ticket,
     meta: Option<&Value>,
 ) -> Result<Option<Outcome>, sqlx::Error> {
+    Ok(resolution_of(conn, t, meta).await?.map(|r| r.outcome))
+}
+
+/// The decision a close with `meta` gives `t` (module docs).
+///
+/// # Errors
+///
+/// A database error.
+pub async fn resolution_of(
+    conn: &mut PgConnection,
+    t: &Ticket,
+    meta: Option<&Value>,
+) -> Result<Option<Resolution>, sqlx::Error> {
+    let denied = Resolution {
+        outcome: Outcome::Denied,
+        action: None,
+    };
     if meta
         .and_then(|m| m.get("appealOutcome"))
         .and_then(Value::as_str)
         == Some("denied")
     {
-        return Ok(Some(Outcome::Denied));
+        return Ok(Some(denied));
     }
     let Some(id) = action_event_id(meta) else {
         return Ok(None);
@@ -290,28 +367,20 @@ pub async fn outcome_of(
     if !linked.contains(&id) || id <= t.event_id {
         return Ok(None);
     }
-    type Row = (String, Vec<String>);
-    // The two events are of one subject: its type, path and convo id.
-    let row: Option<Row> = sqlx::query_as(
-        "SELECT e.action, e.negate_label_vals FROM moderation_event e
-         JOIN moderation_event r ON r.id = $2
-         WHERE e.id = $1 AND e.subject_did = r.subject_did AND e.subject_type = r.subject_type
-           AND left(e.subject_record_path, 64) = left(r.subject_record_path, 64)
-           AND cairn_key_digest(e.subject_record_path) = cairn_key_digest(r.subject_record_path)
-           AND e.subject_record_path = r.subject_record_path
-           AND coalesce(e.subject_convo_id, '') = coalesce(r.subject_convo_id, '')",
-    )
+    let row: Option<(String, Vec<String>)> = sqlx::query_as(&same_subject_sql("negate_label_vals"))
     .bind(id)
     .bind(t.event_id)
     .fetch_optional(conn)
     .await?;
     Ok(row.map(|(action, negate)| {
-        let reversal = action == "modEventReverseTakedown"
-            || (action == "modEventLabel" && negate.iter().any(|v| !v.trim().is_empty()));
-        if reversal {
-            Outcome::Approved
-        } else {
-            Outcome::Denied
+        let did = match action.as_str() {
+            "modEventReverseTakedown" => "takedownReversed",
+            "modEventLabel" if super::action::non_blank(&negate) => "labelRemoved",
+            _ => return denied,
+        };
+        Resolution {
+            outcome: Outcome::Approved,
+            action: Some(did),
         }
     }))
 }
@@ -361,8 +430,10 @@ pub struct AppealState {
     pub flag_pending: bool,
     /// The subject is one an inbox appeal takes: an account or a record.
     pub appealable_kind: bool,
-    /// The ticket's outcome (a closed ticket's closing activity).
-    pub outcome: Option<Outcome>,
+    /// What the ticket appealed ([`appealed_action`]).
+    pub appealed_action: Option<&'static str>,
+    /// The ticket's decision (a closed ticket's closing activity).
+    pub resolution: Option<Resolution>,
     /// The status row's `last_appealed_at`.
     pub last_appealed_at: Option<DateTime<Utc>>,
 }
@@ -468,9 +539,13 @@ pub async fn derive(
         Some(t) if !super::start::started_in(conn, t).await? => None,
         other => other,
     };
-    let outcome = match ticket.as_ref().filter(|t| t.is_closed()) {
+    let appealed_action = match &ticket {
+        Some(t) => appealed_action(conn, t).await?,
+        None => None,
+    };
+    let resolution = match ticket.as_ref().filter(|t| t.is_closed()) {
         Some(t) => match closing_activity(conn, t.id).await? {
-            Some((_, meta)) => outcome_of(conn, t, meta.as_ref()).await?,
+            Some((_, meta)) => resolution_of(conn, t, meta.as_ref()).await?,
             None => None,
         },
         None => None,
@@ -483,7 +558,8 @@ pub async fn derive(
         window_open: until.is_some_and(|u| u > now),
         flag_pending: flag,
         appealable_kind,
-        outcome,
+        appealed_action,
+        resolution,
         last_appealed_at,
     })
 }
@@ -499,9 +575,15 @@ pub fn appeal_view(s: &AppealState) -> Value {
         if let Some(t) = s.resolved_at() {
             v["resolvedAt"] = serve(t).into();
         }
-        if let Some(o) = s.outcome {
-            v["outcome"] = o.as_str().into();
+        if let Some(r) = s.resolution {
+            v["outcome"] = r.outcome.as_str().into();
+            if let Some(a) = r.action {
+                v["resolutionAction"] = a.into();
+            }
         }
+    }
+    if let Some(a) = s.appealed_action {
+        v["appealedAction"] = a.into();
     }
     if let Some(t) = s.appealable_until {
         v["appealableUntil"] = serve(t).into();

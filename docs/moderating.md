@@ -674,6 +674,15 @@ one is waiting. A team member can appeal on an author's behalf. A
 labeler's list of report reasons doesn't affect appeals: they are always
 taken, whether or not the list has the appeal reason.
 
+The author sees what they appealed (a takedown or a label), and once it is
+decided, whether it was approved or denied. When it was approved, they also
+see whether the takedown was lifted or the label removed. If you lift the
+action and close the appeal in one step, they get one notice, not two.
+
+If you limit accounts with a tag of your own, the operator can list that tag
+(`[inbox] appealable_tags`). An account that has it can then appeal with no
+takedown or label. cairn never tells the account which tag it has.
+
 ## Roles and permissions
 
 cairn's roles work like the roles on a chat server: your team defines

@@ -481,16 +481,18 @@ pub async fn load_subject(
     status: StatusRow,
     events: &[PublicEvent],
 ) -> Result<Option<Subject>, sqlx::Error> {
-    let s = compute(pool, ctx, status, events).await?;
+    let s = compute(pool, ctx, status, events, false).await?;
     Ok(Some(s).filter(|s| !s.actions.is_empty()))
 }
 
 /// The subject computed from `events` (oldest first), listed action or not.
+/// `hide_status_time`: with no action, not even the status row's time dates it.
 async fn compute(
     pool: &PgPool,
     ctx: &Ctx<'_>,
     status: StatusRow,
     events: &[PublicEvent],
+    hide_status_time: bool,
 ) -> Result<Subject, sqlx::Error> {
     let mut acts = actions(events, status.key.kind() == SubjectType::Account);
     // A takedown's policies, resolved against the
@@ -520,7 +522,11 @@ async fn compute(
     .await?;
     let created_at = match (acts.first(), &appeal.ticket) {
         (Some(a), _) => a.created_at,
-        (None, _) if start::started_in(&mut conn, status.created_at).await? => status.created_at,
+        (None, _)
+            if !hide_status_time && start::started_in(&mut conn, status.created_at).await? =>
+        {
+            status.created_at
+        }
         (None, Some(t)) => t.created_at,
         (None, None) => ctx.now,
     };
@@ -761,7 +767,8 @@ pub async fn full_subject(
 
 /// [`full_subject`] for an appeal's answer: also a subject with no listed
 /// action, since the actions appealed may all predate the inbox start. `None`
-/// only without a status row.
+/// only without a status row. `tag_only`: the appeal rests on a tag, which the
+/// status row's time would date.
 ///
 /// # Errors
 ///
@@ -770,12 +777,15 @@ pub async fn appealed_subject(
     pool: &PgPool,
     ctx: &Ctx<'_>,
     key: &StatusKey,
+    tag_only: bool,
 ) -> Result<Option<Subject>, sqlx::Error> {
     let Some(status) = compat::status_row(pool, ctx.labeler.id, key).await? else {
         return Ok(None);
     };
     let events = public_events(pool, ctx.labeler.id, &status.key.to_subject(), None).await?;
-    compute(pool, ctx, status, &events).await.map(Some)
+    compute(pool, ctx, status, &events, tag_only)
+        .await
+        .map(Some)
 }
 
 /// The `getActionedSubject` answer for `viewer`.

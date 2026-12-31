@@ -20,6 +20,11 @@ backup you made before upgrading. See
   `getReport` says whether the reported account or post is suspended, taken
   down or deleted; `getActionedSubject` shows an account's handle and profile.
   A suspension past its end stays a suspension until it is lifted.
+- **Appeals say what was appealed and what was done**: `appealedAction` and
+  `resolutionAction`.
+- **Appealable tags.** `[inbox] appealable_tags` lists tags whose holder may
+  appeal with no takedown or label, as Ozone's `OZONE_INBOX_APPEALABLE_TAGS`
+  does. The importer brings that setting over.
 - **An action on an account can close the reports on its posts and chats
   too.** `reportAction` takes `allOwned`, `subjects` and `subjectTypes`, and
   the ids of reports on the account's records, as Ozone's does. Before, cairn
@@ -81,6 +86,8 @@ backup you made before upgrading. See
 
 ### Changed
 
+- **One notice when you approve an appeal.** Lifting an action and closing its
+  appeal in one step sent the author two notices. Now they get the first only.
 - **cairn no longer uses a proxy named in the environment.** `HTTPS_PROXY`,
   `HTTP_PROXY` and `ALL_PROXY` are ignored, because a proxy got round the check
   that keeps cairn's requests off internal networks. If cairn could reach the

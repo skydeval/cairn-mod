@@ -10,7 +10,8 @@
 //! against the subject DID's `subjects` watermark, its `subject` the
 //! appealed subject with the CID the checks decided. When every action on it
 //! predates the inbox start, the view has no `latestAction` or `actionCount`
-//! and none of their dates. The appeal writes no
+//! and none of their dates, and an appeal that rests on a tag alone shows no
+//! date from before the appeal. The appeal writes no
 //! notification; its ticket's close does.
 
 use std::sync::Arc;
@@ -183,7 +184,7 @@ where
     let raw: Value = read_json(body, DEFAULT_JSON_LIMIT)?;
     let input = AppealInput::parse(&raw)?;
     let pool = &st.app.pool;
-    let window = st.app.config.inbox.appeal_window_months;
+    let rules = &st.app.config.inbox;
     let now = crate::xrpc::compat::db_now(pool).await.map_err(db)?;
     let labelers = match labeler_id {
         Some(id) => moderation_labelers(&st.app)
@@ -198,7 +199,7 @@ where
     let mut filed: Option<(AppealPlan, InboxLabeler)> = None;
     let mut refused: Option<XrpcError> = None;
     for l in &labelers {
-        let plan = match check(pool, l, &input, caller, member, window, now).await {
+        let plan = match check(pool, l, &input, caller, member, rules, now).await {
             Ok(p) => p,
             Err(e) => {
                 refused.get_or_insert(e);
@@ -211,7 +212,7 @@ where
                 &plan,
                 input.reason.clone(),
                 input.mod_tool.clone(),
-                window,
+                rules,
                 st.app.config.service.did.as_str(),
                 budget.deadline(),
             )
@@ -237,7 +238,7 @@ where
     let now = crate::xrpc::compat::db_now(pool).await.map_err(db)?;
     let ctx = Ctx::of(&st.app, now).with(&l);
     let did = plan.subject.did();
-    let s = appealed_subject(pool, &ctx, &plan.subject.status_key())
+    let s = appealed_subject(pool, &ctx, &plan.subject.status_key(), plan.tag_only)
         .await
         .map_err(db)?
         .ok_or_else(XrpcError::internal)?;

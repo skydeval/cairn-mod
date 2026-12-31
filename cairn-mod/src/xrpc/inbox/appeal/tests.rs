@@ -453,7 +453,7 @@ async fn a_reversal_between_the_checks_and_the_lock(pool: PgPool) {
         &input,
         AUTHOR,
         false,
-        6,
+        &e.state.config.inbox,
         now,
     )
     .await
@@ -470,7 +470,7 @@ async fn a_reversal_between_the_checks_and_the_lock(pool: PgPool) {
             &plan,
             None,
             None,
-            6,
+            &e.state.config.inbox,
             "did:web:mod.example",
             tokio::time::Instant::now() + std::time::Duration::from_secs(10),
         )
@@ -1045,4 +1045,144 @@ async fn the_reads_offer_a_hidden_action_without_its_date(pool: PgPool) {
     let (_, v) = e.get(GET_ACTIONED_SUBJECT, &q, Some(&author)).await;
     assert_eq!(v["availableActions"], json!([]));
     assert_eq!(v["appeal"], json!({"state": "expired"}));
+}
+
+/// Adds and removes tags on `subject`.
+async fn tag(pool: &PgPool, subject: Subject, add: &[&str], remove: &[&str]) -> i64 {
+    let mut ev = Event::new(EventType::Tag, subject, MOD);
+    ev.add_tags = add.iter().map(|t| (*t).to_owned()).collect();
+    ev.remove_tags = remove.iter().map(|t| (*t).to_owned()).collect();
+    write(pool, &ev).await
+}
+
+/// An app whose `[inbox] appealable_tags` is `tags`.
+fn with_tags(e: &crate::xrpc::tests::Env, tags: &[&str]) -> AppState {
+    let mut state = e.state.clone();
+    let mut config = (*state.config).clone();
+    config.inbox.appealable_tags = tags.iter().map(|t| (*t).to_owned()).collect();
+    state.config = Arc::new(config);
+    state
+}
+
+/// A listed tag the account holds is something to appeal; an unlisted, a
+/// removed or a record's tag is not, a tag event is never named, and the
+/// answer says nothing of the tag nor when it was put on.
+#[crate::testing::cairn_test]
+async fn a_listed_tag_can_be_appealed(pool: PgPool) {
+    let e = env(&pool).await;
+    let r = route(
+        &with_tags(&e, &["LISTED-TAG", "other"]),
+        Mode::Community,
+        &pool,
+    );
+    let refused = async |r: &AppealRoute<_, _, _, _, _>, by: &str, action: Option<Value>| {
+        let before = state(&pool).await;
+        let err = appeal_as(r, by, false, &body(repo(), action, None))
+            .await
+            .unwrap_err();
+        assert_eq!(code(&err), (403, "NotAppealable".into()));
+        assert!(!format!("{err:?}").contains("LISTED"));
+        assert_eq!(state(&pool).await, before);
+    };
+    let unlisted = tag(&pool, account(), &["unlisted"], &[]).await;
+    refused(&r, AUTHOR, None).await;
+    refused(&r, AUTHOR, Some(action_ref(unlisted))).await;
+    tag(&pool, post(1), &["LISTED-TAG"], &[]).await;
+    refused(&r, AUTHOR, None).await;
+    let listed = tag(&pool, account(), &["LISTED-TAG"], &[]).await;
+    refused(&r, AUTHOR, Some(action_ref(listed))).await;
+    refused(&r, "did:plc:strangerzaaaaaaaaaaaaaaa", None).await;
+    let off = route(&e.state, Mode::Community, &pool);
+    refused(&off, AUTHOR, None).await;
+    tag(&pool, account(), &[], &["LISTED-TAG"]).await;
+    refused(&r, AUTHOR, None).await;
+
+    tag(&pool, account(), &["LISTED-TAG"], &[]).await;
+    let v = appeal_as(&r, AUTHOR, false, &body(repo(), None, None))
+        .await
+        .unwrap();
+    assert_eq!(v["appeal"]["state"], "pending");
+    for absent in ["latestAction", "actionCount"] {
+        assert!(v.get(absent).is_none(), "{v}");
+    }
+    assert!(v["appeal"].get("appealedAction").is_none(), "{v}");
+    assert!(!v.to_string().contains("LISTED-TAG"), "{v}");
+    let (ids, at): (Option<Vec<i64>>, chrono::DateTime<chrono::Utc>) = sqlx::query_as(
+        "SELECT action_event_ids, created_at FROM report
+         WHERE report_type = 'tools.ozone.report.defs#reasonAppeal'",
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert!(ids.unwrap_or_default().is_empty());
+    let shown = chrono::DateTime::parse_from_rfc3339(v["createdAt"].as_str().unwrap()).unwrap();
+    assert_eq!(shown.timestamp_millis(), at.timestamp_millis());
+}
+
+/// A listed tag taken off between the checks and the lock is refused under
+/// the lock; after a closed appeal only a tag put on since allows another.
+#[crate::testing::cairn_test]
+async fn a_listed_tag_is_checked_again(pool: PgPool) {
+    let e = env(&pool).await;
+    let app = with_tags(&e, &["listed"]);
+    let r = route(&app, Mode::Community, &pool);
+    tag(&pool, account(), &["listed"], &[]).await;
+    let raw: Value = serde_json::from_slice(&body(repo(), None, None)).unwrap();
+    let input = AppealInput::parse(&raw).unwrap();
+    let now = crate::xrpc::compat::db_now(&pool).await.unwrap();
+    let plan = check(
+        &pool,
+        &InboxLabeler::origin(&app),
+        &input,
+        AUTHOR,
+        false,
+        &app.config.inbox,
+        now,
+    )
+    .await
+    .unwrap();
+    assert!(plan.tag_only);
+    tag(&pool, account(), &[], &["listed"]).await;
+    let before = state(&pool).await;
+    let err = r
+        .intake
+        .file_inbox_appeal(
+            &plan,
+            None,
+            None,
+            &app.config.inbox,
+            "did:web:mod.example",
+            deadline(),
+        )
+        .await
+        .unwrap_err();
+    assert_eq!(code(&err), (403, "NotAppealable".into()));
+    assert_eq!(state(&pool).await, before);
+
+    tag(&pool, account(), &["listed"], &[]).await;
+    let ask = async || appeal_as(&r, AUTHOR, false, &body(repo(), None, None)).await;
+    ask().await.unwrap();
+    assert_eq!(
+        code(&ask().await.unwrap_err()),
+        (403, "AlreadyAppealed".into())
+    );
+    let ticket: i64 = sqlx::query_scalar("SELECT max(id) FROM report")
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    crate::xrpc::inbox::tests::activity(
+        &pool,
+        ticket,
+        crate::model::reports::ActivityType::Close,
+        None,
+    )
+    .await;
+    write(&pool, &Event::new(EventType::ResolveAppeal, account(), MOD)).await;
+    assert_eq!(
+        code(&ask().await.unwrap_err()),
+        (403, "AlreadyAppealed".into())
+    );
+    tag(&pool, account(), &[], &["listed"]).await;
+    tag(&pool, account(), &["listed"], &[]).await;
+    ask().await.unwrap();
 }

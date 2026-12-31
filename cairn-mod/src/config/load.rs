@@ -607,12 +607,34 @@ fn load_inbox(mut s: Section, out: &mut Vec<SetAside>) -> Result<InboxConfig, Co
             .map(|t| t.with_timezone(&chrono::Utc))
             .map_err(|_| "expected an RFC 3339 time".to_owned())
     })?;
+    let appealable_tags = load_appealable_tags(&mut s)?;
     s.finish(out);
     Ok(InboxConfig {
         appeal_window_months: u32::try_from(months).unwrap_or(6),
         policy_default_url,
         start_at,
+        appealable_tags,
     })
+}
+
+/// `[inbox] appealable_tags`: trimmed, blanks and duplicates dropped, as
+/// Ozone reads its variable.
+fn load_appealable_tags(s: &mut Section) -> Result<Vec<String>, ConfigError> {
+    let key = s.path("appealable_tags");
+    let bad = || ConfigError::invalid(&key, "expected a list of tags");
+    let items = match s.raw("appealable_tags") {
+        None => return Ok(Vec::new()),
+        Some(toml::Value::Array(items)) => items,
+        Some(_) => return Err(bad()),
+    };
+    let mut tags: Vec<String> = Vec::with_capacity(items.len());
+    for item in &items {
+        let tag = item.as_str().ok_or_else(bad)?.trim();
+        if !tag.is_empty() && !tags.iter().any(|t| t == tag) {
+            tags.push(tag.to_owned());
+        }
+    }
+    Ok(tags)
 }
 
 /// `[team]`: never set aside, as Ozone asserts both. `online_window_secs` a

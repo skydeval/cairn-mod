@@ -22,14 +22,18 @@
 //! AppealWindowExpired`); (4) the subjects agree, and a non-member is the
 //! subject's DID; (5) the subject has a status row and, with no action
 //! named, something to appeal: an appealable event, a public action the inbox
-//! shows, or an older public action and active enforcement; (6) the queue
+//! shows, an older public action and active enforcement, or, on an account
+//! with none of these, a tag of `[inbox] appealable_tags` it holds now
+//! ([`AppealPlan::tag_only`]); (6) the queue
 //! ([`select_queue`], outside any transaction); (6a) a lock-free pre-check of
 //! the eligibility decided under the chain-tip lock.
 //!
 //! **Under the chain-tip lock** ([`under_lock`]): a `takedownRef`'s
 //! takedown is re-checked in force; Ozone's ticket history
 //! ([`super::appeal::Eligibility::exhausted`]) and the pending flags
-//! decide `403 AlreadyAppealed`. Then the caller writes the
+//! decide `403 AlreadyAppealed`; an appeal that rests on a tag needs the
+//! account to hold one still, and after a closed appeal a listed tag it holds
+//! that was added since counts as a new action. No answer names a tag. Then the caller writes the
 //! `modEventReport` with the appeal columns, and [`insert_ticket`] the
 //! report row at once: queue and status from step 6, `action_event_ids`
 //! the resolved event, `created_at`/`updated_at` the event's, `queued_at` a
@@ -47,6 +51,7 @@ use super::appeal::{
     APPEAL_REPORT_SQL, INBOX_APPEAL_REASON, candidates, eligibility, flag_pending,
     latest_appealable_after, latest_appealable_at, window_open,
 };
+use crate::config::InboxConfig;
 use crate::db::OrderedTx;
 use crate::error::XrpcError;
 use crate::model::events::{AppealColumns, mod_tool};
@@ -376,6 +381,8 @@ pub struct AppealPlan {
     pub on_behalf: bool,
     /// The queue.
     pub assignment: Assignment,
+    /// It rests on a tag of `[inbox] appealable_tags` alone.
+    pub tag_only: bool,
 }
 
 impl AppealPlan {
@@ -439,6 +446,62 @@ async fn has_something_to_appeal(
             .is_empty())
 }
 
+/// The tags of `listed` that account `subject` holds now in labeler
+/// `labeler_id`; none for any other subject.
+async fn held_tags(
+    conn: &mut PgConnection,
+    labeler_id: i64,
+    subject: &Subject,
+    listed: &[String],
+) -> Result<Vec<String>, sqlx::Error> {
+    if listed.is_empty() || !matches!(subject.kind(), SubjectKind::Account) {
+        return Ok(Vec::new());
+    }
+    let p = subject.status_key().pred("");
+    let held: Option<Vec<String>> = p
+        .bind(
+            sqlx::query_scalar(&format!(
+                "SELECT tags FROM moderation_subject_status WHERE labeler_id = $1 AND {}",
+                p.render(2)
+            ))
+            .bind(labeler_id),
+        )
+        .fetch_optional(conn)
+        .await?;
+    let held = held.unwrap_or_default();
+    Ok(listed.iter().filter(|t| held.contains(t)).cloned().collect())
+}
+
+/// The newest tag event of labeler `labeler_id` on `subject` after `after`
+/// that added one of `tags` and did not also remove it.
+async fn latest_tagged_after(
+    conn: &mut PgConnection,
+    labeler_id: i64,
+    subject: &Subject,
+    tags: &[String],
+    after: DateTime<Utc>,
+) -> Result<Option<DateTime<Utc>>, sqlx::Error> {
+    if tags.is_empty() {
+        return Ok(None);
+    }
+    let p = subject.event_key().pred("");
+    p.bind(
+        sqlx::query_scalar(&format!(
+            "SELECT max(created_at) FROM moderation_event
+             WHERE labeler_id = $1 AND created_at > $2 AND action = 'modEventTag'
+               AND EXISTS (SELECT 1 FROM unnest($3::text[]) t
+                           WHERE t = ANY(added_tags) AND NOT t = ANY(removed_tags))
+               AND {}",
+            p.render(4)
+        ))
+        .bind(labeler_id)
+        .bind(after)
+        .bind(tags),
+    )
+    .fetch_one(conn)
+    .await
+}
+
 /// Steps 1–6a (module docs), in `labeler`'s case space. `member` is whether
 /// the caller is an active member; `now` the request's database clock read.
 ///
@@ -453,7 +516,7 @@ pub async fn check(
     input: &AppealInput,
     caller: &str,
     member: bool,
-    window_months: u32,
+    rules: &InboxConfig,
     now: DateTime<Utc>,
 ) -> Result<AppealPlan, XrpcError> {
     let db = |e: sqlx::Error| crate::error::Error::from(e).to_xrpc();
@@ -483,7 +546,7 @@ pub async fn check(
         if !r.appealable() {
             return Err(not_appealable());
         }
-        if !window_open(r.created_at, window_months, now) {
+        if !window_open(r.created_at, rules.appeal_window_months, now) {
             return Err(window_expired());
         }
     }
@@ -521,13 +584,10 @@ pub async fn check(
         .await
         .map_err(db)?;
     let enforced = enforced.ok_or_else(not_appealable)?;
-    if resolved.is_none()
+    let tag_only = resolved.is_none()
         && !has_something_to_appeal(&mut c, labeler, &subject, enforced, now)
             .await
-            .map_err(db)?
-    {
-        return Err(not_appealable());
-    }
+            .map_err(db)?;
     // 6. The queue, outside any transaction.
     let assignment = select_queue(
         &mut c,
@@ -539,13 +599,14 @@ pub async fn check(
     .await
     .map_err(db)?;
     // 6a. The lock-free pre-check of the eligibility decided under the
-    // chain-tip lock.
+    // chain-tip lock, the tag's included.
     eligible(
         &mut c,
         labeler_id,
         &subject,
         resolved.as_ref().map(|r| r.created_at),
-        window_months,
+        tag_only,
+        rules,
         now,
     )
     .await?;
@@ -558,23 +619,27 @@ pub async fn check(
         action: input.action.clone(),
         caller: caller.to_owned(),
         assignment,
+        tag_only,
     })
 }
 
 /// An appeal's eligibility on `conn` (lock-free in step 6a, then again
 /// under the chain-tip lock): Ozone's ticket history for the resolved
 /// action's time, or with no action the newest appealable event after the
-/// last close still in its window; then the pending flags.
+/// last close still in its window, the adding of a listed tag the account
+/// holds now included; then the pending flags. With `tag_only` such a tag
+/// must be held now.
 ///
 /// # Errors
 ///
-/// `403 AlreadyAppealed`, or `500`.
+/// `403 NotAppealable`, `403 AlreadyAppealed`, or `500`.
 pub async fn eligible(
     conn: &mut PgConnection,
     labeler_id: i64,
     subject: &Subject,
     action_at: Option<DateTime<Utc>>,
-    window_months: u32,
+    tag_only: bool,
+    rules: &InboxConfig,
     now: DateTime<Utc>,
 ) -> Result<(), XrpcError> {
     let db = |e: sqlx::Error| crate::error::Error::from(e).to_xrpc();
@@ -582,15 +647,30 @@ pub async fn eligible(
         .await
         .map_err(db)?;
     let e = eligibility(open.as_ref(), closed.as_ref());
+    let tags = if action_at.is_none() {
+        held_tags(conn, labeler_id, subject, &rules.appealable_tags)
+            .await
+            .map_err(db)?
+    } else {
+        Vec::new()
+    };
+    if tag_only && tags.is_empty() {
+        return Err(not_appealable());
+    }
     let mut at = action_at;
     if at.is_none()
         && !e.has_active
         && let Some(last) = e.last_closed_at
     {
-        at = latest_appealable_after(conn, labeler_id, &subject.event_key(), last)
+        let action = latest_appealable_after(conn, labeler_id, &subject.event_key(), last)
             .await
-            .map_err(db)?
-            .filter(|t| window_open(*t, window_months, now));
+            .map_err(db)?;
+        let tagged = latest_tagged_after(conn, labeler_id, subject, &tags, last)
+            .await
+            .map_err(db)?;
+        at = action
+            .max(tagged)
+            .filter(|t| window_open(*t, rules.appeal_window_months, now));
     }
     if e.exhausted(at) {
         return Err(already_appealed(e.has_active));
@@ -682,12 +762,13 @@ pub async fn select_queue(
 ///
 /// # Errors
 ///
-/// `403 NotAppealable` (a `takedownRef`'s takedown no longer in force),
+/// `403 NotAppealable` (a `takedownRef`'s takedown no longer in force, or the
+/// tag the appeal rests on gone),
 /// `403 AlreadyAppealed`, or `500`.
 pub async fn under_lock(
     tx: &mut OrderedTx,
     plan: &AppealPlan,
-    window_months: u32,
+    rules: &InboxConfig,
 ) -> Result<(), XrpcError> {
     let db = |e: sqlx::Error| crate::error::Error::from(e).to_xrpc();
     let now = tx.db_now().await.map_err(db)?;
@@ -706,7 +787,8 @@ pub async fn under_lock(
         plan.labeler_id,
         &plan.subject,
         plan.resolved.as_ref().map(|r| r.created_at),
-        window_months,
+        plan.tag_only,
+        rules,
         now,
     )
     .await
