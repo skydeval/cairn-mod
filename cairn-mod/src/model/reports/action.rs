@@ -1,9 +1,10 @@
 //! `reportAction` on `emitEvent` (ported from Ozone's `emitEvent` and
 //! its report service).
 //!
-//! - [`ReportActionSpec::check`]: the shape check, with the other stateless
-//!   checks: at least one of a non-empty `ids`, a non-empty `types` or
-//!   `all: true`, and no U+0000 in `note`.
+//! - [`parse`]: the shape (an unknown key is refused by name), and
+//!   [`ReportActionSpec::check`]: the rest of the stateless checks, on the
+//!   event it comes with: what widens it past the event's subject needs an
+//!   account event that closes reports, and it must select something.
 //! - [`precheck`]: the same `ids` check as [`apply`], with no lock, run
 //!   before the event path's external reads to spare them on a request
 //!   that will fail; only [`apply`]'s check decides.
@@ -19,25 +20,38 @@
 //!   meta, all stamped with the report clock (never earlier than the
 //!   event's `created_at`). [`super::closing`] writes them.
 //!
-//! **Which reports**: exactly the event's subject (an account event reaches
-//! only account-level reports). When the event *closes*, the union of the
-//! `ids` among the non-closed reports and, with `all` or `types`, the
-//! non-closed reports that are not `assigned` or `escalated` and have no
-//! permanent claim (of a listed type unless `all`); otherwise, in Ozone's
-//! precedence, `all`, else `ids`, else `types`, among the non-closed ones.
+//! **Which reports**: the event's subject's. An account event that *closes*
+//! reports also reaches the reports of the account's records named in `ids`,
+//! those on the listed `subjects` or of the listed `subjectTypes`, and with
+//! `allOwned` every report on the account's DID ([`super::closing`] has the
+//! test). The union of the `ids` among the non-closed reports and, with
+//! `all`, `allOwned` or `types`, the non-closed reports that are not
+//! `assigned` or `escalated` and have no permanent claim (of a listed type
+//! unless `all` or `allOwned`). An event that does not close reaches its own
+//! subject's non-closed reports only, in Ozone's precedence: `all`, else
+//! `ids`, else `types`. A subject or type no report is on is no error, and
+//! the answer does not mention it.
+//!
+//! An event type that changes no report (a mute, a tag) has its `ids`
+//! checked and does nothing else. A divert's `reportAction` is its follow-up
+//! takedown's, so it is checked as a takedown's.
+
+#![deny(clippy::wildcard_enum_match_arm)]
 
 use serde_json::{Map, Value};
 use sqlx::{PgConnection, Postgres, QueryBuilder};
 
 use super::closing::{self, ActionNote, Among, Link, Part, ROW_COLUMNS, Row, Scope, Target, Timed};
-use super::store::{NewActivity, apply_transition, insert_activity};
 use super::{
-    ModToolRef, ReportAction, ReportStatus, check_no_nul, event_target, linked_activity_meta,
-    transition,
+    ModToolRef, ReportAction, ReportStatus, check_no_nul, check_no_nul_all, event_target,
+    linked_activity_meta, unknown_key,
 };
 use crate::db::OrderedTx;
 use crate::error::{Error, XrpcError};
-use crate::model::events::{Event, mod_tool};
+use crate::model::events::{Event, EventType, mod_tool};
+use crate::model::labeler::umbrae_gate;
+use crate::model::subject::{Subject, SubjectKind, SubjectType};
+use crate::xrpc::ChatGate;
 
 /// A `reportAction` input.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -48,6 +62,12 @@ pub struct ReportActionSpec {
     pub types: Vec<String>,
     /// Every report on the subject.
     pub all: bool,
+    /// Every report on the account, its records and its chats.
+    pub all_owned: bool,
+    /// Other subjects of the account.
+    pub subjects: Vec<Subject>,
+    /// Kinds of the account's subjects.
+    pub subject_types: Vec<SubjectType>,
     /// The note (to the reporter).
     pub note: Option<String>,
     /// Automated.
@@ -55,34 +75,110 @@ pub struct ReportActionSpec {
 }
 
 impl ReportActionSpec {
-    /// The shape check.
+    /// The checks on event `ev` that carries it, in order.
     ///
     /// # Errors
     ///
-    /// `400 InvalidRequest`.
-    pub fn check(&self) -> Result<(), XrpcError> {
-        if self.ids.is_empty() && self.types.is_empty() && !self.all {
+    /// `400 InvalidRequest`, or the chat gate's refusal of one of `subjects`.
+    pub fn check(&self, ev: &Event, gate: &ChatGate) -> Result<(), XrpcError> {
+        self.check_owned(ev)?;
+        for s in &self.subjects {
+            gate.check(s)?;
+        }
+        if self.subjects.iter().any(|s| s.did() != ev.subject.did()) {
             return Err(XrpcError::invalid_request(
-                "reportAction must specify ids, types, or all",
+                "report subjects must belong to the actioned account",
+            ));
+        }
+        if self.widens(ev) {
+            if !on_account(ev) {
+                return Err(XrpcError::invalid_request(
+                    "additional report subjects require an account event",
+                ));
+            }
+            if !closes(ev) {
+                return Err(XrpcError::invalid_request(
+                    "additional report subjects require an event that closes reports",
+                ));
+            }
+        }
+        if self.ids.is_empty() && self.types.is_empty() && !self.all && !self.all_owned {
+            return Err(XrpcError::invalid_request(
+                "reportAction must specify ids, types, all, or allOwned",
             ));
         }
         if let Some(n) = &self.note {
             check_no_nul("reportAction.note", n)?;
         }
-        for t in &self.types {
-            check_no_nul("reportAction.types", t)?;
+        check_no_nul_all("reportAction.types", &self.types)
+    }
+
+    /// `allOwned` goes with an account event that closes reports.
+    fn check_owned(&self, ev: &Event) -> Result<(), XrpcError> {
+        if !self.all_owned {
+            return Ok(());
+        }
+        if !on_account(ev) {
+            return Err(XrpcError::invalid_request(
+                "allOwned requires an account subject",
+            ));
+        }
+        if !closes(ev) {
+            return Err(XrpcError::invalid_request(
+                "allOwned requires an event that closes reports",
+            ));
         }
         Ok(())
     }
+
+    /// Whether `subjects` or `subjectTypes` name more than `ev`'s subject.
+    fn widens(&self, ev: &Event) -> bool {
+        let own = ev.subject.report_key();
+        self.subjects.iter().any(|s| s.report_key() != own)
+            || self
+                .subject_types
+                .iter()
+                .any(|t| !on_account(ev) || *t != SubjectType::Account)
+    }
+
+    /// The reports it reaches on `ev`, which closes reports.
+    fn target(&self, ev: &Event) -> Target {
+        let key = ev.subject.report_key();
+        let scope = if self.all_owned {
+            Scope::AllOwned
+        } else if self.widens(ev) {
+            Scope::Wider {
+                key,
+                subjects: self.subjects.iter().map(Subject::report_key).collect(),
+                kinds: self.subject_types.clone(),
+            }
+        } else {
+            Scope::Exact(key)
+        };
+        Target {
+            owned_record_ids: on_account(ev),
+            ids: self.ids.clone(),
+            types: self.types.clone(),
+            all: self.all || self.all_owned,
+            ..Target::new(ev.labeler_id, ev.subject.did(), scope)
+        }
+    }
+}
+
+/// Whether `ev` is an account's, judged by the input's kind.
+fn on_account(ev: &Event) -> bool {
+    matches!(ev.subject.kind(), SubjectKind::Account)
 }
 
 fn db(e: sqlx::Error) -> XrpcError {
     Error::from(e).to_xrpc()
 }
 
-/// Whether events of `ev`'s type close reports.
+/// Whether events of `ev`'s type close reports, a divert through its
+/// follow-up takedown.
 fn closes(ev: &Event) -> bool {
-    event_target(ev.kind).is_some_and(|(s, _)| s == ReportStatus::Closed)
+    ev.kind == EventType::Divert
+        || event_target(ev.kind).is_some_and(|(s, _)| s == ReportStatus::Closed)
 }
 
 /// The reports of `ev`'s subject in `ev`'s labeler's case space (another
@@ -94,17 +190,7 @@ async fn matching(
     among: Among<'_>,
 ) -> Result<Vec<Row>, sqlx::Error> {
     if closes(ev) {
-        let target = Target {
-            ids: spec.ids.clone(),
-            types: spec.types.clone(),
-            all: spec.all,
-            ..Target::new(
-                ev.labeler_id,
-                ev.subject.did(),
-                Scope::Exact(ev.subject.report_key()),
-            )
-        };
-        return closing::matching(conn, &target, among).await;
+        return closing::matching(conn, &spec.target(ev), among).await;
     }
     let mut qb: QueryBuilder<Postgres> = QueryBuilder::new(format!(
         "SELECT {ROW_COLUMNS} FROM report r WHERE r.labeler_id = "
@@ -150,7 +236,8 @@ fn check_ids(spec: &ReportActionSpec, matched: &[Row]) -> Result<(), XrpcError> 
     if !missing.is_empty() {
         let list: Vec<String> = missing.iter().map(i64::to_string).collect();
         return Err(XrpcError::invalid_request(format!(
-            "Report IDs {} do not exist, are already closed, or do not belong to this subject",
+            "Report IDs {} do not exist, are already closed, do not belong to this subject, \
+             or are excluded from this action",
             list.join(", ")
         )));
     }
@@ -247,17 +334,28 @@ async fn apply_email(
     Ok(usize::try_from(n.rows_affected()).unwrap_or(usize::MAX))
 }
 
-/// The lock-free `ids` check (module docs).
+/// The lock-free checks: an Umbrae labeler closes no report past the event's
+/// own subject, and the `ids` (module docs).
 ///
 /// # Errors
 ///
-/// The `ids` errors, or `500`.
+/// `400 UmbraeLabelerUnsupported`, the `ids` errors, or `500`.
 pub async fn precheck(pool: &sqlx::PgPool, ev: &Event) -> Result<(), XrpcError> {
     let Some(spec) = &ev.report_action else {
         return Ok(());
     };
+    if spec.all_owned || spec.widens(ev) {
+        let mut c = pool.acquire().await.map_err(db)?;
+        if umbrae_gate::umbrae_id_of(&mut c, ev.labeler_id)
+            .await
+            .map_err(db)?
+            .is_some()
+        {
+            return Err(umbrae_gate::unsupported());
+        }
+    }
     // The email branch's id test, before the send.
-    if ev.kind == crate::model::events::EventType::Email {
+    if ev.kind == EventType::Email {
         let Some(ids) = email_ids(spec) else {
             return Ok(());
         };
@@ -291,7 +389,7 @@ pub async fn apply(tx: &mut OrderedTx, ev: &Event, event_id: i64) -> Result<usiz
     let Some(spec) = &ev.report_action else {
         return Ok(0);
     };
-    if ev.kind == crate::model::events::EventType::Email {
+    if ev.kind == EventType::Email {
         return apply_email(tx, ev, spec, event_id).await;
     }
     let timed = Timed::start();
@@ -344,158 +442,118 @@ pub async fn apply(tx: &mut OrderedTx, ev: &Event, event_id: i64) -> Result<usiz
     Ok(updated.len())
 }
 
-/// The UI's Resolve section on reports that are not the event's subject (an
-/// account action resolving a record report): after event `event_id` (of
-/// type `kind`, a closing type) is written, each of `ids` that is a
-/// non-closed report of `did` in labeler `labeler_id`'s case space is
-/// closed as [`apply`] closes one, in its own transaction: locked `FOR
-/// UPDATE` in ascending id, the event rule, the event id appended to
-/// `action_event_ids`, `action_note` set, and a `closeActivity` linking the
-/// event (so the reporter's inbox reads the action). Returns the ids closed.
-///
-/// # Errors
-///
-/// `500` on a database error.
-#[allow(clippy::too_many_arguments)]
-pub async fn close_linked(
-    pool: &sqlx::PgPool,
-    labeler_id: i64,
-    did: &str,
-    ids: &[i64],
-    kind: crate::model::events::EventType,
-    event_id: i64,
-    note: Option<&str>,
-    created_by: &str,
-) -> Result<Vec<i64>, XrpcError> {
-    async fn open(
-        conn: &mut PgConnection,
-        labeler_id: i64,
-        did: &str,
-        ids: &[i64],
-    ) -> Result<Vec<(i64, String)>, sqlx::Error> {
-        sqlx::query_as(
-            "SELECT id, status FROM report
-             WHERE labeler_id = $1 AND did = $2 AND id = ANY($3) AND status <> 'closed'
-             ORDER BY id",
-        )
-        .bind(labeler_id)
-        .bind(did)
-        .bind(ids)
-        .fetch_all(conn)
-        .await
-    }
-    if let Some(n) = note {
-        check_no_nul("reportAction.note", n)?;
-    }
-    let mut tx = OrderedTx::begin(pool).await.map_err(db)?;
-    let result = async {
-        let candidates: Vec<i64> = open(tx.conn(), labeler_id, did, ids)
-            .await
-            .map_err(db)?
-            .into_iter()
-            .map(|(id, _)| id)
-            .collect();
-        tx.lock_report_rows(&candidates)
-            .await
-            .map_err(crate::intake::tx_error)?;
-        let rows = open(tx.conn(), labeler_id, did, &candidates)
-            .await
-            .map_err(db)?;
-        let now = tx.report_now().await.map_err(db)?;
-        let mut closed = Vec::new();
-        for (id, status) in &rows {
-            let from = ReportStatus::parse(status).unwrap_or(ReportStatus::Open);
-            let Ok(Some(t)) = transition(from, ReportAction::Event(kind)) else {
-                continue;
-            };
-            apply_transition(tx.conn(), *id, &t, now, true)
-                .await
-                .map_err(db)?;
-            sqlx::query(
-                "UPDATE report SET action_event_ids = coalesce(action_event_ids, '{}') || $2::bigint,
-                                   action_note = $3
-                 WHERE id = $1",
-            )
-            .bind(id)
-            .bind(event_id)
-            .bind(note)
-            .execute(tx.conn())
-            .await
-            .map_err(db)?;
-            insert_activity(
-                tx.conn(),
-                &NewActivity {
-                    report_id: *id,
-                    activity: t.activity,
-                    previous_status: Some(t.from),
-                    internal_note: None,
-                    public_note: note,
-                    meta: linked_activity_meta(t.activity, None, event_id),
-                    is_automated: false,
-                    created_by,
-                    created_at: now,
-                },
-            )
-            .await
-            .map_err(db)?;
-            closed.push(*id);
-        }
-        Ok::<_, XrpcError>(closed)
-    }
-    .await;
-    match result {
-        Ok(closed) => {
-            tx.commit().await.map_err(db)?;
-            Ok(closed)
-        }
-        Err(e) => {
-            let _ = tx.rollback().await;
-            Err(e)
-        }
+/// The keys of a `reportAction`.
+const KEYS: [&str; 8] = [
+    "ids",
+    "types",
+    "all",
+    "allOwned",
+    "subjects",
+    "subjectTypes",
+    "note",
+    "isAutomated",
+];
+
+/// The most `subjects` (the lexicon's).
+pub const MAX_SUBJECTS: usize = 100;
+
+/// A `subjectTypes` value.
+fn subject_type(v: &str) -> Option<SubjectType> {
+    match v {
+        "account" => Some(SubjectType::Account),
+        "record" => Some(SubjectType::Record),
+        "message" => Some(SubjectType::Message),
+        "conversation" => Some(SubjectType::Convo),
+        _ => None,
     }
 }
 
-/// A `reportAction` JSON object, as `emitEvent` receives it.
+/// A `reportAction` JSON object, as `emitEvent` receives it on event `ev`;
+/// [`ReportActionSpec::check`] checks the rest.
 ///
 /// # Errors
 ///
-/// `400 InvalidRequest` for a value of the wrong shape.
-pub fn parse(v: &Value) -> Result<ReportActionSpec, XrpcError> {
+/// `400 InvalidRequest` for a value of the wrong shape, or a subject the
+/// event itself could not name.
+pub fn parse(v: &Value, ev: &Event) -> Result<ReportActionSpec, XrpcError> {
     let bad = || XrpcError::invalid_request("reportAction is malformed");
     let o: &Map<String, Value> = v.as_object().ok_or_else(bad)?;
-    let ids = match o.get("ids") {
-        None | Some(Value::Null) => Vec::new(),
-        Some(Value::Array(a)) => a
-            .iter()
-            .map(|i| i.as_i64().ok_or_else(bad))
-            .collect::<Result<_, _>>()?,
-        Some(_) => return Err(bad()),
+    if let Some(k) = unknown_key(o, &KEYS) {
+        return Err(XrpcError::invalid_request(format!(
+            "reportAction is malformed: unknown field {k:?}"
+        )));
+    }
+    let list = |k: &str| match o.get(k) {
+        None | Some(Value::Null) => Ok(None),
+        Some(Value::Array(a)) => Ok(Some(a)),
+        Some(_) => Err(bad()),
     };
-    let types = match o.get("types") {
-        None | Some(Value::Null) => Vec::new(),
-        Some(Value::Array(a)) => a
-            .iter()
-            .map(|t| t.as_str().map(str::to_owned).ok_or_else(bad))
-            .collect::<Result<_, _>>()?,
-        Some(_) => return Err(bad()),
+    let strings = |k: &str| {
+        list(k)?
+            .into_iter()
+            .flatten()
+            .map(|t| t.as_str().ok_or_else(bad))
+            .collect::<Result<Vec<&str>, _>>()
     };
     let flag = |k: &str| match o.get(k) {
         None | Some(Value::Null) => Ok(false),
         Some(Value::Bool(b)) => Ok(*b),
         Some(_) => Err(bad()),
     };
+    let ids = list("ids")?
+        .into_iter()
+        .flatten()
+        .map(|i| i.as_i64().ok_or_else(bad))
+        .collect::<Result<_, _>>()?;
+    let types = strings("types")?.into_iter().map(str::to_owned).collect();
     let note = match o.get("note") {
         None | Some(Value::Null) => None,
         Some(Value::String(s)) => Some(s.clone()),
         Some(_) => return Err(bad()),
     };
-    let spec = ReportActionSpec {
+    let mut spec = ReportActionSpec {
         ids,
         types,
         all: flag("all")?,
+        all_owned: flag("allOwned")?,
         note,
         is_automated: flag("isAutomated")?,
+        ..Default::default()
     };
-    spec.check()?;
+    let subjects = list("subjects")?;
+    let kinds = strings("subjectTypes")?;
+    if subjects.is_some_and(|s| s.len() > MAX_SUBJECTS) {
+        return Err(XrpcError::invalid_request(
+            "reportAction.subjects must not have more than 100 elements",
+        ));
+    }
+    if kinds.len() > 4 {
+        return Err(XrpcError::invalid_request(
+            "reportAction.subjectTypes must not have more than 4 elements",
+        ));
+    }
+    spec.subject_types = kinds
+        .into_iter()
+        .map(|t| {
+            subject_type(t).ok_or_else(|| {
+                XrpcError::invalid_request(
+                    "reportAction.subjectTypes must be account, record, message or conversation",
+                )
+            })
+        })
+        .collect::<Result<_, _>>()?;
+    if subjects.is_some() && list("subjectTypes")?.is_some() {
+        return Err(XrpcError::invalid_request(
+            "reportAction subjects and subjectTypes are mutually exclusive",
+        ));
+    }
+    spec.check_owned(ev)?;
+    // Parsed as the event's own subject is, and nothing more: no lookup says
+    // whether one exists.
+    spec.subjects = subjects
+        .into_iter()
+        .flatten()
+        .map(|s| crate::xrpc::create_report::parse_subject(s).map(|(s, _)| s))
+        .collect::<Result<_, _>>()?;
     Ok(spec)
 }

@@ -476,6 +476,14 @@ pub fn contains_nul(v: &Value) -> bool {
     }
 }
 
+/// The first key of `o` that is not in `known`; `$type` is always allowed.
+/// A route refuses it rather than act on less than it was asked.
+pub fn unknown_key<'a>(o: &'a Map<String, Value>, known: &[&str]) -> Option<&'a str> {
+    o.keys()
+        .map(String::as_str)
+        .find(|k| *k != "$type" && !known.contains(k))
+}
+
 /// Refuse a caller string Postgres `text` cannot hold: any U+0000.
 ///
 /// # Errors

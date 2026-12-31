@@ -16,6 +16,8 @@ use crate::xrpc::tests::env;
 
 type Route = EmitRoute<E1, Index, Records, Appview, Resolver>;
 
+mod scope;
+
 const MODERATOR: &str = "did:plc:moderatorzaaaaaaaaaaaaaa";
 const TRIAGE: &str = "did:plc:triagezaaaaaaaaaaaaaaaaa";
 

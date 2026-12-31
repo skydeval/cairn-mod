@@ -343,3 +343,100 @@ async fn a_closed_post_is_never_diverted(pool: PgPool) {
     ok(&r, &m, &divert_body(&held.uri().unwrap(), &v, &[blob(5)])).await;
     assert_eq!(*fake.asked.lock().unwrap(), [blob(5)]);
 }
+
+/// A divert's `reportAction` is its takedown's: the reports close with the
+/// takedown and link to it. What the takedown would refuse is refused before
+/// the first upload; a report closed while the blobs go out refuses the
+/// takedown, leaves the divert recorded and the other report open.
+#[crate::testing::cairn_test]
+async fn a_divert_closes_with_its_takedown(pool: PgPool) {
+    use crate::testing::fixtures::{ReportFixture, TestSubject};
+    let e = env(&pool).await;
+    let m = e.member(MODERATOR, Role::Moderator).await;
+    let uri = pub_uri();
+    let path = uri.split('/').skip(3).collect::<Vec<_>>().join("/");
+    let subject = TestSubject {
+        did: AUTHOR.to_owned(),
+        record_path: path,
+    };
+    let (a, _) = ReportFixture::new(&subject).insert(&pool).await;
+    let (b, _) = ReportFixture::new(&subject).insert(&pool).await;
+    let v = post_with_image(&blob(3));
+    let body = |ra: Value| {
+        let mut b = divert_body(&uri, &v, &[blob(3)]);
+        b["reportAction"] = ra;
+        b
+    };
+    let hold = Arc::new(tokio::sync::Notify::new());
+    let fake = Arc::new(FakeDiverter {
+        hold: Some(hold.clone()),
+        ..FakeDiverter::default()
+    });
+    let r = divert_route(&e, &pool, Some(fake.clone()));
+    *r.intake.index.answer.lock().unwrap() = Some(e5_version(&v));
+    for (ra, code) in [
+        (json!({"ids": [b + 1000]}), "InvalidRequest"),
+        (json!({"allOwned": true}), "InvalidRequest"),
+        (
+            json!({"all": true, "subjectTypes": ["record"]}),
+            "InvalidRequest",
+        ),
+        (
+            json!({"ids": [a], "note": format!(
+                "see at://{AUTHOR}/space/tools.umbrae.post/3kg/{AUTHOR}/tools.umbrae.post/3kp")}),
+            "UmbraePostUriInText",
+        ),
+    ] {
+        let err = emit(&r, &m, &body(ra.clone())).await.unwrap_err();
+        assert_eq!(status_of(&err), (400, code.to_owned()), "{ra}");
+    }
+    assert!(fake.asked.lock().unwrap().is_empty(), "nothing was sent");
+    let events = "SELECT count(*) FROM moderation_event WHERE action <> 'modEventReport'";
+    assert_eq!(count(&pool, events).await, 0);
+
+    // One report closed while the blobs are on their way.
+    let racing = async {
+        while fake.asked.lock().unwrap().is_empty() {
+            tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+        }
+        sqlx::query("UPDATE report SET status = 'closed' WHERE id = $1")
+            .bind(a)
+            .execute(&pool)
+            .await
+            .unwrap();
+        hold.notify_one();
+    };
+    let sent = body(json!({"ids": [a, b]}));
+    let (out, ()) = tokio::join!(emit(&r, &m, &sent), racing);
+    assert_eq!(status_of(&out.unwrap_err()).0, 400);
+    let actions: Vec<String> = sqlx::query_scalar(
+        "SELECT action FROM moderation_event WHERE action <> 'modEventReport' ORDER BY id",
+    )
+    .fetch_all(&pool)
+    .await
+    .unwrap();
+    assert_eq!(actions, ["modEventDivert"], "the divert stays recorded");
+    let state = |id: i64| {
+        let pool = pool.clone();
+        async move {
+            sqlx::query_as::<_, (String, Option<Vec<i64>>)>(
+                "SELECT status, action_event_ids FROM report WHERE id = $1",
+            )
+            .bind(id)
+            .fetch_one(&pool)
+            .await
+            .unwrap()
+        }
+    };
+    assert_eq!(state(b).await, ("open".to_owned(), None));
+
+    // And one that goes through.
+    hold.notify_one();
+    ok(&r, &m, &body(json!({"ids": [b], "note": "gone"}))).await;
+    let td: i64 =
+        sqlx::query_scalar("SELECT id FROM moderation_event WHERE action = 'modEventTakedown'")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    assert_eq!(state(b).await, ("closed".to_owned(), Some(vec![td])));
+}

@@ -397,8 +397,7 @@ pub(crate) struct Resolving {
 
 /// The action form's sequence for report `id` from fields `f` (module
 /// docs), every event on the session's labeler; with `resolving`, applied
-/// to the account, this report is closed linked to it afterwards
-/// ([`crate::model::reports::action::close_linked`]).
+/// to the account, the event's `reportAction` closes this report with it.
 pub(crate) async fn perform(
     st: &UiState,
     s: &Session,
@@ -465,6 +464,17 @@ pub(crate) async fn perform(
             ev.report_action = Some(ra);
         }
     }
+    if to_account
+        && let Some(res) = &resolving
+        && res.close
+    {
+        ev.report_action = Some(ReportActionSpec {
+            ids: vec![r.id],
+            subjects: vec![report_subject.clone()],
+            note: res.note.clone(),
+            ..Default::default()
+        });
+    }
     let comment = ev.comment.clone();
     let mut run = Run {
         st: &st,
@@ -480,25 +490,6 @@ pub(crate) async fn perform(
     let sent = ev.clone();
     let result = async {
         let event_id = run.submit("the event", ev, blobs).await?;
-        if to_account
-            && let Some(res) = &resolving
-            && res.close
-        {
-            let step = "closing this report";
-            crate::model::reports::action::close_linked(
-                &run.st.pool,
-                run.s.labeler_id,
-                run.r.key.did(),
-                &[run.r.id],
-                kind,
-                event_id,
-                res.note.as_deref(),
-                &run.s.did,
-            )
-            .await
-            .map_err(failed(step))?;
-            run.done.push(step);
-        }
         if status_event && appeal && kind != EventType::ResolveAppeal {
             let follow = if to_account {
                 matches!(

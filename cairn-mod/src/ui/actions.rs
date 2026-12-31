@@ -1449,8 +1449,6 @@ pub async fn action(State(st): State<UiState>, headers: HeaderMap, body: Bytes) 
 pub(crate) struct Closing {
     /// The page subject.
     pub subject: Subject,
-    /// The page subject's DID.
-    pub did: String,
     /// The page subject's reports to close.
     pub ids: Vec<i64>,
     /// The note to the reporter.
@@ -1461,9 +1459,7 @@ pub(crate) struct Closing {
 
 /// A panel's event from fields `f`, written and followed up as `POST
 /// /ui/subject/action` does; with `closing`, the reports it names are
-/// closed linked to the event: through the event's `reportAction` when they
-/// are the event's own subject's, else right after it
-/// ([`crate::model::reports::action::close_linked`]).
+/// closed with it, linked to it, by the event's `reportAction`.
 pub(crate) async fn emit_panel(
     st: &UiState,
     s: &Session,
@@ -1540,18 +1536,19 @@ pub(crate) async fn emit_panel(
         Err(e) => return e.into_response(),
     };
     // The Resolve section: the page subject's reports, through the event's
-    // `reportAction` when it is that subject's, else closed after it.
-    let mut after: Option<Closing> = None;
+    // `reportAction`, which names that subject when the event is the
+    // account's.
     if let Some(c) = closing {
-        if ev.subject == c.subject {
-            ev.report_action = Some(crate::model::reports::action::ReportActionSpec {
-                ids: c.ids.clone(),
-                note: c.note.clone(),
-                ..Default::default()
-            });
-        } else {
-            after = Some(c);
-        }
+        ev.report_action = Some(crate::model::reports::action::ReportActionSpec {
+            ids: c.ids,
+            subjects: if ev.subject == c.subject {
+                Vec::new()
+            } else {
+                vec![c.subject]
+            },
+            note: c.note,
+            ..Default::default()
+        });
     }
     let action = ev.kind.action();
     // The label form's audience field (an Umbrae labeler's only).
@@ -1561,30 +1558,6 @@ pub(crate) async fn emit_panel(
     match result {
         Ok(id) => {
             crate::labeler_log!(umbrae, INFO, event = "ui_event_emitted", id, action, by = %s.did);
-            if let Some(c) = &after
-                && let Err(e) = crate::model::reports::action::close_linked(
-                    &st.pool,
-                    s.labeler_id,
-                    &c.did,
-                    &c.ids,
-                    ev.kind,
-                    id,
-                    c.note.as_deref(),
-                    &s.did,
-                )
-                .await
-            {
-                let b = e.body();
-                let msg = b.message.as_deref().unwrap_or(b.error.as_ref());
-                return no_store(page(
-                    e.status(),
-                    "refused",
-                    &format!(
-                        "The event was written (event {id}), but closing the reports failed: {}: {msg}",
-                        b.error
-                    ),
-                ));
-            }
             let emitter = super::strikes::UiEmitter {
                 svc: svc.as_ref(),
                 role: s.role,

@@ -767,7 +767,7 @@ where
         return labels_only(route, &a, &ev, input.audience.as_deref()).await;
     }
     if let Some(ra) = input.report_action.as_ref().filter(|v| !v.is_null()) {
-        ev.report_action = Some(crate::model::reports::action::parse(ra)?);
+        ev.report_action = Some(crate::model::reports::action::parse(ra, &ev)?);
     }
     // An Umbrae labeler's own refusals come first: the panel never offers
     // what they refuse.

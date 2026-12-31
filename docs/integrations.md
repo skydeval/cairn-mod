@@ -457,6 +457,8 @@ subjectBlobCids?, reportAction?, scheduling?}`. `event` is read as
   (`{ids: [...], note?}`, ids from `getDirectSubject`): the reports close
   with the event, and the reporter sees the outcome (no action for an
   acknowledge, removed or suspended for a takedown, labeled for a label).
+  [Closing reports with an action](#closing-reports-with-an-action) has
+  the rest of what it takes.
 - **Takedowns** name at most one policy in `policies` (one is required
   when the labeler has a policy list) and a `severityLevel`. The strike
   count and expiry come from the labeler's settings, as in the panel, and
@@ -468,6 +470,43 @@ subjectBlobCids?, reportAction?, scheduling?}`. `event` is read as
 
 Email, diverts, credential revocations and age-assurance overrides stay in
 cairn's own screens.
+
+## Closing reports with an action
+
+`reportAction` on `emitEvent` and `emitDirectEvent` closes reports in the
+same step as the event, linked to it: both happen or neither does. An
+escalation escalates them instead. It needs at least one of:
+
+| Key | Which reports |
+|---|---|
+| `ids` | the ones named, even assigned or escalated ones |
+| `types` | those with these reasons |
+| `all` | every report on the event's subject |
+| `allOwned` | every report on the account, its records and its chats |
+
+- `types`, `all` and `allOwned` leave alone reports that are assigned,
+  escalated or claimed.
+- On an account event that closes reports, `ids` may also name reports on
+  the account's records. `subjects` (up to 100) or `subjectTypes`
+  (`account`, `record`, `message`, `conversation`) add more of the account's
+  subjects; send one or the other. `allOwned`, `subjects` and `subjectTypes`
+  need such an event.
+- `note` goes to the reporters. `isAutomated` marks the entries in the
+  reports' history.
+- If an id is missing, already closed or out of reach, the whole request is
+  refused and nothing is written. A subject or type with no reports is not an
+  error, and the answer doesn't mention it.
+- An event that changes no report, such as a mute or a tag, has its `ids`
+  checked and does nothing else to them.
+- A divert's reports close with the takedown that follows it, not with the
+  divert.
+- An Umbrae post's reports belong to its own labeler, so an account action
+  never reaches them. An Umbrae labeler refuses `allOwned`, `subjects` and
+  `subjectTypes`.
+- A key cairn doesn't know is refused, so you never close less than you asked
+  for without noticing.
+- A new report takes up to a minute to get its id. Until then it can't be
+  closed with the others, and it arrives open.
 
 ## PDS targets
 

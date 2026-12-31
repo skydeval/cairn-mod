@@ -41,10 +41,10 @@
 //! Subject screen `actions::emit_panel`. So the policy and
 //! severity checks, strikes and their threshold follow-ups
 //! ([`super::strikes`]) and enforcement are the equivalent action's. The
-//! reports close through the event's `reportAction` (`ids`, with the note
-//! to the reporter) when they are the event's subject's; an account
-//! outcome on a record's reports closes them right after the event, linked
-//! to it ([`crate::model::reports::action::close_linked`]). The internal
+//! reports close with the event, through its `reportAction` (`ids`, with the
+//! note to the reporter, and the reports' subject when the event is the
+//! account's): both happen or neither does, so when someone else closed one
+//! of them first, nothing is done and the refusal says so. The internal
 //! comment is the event's comment.
 
 #![deny(clippy::wildcard_enum_match_arm)]
@@ -622,7 +622,6 @@ pub async fn subject_resolve(
         let r = if primary {
             let closing = Closing {
                 subject: subject.clone(),
-                did: subject.did().to_owned(),
                 ids: ticked.clone(),
                 note: f.text("reporter_note"),
                 // On to the next case when the form names where, else back

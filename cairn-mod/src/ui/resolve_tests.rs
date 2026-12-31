@@ -376,3 +376,86 @@ async fn a_hidden_strict_queue_report_is_not_resolved(pool: PgPool) {
     let (_, html) = e.get(&page, &m).await;
     assert!(html.contains(&format!("name=\"report\" value=\"{hidden}\" checked")));
 }
+
+/// An account outcome on a post's reports closes them in the event's own
+/// transaction, from either screen: when someone else closed one first,
+/// nothing is written and the others stay open.
+#[crate::testing::cairn_test]
+async fn resolve_on_the_account_is_one_transaction(pool: PgPool) {
+    let e = env(&pool, true).await;
+    let m = signed_in_as(&pool, MODERATOR, Role::Moderator).await;
+    script(
+        &e,
+        &json!({"$type": "app.bsky.actor.profile", "displayName": "a"}),
+    );
+    let post = TestSubject::public_post(AUTHOR, "3rsone");
+    let (a, _) = ReportFixture::new(&post).insert(&pool).await;
+    let (b, _) = ReportFixture::new(&post).insert(&pool).await;
+    let takedowns = || async {
+        sqlx::query_scalar::<_, i64>(
+            "SELECT count(*) FROM moderation_event WHERE action = 'modEventTakedown'",
+        )
+        .fetch_one(&pool)
+        .await
+        .unwrap()
+    };
+    let submit = |ids: Vec<i64>| {
+        let (e, m, uri) = (&e, &m, post.uri().unwrap());
+        async move {
+            let ids: Vec<String> = ids.iter().map(i64::to_string).collect();
+            let mut f = vec![
+                ("csrf", m.csrf.as_str()),
+                ("subject", uri.as_str()),
+                ("outcome", "account_takedown"),
+                ("reporter_note", "thanks"),
+            ];
+            f.extend(ids.iter().map(|i| ("report", i.as_str())));
+            e.post(crate::ui::resolve::SUBJECT_RESOLVE_PATH, m, &f)
+                .await
+        }
+    };
+    // Closed as soon as the event is written, before its reports are.
+    sqlx::query(&format!(
+        "CREATE FUNCTION test_race() RETURNS trigger LANGUAGE plpgsql AS $$
+         BEGIN UPDATE report SET status = 'closed' WHERE id = {a}; RETURN NEW; END $$"
+    ))
+    .execute(&pool)
+    .await
+    .unwrap();
+    sqlx::query(
+        "CREATE TRIGGER test_race AFTER INSERT ON moderation_event
+         FOR EACH ROW WHEN (NEW.action = 'modEventTakedown') EXECUTE FUNCTION test_race()",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+    let (s, _, body) = submit(vec![a, b]).await;
+    assert_eq!(s, 400, "{body}");
+    assert!(body.contains(&format!("Report IDs {a}")), "{body}");
+    assert_eq!(takedowns().await, 0, "the event went with it");
+    assert_eq!(
+        status_of(&pool, a).await,
+        "open",
+        "and the race's own write"
+    );
+    assert_eq!(status_of(&pool, b).await, "open");
+    sqlx::query("DROP TRIGGER test_race ON moderation_event")
+        .execute(&pool)
+        .await
+        .unwrap();
+    let (s, _, body) = submit(vec![a, b]).await;
+    assert_eq!(s, 303, "{body}");
+    assert_eq!(takedowns().await, 1);
+    for id in [a, b] {
+        assert_eq!(status_of(&pool, id).await, "closed");
+        let (note, linked): (Option<String>, bool) = sqlx::query_as(
+            "SELECT r.action_note, r.action_event_ids = ARRAY[e.id] FROM report r
+             JOIN moderation_event e ON e.action = 'modEventTakedown' WHERE r.id = $1",
+        )
+        .bind(id)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert_eq!((note.as_deref(), linked), (Some("thanks"), true));
+    }
+}

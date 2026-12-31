@@ -42,7 +42,7 @@
             },
             "audience": { "type": "string", "description": "A label event on an Umbrae labeler or an Umbrae layer only: the id (record key) of one of its audiences, which alone may see the labels created." },
             "subjectBlobCids": { "type": "array", "items": { "type": "string", "format": "cid" }, "description": "A record's label, takedown, mute or unmute: the blobs it covers, as on emitEvent." },
-            "reportAction": { "type": "unknown", "description": "As on tools.ozone.moderation.emitEvent: the reports this event resolves ({ids, note?} or {types} or {all}), closed linked to it. A moderation labeler only." },
+            "reportAction": { "type": "unknown", "description": "As on tools.ozone.moderation.emitEvent: the reports this event resolves, closed linked to it: at least one of ids, types, all or allOwned, with an optional note to the reporter. On an account event that closes reports, ids may name reports on the account's records, subjects or subjectTypes add other subjects of the account, and allOwned takes every report on it. A key it does not know is refused. A moderation labeler only." },
             "scheduling": { "type": "unknown", "description": "With a scheduleAction#takedown only: as tools.ozone.moderation.scheduleAction's scheduling (executeAt, or executeAfter with an optional executeUntil)." }
           }
         }

@@ -30,9 +30,8 @@
 //!    InvalidReasonType`); a non-empty `subjectBlobCids` only on a record's
 //!    label, takedown, mute or unmute; no U+0000 in any string; a
 //!    well-formed `modTool`; a hosting event's subject and fields
-//!    ([`crate::model::hosting::check`]); a well-formed `reportAction`
-//!    (ids, types or all; no U+0000 in its note), parsed with
-//!    the body;
+//!    ([`crate::model::hosting::check`]); a `reportAction` that is
+//!    well-formed and fits the event ([`crate::model::reports::action`]);
 //! 5. [`Intake::emit`] (a divert: [`Intake::emit_divert`]; a credential
 //!    revocation: [`Intake::emit_revocation`]): the label hold,
 //!    scope, the pre-check, the reads and the event transaction. It runs in
@@ -624,12 +623,12 @@ pub async fn admit_event<M, I, R, A, D>(
         &st.reasons.get(),
         &st.label_values.get(),
     )?;
-    // The `reportAction` shape check, with the value checks.
-    ev.report_action = raw_action
-        .as_ref()
-        .filter(|v| !v.is_null())
-        .map(crate::model::reports::action::parse)
-        .transpose()?;
+    // The `reportAction` checks, with the value checks.
+    if let Some(v) = raw_action.as_ref().filter(|v| !v.is_null()) {
+        let ra = crate::model::reports::action::parse(v, &ev)?;
+        ra.check(&ev, &st.app.chat_gate)?;
+        ev.report_action = Some(ra);
+    }
     Ok((ev, role))
 }
 
@@ -659,10 +658,10 @@ pub fn admit_parsed<M, I, R, A, D>(
         _ => (st.reasons.get(), st.label_values.get()),
     };
     check_values(ev, raw_cids, None, &reasons, &values)?;
-    // The `reportAction` shape check (the report detail's
-    // action form), as `admit_event` runs it.
+    // The `reportAction` checks (the report detail's action form), as
+    // `admit_event` runs them.
     if let Some(ra) = &ev.report_action {
-        ra.check()?;
+        ra.check(ev, &st.app.chat_gate)?;
     }
     Ok(())
 }

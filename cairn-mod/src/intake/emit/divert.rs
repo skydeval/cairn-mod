@@ -28,7 +28,8 @@
 //!    the intent row `recorded`. When its runs are spent, the answer is
 //!    `500` "the blobs were sent to the divert service; no event records
 //!    it" and `divert_sent_unrecorded` is logged; no takedown follows.
-//! 4. **The follow-up takedown**, `[DIVERT_SIDE_EFFECT]`, through the
+//! 4. **The follow-up takedown**, `[DIVERT_SIDE_EFFECT]`, with the caller's
+//!    `reportAction`, through the
 //!    takedown path from its prelude on (now with the taken-down check),
 //!    with step 1's reads, under a fresh recording budget. A refusal
 //!    answers as the takedown would (the divert stays recorded); a
@@ -61,8 +62,8 @@ pub fn divert_not_configured() -> XrpcError {
 }
 
 /// The follow-up takedown of divert `ev`: the caller's subject, actor and
-/// `modTool`, the diverted CIDs (checked against the covered set again
-/// under the per-URI lock), Ozone's comment.
+/// `modTool` and `reportAction`, the diverted CIDs (checked against the
+/// covered set again under the per-URI lock), Ozone's comment.
 fn follow_up(ev: &Event) -> Event {
     let mut td = Event::new(EventType::Takedown, ev.subject.clone(), &ev.created_by);
     td.labeler_id = ev.labeler_id;
@@ -70,6 +71,7 @@ fn follow_up(ev: &Event) -> Event {
     td.blob_cids.clone_from(&ev.blob_cids);
     td.mod_tool.clone_from(&ev.mod_tool);
     td.mod_tool_json.clone_from(&ev.mod_tool_json);
+    td.report_action.clone_from(&ev.report_action);
     td.comment = Some(DIVERT_SIDE_EFFECT.to_owned());
     td
 }
@@ -141,7 +143,13 @@ where
             ));
         }
         let did = ev.subject.did();
+        // The takedown closes the reports, so its prelude checks them before
+        // the uploads; the divert event itself touches none.
         let mut td = follow_up(ev);
+        let ev = &Event {
+            report_action: None,
+            ..ev.clone()
+        };
         check_umbrae(&td, None, self.config.prism.umbrae_posts)?;
 
         // 1. The follow-up's prelude, without the taken-down check, and the
@@ -245,7 +253,6 @@ where
             .record(&rec, Vec::new(), |mut tx: OrderedTx| async move {
                 let r: Result<Wrote, XrpcError> = async {
                     let w = write_event(&mut tx, dvr).await.map_err(event_error)?;
-                    report_action(&mut tx, dvr, w.event_id).await?;
                     Ok(Wrote {
                         event_id: w.event_id,
                         created_at: w.created_at,

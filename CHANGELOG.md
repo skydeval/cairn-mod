@@ -7,8 +7,23 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## Unreleased
 
+### Added
+
+- **An action on an account can close the reports on its posts and chats
+  too.** `reportAction` takes `allOwned`, `subjects` and `subjectTypes`, and
+  the ids of reports on the account's records, as Ozone's does. Before, cairn
+  ignored the first three, and refused the ids, so closing a post's report
+  with an account action failed in the stock Ozone UI. See
+  [Integrations](docs/integrations.md#closing-reports-with-an-action).
+- **A divert closes its reports** with the takedown that follows it. Before,
+  its `reportAction` did nothing.
+
 ### Changed
 
+- **In Resolve, an account outcome on a post's report happens all at once.**
+  If someone else closed one of the reports first, nothing is done and cairn
+  says so. Before, the account was acted on and the reports stayed open.
+- `reportAction` refuses a key it doesn't know, instead of ignoring it.
 - **Closing many reports at once is faster**, and holds up other moderation
   actions for less time.
 
