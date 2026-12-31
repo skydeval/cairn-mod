@@ -1,0 +1,31 @@
+{% extends "screen.html" %}
+{% block title %}search posts{% endblock %}
+{% block nav %}{% let current = "search" %}{% include "nav.html" %}{% endblock %}
+{% block banners %}{% include "status.html" %}{% endblock %}
+{% block eyebrow %}Moderation · Search posts{% endblock %}
+{% block content %}
+<h1>Search posts</h1>
+<form method="get" action="{{ SEARCH_PATH }}" class="filters" role="search" aria-label="Posts">
+<label>Words in public posts <input type="search" name="q" value="{{ q }}" maxlength="{{ crate::xrpc::appview_reads::MAX_SEARCH }}" required></label>
+<input type="hidden" name="sort" value="{% if latest %}latest{% else %}top{% endif %}">
+<button>Search</button>
+</form>
+{% if q.is_empty() %}<p class="empty">Type some words. Public posts only: kryphocron and Umbrae posts are never searched. For an account, use the search in the menu.</p>{% else %}
+<nav class="tabs" aria-label="Order">{% for t in tabs %}<a href="{{ t.0 }}"{% if t.2 %} aria-current="page"{% endif %}>{{ t.1 }}</a>{% endfor %}</nav>
+<section class="card network">
+<p class="muted">Read from the AppView just now. cairn keeps none of it.</p>
+{% if !note.is_empty() %}<p class="empty network-note" role="status">{{ note }}</p>{% else %}
+<form method="post" action="{{ ADD_PATH }}" hx-post="{{ ADD_PATH }}" class="people">
+<input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="back" value="{{ here }}">
+<ul class="people-list found-posts">{% for p in posts %}<li><input type="checkbox" name="subject" value="{{ p.uri }}" checked aria-label="Pick the post by {% if p.author.handle.is_empty() %}{{ p.author.did }}{% else %}{{ p.author.handle }}{% endif %}"> <div class="person">
+<p><a href="{{ crate::ui::nav::subject_href(p.author.did) }}"><bdi>{% if !p.author.name.is_empty() %}{{ p.author.name }}{% else if !p.author.handle.is_empty() %}{{ p.author.handle }}{% else %}{{ p.author.did }}{% endif %}</bdi></a>{% if !p.author.handle.is_empty() && !p.author.name.is_empty() %} <span class="muted"><bdi>@{{ p.author.handle }}</bdi></span>{% endif %}{% if !p.when.is_empty() %} <span class="muted">· {{ p.when }}</span>{% endif %}</p>
+{% if p.text.is_empty() %}<p class="muted">No text.</p>{% else %}<p class="post-text"><bdi>{{ p.text }}</bdi></p>{% endif %}
+{% if !p.media.is_empty() %}<p class="muted">With {{ p.media }}.</p>{% endif %}
+{% for a in p.alts %}<p class="alt"><span class="alt-badge">ALT</span> <bdi>{{ a }}</bdi></p>{% endfor %}
+<p><a href="{{ crate::ui::nav::subject_href(p.uri) }}">Open the post</a></p></div></li>{% endfor %}</ul>
+<button class="secondary" name="what" value="posts">Add the ticked posts to the workspace</button>
+<button class="secondary" name="what" value="authors">Add their authors</button>
+</form>{% endif %}
+{% if !next.is_empty() %}<p class="activity-more"><a class="next" href="{{ next }}">Next page</a></p>{% endif %}
+</section>{% endif %}
+{% endblock %}

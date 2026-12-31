@@ -742,10 +742,12 @@ fn load_hydration(mut s: Section, out: &mut Vec<SetAside>, rules: UrlRules<'_>) 
     let fallback_appview_url = s
         .opt_string_with("fallback_appview_url", out, |v| rules.https(v))
         .unwrap_or_else(|| NormalizedUrl::https(DEFAULT_FALLBACK_APPVIEW).expect("default"));
+    let search_appview_url = s.opt_string_with("search_appview_url", out, |v| rules.https(v));
     s.finish(out);
     HydrationConfig {
         appview_url,
         fallback_appview_url,
+        search_appview_url,
     }
 }
 

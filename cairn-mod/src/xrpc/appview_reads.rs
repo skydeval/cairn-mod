@@ -12,7 +12,10 @@
 //! followers and follows and a post's likes ([`profile`], [`people`]), as
 //! anyone signed out may, with no token at all.
 //!
-//! **Where.** Only the two `[hydration]` AppViews, `appview_url` then
+//! The post search screen asks its own AppView, `search_appview_url`, and no
+//! other ([`search_posts`]).
+//!
+//! **Where.** The rest ask only the two `[hydration]` AppViews, `appview_url` then
 //! `fallback_appview_url`, the second when the first gives no usable
 //! answer: a caller chooses the record, never the host. Each call is
 //! signed as the service, for the method and for the DID of the AppView it
@@ -52,7 +55,7 @@ use super::moderation::Params;
 use super::{AppState, caller, compat};
 use crate::auth::roles::{Permission, require};
 use crate::clients::appview::{
-    AppviewClient, GET_FOLLOWERS, GET_FOLLOWS, GET_LIKES, GET_PROFILE, SIGNED_LIMITS,
+    AppviewClient, GET_FOLLOWERS, GET_FOLLOWS, GET_LIKES, GET_PROFILE, SEARCH_POSTS, SIGNED_LIMITS,
 };
 use crate::clients::did::Freshness;
 use crate::clients::http::Answer;
@@ -270,14 +273,24 @@ async fn ask(
     r: Read<'_>,
     usable: impl Fn(&Value) -> bool,
 ) -> Result<Value, XrpcError> {
+    let h = &st.config.hydration;
+    let fallback = Some(&h.fallback_appview_url).filter(|f| h.appview_url.as_ref() != Some(*f));
+    ask_of(st, h.appview_url.iter().chain(fallback), r, usable).await
+}
+
+/// [`ask`], of the AppViews `urls`.
+async fn ask_of(
+    st: &AppState,
+    urls: impl Iterator<Item = &NormalizedUrl>,
+    r: Read<'_>,
+    usable: impl Fn(&Value) -> bool,
+) -> Result<Value, XrpcError> {
     let client = st.appview.as_ref().ok_or_else(|| {
         tracing::error!(event = "appview_client_missing");
         XrpcError::internal()
     })?;
-    let h = &st.config.hydration;
-    let fallback = Some(&h.fallback_appview_url).filter(|f| h.appview_url.as_ref() != Some(*f));
     let (mut refused, mut failed) = (None, false);
-    for url in h.appview_url.iter().chain(fallback) {
+    for url in urls {
         let host = url::Url::parse(url.as_str()).map_err(|_| XrpcError::internal())?;
         let did = match r.token {
             Token::None => String::new(),
@@ -610,19 +623,206 @@ pub async fn people(
         })
         .filter(|p| p["did"].as_str().is_some_and(|d| account(d).is_ok()))
         .take(PEOPLE_PAGE)
-        .map(|p| Person {
-            did: cut(p, "did", usize::MAX),
-            handle: Some(cut(p, "handle", 253))
-                .filter(|h| h != "handle.invalid")
-                .unwrap_or_default(),
-            name: cut(p, "displayName", 200),
-        })
+        .map(person)
         .collect();
-    let cursor = v["cursor"]
+    let cursor = next_cursor(&v);
+    Ok(People { people, cursor })
+}
+
+/// The account in the profile view `p`.
+fn person(p: &Value) -> Person {
+    Person {
+        did: cut(p, "did", usize::MAX),
+        handle: Some(cut(p, "handle", 253))
+            .filter(|h| h != "handle.invalid")
+            .unwrap_or_default(),
+        name: cut(p, "displayName", 200),
+    }
+}
+
+/// The next page's cursor in the answer `v`.
+fn next_cursor(v: &Value) -> Option<String> {
+    v["cursor"]
         .as_str()
         .filter(|c| !c.is_empty() && c.len() <= MAX_CURSOR)
-        .map(str::to_owned);
-    Ok(People { people, cursor })
+        .map(str::to_owned)
+}
+
+/// The posts one page of [`search_posts`] asks for.
+pub const SEARCH_PAGE: usize = 50;
+/// The longest search, in characters.
+pub const MAX_SEARCH: usize = 300;
+/// The longest text of a found post kept, in characters.
+const FOUND_TEXT: usize = 5000;
+
+/// The order of a search's posts.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Order {
+    /// The AppView's best first.
+    Top,
+    /// The newest first.
+    Latest,
+}
+
+impl Order {
+    /// Its `sort` value.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Top => "top",
+            Self::Latest => "latest",
+        }
+    }
+}
+
+/// A public post a search found, in the AppView's words.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct FoundPost {
+    /// Its address.
+    pub uri: String,
+    /// Who wrote it.
+    pub author: Person,
+    /// Its text, or empty.
+    pub text: String,
+    /// When it was written, in words, or empty.
+    pub when: String,
+    /// What is attached, in words, or empty.
+    pub media: String,
+    /// The alt texts of its media.
+    pub alts: Vec<String>,
+}
+
+/// One page of a search.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Found {
+    /// The posts, at most [`SEARCH_PAGE`].
+    pub posts: Vec<FoundPost>,
+    /// The next page's cursor.
+    pub cursor: Option<String>,
+}
+
+/// Whether `uri` is the address of a public post.
+#[must_use]
+pub fn is_public_post(uri: &str) -> bool {
+    asked(uri) == Asked::Public(POST.to_owned())
+}
+
+/// What is attached to the post `record`, in words.
+fn media_words(record: &Value) -> String {
+    let embed = &record["embed"];
+    let mut out: Vec<String> = Vec::new();
+    for e in [embed, &embed["media"]] {
+        let pictures = ["images", "items"]
+            .iter()
+            .filter_map(|k| e[*k].as_array())
+            .map(Vec::len)
+            .sum::<usize>();
+        match pictures {
+            0 => {}
+            1 => out.push("1 picture".to_owned()),
+            n => out.push(format!("{n} pictures")),
+        }
+        if e["video"].is_object() {
+            out.push("a video".to_owned());
+        }
+        if e["external"].is_object() {
+            out.push("a link card".to_owned());
+        }
+    }
+    if embed["record"].is_object() {
+        out.push("a quote".to_owned());
+    }
+    out.join(", ")
+}
+
+/// One page of the public posts matching `q`, from `[hydration]
+/// search_appview_url`. What the AppView answers beside public posts is left
+/// out.
+///
+/// # Errors
+///
+/// `400 InvalidRequest` for a search or a cursor of another shape, or one
+/// that names a kryphocron or Umbrae post, asked of nobody; `501
+/// MethodNotImplemented` without a source; the AppView's refusal; `502
+/// UpstreamFailure`.
+pub async fn search_posts(
+    st: &AppState,
+    q: &str,
+    order: Order,
+    cursor: Option<&str>,
+) -> Result<Found, XrpcError> {
+    let Some(source) = &st.config.hydration.search_appview_url else {
+        return Err(XrpcError::new(
+            StatusCode::NOT_IMPLEMENTED,
+            "MethodNotImplemented",
+            Some("no post search is set up"),
+        ));
+    };
+    if q.is_empty() || q.chars().count() > MAX_SEARCH || q.chars().any(char::is_control) {
+        return Err(XrpcError::invalid_request("the search is not usable"));
+    }
+    if guarded_words(q) {
+        return Err(XrpcError::invalid_request(
+            "a search can't name a kryphocron or Umbrae post",
+        ));
+    }
+    if cursor.is_some_and(|c| c.len() > MAX_CURSOR || c.chars().any(char::is_control)) {
+        return Err(XrpcError::invalid_request("cursor is not usable"));
+    }
+    let limit = SEARCH_PAGE.to_string();
+    let mut params = vec![
+        ("q", q),
+        ("sort", order.as_str()),
+        ("limit", limit.as_str()),
+    ];
+    params.extend(cursor.map(|c| ("cursor", c)));
+    let read = Read {
+        nsid: SEARCH_POSTS,
+        params: &params,
+        labelers: None,
+        token: Token::SignedThenNone,
+    };
+    let v = ask_of(st, std::iter::once(source), read, |v| v["posts"].is_array()).await?;
+    let posts = v["posts"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|p| {
+            // A public post, by the author the AppView names.
+            p["uri"].as_str().is_some_and(|u| {
+                is_public_post(u)
+                    && p["author"]["did"]
+                        .as_str()
+                        .is_some_and(|d| u.starts_with(&format!("at://{d}/")))
+            })
+        })
+        .take(SEARCH_PAGE)
+        .map(|p| FoundPost {
+            uri: cut(p, "uri", usize::MAX),
+            author: person(&p["author"]),
+            text: cut(&p["record"], "text", FOUND_TEXT),
+            when: crate::ui::preview::long_time(
+                p["record"]["createdAt"].as_str().unwrap_or_default(),
+            ),
+            media: media_words(&p["record"]),
+            alts: crate::ui::network::alts_of(&p["record"]),
+        })
+        .collect();
+    Ok(Found {
+        posts,
+        cursor: next_cursor(&v),
+    })
+}
+
+/// Whether `q` names a kryphocron or Umbrae post anywhere in it.
+fn guarded_words(q: &str) -> bool {
+    q.match_indices("at:").any(|(i, _)| {
+        let word = q[i..]
+            .split(|c: char| c.is_whitespace() || matches!(c, '"' | '\'' | ')' | ','))
+            .next()
+            .unwrap_or_default();
+        opened::is_guarded(word)
+    })
 }
 
 /// The caller's `atproto-accept-labelers`, joined as one header.

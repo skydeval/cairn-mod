@@ -455,6 +455,8 @@ pub struct HydrationConfig {
     pub appview_url: Option<NormalizedUrl>,
     /// The fallback appview. Default `https://api.bsky.app`.
     pub fallback_appview_url: NormalizedUrl,
+    /// The appview post search asks. None: no post search.
+    pub search_appview_url: Option<NormalizedUrl>,
 }
 
 /// One entry of `[snapshot] public_sources`.

@@ -305,7 +305,7 @@ fn strings(v: &Value) -> Vec<String> {
 }
 
 /// The alt texts in a post's embed, its pictures' and its video's.
-fn alts_of(record: &Value) -> Vec<String> {
+pub(crate) fn alts_of(record: &Value) -> Vec<String> {
     let embed = &record["embed"];
     let mut out = Vec::new();
     for e in [embed, &embed["media"]] {

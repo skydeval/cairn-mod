@@ -35,6 +35,10 @@ backup you made before upgrading. See
 - **The moment of a video a reporter pointed at** is shown with the report,
   with a button that plays the video from there. See
   [Moderating](docs/moderating.md#a-reported-moment-in-a-video).
+- **Search posts** by their words, and add what you find to the Workspace. Public
+  posts only. It is off until you name an AppView that allows it, with
+  `search_appview_url`. See
+  [Moderating](docs/moderating.md#searching-posts).
 - **Choose which reports close by default.** Configure → Report closing holds
   rules, shared with Ozone's UI, that fill in which reports a label, a takedown
   or its reversal closes, and which others close as no action. You can always

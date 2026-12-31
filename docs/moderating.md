@@ -292,6 +292,19 @@ Workspace. All are ticked at first.
 Kryphocron and Umbrae posts have none of these pages: cairn never sends the
 address of one to an AppView.
 
+#### Searching posts
+
+**Search posts**, in the menu, finds public posts by their words, best or newest
+first, 50 a page. Tick posts and add them, or their authors, to your Workspace.
+All are ticked at first. A post's pictures and videos are named, not shown: open
+the post to see them.
+
+- The menu shows it only when your operator has named an AppView for it
+  (`search_appview_url`, see [Running cairn](running.md)).
+- Your words go to that AppView. cairn keeps neither them nor what it finds.
+- Kryphocron and Umbrae posts are never searched, and a search that holds the
+  address of one is refused.
+
 **Media is blurred** until you press **Show media** on it. You can turn
 that off in Preferences. Avatars are never blurred.
 

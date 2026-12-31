@@ -116,6 +116,7 @@ fn defaults_round_trip() {
     assert_eq!(c.relays.verify_fetches_per_minute, 60);
     assert_eq!(c.retention.deleted_account_days, 90);
     assert_eq!(c.hydration.appview_url, None);
+    assert_eq!(c.hydration.search_appview_url, None, "no post search");
     assert_eq!(
         c.hydration.fallback_appview_url.as_str(),
         DEFAULT_FALLBACK_APPVIEW

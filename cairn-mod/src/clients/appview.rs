@@ -77,6 +77,8 @@ pub const GET_LIKES: &str = "app.bsky.feed.getLikes";
 pub const GET_AUTHOR_FEED: &str = "app.bsky.feed.getAuthorFeed";
 /// `app.bsky.feed.getPostThread` (the Thread lens).
 pub const GET_POST_THREAD: &str = "app.bsky.feed.getPostThread";
+/// `app.bsky.feed.searchPosts` (the post search screen).
+pub const SEARCH_POSTS: &str = "app.bsky.feed.searchPosts";
 /// `app.bsky.actor.searchActors` (a moderation service's repo search).
 pub const SEARCH_ACTORS: &str = "app.bsky.actor.searchActors";
 /// The posts above the asked one a thread read asks for.

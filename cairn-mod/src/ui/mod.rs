@@ -164,6 +164,7 @@ pub mod roles_tab;
 pub mod safelink;
 pub mod scheduled;
 pub mod screens;
+pub mod search;
 pub mod service;
 pub mod session;
 pub mod sort;
@@ -761,6 +762,8 @@ fn routes(state: UiState) -> Router {
         )
         .route(network::NETWORK_PATH, get(network::screen))
         .route(network::ADD_PATH, axum::routing::post(network::add))
+        .route(search::SEARCH_PATH, get(search::screen))
+        .route(search::ADD_PATH, axum::routing::post(search::add))
         .route(workspace::WORKSPACE_PATH, get(workspace::screen))
         .route(
             workspace::ADD_PATH,
@@ -1043,6 +1046,12 @@ fn routes(state: UiState) -> Router {
             }
         }))
         .layer(axum::middleware::from_fn(nav::scope))
+        .layer(axum::middleware::from_fn({
+            let offered = state.service.as_ref().is_some_and(|s| s.search_offered());
+            move |req: axum::extract::Request, next: axum::middleware::Next| {
+                search::scope(offered, req, next)
+            }
+        }))
         // The member's preferences, for `<html>` and the menu.
         .layer(axum::middleware::from_fn({
             let pool = state.pool.clone();
