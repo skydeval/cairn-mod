@@ -619,6 +619,47 @@ impl LabelFixture {
     }
 }
 
+/// `n` open reports of the default reason on `did`, each on a record of its
+/// own (or all on the account), written in one statement each for the
+/// events and the reports. Returns the report ids, ascending.
+pub async fn bulk_reports(pool: &PgPool, did: &str, n: i64, on_records: bool) -> Vec<i64> {
+    sqlx::query_scalar(
+        "WITH e AS (
+             INSERT INTO moderation_event
+                 (action, subject_type, subject_did, subject_record_path, subject_uri,
+                  subject_cid, report_type, created_by, created_at, chain_seq, prev_hash, hash,
+                  labeler_id)
+             SELECT 'modEventReport', CASE WHEN $3 THEN 'record' ELSE 'account' END, $1,
+                    CASE WHEN $3 THEN 'app.bsky.feed.post/bulk' || g ELSE '' END,
+                    CASE WHEN $3 THEN 'at://' || $1 || '/app.bsky.feed.post/bulk' || g END,
+                    CASE WHEN $3 THEN 'bafybulk' || g END,
+                    'tools.ozone.report.defs#reasonMisleadingSpam',
+                    'did:plc:bulkreporterzaaaaaaaaaaa', clock_timestamp(), s.top + g,
+                    decode(repeat('00', 32), 'hex'), decode(repeat('00', 32), 'hex'), 1
+             FROM generate_series(1, $2::bigint) g,
+                  (SELECT greatest(
+                       (SELECT coalesce(max(chain_seq), 0) FROM moderation_event),
+                       (SELECT coalesce(max(chain_seq), 0) FROM kryphocron_view)) AS top) s
+             RETURNING id, subject_record_path, report_type, created_by, created_at
+         ), r AS (
+             INSERT INTO report
+                 (event_id, queue_id, is_muted, status, report_type, did, record_path,
+                  reporter_did, created_at, updated_at)
+             SELECT id, -1, false, 'open', report_type, $1, subject_record_path, created_by,
+                    created_at, created_at
+             FROM e ORDER BY id
+             RETURNING id
+         )
+         SELECT id FROM r ORDER BY id",
+    )
+    .bind(did)
+    .bind(n)
+    .bind(on_records)
+    .fetch_all(pool)
+    .await
+    .expect("insert bulk reports")
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

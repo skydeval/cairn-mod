@@ -10,6 +10,7 @@
 //! - [`activity_metadata`], [`manual_activity_meta`], [`linked_activity_meta`]:
 //!   the lifecycle-key filter and the meta builders.
 //! - [`check_caller_meta`] and [`check_no_nul`]: the input bounds.
+//! - [`closing`]: which reports an action closes, and the writer.
 //! - [`router`]: the queue router's batch, the one part with
 //!   I/O.
 //!
@@ -19,6 +20,7 @@
 mod tests;
 
 pub mod action;
+pub mod closing;
 pub mod router;
 pub mod store;
 

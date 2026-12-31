@@ -244,6 +244,12 @@ pub fn record_report_sql(alias: &str) -> String {
     format!("{}record_path <> ''", dot(alias))
 }
 
+/// The reports of Umbrae records: their stored path is the record's whole
+/// Umbrae URI.
+pub fn umbrae_report_sql(alias: &str) -> String {
+    super::umbrae_uri_sql(&format!("{}record_path", dot(alias)))
+}
+
 /// `queryReports`' `message` filter.
 pub fn message_report_sql(alias: &str) -> String {
     let a = dot(alias);

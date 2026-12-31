@@ -132,6 +132,26 @@ pub async fn started_in(conn: &mut PgConnection, now: DateTime<Utc>) -> Result<b
         .await
 }
 
+/// The start time, when one is set: one read for a caller that tests many
+/// times against it ([`reached`]).
+///
+/// # Errors
+///
+/// A database error.
+pub async fn start_in(conn: &mut PgConnection) -> Result<Option<DateTime<Utc>>, sqlx::Error> {
+    sqlx::query_scalar(
+        "SELECT max((value #>> '{}')::timestamptz) FROM service_state WHERE key = $1",
+    )
+    .bind(START_KEY)
+    .fetch_one(conn)
+    .await
+}
+
+/// Whether `t` is at or after `start` ([`start_in`]'s answer).
+pub fn reached(start: Option<DateTime<Utc>>, t: DateTime<Utc>) -> bool {
+    start.is_none_or(|s| t >= s)
+}
+
 /// `403 NotAppealable`: an appeal before the inbox has started (Ozone's
 /// refusal).
 pub fn not_started() -> XrpcError {
@@ -177,11 +197,15 @@ mod tests {
         let mut c = pool.acquire().await.unwrap();
         assert!(!started_in(&mut c, now).await.unwrap());
         assert!(started_in(&mut c, now + TimeDelta::hours(2)).await.unwrap());
+        let start = start_in(&mut c).await.unwrap();
+        assert!(!reached(start, now));
+        assert!(reached(start, now + TimeDelta::hours(2)));
         let v = crate::xrpc::inbox::notifications::list(&pool, &[1], did, &p)
             .await
             .unwrap();
         assert_eq!(listed(v), 0, "made before the start");
         publish(&pool, None).await.unwrap();
         assert!(started_in(&mut c, now).await.unwrap());
+        assert!(reached(start_in(&mut c).await.unwrap(), now));
     }
 }

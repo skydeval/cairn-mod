@@ -99,6 +99,96 @@ impl Subscriber for Pin {
     fn exit(&self, _: &Id) {}
 }
 
+/// The statements sqlx runs on the current thread, and the named events
+/// among them: enough to count and time a part of a transaction that marks
+/// its own start and end in the log.
+#[derive(Clone, Default)]
+pub struct Statements(Arc<Mutex<Vec<(std::time::Instant, String)>>>);
+
+/// What a statement is recorded as.
+const STATEMENT: &str = "sqlx";
+
+impl Statements {
+    /// Record this thread's statements until the guard drops.
+    pub fn install(&self) -> DefaultGuard {
+        pin_interest();
+        tracing::subscriber::set_default(self.clone())
+    }
+
+    /// Of each stretch between a `from` event and the next `to` event: how
+    /// many statements ran in it and how long it took.
+    pub fn between(&self, from: &str, to: &str) -> Vec<(usize, std::time::Duration)> {
+        let mut out = Vec::new();
+        let mut open: Option<(std::time::Instant, usize)> = None;
+        for (at, what) in self.0.lock().unwrap().iter() {
+            if what == from {
+                open = Some((*at, 0));
+            } else if what == to {
+                if let Some((start, n)) = open.take() {
+                    out.push((n, *at - start));
+                }
+            } else if what == STATEMENT
+                && let Some((_, n)) = &mut open
+            {
+                *n += 1;
+            }
+        }
+        out
+    }
+}
+
+/// An event's `event` field.
+#[derive(Default)]
+struct EventName(Option<String>);
+
+impl tracing::field::Visit for EventName {
+    fn record_str(&mut self, field: &tracing::field::Field, value: &str) {
+        if field.name() == "event" {
+            self.0 = Some(value.to_owned());
+        }
+    }
+    fn record_debug(&mut self, _: &tracing::field::Field, _: &dyn std::fmt::Debug) {}
+}
+
+impl Subscriber for Statements {
+    fn register_callsite(&self, _: &'static Metadata<'static>) -> Interest {
+        Interest::sometimes()
+    }
+    fn enabled(&self, m: &Metadata<'_>) -> bool {
+        m.target() == "sqlx::query" || m.target().starts_with("cairn_mod")
+    }
+    fn new_span(&self, _: &Attributes<'_>) -> Id {
+        Id::from_u64(1)
+    }
+    fn record(&self, _: &Id, _: &Record<'_>) {}
+    fn record_follows_from(&self, _: &Id, _: &Id) {}
+    fn event(&self, e: &Event<'_>) {
+        let what = if e.metadata().target() == "sqlx::query" {
+            STATEMENT.to_owned()
+        } else {
+            let mut name = EventName::default();
+            e.record(&mut name);
+            match name.0 {
+                Some(n) => n,
+                None => return,
+            }
+        };
+        self.0
+            .lock()
+            .unwrap()
+            .push((std::time::Instant::now(), what));
+    }
+    fn enter(&self, _: &Id) {}
+    fn exit(&self, _: &Id) {}
+}
+
+/// Write a measurement to the test run's log, past the harness's capture of
+/// a passing test's output.
+pub fn measured(line: &str) {
+    use std::io::Write as _;
+    let _ = writeln!(std::io::stderr(), "measured: {line}");
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

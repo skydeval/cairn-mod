@@ -34,10 +34,10 @@ use super::reads::triage_member;
 use crate::db::OrderedTx;
 use crate::error::{Error, XrpcError};
 use crate::intake::tx_error;
-use crate::model::reports::store::{BULK_ELIGIBLE, NewActivity, apply_transition, insert_activity};
+use crate::model::events::APPEAL_REASONS;
+use crate::model::reports::closing::{self, ActionNote, Among, Link, Part, Scope, Target};
 use crate::model::reports::{
-    ActivityType, ReportAction, ReportStatus, check_caller_meta, check_no_nul,
-    manual_activity_meta, transition,
+    ActivityType, ReportAction, check_caller_meta, check_no_nul, manual_activity_meta,
 };
 use crate::xrpc::AppState;
 use crate::xrpc::input::{DEFAULT_JSON_LIMIT, read_json};
@@ -46,7 +46,7 @@ use crate::xrpc::input::{DEFAULT_JSON_LIMIT, read_json};
 pub const CLOSE_REPORTS: &str = "tools.ozone.report.closeReports";
 
 /// The most reports one batch closes.
-pub const BATCH: i64 = 500;
+pub const BATCH: i64 = closing::BATCH as i64;
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -132,105 +132,58 @@ pub fn parse_request(body: &[u8]) -> Result<CloseRequest, XrpcError> {
     })
 }
 
-/// The SQL scope of `req` on `report r` in labeler `labeler_id`'s case space:
-/// the subject's report key, or every report of the DID with
-/// `includeAllOwned`.
-fn candidates(
-    labeler_id: i64,
-    req: &CloseRequest,
-    after: i64,
-) -> sqlx::QueryBuilder<'static, sqlx::Postgres> {
-    let mut qb = sqlx::QueryBuilder::new("SELECT r.id FROM report r WHERE r.labeler_id = ");
-    qb.push_bind(labeler_id);
-    if req.include_all_owned {
-        qb.push(" AND r.did = ").push_bind(req.key.did().to_owned());
-    } else {
-        qb.push(" AND ");
-        req.key.push_where(&mut qb, "r");
+impl CloseRequest {
+    /// The reports `self` reaches in labeler `labeler_id`'s case space.
+    fn target(&self, labeler_id: i64) -> Target {
+        let scope = if self.include_all_owned {
+            Scope::AllOwned
+        } else {
+            Scope::Exact(self.key.clone())
+        };
+        Target {
+            types: self.report_types.clone(),
+            all: self.report_types.is_empty(),
+            excluded_types: self.excluded_report_types.clone(),
+            ..Target::new(labeler_id, self.key.did(), scope)
+        }
     }
-    qb.push(format!(" AND {BULK_ELIGIBLE}"));
-    if !req.report_types.is_empty() {
-        qb.push(" AND r.report_type = ANY(")
-            .push_bind(req.report_types.clone())
-            .push(")");
-    }
-    if !req.excluded_report_types.is_empty() {
-        qb.push(" AND NOT (r.report_type = ANY(")
-            .push_bind(req.excluded_report_types.clone())
-            .push("))");
-    }
-    qb.push(" AND r.id > ")
-        .push_bind(after)
-        .push(" ORDER BY r.id LIMIT ")
-        .push_bind(BATCH);
-    qb
 }
 
 /// One batch: the ids it closed and the highest id it examined (`None`
 /// when there was nothing left).
 async fn batch(
     pool: &sqlx::PgPool,
-    labeler_id: i64,
-    req: &CloseRequest,
+    target: &Target,
     after: i64,
-    created_by: &str,
+    part: &Part<'_>,
 ) -> Result<Option<(Vec<i64>, i64)>, XrpcError> {
     let db = |e: sqlx::Error| Error::from(e).to_xrpc();
     let mut tx = OrderedTx::begin(pool).await.map_err(db)?;
     let r = async {
-        let ids: Vec<i64> = candidates(labeler_id, req, after)
-            .build_query_scalar()
-            .fetch_all(tx.conn())
-            .await
-            .map_err(db)?;
+        let page = Among::After {
+            id: after,
+            limit: BATCH,
+        };
+        let ids = closing::ids_of(
+            &closing::matching(tx.conn(), target, page)
+                .await
+                .map_err(db)?,
+        );
         let Some(&last) = ids.last() else {
             return Ok(None);
         };
         tx.lock_report_rows(&ids).await.map_err(tx_error)?;
         // Re-check under the lock: another writer may have closed, claimed
         // or escalated one since the read.
-        let locked: Vec<(i64, String, String)> = {
-            let mut qb = sqlx::QueryBuilder::new(
-                "SELECT r.id, r.status, r.report_type FROM report r WHERE r.id = ANY(",
-            );
-            qb.push_bind(ids.clone())
-                .push(format!(") AND {BULK_ELIGIBLE} ORDER BY r.id"));
-            qb.build_query_as().fetch_all(tx.conn()).await.map_err(db)?
-        };
-        let now = tx.report_now().await.map_err(db)?;
-        let mut closed = Vec::new();
-        for (id, status, report_type) in locked {
-            let from = ReportStatus::parse(&status).unwrap_or(ReportStatus::Open);
-            let Ok(Some(t)) = transition(from, ReportAction::Activity(ActivityType::Close)) else {
-                continue;
-            };
-            apply_transition(tx.conn(), id, &t, now, false)
-                .await
-                .map_err(db)?;
-            insert_activity(
-                tx.conn(),
-                &NewActivity {
-                    report_id: id,
-                    activity: ActivityType::Close,
-                    previous_status: Some(t.from),
-                    internal_note: req.internal_note.as_deref(),
-                    public_note: None,
-                    meta: manual_activity_meta(
-                        ActivityType::Close,
-                        req.meta.as_ref(),
-                        &report_type,
-                    ),
-                    is_automated: req.is_automated,
-                    created_by,
-                    created_at: now,
-                },
-            )
+        let locked = closing::matching(tx.conn(), target, Among::Ids(&ids))
             .await
             .map_err(db)?;
-            // The reporter's notification for this close was written with
-            // its activity, in this batch's transaction.
-            closed.push(id);
-        }
+        let now = tx.report_now().await.map_err(db)?;
+        // Each reporter's notification is written with the close's activity,
+        // in this batch's transaction.
+        let closed = closing::write(tx.conn(), &locked, part, now)
+            .await
+            .map_err(db)?;
         Ok(Some((closed, last)))
     }
     .await;
@@ -258,9 +211,22 @@ pub async fn close_reports_as(
     req: &CloseRequest,
     created_by: &str,
 ) -> Result<Vec<i64>, XrpcError> {
+    let target = req.target(labeler_id);
+    let meta = |reason| manual_activity_meta(ActivityType::Close, req.meta.as_ref(), reason);
+    let part = Part {
+        action: ReportAction::Activity(ActivityType::Close),
+        link: Link::None,
+        action_note: ActionNote::Keep,
+        internal_note: req.internal_note.as_deref(),
+        public_note: None,
+        meta: meta(""),
+        appeal_meta: meta(APPEAL_REASONS[0]),
+        is_automated: req.is_automated,
+        created_by,
+    };
     let mut all = Vec::new();
     let mut after = 0;
-    while let Some((closed, last)) = batch(pool, labeler_id, req, after, created_by).await? {
+    while let Some((closed, last)) = batch(pool, &target, after, &part).await? {
         all.extend(closed);
         after = last;
     }

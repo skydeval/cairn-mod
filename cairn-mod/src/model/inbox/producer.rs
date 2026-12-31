@@ -20,7 +20,7 @@
 //! escalate, comment, tag, mute on a record, resolveAppeal and report
 //! events write none.
 //!
-//! **Report-activity producer** ([`after_activity`]), after every
+//! **Report-activity producer** ([`after_activities`]), after every
 //! `closeActivity` and `reopenActivity` the report layer writes, in the same transaction.
 //! Escalation, routing, claims, queue moves and notes write none.
 //!
@@ -34,6 +34,9 @@
 
 #![deny(clippy::wildcard_enum_match_arm)]
 
+use std::collections::BTreeMap;
+use std::collections::btree_map::Entry;
+
 use chrono::{DateTime, Utc};
 use serde_json::{Value, json};
 use sqlx::PgConnection;
@@ -41,7 +44,7 @@ use sqlx::PgConnection;
 use super::action::{action_type, reason_for};
 use super::appeal::{Ticket, outcome_of};
 use super::standing::{Standing, standing};
-use super::store::{NewNotification, insert_notification};
+use super::store::{NewNotification, insert_notification, insert_notifications};
 use crate::model::events::{Event, EventType};
 use crate::model::labeler::umbrae_gate;
 use crate::model::reports::is_appeal;
@@ -201,7 +204,6 @@ struct ActivityReport {
     updated_at: DateTime<Utc>,
     closed_at: Option<DateTime<Utc>>,
     action_event_ids: Option<Vec<i64>>,
-    action: String,
     created_by: String,
     subject_did: String,
     subject_type: SubjectType,
@@ -209,12 +211,37 @@ struct ActivityReport {
     subject_cid: Option<String>,
 }
 
-/// The report-activity producer, after a
-/// `closeActivity` or `reopenActivity` row `activity` is written, in the
-/// same transaction. Every report-layer path (`createActivity`, each `closeReports`
-/// batch, `reportAction` inside its event transaction) inserts its
-/// activities through [`crate::model::reports::store::insert_activity`],
-/// which calls this:
+/// [`after_activities`] for one activity.
+///
+/// # Errors
+///
+/// As [`after_activities`].
+pub async fn after_activity(
+    conn: &mut PgConnection,
+    activity: &ActivityRow,
+) -> Result<usize, sqlx::Error> {
+    after_activities(conn, std::slice::from_ref(activity)).await
+}
+
+/// A change its report's reporter may be told of.
+struct Notice<'a> {
+    /// The report.
+    report_id: i64,
+    /// The activity that is the notification's source.
+    activity_id: i64,
+    /// Closed, or else reopened.
+    close: bool,
+    /// The activity's `meta`.
+    meta: Option<&'a Value>,
+    /// When it took effect: the notification's time.
+    at: DateTime<Utc>,
+}
+
+/// The report-activity producer, after the rows `activities` are written, in
+/// the same transaction. Every report-layer path writes its activities
+/// through [`crate::model::reports::store::insert_activity`] (one) or
+/// [`crate::model::reports::closing::write`] (many), which call this. For
+/// each `closeActivity` or `reopenActivity`:
 ///
 /// - a non-appeal report: `reportResolved` (close) or `reportReopened`
 ///   (reopen) to the report event's `created_by`, `reportRef {reportId,
@@ -227,75 +254,124 @@ struct ActivityReport {
 ///   activity's. Only reports whose source event is a
 ///   `modEventReport`. No note text is read.
 ///
-/// Returns how many notifications were written.
+/// The statements do not grow with the activities, but for an appeal's own
+/// reads. Returns how many notifications were written.
 ///
 /// # Errors
 ///
 /// A database error, which fails the transaction.
-pub async fn after_activity(
+pub async fn after_activities(
     conn: &mut PgConnection,
-    activity: &ActivityRow,
+    activities: &[ActivityRow],
 ) -> Result<usize, sqlx::Error> {
-    let close = match activity.activity_type.as_str() {
-        "closeActivity" => true,
-        "reopenActivity" => false,
-        _ => return Ok(0),
-    };
-    let r: Option<ActivityReport> = sqlx::query_as(
+    let notices: Vec<Notice<'_>> = activities
+        .iter()
+        .filter_map(|a| {
+            let close = match a.activity_type.as_str() {
+                "closeActivity" => true,
+                "reopenActivity" => false,
+                _ => return None,
+            };
+            Some(Notice {
+                report_id: a.report_id,
+                activity_id: a.id,
+                close,
+                meta: a.meta.as_ref(),
+                at: a.created_at,
+            })
+        })
+        .collect();
+    notify_reporters(conn, &notices).await
+}
+
+/// The rules and the insert of [`after_activities`].
+async fn notify_reporters(
+    conn: &mut PgConnection,
+    notices: &[Notice<'_>],
+) -> Result<usize, sqlx::Error> {
+    if notices.is_empty() {
+        return Ok(0);
+    }
+    let ids: Vec<i64> = notices.iter().map(|n| n.report_id).collect();
+    let reports: BTreeMap<i64, ActivityReport> = sqlx::query_as::<_, ActivityReport>(
         "SELECT r.id, r.labeler_id, r.event_id, r.status, r.report_type, r.created_at, r.updated_at,
-                r.closed_at, r.action_event_ids, e.action, e.created_by, e.subject_did,
+                r.closed_at, r.action_event_ids, e.created_by, e.subject_did,
                 e.subject_type, e.subject_uri, e.subject_cid
          FROM report r JOIN moderation_event e ON e.id = r.event_id
-         WHERE r.id = $1",
+         WHERE r.id = ANY($1) AND e.action = 'modEventReport'",
     )
-    .bind(activity.report_id)
-    .fetch_optional(&mut *conn)
-    .await?;
-    let Some(r) = r.filter(|r| r.action == "modEventReport") else {
-        return Ok(0);
-    };
+    .bind(&ids)
+    .fetch_all(&mut *conn)
+    .await?
+    .into_iter()
+    .map(|r| (r.id, r))
+    .collect();
     // A report to an Umbrae labeler notifies no one: its reporter follows it
     // through the direct report list instead.
-    if umbrae_gate::umbrae_id_of(conn, r.labeler_id)
-        .await?
-        .is_some()
-    {
-        return Ok(0);
-    }
-    // Nothing before the inbox has started, and nothing of a report filed
-    // before it.
-    if !super::start::started_in(conn, activity.created_at).await?
-        || !super::start::started_in(conn, r.created_at).await?
-    {
-        return Ok(0);
-    }
-    // With a start set, an appeal notifies only when its subject has a
-    // public action (not a reversal) from after the start.
-    if is_appeal(&r.report_type) {
-        let after_start: bool = sqlx::query_scalar(&format!(
-            "SELECT NOT EXISTS (SELECT 1 FROM service_state WHERE key = $1)
-                 OR EXISTS (SELECT 1 FROM moderation_event a
-                            WHERE a.subject_did = $2 AND a.subject_type IN ('account', 'record')
-                              AND a.action IN {} AND a.action <> 'modEventReverseTakedown'
-                              AND a.created_at >= {}
-                              AND coalesce(a.subject_uri, a.subject_did) = $3)",
-            super::action::PUBLIC_EVENTS_SQL,
-            super::start::START_SQL
-        ))
-        .bind(super::start::START_KEY)
-        .bind(&r.subject_did)
-        .bind(r.subject_uri.as_deref().unwrap_or(&r.subject_did))
-        .fetch_one(&mut *conn)
-        .await?;
-        if !after_start {
-            return Ok(0);
+    let mut umbrae: BTreeMap<i64, bool> = BTreeMap::new();
+    for labeler_id in reports.values().map(|r| r.labeler_id) {
+        if let Entry::Vacant(e) = umbrae.entry(labeler_id) {
+            e.insert(umbrae_gate::umbrae_id_of(conn, labeler_id).await?.is_some());
         }
     }
+    let start = super::start::start_in(conn).await?;
+    let mut out = Vec::new();
+    for n in notices {
+        let Some(r) = reports.get(&n.report_id) else {
+            continue;
+        };
+        if umbrae.get(&r.labeler_id) != Some(&false) {
+            continue;
+        }
+        // Nothing before the inbox has started, and nothing of a report
+        // filed before it.
+        if !super::start::reached(start, n.at) || !super::start::reached(start, r.created_at) {
+            continue;
+        }
+        // With a start set, an appeal notifies only when its subject has a
+        // public action (not a reversal) from after the start.
+        if start.is_some() && is_appeal(&r.report_type) && !acted_after_start(conn, r).await? {
+            continue;
+        }
+        if let Some(new) = notification(conn, r, n).await? {
+            out.push(new);
+        }
+    }
+    insert_notifications(conn, &out).await
+}
+
+/// Whether the subject of `r` has a public action (not a reversal) from
+/// after the inbox's start.
+async fn acted_after_start(
+    conn: &mut PgConnection,
+    r: &ActivityReport,
+) -> Result<bool, sqlx::Error> {
+    sqlx::query_scalar(&format!(
+        "SELECT EXISTS (SELECT 1 FROM moderation_event a
+                        WHERE a.subject_did = $1 AND a.subject_type IN ('account', 'record')
+                          AND a.action IN {} AND a.action <> 'modEventReverseTakedown'
+                          AND a.created_at >= {}
+                          AND coalesce(a.subject_uri, a.subject_did) = $2)",
+        super::action::PUBLIC_EVENTS_SQL,
+        super::start::START_SQL
+    ))
+    .bind(&r.subject_did)
+    .bind(r.subject_uri.as_deref().unwrap_or(&r.subject_did))
+    .fetch_one(&mut *conn)
+    .await
+}
+
+/// The notification `n` gives the reporter of `r`, if any.
+async fn notification<'r>(
+    conn: &mut PgConnection,
+    r: &'r ActivityReport,
+    n: &Notice<'_>,
+) -> Result<Option<NewNotification<'r>>, sqlx::Error> {
     // A chat report notifies nothing, as Ozone's report-activity producer
     // takes account and record subjects only.
     match r.subject_type {
         SubjectType::Account | SubjectType::Record => {}
-        SubjectType::Message | SubjectType::Convo => return Ok(0),
+        SubjectType::Message | SubjectType::Convo => return Ok(None),
     }
     let subject = match &r.subject_uri {
         Some(uri) => json!({
@@ -306,8 +382,8 @@ pub async fn after_activity(
         None => json!({"$type": "com.atproto.admin.defs#repoRef", "did": r.subject_did}),
     };
     let (reason, section, target) = if is_appeal(&r.report_type) {
-        if !close {
-            return Ok(0);
+        if !n.close {
+            return Ok(None);
         }
         let ticket = Ticket {
             id: r.id,
@@ -319,12 +395,12 @@ pub async fn after_activity(
             action_event_ids: r.action_event_ids.clone(),
         };
         let mut target = json!({"$type": SUBJECT_REF, "subject": subject});
-        if let Some(o) = outcome_of(conn, &ticket, activity.meta.as_ref()).await? {
+        if let Some(o) = outcome_of(conn, &ticket, n.meta).await? {
             target["appealOutcome"] = o.as_str().into();
         }
         ("appealResolved", Section::Subjects, target)
     } else {
-        let (reason, status) = if close {
+        let (reason, status) = if n.close {
             ("reportResolved", "resolved")
         } else {
             ("reportReopened", "pending")
@@ -337,16 +413,15 @@ pub async fn after_activity(
         });
         (reason, Section::Reports, target)
     };
-    let n = NewNotification {
+    Ok(Some(NewNotification {
         labeler_id: r.labeler_id,
         recipient: &r.created_by,
         reason,
         section,
         target,
-        source_key: format!("report-activity:{}:{reason}", activity.id),
-        created_at: activity.created_at,
-    };
-    Ok(usize::from(insert_notification(conn, &n).await?))
+        source_key: format!("report-activity:{}:{reason}", n.activity_id),
+        created_at: n.at,
+    }))
 }
 
 #[cfg(test)]

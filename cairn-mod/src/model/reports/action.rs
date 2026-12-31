@@ -17,7 +17,7 @@
 //!   the event id appended to `action_event_ids`, `action_note` set (null
 //!   without a `note`), the status columns, and one activity with the linked
 //!   meta, all stamped with the report clock (never earlier than the
-//!   event's `created_at`).
+//!   event's `created_at`). [`super::closing`] writes them.
 //!
 //! **Which reports**: exactly the event's subject (an account event reaches
 //! only account-level reports). When the event *closes*, the union of the
@@ -29,7 +29,8 @@
 use serde_json::{Map, Value};
 use sqlx::{PgConnection, Postgres, QueryBuilder};
 
-use super::store::{BULK_ELIGIBLE, NewActivity, apply_transition, insert_activity};
+use super::closing::{self, ActionNote, Among, Link, Part, ROW_COLUMNS, Row, Scope, Target, Timed};
+use super::store::{NewActivity, apply_transition, insert_activity};
 use super::{
     ModToolRef, ReportAction, ReportStatus, check_no_nul, event_target, linked_activity_meta,
     transition,
@@ -84,41 +85,36 @@ fn closes(ev: &Event) -> bool {
     event_target(ev.kind).is_some_and(|(s, _)| s == ReportStatus::Closed)
 }
 
-/// The matching reports of `ev`'s subject in `ev`'s labeler's case space
-/// (another labeler's report ids match nothing) for `spec`,
-/// `(id, status)` by ascending id; within `within` when given.
+/// The reports of `ev`'s subject in `ev`'s labeler's case space (another
+/// labeler's report ids match nothing) that `spec` reaches, by ascending id.
 async fn matching(
     conn: &mut PgConnection,
     ev: &Event,
     spec: &ReportActionSpec,
-    within: Option<&[i64]>,
-) -> Result<Vec<(i64, String, String)>, sqlx::Error> {
-    let mut qb: QueryBuilder<Postgres> = QueryBuilder::new(
-        "SELECT r.id, r.status, r.report_type FROM report r WHERE r.labeler_id = ",
-    );
+    among: Among<'_>,
+) -> Result<Vec<Row>, sqlx::Error> {
+    if closes(ev) {
+        let target = Target {
+            ids: spec.ids.clone(),
+            types: spec.types.clone(),
+            all: spec.all,
+            ..Target::new(
+                ev.labeler_id,
+                ev.subject.did(),
+                Scope::Exact(ev.subject.report_key()),
+            )
+        };
+        return closing::matching(conn, &target, among).await;
+    }
+    let mut qb: QueryBuilder<Postgres> = QueryBuilder::new(format!(
+        "SELECT {ROW_COLUMNS} FROM report r WHERE r.labeler_id = "
+    ));
     // The subject's reports by its kind (a message's under its convo id,
     // a conversation's without a message, the account's by the account key).
     qb.push_bind(ev.labeler_id).push(" AND ");
     ev.subject.report_key().push_where(&mut qb, "r");
     qb.push(" AND r.status <> 'closed'");
-    if closes(ev) {
-        qb.push(" AND (false");
-        if !spec.ids.is_empty() {
-            qb.push(" OR r.id = ANY(")
-                .push_bind(spec.ids.clone())
-                .push(")");
-        }
-        if spec.all || !spec.types.is_empty() {
-            qb.push(format!(" OR ({BULK_ELIGIBLE}"));
-            if !spec.all {
-                qb.push(" AND r.report_type = ANY(")
-                    .push_bind(spec.types.clone())
-                    .push(")");
-            }
-            qb.push(")");
-        }
-        qb.push(")");
-    } else if !spec.all {
+    if !spec.all {
         if spec.ids.is_empty() {
             qb.push(" AND r.report_type = ANY(")
                 .push_bind(spec.types.clone())
@@ -129,15 +125,12 @@ async fn matching(
                 .push(")");
         }
     }
-    if let Some(w) = within {
-        qb.push(" AND r.id = ANY(").push_bind(w.to_vec()).push(")");
-    }
-    qb.push(" ORDER BY r.id");
+    closing::push_among(&mut qb, among);
     qb.build_query_as().fetch_all(conn).await
 }
 
 /// The `ids` check over the matched reports.
-fn check_ids(spec: &ReportActionSpec, matched: &[(i64, String, String)]) -> Result<(), XrpcError> {
+fn check_ids(spec: &ReportActionSpec, matched: &[Row]) -> Result<(), XrpcError> {
     if spec.ids.is_empty() {
         return Ok(());
     }
@@ -150,7 +143,7 @@ fn check_ids(spec: &ReportActionSpec, matched: &[(i64, String, String)]) -> Resu
         .ids
         .iter()
         .copied()
-        .filter(|id| !matched.iter().any(|(m, _, _)| m == id))
+        .filter(|id| !matched.iter().any(|m| m.id == *id))
         .collect();
     missing.sort_unstable();
     missing.dedup();
@@ -278,7 +271,7 @@ pub async fn precheck(pool: &sqlx::PgPool, ev: &Event) -> Result<(), XrpcError> 
         return Ok(());
     }
     let mut c = pool.acquire().await.map_err(db)?;
-    let matched = matching(&mut c, ev, spec, None).await.map_err(db)?;
+    let matched = matching(&mut c, ev, spec, Among::Any).await.map_err(db)?;
     check_ids(spec, &matched)
 }
 
@@ -301,21 +294,24 @@ pub async fn apply(tx: &mut OrderedTx, ev: &Event, event_id: i64) -> Result<usiz
     if ev.kind == crate::model::events::EventType::Email {
         return apply_email(tx, ev, spec, event_id).await;
     }
-    let candidates: Vec<i64> = matching(tx.conn(), ev, spec, None)
-        .await
-        .map_err(db)?
-        .into_iter()
-        .map(|(id, _, _)| id)
-        .collect();
+    let timed = Timed::start();
+    let candidates = closing::ids_of(
+        &matching(tx.conn(), ev, spec, Among::Any)
+            .await
+            .map_err(db)?,
+    );
     tx.lock_report_rows(&candidates)
         .await
         .map_err(crate::intake::tx_error)?;
     // Under the lock: the set as it now stands.
-    let matched = matching(tx.conn(), ev, spec, Some(&candidates))
+    let matched = matching(tx.conn(), ev, spec, Among::Ids(&candidates))
         .await
         .map_err(db)?;
     check_ids(spec, &matched)?;
     let now = tx.report_now().await.map_err(db)?;
+    let Some((_, activity)) = event_target(ev.kind) else {
+        return Ok(0);
+    };
     let tool = tool_json(ev);
     let tool_ref = tool.as_ref().and_then(|t| {
         Some(ModToolRef {
@@ -323,47 +319,29 @@ pub async fn apply(tx: &mut OrderedTx, ev: &Event, event_id: i64) -> Result<usiz
             meta: t.get("meta").and_then(Value::as_object),
         })
     });
-    let mut updated = 0;
-    for (id, status, _) in &matched {
-        let from = ReportStatus::parse(status).unwrap_or(ReportStatus::Open);
-        let Ok(Some(t)) = transition(from, ReportAction::Event(ev.kind)) else {
-            continue;
-        };
-        apply_transition(tx.conn(), *id, &t, now, true)
-            .await
-            .map_err(db)?;
-        sqlx::query(
-            "UPDATE report SET action_event_ids = coalesce(action_event_ids, '{}') || $2::bigint,
-                               action_note = $3
-             WHERE id = $1",
-        )
-        .bind(id)
-        .bind(event_id)
-        .bind(&spec.note)
-        .execute(tx.conn())
-        .await
-        .map_err(db)?;
-        insert_activity(
-            tx.conn(),
-            &NewActivity {
-                report_id: *id,
-                activity: t.activity,
-                previous_status: Some(t.from),
-                internal_note: None,
-                public_note: spec.note.as_deref(),
-                meta: linked_activity_meta(t.activity, tool_ref, event_id),
-                is_automated: spec.is_automated,
-                created_by: &ev.created_by,
-                created_at: now,
-            },
-        )
-        .await
-        .map_err(db)?;
-        // A closeActivity's reporter notification was written with it, in
-        // the event transaction (`insert_activity`).
-        updated += 1;
-    }
-    Ok(updated)
+    let meta = linked_activity_meta(activity, tool_ref, event_id);
+    // A closeActivity's reporter notification is written with it, in the
+    // event transaction.
+    let updated = closing::write(
+        tx.conn(),
+        &matched,
+        &Part {
+            action: ReportAction::Event(ev.kind),
+            link: Link::Append(event_id),
+            action_note: ActionNote::Set(spec.note.as_deref()),
+            internal_note: None,
+            public_note: spec.note.as_deref(),
+            appeal_meta: meta.clone(),
+            meta,
+            is_automated: spec.is_automated,
+            created_by: &ev.created_by,
+        },
+        now,
+    )
+    .await
+    .map_err(db)?;
+    timed.done(updated.len());
+    Ok(updated.len())
 }
 
 /// The UI's Resolve section on reports that are not the event's subject (an

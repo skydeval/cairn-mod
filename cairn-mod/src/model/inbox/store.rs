@@ -1,6 +1,6 @@
 //! The notification log's one writer.
 //!
-//! [`insert_notification`] runs in the transaction of the event or activity
+//! [`insert_notifications`] runs in the transaction of the event or activity
 //! that causes it, after that path's rows, `ON CONFLICT (source_key) DO
 //! NOTHING`. An insert error is returned, never swallowed: the caller's
 //! transaction fails with it (a deliberate divergence from Ozone's savepoint).
@@ -63,13 +63,29 @@ fn injected(recipient: &str) -> bool {
 ///
 /// # Errors
 ///
-/// A database error (or an injected one), which fails the caller's
-/// transaction.
+/// As [`insert_notifications`].
 pub async fn insert_notification(
     conn: &mut PgConnection,
     n: &NewNotification<'_>,
 ) -> Result<bool, sqlx::Error> {
-    if injected(n.recipient) {
+    Ok(insert_notifications(conn, std::slice::from_ref(n)).await? == 1)
+}
+
+/// Insert `ns` in order, in one statement; one whose source key was already
+/// written is left out. Returns how many were written.
+///
+/// # Errors
+///
+/// A database error (or an injected one), which fails the caller's
+/// transaction.
+pub async fn insert_notifications(
+    conn: &mut PgConnection,
+    ns: &[NewNotification<'_>],
+) -> Result<usize, sqlx::Error> {
+    if ns.is_empty() {
+        return Ok(0);
+    }
+    if ns.iter().any(|n| injected(n.recipient)) {
         return Err(sqlx::Error::Protocol(
             "injected inbox_notification failure".into(),
         ));
@@ -77,17 +93,21 @@ pub async fn insert_notification(
     let done = sqlx::query(
         "INSERT INTO inbox_notification
              (recipient_did, reason, section, target, source_key, created_at, labeler_id)
-         VALUES ($1, $2, $3, $4, $5, $6, $7)
+         SELECT u.recipient, u.reason, u.section, u.target, u.source_key, u.created_at, u.labeler
+         FROM unnest($1::text[], $2::text[], $3::text[], $4::jsonb[], $5::text[],
+                     $6::timestamptz[], $7::bigint[]) WITH ORDINALITY
+              AS u(recipient, reason, section, target, source_key, created_at, labeler, n)
+         ORDER BY u.n
          ON CONFLICT (source_key) DO NOTHING",
     )
-    .bind(n.recipient)
-    .bind(n.reason)
-    .bind(n.section.as_str())
-    .bind(&n.target)
-    .bind(&n.source_key)
-    .bind(n.created_at)
-    .bind(n.labeler_id)
+    .bind(ns.iter().map(|n| n.recipient).collect::<Vec<_>>())
+    .bind(ns.iter().map(|n| n.reason).collect::<Vec<_>>())
+    .bind(ns.iter().map(|n| n.section.as_str()).collect::<Vec<_>>())
+    .bind(ns.iter().map(|n| n.target.clone()).collect::<Vec<Value>>())
+    .bind(ns.iter().map(|n| n.source_key.as_str()).collect::<Vec<_>>())
+    .bind(ns.iter().map(|n| n.created_at).collect::<Vec<_>>())
+    .bind(ns.iter().map(|n| n.labeler_id).collect::<Vec<_>>())
     .execute(conn)
     .await?;
-    Ok(done.rows_affected() == 1)
+    Ok(usize::try_from(done.rows_affected()).unwrap_or(usize::MAX))
 }

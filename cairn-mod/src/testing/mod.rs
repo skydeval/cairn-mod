@@ -18,7 +18,8 @@
 //!   document current without the consumer fetching.
 //! - **Skewed host clock.** [`skew::run_skewed`] runs a child test with the
 //!   process's wall clock offset from the database server's.
-//! - **Logs.** [`log_capture::Capture`] captures what a test logs.
+//! - **Logs.** [`log_capture::Capture`] captures what a test logs;
+//!   [`log_capture::Statements`] counts the statements it runs.
 //! - **The Ozone sandbox** (the `ozone-sandbox` feature): `sandbox` is the
 //!   harness side of the cases that run the published Ozone image.
 
