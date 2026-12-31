@@ -5,6 +5,7 @@ use sqlx::PgPool;
 use super::*;
 use crate::auth::roles::Role;
 use crate::ui::reports_tests::{ADMIN, MODERATOR, TRIAGE, env, signed_in_as};
+use crate::ui::subject::parse_subject_in;
 
 const A: &str = "did:plc:workspaceazaaaaaaaaaaaaa";
 const B: &str = "did:plc:workspacebzaaaaaaaaaaaaa";
@@ -496,4 +497,310 @@ async fn the_form_offers_what_the_role_may_send(pool: PgPool) {
         .get(&format!("{WORKSPACE_PATH}?page={}", i64::MAX), &t)
         .await;
     assert_eq!(code, 200);
+}
+
+/// Post the import form: `items`, and `file` when given.
+async fn import(
+    e: &crate::ui::reports_tests::Env,
+    who: &crate::ui::reports_tests::Who,
+    csrf: &str,
+    items: &str,
+    file: Option<&str>,
+) -> (u16, String) {
+    let b = "cairnTestBoundary7";
+    let mut body = String::new();
+    for (k, v) in [("csrf", csrf), ("items", items)] {
+        body.push_str(&format!(
+            "--{b}\r\nContent-Disposition: form-data; name=\"{k}\"\r\n\r\n{v}\r\n"
+        ));
+    }
+    if let Some(f) = file {
+        body.push_str(&format!(
+            "--{b}\r\nContent-Disposition: form-data; name=\"file\"; filename=\"a.csv\"\r\n\
+             Content-Type: text/csv\r\n\r\n{f}\r\n"
+        ));
+    }
+    body.push_str(&format!("--{b}--\r\n"));
+    let r = e
+        .http
+        .post(e.url(IMPORT_PATH))
+        .header("cookie", &who.cookie)
+        .header("content-type", format!("multipart/form-data; boundary={b}"))
+        .body(body)
+        .send()
+        .await
+        .unwrap();
+    let status = r.status().as_u16();
+    (
+        status,
+        crate::ui::reports_tests::unescape(&r.text().await.unwrap()),
+    )
+}
+
+/// An import adds the good items once, says what it refused and why, and
+/// takes a kryphocron or Umbrae post alike whether cairn holds it or not;
+/// past its limits, or without its CSRF token, it adds nothing.
+#[crate::testing::cairn_test]
+async fn an_import_takes_addresses_and_says_what_it_refused(pool: PgPool) {
+    let e = env(&pool, false).await;
+    let m = signed_in_as(&pool, MODERATOR, Role::Moderator).await;
+    let held = crate::testing::TestSubject::kryphocron_post(A, "held");
+    crate::testing::EventFixture::new("modEventReport", &held)
+        .insert(&pool)
+        .await;
+    let held = held.uri().unwrap();
+    let missing = format!("at://{A}/tools.kryphocron.feed.postPrivate/none");
+    add(&pool, MODERATOR, B).await.unwrap();
+
+    let (code, held_page) = import(&e, &m, &m.csrf, &held, None).await;
+    assert_eq!(code, 200);
+    remove(&pool, MODERATOR, std::slice::from_ref(&held))
+        .await
+        .unwrap();
+    let (code, missing_page) = import(&e, &m, &m.csrf, &missing, None).await;
+    assert_eq!(code, 200);
+    let said = |p: &str| {
+        let at = p.find("workspace-imported").unwrap();
+        p[at..at + p[at..].find("</section>").unwrap()].to_owned()
+    };
+    assert_eq!(said(&held_page), said(&missing_page), "nothing told apart");
+    clear(&pool, MODERATOR).await.unwrap();
+    add(&pool, MODERATOR, B).await.unwrap();
+
+    let file = format!("did,uri\r\n{A},{missing}\r\n{B},\r\nalice.example,\r\n,\r\nx,<b>y\r\n");
+    let (code, body) = import(&e, &m, &m.csrf, &format!("{A}, {A}\n{B}"), Some(&file)).await;
+    assert_eq!(code, 200, "{body}");
+    assert!(
+        body.contains("Added 2 subjects. 1 was here already."),
+        "{body}"
+    );
+    assert!(body.contains("looks nothing up"), "{body}");
+    assert_eq!(list(&pool, MODERATOR).await, [B, missing.as_str(), A]);
+
+    let many = vec![A; MAX_IMPORT + 1].join(",");
+    let big = "x".repeat(MAX_IMPORT_BYTES);
+    clear(&pool, MODERATOR).await.unwrap();
+    for (csrf, items, want) in [
+        ("", A, 403),
+        (m.csrf.as_str(), "", 400),
+        (m.csrf.as_str(), many.as_str(), 400),
+        (m.csrf.as_str(), big.as_str(), 413),
+    ] {
+        assert_eq!(import(&e, &m, csrf, items, None).await.0, want);
+    }
+    assert!(list(&pool, MODERATOR).await.is_empty());
+}
+
+/// An export holds the columns picked, in order, for the member's own list:
+/// a public post's tags and labels, none for a closed post, and never what
+/// a post says.
+#[crate::testing::cairn_test]
+async fn an_export_holds_no_content(pool: PgPool) {
+    let e = env(&pool, true).await;
+    let m = signed_in_as(&pool, MODERATOR, Role::Moderator).await;
+    let t = signed_in_as(&pool, TRIAGE, Role::Triage).await;
+    let public = format!("at://{A}/app.bsky.feed.post/1");
+    let closed = format!("at://{A}/tools.kryphocron.feed.postPrivate/1");
+    for s in [public.as_str(), closed.as_str()] {
+        for (action, field, value) in [
+            ("modEventLabel", "create", "parody"),
+            ("modEventTag", "add", "watch"),
+        ] {
+            let form = [
+                ("csrf", m.csrf.as_str()),
+                ("action", action),
+                (field, value),
+                ("subject", s),
+            ];
+            let (code, _, body) = e.post(SUBMIT_PATH, &m, &form).await;
+            assert!(code == 200 && body.contains("1 of 1 done"), "{body}");
+        }
+        add(&pool, MODERATOR, s).await.unwrap();
+    }
+    let path = format!("{EXPORT_PATH}?column=tags&column=uri&column=labels&column=bskyUrl");
+    let r = e
+        .http
+        .get(e.url(&format!("{path}&filename=wave%0D%0A%22")))
+        .header("cookie", &m.cookie)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(
+        r.headers()["content-disposition"],
+        "attachment; filename=\"wave.csv\""
+    );
+    assert_eq!(
+        r.text().await.unwrap(),
+        format!(
+            "\"uri\",\"labels\",\"tags\",\"bskyUrl\"\r\n\
+             \"{public}\",\"parody\",\"lang:und|watch\",\"https://bsky.app/profile/{A}/post/1\"\r\n\
+             \"{closed}\",\"\",\"\",\"\"\r\n"
+        )
+    );
+    let (_, theirs) = e.get(&path, &t).await;
+    assert!(!theirs.contains(A), "each member's own list");
+    for bad in ["", "?column=text", "?column=email"] {
+        assert_eq!(e.get(&format!("{EXPORT_PATH}{bad}"), &m).await.0, 400);
+    }
+}
+
+/// A message's address names no conversation, so its line in an export has
+/// its tags in every one, as its no-action mark is read; a conversation's
+/// tags are its own, and neither is taken for the account.
+#[crate::testing::cairn_test]
+async fn a_message_keeps_its_tags_whatever_its_conversation(pool: PgPool) {
+    crate::testing::labelers::contract_uniqueness(&pool).await;
+    let e = env(&pool, true).await;
+    let m = signed_in_as(&pool, MODERATOR, Role::Moderator).await;
+    let message = format!("at://{A}/chat.bsky.convo.message/m1");
+    let convo = format!("at://{A}/chat.bsky.convo/c1");
+    let in_convo = |c: &str| parse_subject_in(&message, Some(c)).unwrap();
+    for (s, tags) in [
+        (in_convo("c1"), vec!["watch", "no-action"]),
+        (in_convo("c2"), vec!["watch", "second"]),
+        (parse_subject(&convo).unwrap(), vec!["talk"]),
+    ] {
+        let k = s.status_key();
+        let [did, path, c] = k.columns();
+        sqlx::query(
+            "INSERT INTO moderation_subject_status
+                 (did, record_path, convo_id, review_state, tags, created_at, updated_at)
+             VALUES ($1, $2, $3, 'open', $4, clock_timestamp(), clock_timestamp())",
+        )
+        .bind(did)
+        .bind(path)
+        .bind(c)
+        .bind(tags)
+        .execute(&pool)
+        .await
+        .unwrap();
+    }
+    for s in [message.as_str(), convo.as_str(), A] {
+        add(&pool, MODERATOR, s).await.unwrap();
+    }
+    let path = format!("{EXPORT_PATH}?column=uri&column=tags");
+    assert_eq!(
+        e.get(&path, &m).await.1,
+        format!(
+            "\"uri\",\"tags\"\r\n\"{message}\",\"watch|no-action|second\"\r\n\
+             \"{convo}\",\"talk\"\r\n\"{A}\",\"\"\r\n"
+        )
+    );
+    let asked = [
+        parse_subject(&message).unwrap(),
+        in_convo("c1"),
+        in_convo("c2"),
+        parse_subject(&convo).unwrap(),
+        parse_subject(A).unwrap(),
+    ];
+    let asked: Vec<&Subject> = asked.iter().collect();
+    assert_eq!(
+        no_action::marked(&pool, &[1], &asked).await.unwrap(),
+        [true, true, false, false, false]
+    );
+}
+
+/// One subject tagged `no-action`, or of an account that is, stops the whole
+/// batch, selected or not, email and all; a comment runs. A batch that adds
+/// the tag is not stopped by its own work.
+#[crate::testing::cairn_test]
+async fn a_no_action_tag_stops_the_batch(pool: PgPool) {
+    let e = env(&pool, true).await;
+    let m = signed_in_as(&pool, MODERATOR, Role::Moderator).await;
+    let theirs = format!("at://{A}/app.bsky.feed.post/1");
+    let send = |action: &'static str,
+                field: &'static str,
+                value: &'static str,
+                to: Vec<String>,
+                total: &'static str| {
+        let (e, m) = (&e, &m);
+        async move {
+            let mut form = vec![
+                ("csrf", m.csrf.as_str()),
+                ("action", action),
+                (field, value),
+                ("total", total),
+            ];
+            form.extend(to.iter().map(|t| ("subject", t.as_str())));
+            let (code, _, body) = e.post(SUBMIT_PATH, m, &form).await;
+            (code, body)
+        }
+    };
+    let b = || vec![B.to_owned()];
+    // The tag itself, in two chunks: the second holds a post of the account
+    // the first tagged.
+    let (code, body) = send("modEventTag", "add", "no-action", vec![A.to_owned()], "2").await;
+    assert_eq!(code, 200, "{body}");
+    let (code, body) = send(
+        "modEventTag",
+        "add",
+        "x, no-action",
+        vec![theirs.clone()],
+        "2",
+    )
+    .await;
+    assert!(code == 200 && body.contains("1 of 1 done"), "{body}");
+    sqlx::query("DELETE FROM moderation_subject_status WHERE record_path <> ''")
+        .execute(&pool)
+        .await
+        .unwrap();
+
+    // Nothing tagged in the list: the batch runs.
+    add(&pool, MODERATOR, B).await.unwrap();
+    assert_eq!(
+        send("modEventAcknowledge", "comment", "c", b(), "1")
+            .await
+            .0,
+        200
+    );
+    // The account's post in the list, though not selected.
+    add(&pool, MODERATOR, &theirs).await.unwrap();
+    let count = || async {
+        sqlx::query_scalar::<_, i64>("SELECT count(*) FROM moderation_event")
+            .fetch_one(&pool)
+            .await
+            .unwrap()
+    };
+    let before = count().await;
+    for (action, field, value) in [
+        ("modEventLabel", "create", "parody"),
+        ("modEventTag", "remove", "no-action"),
+        ("modEventTakedown", "mode", "scheduled"),
+        ("modEventAcknowledge", "comment", "c"),
+    ] {
+        let (code, body) = send(action, field, value, b(), "1").await;
+        assert_eq!(code, 400, "{action}");
+        assert!(body.contains("tagged no-action"), "{action}: {body}");
+    }
+    let mail = [
+        ("csrf", m.csrf.as_str()),
+        ("content", "hello"),
+        ("subject", B),
+    ];
+    assert_eq!(e.post(EMAIL_PATH, &m, &mail).await.0, 400);
+    assert_eq!(count().await, before, "nothing was sent");
+    assert_eq!(
+        send("modEventComment", "comment", "c", b(), "1").await.0,
+        200
+    );
+    let (_, page) = e.get(WORKSPACE_PATH, &m).await;
+    assert!(page.contains("Most actions are blocked"), "{page}");
+    assert!(page.contains("Tagged no-action"), "the card's chip");
+    // The warning on the account's and its post's screens, not on another's.
+    let warned = |s: String| {
+        let (e, m) = (&e, &m);
+        async move {
+            let path = crate::ui::screens::href("/ui/subject", &[("subject", &s)]);
+            e.get(&path, m).await.1.contains("no-action-warning")
+        }
+    };
+    assert!(warned(A.to_owned()).await && warned(theirs.clone()).await);
+    assert!(!warned(B.to_owned()).await);
+    remove(&pool, MODERATOR, &[theirs]).await.unwrap();
+    assert_eq!(
+        send("modEventAcknowledge", "comment", "c", b(), "1")
+            .await
+            .0,
+        200
+    );
 }

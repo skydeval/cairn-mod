@@ -7,6 +7,10 @@
 {% block banners %}{% include "status.html" %}{% endblock %}
 {% block eyebrow %}Moderation · Workspace{% endblock %}
 {% block content %}<div class="work work-{{ shape }} subject-list" data-layout="{{ shape }}">
+{% if let Some(i) = imported %}<section class="banner workspace-imported" role="status" data-notice>
+<p>Added {{ i.added }} {% if i.added == 1 %}subject{% else %}subjects{% endif %}.{% if i.already > 0 %} {{ i.already }} {% if i.already == 1 %}was{% else %}were{% endif %} here already.{% endif %}{% if i.empty > 0 %} {{ i.empty }} {% if i.empty == 1 %}entry{% else %}entries{% endif %} of the file had no did or uri.{% endif %}</p>
+{% if !i.refused.is_empty() %}<p>Not added:</p><ul class="import-refused">{% for r in i.refused %}<li><code>{{ r.0 }}</code>: {{ r.1 }}</li>{% endfor %}</ul>{% if i.more_refused > 0 %}<p>And {{ i.more_refused }} more.</p>{% endif %}{% endif %}
+</section>{% endif %}
 <div class="page-head"><h1>Workspace</h1>{% if crate::ui::work::offered() %}{% let switch_from = "classic" %}{% include "layout_switch.html" %}{% endif %}</div>
 <section class="card batch">
 <div class="batch-bar">
@@ -15,7 +19,26 @@
 <form method="post" action="{{ paths.clear }}" class="inline batch-clear" hx-confirm="Clear the workspace?" hx-post="{{ paths.clear }}">{% call csrf_input() %}<button class="danger">Clear workspace</button></form>
 </div>
 <div class="batch-bar"><form method="post" action="{{ paths.add }}" class="inline" hx-post="{{ paths.add }}">{% call csrf_input() %}<label>Add a subject <input name="subject" placeholder="a handle, did:plc:… or at://…"></label> <button class="secondary">Add</button></form></div>
+<div class="drawers">
+<details class="drawer" id="workspace-import"><summary><span class="drawer-title">Import</span><span class="drawer-hint">DIDs and addresses, typed or from a CSV or JSON file</span></summary>
+<form method="post" action="{{ paths.import }}" enctype="multipart/form-data" class="stack" hx-post="{{ paths.import }}" hx-encoding="multipart/form-data" data-quiet>{% call csrf_input() %}
+<label>DIDs and addresses <textarea name="items" rows="4" aria-describedby="import-hint"></textarea></label>
+<label>Or a file <input type="file" name="file" accept=".csv,.json,text/csv,application/json"></label>
+<p class="hint" id="import-hint">Apart by commas, or one a line; at most {{ crate::ui::workspace::MAX_IMPORT }} at once. A file needs a <code>uri</code> or <code>did</code> column or key. Nothing is looked up, so handles are not taken.</p>
+<button class="secondary">Import</button></form></details>
+{% if !items.is_empty() %}<details class="drawer" id="workspace-export"><summary><span class="drawer-title">Export</span><span class="drawer-hint">the whole list as CSV</span></summary>
+<form method="get" action="{{ paths.export }}" class="stack">
+<label>File name <input name="filename" value="{{ crate::ui::workspace::EXPORT_NAME }}" maxlength="80"></label>
+<fieldset><legend>Columns</legend>{% for c in crate::ui::workspace::EXPORT_COLUMNS %}<label class="check"><input type="checkbox" name="column" value="{{ c }}" checked> {{ c }}</label>{% endfor %}</fieldset>
+<p class="hint">No post's text or media is exported. The tags and labels of a post that isn't open to you, and of Umbrae posts, are left empty.</p>
+<button class="secondary">Export as CSV</button></form></details>{% endif %}
+</div>
 </section>
+{% if !tagged_all.is_empty() %}<section class="banner bad workspace-no-action" role="alert">
+<p><strong>Most actions are blocked.</strong> {% if tagged_all.len() == 1 %}This subject, or its account, is{% else %}These {{ tagged_all.len() }} subjects, or their accounts, are{% endif %} tagged no-action. Until {% if tagged_all.len() == 1 %}it is{% else %}they are{% endif %} removed, only Comment and Escalate run, for the whole list. Check that you have the right subjects.</p>
+<ul>{% for t in tagged %}<li><a href="{{ t.1 }}">{{ t.0 }}</a></li>{% endfor %}</ul>{% if tagged_all.len() > tagged.len() %}<p>And {{ tagged_all.len() - tagged.len() }} more.</p>{% endif %}
+<form method="post" action="{{ paths.remove }}" class="inline" hx-post="{{ paths.remove }}">{% call csrf_input() %}{% for t in tagged_all %}<input type="hidden" name="subject" value="{{ t }}">{% endfor %}<button class="secondary">Remove {% if tagged_all.len() == 1 %}it{% else %}all {{ tagged_all.len() }}{% endif %} from the workspace</button></form>
+</section>{% endif %}
 {% if items.is_empty() %}<p class="empty">The workspace is empty. Add subjects here or from the Queue, Events and Subject screens.</p>{% else %}
 <form id="workspace-form" method="post" action="{{ paths.submit }}" class="stack" hx-post="{{ paths.submit }}" hx-target="#workspace-results" hx-swap="innerHTML" data-quiet>
 {% call csrf_input() %}

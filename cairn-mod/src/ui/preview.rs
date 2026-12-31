@@ -244,6 +244,9 @@ pub struct PostCard {
     pub external: Option<External>,
     /// A quoted record.
     pub quote: Option<Quote>,
+    /// Another app's public record, or a profile link, as text and links
+    /// ([`super::app_record`]).
+    pub app: Option<super::app_record::AppRecord>,
     /// A kryphocron-tier post (shown decoded).
     pub kryphocron: bool,
     /// An Umbrae post or repost.
@@ -679,6 +682,30 @@ async fn shown_version(
     version(conn, uri, None).await
 }
 
+/// The version of the public record `uri` the Post card shows, as its CID and
+/// its [`super::app_record`] card; `None` when cairn holds none, and for a
+/// kryphocron or Umbrae post.
+///
+/// # Errors
+///
+/// A database error.
+pub(crate) async fn shown_app(
+    conn: &mut PgConnection,
+    uri: &str,
+) -> Result<Option<(String, Option<super::app_record::AppRecord>)>, sqlx::Error> {
+    if opened::is_guarded(uri) {
+        return Ok(None);
+    }
+    let Some((cid, block)) = shown_version(conn, uri).await? else {
+        return Ok(None);
+    };
+    let card = match readable(uri, &block).await {
+        Ok((v, _)) => super::app_record::card(collection_of(uri), &v),
+        Err(_) => None,
+    };
+    Ok(Some((cid, card)))
+}
+
 fn collection_of(uri: &str) -> &str {
     compat::split_uri(uri).map_or("", |(_, c, _)| c)
 }
@@ -971,6 +998,9 @@ async fn card(
         });
     }
     c.text = segments(str_of(&v, "text"), v.get("facets"));
+    if !opened::is_guarded(uri) {
+        c.app = super::app_record::card(collection, &v);
+    }
     if let Some(embed) = v.get("embed") {
         let tier = if c.umbrae {
             Some(MediaTier::Umbrae)

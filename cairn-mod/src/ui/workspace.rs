@@ -7,7 +7,16 @@
 //! (`ui_workspace.batch_id`) is generated as the stock UI's, `<epoch
 //! ms>-<uuid v4>` with the epoch from a database clock read; it is editable,
 //! and regenerated on Clear and on demand. No cap on the list's size;
-//! the screen pages it at [`PAGE`].
+//! the screen pages it at [`PAGE`]. Import and Export move a list in and out
+//! ([`import_post`], [`export`]).
+//!
+//! **`no-action`.** While any subject of the whole list, or its account, is
+//! tagged `no-action` ([`crate::model::no_action`]), a batch runs only
+//! comments and escalations: every other type, Scheduled and Email included,
+//! is refused before anything of its chunk is sent. The screen lists the
+//! tagged subjects, with one button that takes them off the list. A Tag
+//! batch that adds the tag is checked at its start alone, as it tags its own
+//! subjects as it goes.
 //!
 //! **The action form** offers those of the stock UI's event types the
 //! member's role may send. A submit posts
@@ -63,6 +72,13 @@
 
 #![deny(clippy::wildcard_enum_match_arm)]
 
+mod transfer;
+
+pub use transfer::{
+    COLUMNS as EXPORT_COLUMNS, EXPORT_NAME, EXPORT_PATH, IMPORT_PATH, Imported, MAX_IMPORT,
+    MAX_IMPORT_BYTES, export, import_post,
+};
+
 use askama::Template;
 use axum::body::Bytes;
 use axum::extract::{RawQuery, State};
@@ -76,6 +92,7 @@ use sqlx::PgPool;
 use super::actions::{CASCADE_ACKNOWLEDGES, CASCADE_CLOSES, Fields, build};
 use super::compose::{EMAIL_WARNING, may_email};
 use super::email::fill_handle_and_render;
+use super::session::Session;
 use super::status::StatusView;
 use super::strikes::Follow;
 use super::subject::parse_subject;
@@ -88,6 +105,7 @@ use crate::auth::roles::{Grants, Permission};
 use crate::communication::send::{NotDelivered, Outcome as SendOutcome};
 use crate::error::{Error, XrpcError};
 use crate::model::events::{EMAIL_REPO_ONLY, Event, EventType, mod_tool};
+use crate::model::no_action;
 use crate::model::scheduled::schedule::Request;
 use crate::model::scheduled::{RawAction, Scheduling, TAKEDOWN_TYPE, TakedownAction};
 use crate::model::strikes::Hours;
@@ -341,18 +359,92 @@ pub async fn items(
     member: &str,
     offset: i64,
 ) -> Result<(Vec<(String, DateTime<Utc>)>, bool), sqlx::Error> {
-    let mut rows: Vec<(String, DateTime<Utc>)> = sqlx::query_as(
+    let mut rows = page_of(pool, member, offset, PAGE + 1).await?;
+    let more = rows.len() as i64 > PAGE;
+    rows.truncate(usize::try_from(PAGE).unwrap_or(usize::MAX));
+    Ok((rows, more))
+}
+
+/// At most `limit` of `member`'s list from `offset`, oldest first.
+async fn page_of(
+    pool: &PgPool,
+    member: &str,
+    offset: i64,
+    limit: i64,
+) -> Result<Vec<(String, DateTime<Utc>)>, sqlx::Error> {
+    sqlx::query_as(
         "SELECT subject, added_at FROM ui_workspace_item WHERE member_did = $1
          ORDER BY added_at, subject OFFSET $2 LIMIT $3",
     )
     .bind(member)
     .bind(offset)
-    .bind(PAGE + 1)
+    .bind(limit)
+    .fetch_all(pool)
+    .await
+}
+
+/// The subjects of `s`'s whole list, and of `also`, that are tagged
+/// `no-action` or whose account is, in the list's order.
+///
+/// # Errors
+///
+/// A database error.
+async fn no_action_subjects(
+    pool: &PgPool,
+    s: &Session,
+    also: &[String],
+) -> Result<Vec<String>, sqlx::Error> {
+    let mut all: Vec<String> = sqlx::query_scalar(
+        "SELECT subject FROM ui_workspace_item WHERE member_did = $1 ORDER BY added_at, subject",
+    )
+    .bind(&s.did)
     .fetch_all(pool)
     .await?;
-    let more = rows.len() as i64 > PAGE;
-    rows.truncate(usize::try_from(PAGE).unwrap_or(usize::MAX));
-    Ok((rows, more))
+    let listed: std::collections::HashSet<&String> = all.iter().collect();
+    let extra: Vec<String> = also
+        .iter()
+        .filter(|a| !listed.contains(a))
+        .cloned()
+        .collect();
+    all.extend(extra);
+    let parsed: Vec<(String, Subject)> = all
+        .into_iter()
+        .filter_map(|a| parse_subject(&a).map(|p| (a, p)))
+        .collect();
+    let subjects: Vec<&Subject> = parsed.iter().map(|(_, p)| p).collect();
+    let rows: Vec<i64> = std::iter::once(s.labeler_id).chain(s.umbrae).collect();
+    let marked = no_action::marked(pool, &rows, &subjects).await?;
+    Ok(parsed
+        .into_iter()
+        .zip(marked)
+        .filter_map(|((a, _), m)| m.then_some(a))
+        .collect())
+}
+
+/// The tagged subjects a refusal or the screen names; the rest are counted.
+const TAGGED_SHOWN: usize = 20;
+
+/// The refusal of a batch that [`no_action_subjects`] stop.
+fn no_action_refusal(tagged: &[String]) -> String {
+    let named = tagged
+        .iter()
+        .take(TAGGED_SHOWN)
+        .map(String::as_str)
+        .collect::<Vec<_>>()
+        .join(", ");
+    let more = match tagged.len().saturating_sub(TAGGED_SHOWN) {
+        0 => String::new(),
+        n => format!(" and {n} more"),
+    };
+    format!(
+        "Nothing more was sent. The workspace holds subjects tagged no-action, or whose account \
+         is: {named}{more}. Remove them and check the rest of the list, then try again."
+    )
+}
+
+/// Whether the form's action is a Tag event that adds `no-action`.
+fn adds_no_action(f: &Fields) -> bool {
+    f.get("action") == "modEventTag" && f.get("add").split(',').any(|t| t.trim() == no_action::TAG)
 }
 
 /// One listed subject.
@@ -436,6 +528,13 @@ pub struct WorkspaceTemplate<'a> {
     pub email: bool,
     /// [`EMAIL_WARNING`].
     pub email_warning: &'a str,
+    /// The first `TAGGED_SHOWN` subjects of the whole list tagged
+    /// `no-action`, each with its screen's link.
+    pub tagged: Vec<(String, String)>,
+    /// All of them, for the button that takes them off the list.
+    pub tagged_all: Vec<String>,
+    /// What an import just did.
+    pub imported: Option<Imported>,
     /// The paths.
     pub paths: Paths,
 }
@@ -455,6 +554,10 @@ pub struct Paths {
     pub submit: &'static str,
     /// [`EMAIL_PATH`].
     pub email: &'static str,
+    /// [`IMPORT_PATH`].
+    pub import: &'static str,
+    /// [`EXPORT_PATH`].
+    pub export: &'static str,
 }
 
 const PATHS: Paths = Paths {
@@ -464,6 +567,8 @@ const PATHS: Paths = Paths {
     batch: BATCH_PATH,
     submit: SUBMIT_PATH,
     email: EMAIL_PATH,
+    import: IMPORT_PATH,
+    export: EXPORT_PATH,
 };
 
 /// Labeler `labeler_id`'s instance setting `key` (instance
@@ -507,10 +612,22 @@ pub async fn screen(
         .and_then(|(_, v)| v.parse().ok())
         .filter(|n: &i64| *n >= 0)
         .unwrap_or(0);
+    show(&st, &headers, &s, page_no, None).await
+}
+
+/// The screen at page `page_no`, with what an import just did.
+async fn show(
+    st: &UiState,
+    headers: &HeaderMap,
+    s: &Session,
+    page_no: i64,
+    imported: Option<Imported>,
+) -> Response {
     let r = async {
         let status = StatusView::gather(&st.pool, &st.status).await?;
         let batch = batch_id(&st.pool, &s.did).await?;
         let (rows, more) = items(&st.pool, &s.did, page_no.saturating_mul(PAGE)).await?;
+        let tagged_all = no_action_subjects(&st.pool, s, &[]).await?;
         let now = crate::xrpc::compat::db_now(&st.pool).await?;
         let mut list = Vec::new();
         let mut lines = Vec::new();
@@ -533,7 +650,12 @@ pub async fn screen(
             }
             let link = super::screens::href("/ui/subject", &[("subject", &subject)]);
             if let Some(p) = &parsed {
-                lines.push(card_row(n + 1, p, &link, now, added, account, &scheduled));
+                let mut row = card_row(n + 1, p, &link, now, added, account, &scheduled);
+                if tagged_all.contains(&subject) {
+                    row.chips
+                        .insert(0, Chip::new("state amber", "Tagged no-action"));
+                }
+                lines.push(row);
             }
             list.push(Item {
                 link,
@@ -545,7 +667,7 @@ pub async fn screen(
             });
         }
         // The same cards and layouts as the Reports and Queue screens.
-        let laid = Laid::of(&st.pool, &s, lines, &COLUMNS, &headers).await?;
+        let laid = Laid::of(&st.pool, s, lines, &COLUMNS, headers).await?;
         let all_accounts = !list.is_empty() && list.iter().all(|i| i.account);
         let policies = instance_names(
             &st.pool,
@@ -610,6 +732,16 @@ pub async fn screen(
                 all_accounts,
                 email: may_email(s.role) && !umbrae,
                 email_warning: EMAIL_WARNING,
+                tagged: tagged_all
+                    .iter()
+                    .take(TAGGED_SHOWN)
+                    .map(|t| {
+                        let link = super::screens::href("/ui/subject", &[("subject", t)]);
+                        (t.clone(), link)
+                    })
+                    .collect(),
+                tagged_all,
+                imported,
                 paths: PATHS,
             },
         )))
@@ -1378,6 +1510,22 @@ async fn submit_chunk(st: UiState, headers: HeaderMap, body: Bytes, email: bool)
         .parse::<usize>()
         .unwrap_or(selected.len())
         .max(selected.len());
+    // Before anything of this chunk is sent: a failed read sends nothing.
+    let continued = size > selected.len();
+    if (email || no_action::stops(f.get("action"))) && !(continued && adds_no_action(&f)) {
+        match no_action_subjects(&st.pool, &s, &selected).await {
+            Ok(tagged) if tagged.is_empty() => {}
+            Ok(tagged) => {
+                tracing::info!(event = "ui_workspace_no_action", by = %s.did, tagged = tagged.len());
+                return no_store(page(
+                    StatusCode::BAD_REQUEST,
+                    "refused",
+                    &no_action_refusal(&tagged),
+                ));
+            }
+            Err(e) => return Error::from(e).into_response(),
+        }
+    }
     let size_of = if email {
         EMAIL_CHUNK
     } else if enforcing(&f) {

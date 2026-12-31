@@ -15,7 +15,10 @@
 //!   the DNS step's filter), so a DID document naming another loopback
 //!   port, a private address, or plain http anywhere else is still refused;
 //! - an origin is an IP literal, so no DNS answer is trusted for it;
-//! - redirects stay refused for every URL.
+//! - a redirect, where one is followed at all
+//!   ([`HttpClient::open_following`]), may lead to a stub origin only when
+//!   the first URL was at one: a public server cannot send a client to a
+//!   stub.
 //!
 //! **The test run's containers.** A stub origin's host may also be a
 //! container's name on a sandboxed test run's internal network: one DNS
@@ -399,6 +402,44 @@ mod tests {
             !o.admits(&u("http://localhost:7100/x"), "http"),
             "names never match"
         );
+    }
+
+    /// A redirect leads to a stub origin only in a chain that began at one.
+    #[tokio::test]
+    async fn a_public_start_is_not_redirected_to_a_stub() {
+        let stub = StubServer::start().await;
+        let to = format!("{}/blob", stub.url());
+        stub.script(
+            "GET",
+            "/start",
+            [Reply::status(302).header("location", &to)],
+        );
+        stub.script("GET", "/blob", [Reply::status(200)]);
+        let client = HttpClient::with_stub_origins(Arc::new(origins(&[
+            stub.url().as_str(),
+            "https://store.run.test",
+        ])));
+        let start = Url::parse(&format!("{}/start", stub.url())).unwrap();
+        let got = client
+            .open_following(&start, None, LIMITS.timeout)
+            .await
+            .unwrap();
+        assert!(got.redirected);
+
+        let public = Url::parse("https://pds.example/x").unwrap();
+        let next = |to: &str| {
+            let mut h = HeaderMap::new();
+            h.insert("location", to.parse().unwrap());
+            client.redirect_target(&public, &public, 302, &h)
+        };
+        assert!(matches!(next(&to), Err(FetchError::NotHttps)));
+        for to in ["https://store.run.test/b", "https://store.run.test:8443/b"] {
+            assert!(
+                matches!(next(to), Err(FetchError::BlockedAddress)),
+                "{to}: its name is resolved without the filter"
+            );
+        }
+        assert!(next("https://store.example/b").is_ok());
     }
 
     #[tokio::test]

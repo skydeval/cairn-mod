@@ -2,10 +2,14 @@
 //! a group's row for today, a group's rows by `(computed_at, id)` keyset,
 //! and today's queue rows. "Today" is the UTC date of `clock_timestamp()`
 //! read in the query. `finalized` is never read.
+//!
+//! [`breakdown`] alone reads `report`: a group's reports by reason, counted
+//! when asked.
 
 use chrono::{DateTime, NaiveDate, Utc};
 use sqlx::PgPool;
 
+use super::compute::day_bounds;
 use super::groups::Group;
 use super::view::StatRow;
 
@@ -229,4 +233,86 @@ pub async fn queues_today(
     .fetch_all(pool)
     .await?;
     rows.iter().map(|r| from_row(r).map(|s| s.row)).collect()
+}
+
+/// Whether labeler `labeler_id` has the queue `id`, not deleted.
+///
+/// # Errors
+///
+/// A database error.
+pub async fn queue_exists(pool: &PgPool, labeler_id: i64, id: i32) -> Result<bool, sqlx::Error> {
+    sqlx::query_scalar(
+        "SELECT EXISTS (SELECT 1 FROM report_queue
+                        WHERE id = $1 AND labeler_id = $2 AND deleted_at IS NULL)",
+    )
+    .bind(id)
+    .bind(labeler_id)
+    .fetch_one(pool)
+    .await
+}
+
+/// Labeler `labeler_id`'s live queue `id`: its name and the reasons it takes.
+///
+/// # Errors
+///
+/// A database error.
+pub async fn queue(
+    pool: &PgPool,
+    labeler_id: i64,
+    id: i32,
+) -> Result<Option<(String, Vec<String>)>, sqlx::Error> {
+    sqlx::query_as(
+        "SELECT name, report_types FROM report_queue
+         WHERE id = $1 AND labeler_id = $2 AND deleted_at IS NULL",
+    )
+    .bind(id)
+    .bind(labeler_id)
+    .fetch_optional(pool)
+    .await
+}
+
+/// What [`breakdown`] counts.
+#[derive(Debug, Clone, Copy)]
+pub struct BreakdownQuery<'a> {
+    /// The group: its reports' current queue, assignee or reasons.
+    pub group: &'a Group,
+    /// The queues whose reports are left out.
+    pub hidden: &'a [i32],
+    /// The first UTC day.
+    pub start: NaiveDate,
+    /// The last UTC day, inclusive.
+    pub end: NaiveDate,
+}
+
+/// Labeler `labeler_id`'s unmuted reports received in `q`'s days, in any
+/// status, counted by reason: the most first, then by reason.
+///
+/// # Errors
+///
+/// A database error.
+pub async fn breakdown(
+    pool: &PgPool,
+    labeler_id: i64,
+    q: &BreakdownQuery<'_>,
+) -> Result<Vec<(String, i64)>, sqlx::Error> {
+    sqlx::query_as(
+        "SELECT r.report_type, count(*) FROM report r
+         WHERE r.labeler_id = $1 AND NOT r.is_muted
+           AND r.created_at >= $2 AND r.created_at < $3
+           AND NOT (r.queue_id = ANY($4))
+           AND ($5::int IS NULL OR r.queue_id = $5)
+           AND ($6::text IS NULL OR r.assigned_to = $6)
+           AND ($7::text[] IS NULL OR r.report_type = ANY($7))
+         GROUP BY r.report_type
+         ORDER BY count(*) DESC, r.report_type",
+    )
+    .bind(labeler_id)
+    .bind(day_bounds(q.start).0)
+    .bind(day_bounds(q.end).1)
+    .bind(q.hidden)
+    .bind(q.group.queue_id)
+    .bind(q.group.moderator_did.as_deref())
+    .bind(q.group.report_types.as_deref())
+    .fetch_all(pool)
+    .await
 }

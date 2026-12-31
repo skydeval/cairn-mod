@@ -8,10 +8,12 @@
 <h1>{{ group_name }}</h1>
 <p class="muted">{{ start }} to {{ end }}{% if !updated.is_empty() %} · <span class="updated">{{ updated }}</span>{% endif %} · <a href="/ui/analytics">Overview</a></p>
 {% if !backlog.is_empty() %}<p class="backlog">{{ backlog }}</p>{% endif %}
+{% if !history.is_empty() %}<p><a href="{{ history }}">What this member did in this range</a></p>{% endif %}
+<nav class="tabs periods" aria-label="Range">{% for l in steps.spans %}<a href="{{ l.href }}"{% if l.current %} aria-current="page"{% endif %}>{{ l.name }}</a>{% endfor %}<a href="{{ steps.earlier }}">← Earlier</a>{% if !steps.later.is_empty() %}<a href="{{ steps.later }}">Later →</a>{% endif %}</nav>
 <form method="get" action="/ui/analytics/detail" class="filters" hx-get="/ui/analytics/detail">
 {% for f in group_fields %}<input type="hidden" name="{{ f.0 }}" value="{{ f.1 }}">{% endfor %}<input type="hidden" name="view" value="{{ view }}">
-<label>From <input name="start" value="{{ start }}"></label>
-<label>to <input name="end" value="{{ end }}"></label>
+<label>From <input type="date" name="start" value="{{ start }}"></label>
+<label>Through <input type="date" name="end" value="{{ end }}"></label>
 <button class="secondary">Show</button>
 </form>
 <nav class="tabs" aria-label="View">{% for v in views %}<a href="{{ v.href }}"{% if v.current %} aria-current="page"{% endif %}>{{ v.name }}</a>{% endfor %}</nav>
@@ -27,12 +29,21 @@
 <tbody>{% for d in days %}<tr><td class="when">{{ d.date }}</td><td class="num">{{ d.inbound }}</td><td class="num">{{ d.closed }}</td><td class="num">{{ d.actioned }}</td><td class="num">{{ d.action_rate }}</td><td class="num">{{ d.escalated }}</td><td class="num">{{ d.pending }}</td><td class="num">{{ d.avg_handling }}</td></tr>
 {% endfor %}</tbody>{% endif %}
 </table></div>{% endif %}
+{% if let Some(rs) = reasons %}<section class="card" id="reasons">
+<h2>Reports by reason</h2>
+{% if rs.is_empty() %}<p class="empty">No reports in this range.</p>{% else %}
+<div class="scroll"><table class="reasons numbers">
+<thead><tr><th scope="col">Reason</th><th scope="col" class="num">Inbound</th><th scope="col" class="num">Share</th></tr></thead>
+<tbody>{% for r in rs %}<tr><th scope="row" class="name" title="{{ r.token }}">{{ r.name }}</th><td class="num">{{ r.inbound }}</td><td class="num">{{ r.share }}</td></tr>
+{% endfor %}</tbody></table></div>{% endif %}
+<p class="muted">Counted now, from the reports of this range that are in the queue today. Reports from muted reporters are left out.</p>
+</section>{% endif %}
 {% if can_refresh %}<section class="card refresh">
 <h2>Recompute stats</h2>
 <p class="muted">Recomputes each day of the range from the reports (at most 31 days per request{% if !refresh_queue.is_empty() %}, this queue only{% endif %}). A recompute never marks a day final.</p>
 <form method="post" action="/ui/analytics/refresh" class="stack refresh-form" hx-post="/ui/analytics/refresh"><input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="back" value="{{ group_query }}"><input type="hidden" name="queue" value="{{ refresh_queue }}">
-<label>From <input name="start" value="{{ start }}" required></label>
-<label>To <input name="end" value="{{ end }}" required></label>
+<label>From <input type="date" name="start" value="{{ start }}" required></label>
+<label>To <input type="date" name="end" value="{{ end }}" required></label>
 <button>Recompute</button></form>
 </section>{% endif %}
 {% endblock %}

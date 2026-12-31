@@ -8,7 +8,8 @@
 //!   window sums its daily rows as the stock UI's `summarizeStats` (flow
 //!   counts summed, rates and averages recomputed from the sums, pending
 //!   and overdue from the live row); a daily bar chart of inbound, closed
-//!   and pending. **Queues:** each queue the member can see (strict access
+//!   and pending. A **custom range** (`period=custom` with `start` and
+//!   `end`) is at most 100 days. **Queues:** each queue the member can see (strict access
 //!   applied), plus Unqueued, and their aging (pending and past-target
 //!   pending now). **Categories:** Ozone's nine groups and the derived
 //!   **Other reasons** row: counts only, the aggregate's minus the nine
@@ -22,7 +23,12 @@
 //!   member gets the aggregate, as the stock UI falls back), a range of at
 //!   most 100 days (one history page of 100), Trends or Closure targets, a
 //!   daily table and chart, and the live backlog line for groups other than
-//!   a member's.
+//!   a member's. Its links step by day, week, month or quarter ([`Step`]). A
+//!   queue's detail also counts its reports by reason, the queue's own
+//!   reasons shown even at 0; a queue that is missing or hidden from the
+//!   member is the same `404`.
+//! - `GET /ui/analytics/history` (admin): one member's work, entry by
+//!   entry.
 //! - `POST /ui/analytics/refresh` (moderator+, CSRF): "Recompute stats",
 //!   at most 31 days per request, a queue group's queue only; it calls
 //!   [`crate::stats::refresh::refresh`] and redirects back to the detail
@@ -39,6 +45,13 @@ use axum::http::{HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
 use chrono::{Datelike, NaiveDate, TimeDelta};
 use serde::Deserialize;
+use span::day;
+
+mod history;
+mod span;
+
+pub use history::*;
+pub use span::{Step, Steps};
 
 use super::report::posted;
 use super::reports::visible_queues;
@@ -109,15 +122,17 @@ impl Period {
     }
 }
 
-/// A period's UTC days (`getStatsWindow`).
+/// A period's UTC days (`getStatsWindow`), or a custom range's.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Window {
-    /// The period.
-    pub period: Period,
+    /// The period; `None` for a custom range.
+    pub period: Option<Period>,
     /// The first day.
     pub start: NaiveDate,
-    /// The last day (today).
+    /// The last day (today, unless the range is custom).
     pub end: NaiveDate,
+    /// Today, whose rows give the pending figures.
+    pub today: NaiveDate,
     /// Every day, in order.
     pub days: Vec<NaiveDate>,
     /// "Today", "Last 7 days", "Quarter to date".
@@ -142,11 +157,24 @@ pub fn window(period: Period, today: NaiveDate) -> Window {
         _ => format!("Last {} days", days.len()),
     };
     Window {
-        period,
+        period: Some(period),
         start,
         end: today,
+        today,
         days,
         label,
+    }
+}
+
+/// The custom window `start` to `end`.
+pub fn custom_window(start: NaiveDate, end: NaiveDate, today: NaiveDate) -> Window {
+    Window {
+        period: None,
+        start,
+        end,
+        today,
+        days: start.iter_days().take_while(|d| *d <= end).collect(),
+        label: "Custom range".to_owned(),
     }
 }
 
@@ -565,6 +593,10 @@ pub struct Analytics {
     pub tabs: Vec<Link>,
     /// The tab.
     pub tab: &'static str,
+    /// The range's first and last day, for its form.
+    pub range: (String, String),
+    /// The aggregate's detail.
+    pub details: String,
     /// The window's label and dates.
     pub window_label: String,
     /// "Updated hh:mm UTC", or empty.
@@ -581,13 +613,18 @@ pub struct Analytics {
     pub other: Option<GroupLine>,
 }
 
-/// The overview's query: `period` and `tab`.
+/// The overview's query: `period` (`custom` with `start` and `end`) and
+/// `tab`.
 #[derive(Debug, Deserialize, Default)]
 pub struct AnalyticsQuery {
     #[serde(default)]
     period: String,
     #[serde(default)]
     tab: String,
+    #[serde(default)]
+    start: String,
+    #[serde(default)]
+    end: String,
 }
 
 fn rows_of<'a>(rows: &'a [StatRow], g: &Group) -> Vec<&'a StatRow> {
@@ -611,26 +648,22 @@ pub fn categories(rows: &[StatRow], w: &Window) -> (Vec<GroupLine>, GroupLine) {
     let nine = report_type_groups();
     let mut lines = Vec::new();
     for (i, g) in nine.iter().enumerate() {
-        let s = summarize(&window_rows(rows, g, w), live_of(rows, g, w.end));
+        let s = summarize(&window_rows(rows, g, w), live_of(rows, g, w.today));
         lines.push(line(REPORT_TYPE_GROUPS[i].0.to_owned(), detail_href(g), &s));
     }
     let agg = Group::aggregate();
-    let mut derived: Vec<StatRow> = Vec::new();
-    for d in &w.days {
-        let Some(a) = rows.iter().find(|r| r.group == agg && r.date == *d) else {
-            continue;
-        };
+    let derive = |d: NaiveDate| {
+        let a = rows.iter().find(|r| r.group == agg && r.date == d)?;
         let ns: Vec<&StatRow> = nine
             .iter()
-            .filter_map(|g| rows.iter().find(|r| r.group == *g && r.date == *d))
+            .filter_map(|g| rows.iter().find(|r| r.group == *g && r.date == d))
             .collect();
-        if let Some(o) = other_row(a, &ns) {
-            derived.push(o);
-        }
-    }
-    let live = derived.iter().find(|r| r.date == w.end);
+        other_row(a, &ns)
+    };
+    let derived: Vec<StatRow> = w.days.iter().filter_map(|d| derive(*d)).collect();
+    let live = derive(w.today);
     let refs: Vec<&StatRow> = derived.iter().collect();
-    let s = summarize(&refs, live);
+    let s = summarize(&refs, live.as_ref());
     let mut other = line(OTHER_REASONS.to_owned(), String::new(), &s);
     other.avg_handling = "not available".to_owned();
     other.avg_resolution = "not available".to_owned();
@@ -669,8 +702,19 @@ pub async fn analytics(
             "Moderator statistics are for admins.",
         ));
     }
-    let period = Period::parse(&q.period);
-    let data = match analytics_view(&st, s.labeler_id, &s.did, s.role, period, tab, admin).await {
+    let today = match crate::stats::read::today(&st.pool).await {
+        Ok(d) => d,
+        Err(e) => return Error::from(e).into_response(),
+    };
+    let w = if q.period == "custom" {
+        match span::asked(&q.start, &q.end, today) {
+            Ok((start, end)) => custom_window(start, end, today),
+            Err(why) => return no_store(page(StatusCode::BAD_REQUEST, "analytics", &why)),
+        }
+    } else {
+        window(Period::parse(&q.period), today)
+    };
+    let data = match analytics_view(&st, s.labeler_id, &s.did, s.role, &w, tab, admin).await {
         Ok(d) => d,
         Err(e) => return e.into_response(),
     };
@@ -690,8 +734,8 @@ pub async fn analytics(
     ))
 }
 
-/// What the analytics screen shows for a member with `role`, of the
-/// selected labeler `labeler_id`.
+/// What the analytics screen shows of window `w` for a member with `role`, of
+/// the selected labeler `labeler_id`.
 ///
 /// # Errors
 ///
@@ -701,13 +745,12 @@ pub async fn analytics_view(
     labeler_id: i64,
     did: &str,
     role: impl Into<Grants>,
-    period: Period,
+    w: &Window,
     tab: Tab,
     admin: bool,
 ) -> Result<Analytics, Error> {
     let role: Grants = role.into();
-    let today = crate::stats::read::today(&st.pool).await?;
-    let w = window(period, today);
+    let today = w.today;
     let agg = Group::aggregate();
     let mut lines = Vec::new();
     let mut other = None;
@@ -760,26 +803,29 @@ pub async fn analytics_view(
         Tab::Moderators => keys.extend(member_groups.iter().map(Group::key)),
         Tab::Overview => {}
     }
-    let rows = crate::stats::read::range(&st.pool, labeler_id, &keys, w.start, w.end).await?;
+    let mut rows = crate::stats::read::range(&st.pool, labeler_id, &keys, w.start, w.end).await?;
+    if w.end < today {
+        rows.extend(crate::stats::read::range(&st.pool, labeler_id, &keys, today, today).await?);
+    }
     let live = live_of(&rows, &agg, today);
-    let agg_rows = window_rows(&rows, &agg, &w);
+    let agg_rows = window_rows(&rows, &agg, w);
     let summary = summarize(&agg_rows, live);
     match tab {
         Tab::Overview => {}
         Tab::Queues => {
             for (name, g) in &queue_groups {
-                let s = summarize(&window_rows(&rows, g, &w), live_of(&rows, g, today));
+                let s = summarize(&window_rows(&rows, g, w), live_of(&rows, g, today));
                 lines.push(line(name.clone(), detail_href(g), &s));
             }
         }
         Tab::Categories => {
-            let (l, o) = categories(&rows, &w);
+            let (l, o) = categories(&rows, w);
             lines = l;
             other = Some(o);
         }
         Tab::Moderators => {
             for g in &member_groups {
-                let s = summarize(&window_rows(&rows, g, &w), None);
+                let s = summarize(&window_rows(&rows, g, w), None);
                 lines.push(line(
                     g.moderator_did.clone().unwrap_or_default(),
                     detail_href(g),
@@ -788,8 +834,21 @@ pub async fn analytics_view(
             }
         }
     }
-    let link =
-        |p: Period, t: Tab| format!("{ANALYTICS_PATH}?period={}&tab={}", p.as_str(), t.as_str());
+    let mut details = detail_href(&agg);
+    // A custom range is kept in the tabs and in each group's detail.
+    let own = format!("&start={}&end={}", w.start, w.end);
+    if w.period.is_none() {
+        details.push_str(&own);
+        for l in &mut lines {
+            l.href.push_str(&own);
+        }
+    }
+    let link = |p: Option<Period>, t: Tab| {
+        let own = if p.is_none() { own.as_str() } else { "" };
+        let p = p.map_or("custom", Period::as_str);
+        format!("{ANALYTICS_PATH}?period={p}{own}&tab={}", t.as_str())
+    };
+    let period = w.period;
     let mut tabs = vec![
         Link {
             name: "Overview",
@@ -834,12 +893,14 @@ pub async fn analytics_view(
             .into_iter()
             .map(|p| Link {
                 name: p.name(),
-                href: link(p, tab),
-                current: p == period,
+                href: link(Some(p), tab),
+                current: Some(p) == period,
             })
             .collect(),
         tabs,
         tab: tab.as_str(),
+        range: (w.start.to_string(), w.end.to_string()),
+        details,
         window_label: if w.days.len() == 1 {
             format!("{} ({})", w.label, w.end)
         } else {
@@ -880,6 +941,12 @@ pub struct DetailTemplate<'a> {
     pub start: String,
     /// The last day.
     pub end: String,
+    /// The links that step through ranges.
+    pub steps: Steps,
+    /// A queue's reports by reason, the most first; `None` for another group.
+    pub reasons: Option<Vec<ReasonLine>>,
+    /// A member's history over this range, or empty.
+    pub history: String,
     /// The live backlog line, or empty (a member's group).
     pub backlog: String,
     /// The daily rows, oldest first.
@@ -894,6 +961,48 @@ pub struct DetailTemplate<'a> {
     pub notice: String,
     /// "Updated hh:mm UTC", or empty.
     pub updated: String,
+}
+
+/// One reason of a queue's breakdown.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ReasonLine {
+    /// The token.
+    pub token: String,
+    /// Its name.
+    pub name: String,
+    /// The reports received.
+    pub inbound: i64,
+    /// Their share of the queue's ("12.5%"), or a dash with none.
+    pub share: String,
+}
+
+/// The breakdown of `counted`, with the reasons in `own` even at 0: the most
+/// first, then by token.
+#[allow(clippy::cast_precision_loss)]
+pub fn reason_lines(
+    counted: Vec<(String, i64)>,
+    own: &[String],
+    name: impl Fn(&str) -> String,
+) -> Vec<ReasonLine> {
+    let total: i64 = counted.iter().map(|(_, n)| n).sum();
+    let mut all: std::collections::BTreeMap<String, i64> =
+        own.iter().map(|t| (t.clone(), 0)).collect();
+    all.extend(counted);
+    let mut lines: Vec<ReasonLine> = all
+        .into_iter()
+        .map(|(token, n)| ReasonLine {
+            name: name(&token),
+            token,
+            inbound: n,
+            share: if total > 0 {
+                format!("{:.1}%", n as f64 / total as f64 * 100.0)
+            } else {
+                "—".to_owned()
+            },
+        })
+        .collect();
+    lines.sort_by_key(|l| std::cmp::Reverse(l.inbound));
+    lines
 }
 
 /// One day of the detail.
@@ -944,7 +1053,7 @@ fn day_line(r: &StatRow) -> DayLine {
 }
 
 /// The detail's query: the group (`group` with `queue`, `category` or
-/// `member`), `start`, `end`, `view` and `refreshed`.
+/// `member`), `start`, `end`, `step`, `view` and `refreshed`.
 #[derive(Debug, Deserialize, Default)]
 pub struct DetailQuery {
     #[serde(default)]
@@ -959,6 +1068,8 @@ pub struct DetailQuery {
     start: String,
     #[serde(default)]
     end: String,
+    #[serde(default)]
+    step: String,
     #[serde(default)]
     view: String,
     #[serde(default)]
@@ -1025,12 +1136,47 @@ pub fn detail_group(
     }
 }
 
-/// A `YYYY-MM-DD` date: a four-digit year, so never one at the calendar's
-/// ends, where date arithmetic overflows.
-fn day(v: &str) -> Option<NaiveDate> {
-    (v.len() == 10 && v.starts_with(|c: char| c.is_ascii_digit()))
-        .then(|| NaiveDate::parse_from_str(v, "%Y-%m-%d").ok())
-        .flatten()
+/// A queue group's name (none for Unqueued) and its reports of the range by
+/// reason; `None` for another group.
+///
+/// # Errors
+///
+/// `400 QueueNotFound` for a queue that is missing, deleted, another
+/// labeler's or hidden from the member, or a database error.
+async fn queue_reasons(
+    st: &UiState,
+    s: &super::session::Session,
+    group: &Group,
+    start: NaiveDate,
+    end: NaiveDate,
+) -> Result<Option<(Option<String>, Vec<ReasonLine>)>, Error> {
+    let Some(id) = group.queue_id else {
+        return Ok(None);
+    };
+    let access = QueueAccess::for_caller(&st.pool, &s.did, s.role).await?;
+    let (name, own) = if id == -1 {
+        (None, Vec::new())
+    } else {
+        access.assert_queue(id)?;
+        let (name, own) = crate::stats::read::queue(&st.pool, s.labeler_id, id)
+            .await?
+            .ok_or_else(crate::model::queues::queue_not_found)?;
+        (Some(name), own)
+    };
+    let counted = crate::stats::read::breakdown(
+        &st.pool,
+        s.labeler_id,
+        &crate::stats::read::BreakdownQuery {
+            group,
+            hidden: access.hidden(),
+            start,
+            end,
+        },
+    )
+    .await?;
+    let names = super::screens::reason_options(st, "");
+    let lines = reason_lines(counted, &own, |t| super::screens::reason_name(&names, t));
+    Ok(Some((name, lines)))
 }
 
 /// `GET /ui/analytics/detail`.
@@ -1043,28 +1189,34 @@ pub async fn detail(
         Ok(s) => s,
         Err(r) => return r,
     };
-    let r = async {
-        let today = crate::stats::read::today(&st.pool).await?;
-        let end = day(&q.end).unwrap_or(today);
-        let start = day(&q.start)
-            .or_else(|| end.checked_sub_signed(TimeDelta::days(29)))
-            .unwrap_or(end);
-        Ok::<_, Error>((today, start, end))
-    }
-    .await;
-    let (today, start, end) = match r {
+    let today = match crate::stats::read::today(&st.pool).await {
+        Ok(d) => d,
+        Err(e) => return Error::from(e).into_response(),
+    };
+    let (start, end) = match span::asked(&q.start, &q.end, today) {
         Ok(x) => x,
+        Err(why) => return no_store(page(StatusCode::BAD_REQUEST, "analytics", &why)),
+    };
+    let step = Step::of(&q.step, (start, end), today);
+    let (group, mut group_name, group_query) =
+        detail_group(s.role, &q.group, &q.queue, &q.category, &q.member);
+    let reasons = match queue_reasons(&st, &s, &group, start, end).await {
+        Ok(None) => None,
+        Ok(Some((name, lines))) => {
+            if let Some(n) = name {
+                group_name = n;
+            }
+            Some(lines)
+        }
+        Err(Error::Xrpc(_)) => {
+            return no_store(page(
+                StatusCode::NOT_FOUND,
+                "analytics",
+                "There is no such queue, or it is not open to you.",
+            ));
+        }
         Err(e) => return e.into_response(),
     };
-    if start > end || (end - start).num_days() + 1 > MAX_DETAIL_DAYS {
-        return no_store(page(
-            StatusCode::BAD_REQUEST,
-            "analytics",
-            "A range is at most 100 days, its start on or before its end.",
-        ));
-    }
-    let (group, group_name, group_query) =
-        detail_group(s.role, &q.group, &q.queue, &q.category, &q.member);
     let view = if q.view == "targets" {
         "targets"
     } else {
@@ -1141,7 +1293,26 @@ pub async fn detail(
         Ok(v) => v,
         Err(e) => return Error::from(e).into_response(),
     };
-    let base = format!("{DETAIL_PATH}?{group_query}&start={start}&end={end}");
+    let base = format!(
+        "{DETAIL_PATH}?{group_query}&start={start}&end={end}{}",
+        step.map_or_else(String::new, |s| format!("&step={}", s.as_str()))
+    );
+    let steps = span::steps(
+        &format!("{DETAIL_PATH}?{group_query}&view={view}"),
+        step,
+        (start, end),
+        today,
+    );
+    let history = group.moderator_did.as_ref().map_or_else(String::new, |m| {
+        super::screens::href(
+            HISTORY_PATH,
+            &[
+                ("member", m),
+                ("start", &format!("{start}T00:00")),
+                ("end", &format!("{}T00:00", end + TimeDelta::days(1))),
+            ],
+        )
+    });
     no_store(render(
         StatusCode::OK,
         &DetailTemplate {
@@ -1169,6 +1340,9 @@ pub async fn detail(
             view,
             start: start.to_string(),
             end: end.to_string(),
+            steps,
+            reasons,
+            history,
             backlog,
             days: rows.iter().map(day_line).collect(),
             chart,

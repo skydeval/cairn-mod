@@ -597,7 +597,7 @@ fn plural(n: impl Into<i64>, one: &str, many: &str) -> String {
 }
 
 /// The chips of a case's head (`case_head.html`): overdue first, then the
-/// reports and their reasons, the account's strikes, the labels in force
+/// `no-action` tag, the reports and their reasons, the account's strikes, the labels in force
 /// (`labels`), its state, who holds it, and its age.
 #[must_use]
 pub fn chips(s: &CaseSummary, labels: &[String]) -> Vec<Chip> {
@@ -611,6 +611,9 @@ pub fn chips_at(s: &CaseSummary, labels: &[String], now: DateTime<Utc>) -> Vec<C
     let mut out = Vec::new();
     if s.overdue {
         out.push(chip("overdue", "Overdue".to_owned()));
+    }
+    if s.no_action {
+        out.push(chip("no-action", "Tagged no-action".to_owned()));
     }
     if !s.layer.is_empty() {
         out.push(chip("layer", s.layer.to_owned()));

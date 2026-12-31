@@ -72,6 +72,8 @@ use crate::xrpc::moderation::{
     UiEventFilters,
 };
 
+pub(crate) mod filters;
+
 /// Where the screen is served.
 pub const ACTIVITY_PATH: &str = "/ui/activity";
 /// Where a batch's page is served, under it.
@@ -499,6 +501,8 @@ pub struct ActivityRowsTemplate<'a> {
     pub first: bool,
     /// The older page's link.
     pub next: Option<String>,
+    /// The filters in use as the save form carries them; empty when none is.
+    pub save: Vec<(&'static str, &'a str)>,
 }
 
 /// The Activity screen.
@@ -551,6 +555,10 @@ pub struct ActivityTemplate<'a> {
     pub first: bool,
     /// The older page's link.
     pub next: Option<String>,
+    /// The filters in use as the save form carries them; empty when none is.
+    pub save: Vec<(&'static str, &'a str)>,
+    /// The member's saved filters.
+    pub saved: Vec<filters::Saved>,
 }
 
 /// `GET /ui/activity`.
@@ -659,6 +667,12 @@ async fn screen(
     let clear = clear_all(ACTIVITY_PATH, &pairs, chip(&reasons));
     let first = before.is_none();
     let filtered = f.any_in_use();
+    // Every filter in use, Show and the layer; not on a batch's own page.
+    let save: Vec<(&'static str, &str)> = pairs
+        .iter()
+        .filter(|(_, v)| batch_page.is_empty() && !v.is_empty())
+        .copied()
+        .collect();
     if is_swap(headers) {
         return no_store(render(
             StatusCode::OK,
@@ -673,9 +687,15 @@ async fn screen(
                 filtered,
                 first,
                 next,
+                save,
             },
         ));
     }
+    let now = href("", &pairs);
+    let saved = match filters::list(st, &s, now.trim_start_matches('?')).await {
+        Ok(v) => v,
+        Err(e) => return Error::from(e).into_response(),
+    };
     let status = match StatusView::gather(&st.pool, &st.status).await {
         Ok(v) => v,
         Err(e) => return Error::from(e).into_response(),
@@ -714,6 +734,8 @@ async fn screen(
             filtered,
             first,
             next,
+            save,
+            saved,
         },
     ))
 }

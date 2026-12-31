@@ -67,6 +67,7 @@ The side menu has three groups.
 | **Reports** | Every report as a list, with filters. |
 | **Queue** | Every subject and its review state. |
 | **Activity** | What the team did on this labeler, newest first, including actions taken from a client; with filters, and reports and hosting changes when you ask for them. |
+| **Who is online** | Which of your team are [active right now](#who-is-online). |
 | **Scheduled** | Scheduled takedowns. |
 | **Workspace** | Act on many subjects at once. |
 | **Analytics** | Report statistics. |
@@ -104,6 +105,10 @@ doesn't have that layer, the action is refused and the screen says why
 [Labelers](labelers.md#one-labeler-three-layers) has the full picture.
 
 ## Reports and the lists
+
+The Reports list filters by queue, reason, "assigned to me" and, under **More
+filters**, subject type, record type, order, muted reports and **Received by**:
+a handle or DID, for the reports that account and its records received.
 
 ### From report to ticket
 
@@ -149,6 +154,12 @@ pill. A comment made in a client opens no review, so it never reaches the
 queue or the reports lists; Activity is where it shows up, with no need to
 look the post up.
 
+**Saved filters.** With filters in use, **Save these filters as** keeps them
+under a name of your choice, Show and the layer included. Your saved filters
+are listed above the results; press one to open it. Saving under the same name
+replaces it. They are yours alone, up to 30. If one stops working, say because
+its report reason was taken out, the list says why, and you can delete it.
+
 The cards follow your case layout (Preferences): the Media wall shows them
 as a grid of tiles, the Thread lens as one column of messages, the Board as
 columns by kind of action, and every other layout as a column of cards. The
@@ -157,6 +168,18 @@ subject screen's **Events** card uses the same card look. Activity needs
 
 Activity took over the old **Events** screen: a link to `/ui/events` opens
 Activity with the same filters and with reports and hosting changes shown.
+
+### Who is online
+
+**Who is online** lists the members of this labeler's team who were active in
+the last few minutes (five, unless your operator changed it): they acted on
+something, worked on a report, have a report open now, or just signed in. **Tell
+your moderators it exists.**
+
+Only the team sees it. It says who, never when, where from, or what someone
+opened, and cairn records nothing extra for it: a member who is only reading
+lists may not show. Your operator can leave accounts out
+(`[team] online_excluded_dids`).
 
 ### Queues
 
@@ -242,6 +265,32 @@ known about it:
 - **Resolve**, **Actions**, **Email**: what you can do.
 - For an account: its standing, a preview of its inbox, its verification,
   age assurance, and its history as a reporter.
+- **Look further**: links to what the network says about it (below), and for
+  an account **Reports received**, the Reports list with only the reports on
+  it and its records.
+
+**A record from another app** (an article, a publication, a gallery, a photo,
+a livestream) and a link on a profile show as text and links on the Post card.
+cairn draws no pictures from them and never opens an address it finds in one.
+
+#### What the network says
+
+Each of these is a page of its own. cairn asks the AppView only when you open
+one, keeps nothing it reads, and says so when the AppView can't be read.
+
+| Page | For | What it shows |
+|---|---|---|
+| **Followers**, **Follows** | an account | 50 accounts a page. |
+| **Profile links** | an account | Each link with its full address and a warning when the address is unusual, such as one that isn't encrypted. |
+| **Who liked it** | a public post | 50 accounts a page. |
+| **Every version** | a public post | Each version, what changed since the one before, and how many reports named it. |
+| **App preview** | a record from another app | What cairn captured, and the web address the AppView gives for it. |
+
+On a page of accounts, **Add the ticked to the workspace** puts them in your
+Workspace. All are ticked at first.
+
+Kryphocron and Umbrae posts have none of these pages: cairn never sends the
+address of one to an AppView.
 
 **Media is blurred** until you press **Show media** on it. You can turn
 that off in Preferences. Avatars are never blurred.
@@ -503,6 +552,20 @@ Workspace, and list and cancel schedules on the **Scheduled** screen.
 **Batches.** The **Workspace** acts on many subjects at once. Every event
 a batch writes carries the batch's id; its batch chip opens the batch on the
 Activity screen, which can also filter by it.
+
+- **Import** adds up to 1,000 DIDs and addresses at once, typed or from a
+  CSV or JSON file with a `uri` or `did` column. It looks nothing up, so it
+  takes no handles. cairn lists what it didn't add, and why.
+- **Export** saves your whole list as CSV, with the columns you pick. It
+  never holds what a post says. The tags and labels of a post that isn't
+  open to you, and of Umbrae posts, are left empty. A chat message's line has
+  its tags from every conversation it was reported in.
+- **The `no-action` tag protects a subject.** Put it on an account or a post
+  your team has decided to leave alone. While one is in your workspace, or a
+  post whose account has it, only Comment and Escalate run, for the whole
+  batch. The Workspace names the tagged subjects and can remove them. The
+  subject's own screens and its cases show a warning, but you can still act
+  on it there. To forbid actions by role, use a protected tag.
 
 ## Email
 
@@ -909,6 +972,17 @@ no content, and are never purged.
 - **A report closed by a scheduled takedown** counts as acknowledged on the
   day it was scheduled, or as a takedown if that happens before the day is
   final. If the schedule is cancelled later, that day keeps its count.
+- **Choose your own dates** on the overview or a detail screen, up to 100
+  days. A detail also steps by day, week, month or quarter. Pending and
+  past-target figures on the overview are always as of now.
+- **A queue's detail** counts its reports by reason. These are counted when
+  you open the page, from the reports that are in the queue now, so they can
+  differ from the daily figures.
+- **Moderator history** (it needs `stats.moderators`) lists what one member
+  did, newest first: their moderation events and their work on reports,
+  with their notes. Choose a period, or a start and an end or length in UTC,
+  and the types to list. Automated work is left out. It never shows what a
+  post says, or which posts the member opened.
 - **No figures exist for days before statistics were first computed**, or
   for days when the service was stopped. Recompute the days you want.
 

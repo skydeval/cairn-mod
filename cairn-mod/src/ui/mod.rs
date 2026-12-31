@@ -14,11 +14,15 @@
 //! - [`analytics`]: the analytics overview, detail and recompute form
 //!   (`/ui/analytics`);
 //! - [`subject`]: the Subject screen;
+//! - [`network`]: an account's or a public record's network pages (its
+//!   followers, a post's versions), each read when it is opened;
+//! - [`app_record`]: another app's record as text and links;
 //! - [`actions`]: the Subject screen's action panels;
 //! - [`capture`]: capturing a kryphocron post cairn does not hold yet;
 //! - [`context`]: the Context section and the pages of an open post's
 //!   thread;
 //! - [`outbox`]: the Outbox screen and re-index note resolution;
+//! - [`online`]: who on the team is online;
 //! - [`openings`]: the Openings log screen, for the owner and whoever they
 //!   give it to;
 //! - [`labelers`]: Configure → Labelers, a labeler's pages and the
@@ -73,15 +77,18 @@
 //! `POST /ui/logout`, `GET /ui` (signed in: the home screen, [`mod@home`]) with
 //! `GET /ui/home/lanes`, `GET /ui/partials/status`,
 //! `GET /ui/queue`, `GET /ui/activity` and `GET /ui/activity/batch/{batch}`
-//! ([`activity`]), `GET /ui/reports`,
+//! ([`activity`]) with a member's saved filters
+//! (`POST /ui/activity/filters/save` and `POST /ui/activity/filters/delete`),
+//! `GET /ui/team/online` ([`online`]), `GET /ui/reports`,
 //! `GET /ui/reports/{id}` with its
 //! `claim`, `unclaim`, `view`, `viewers`, `activity`, `reassign`, `action`,
 //! `resolve` and `no-action` routes, `POST /ui/subject/resolve`, `GET /ui/queues` with its `create`, `update`,
 //! `delete`, `route`, `join` and `leave` posts, `GET /ui/analytics`,
-//! `GET /ui/analytics/detail`, `POST /ui/analytics/refresh`,
+//! `GET /ui/analytics/detail`, `GET /ui/analytics/history`, `POST /ui/analytics/refresh`,
 //! `GET /ui/events` and `GET /ui/events/batch/{batch}` (redirects to
 //! Activity), `GET /ui/team`, `POST /ui/team/role`,
-//! `GET /ui/subject`, `GET /ui/subject/refresh`, `GET /ui/subject/chat`,
+//! `GET /ui/subject`, `GET /ui/subject/network`,
+//! `POST /ui/subject/network/add`, `GET /ui/subject/refresh`, `GET /ui/subject/chat`,
 //! `POST /ui/subject/action`,
 //! `GET /ui/subject/suspension-warning`, `GET /ui/subject/strike-preview`,
 //! `POST /ui/subject/strike-retry`, `POST /ui/subject/reread`,
@@ -103,6 +110,7 @@ pub mod actions;
 pub mod activity;
 pub mod age_assurance;
 pub mod analytics;
+pub mod app_record;
 pub mod appearance;
 pub mod assets;
 pub mod automated;
@@ -114,6 +122,7 @@ pub mod communication;
 pub mod compose;
 pub mod configure;
 pub mod context;
+pub mod csv;
 pub mod email;
 pub mod flag;
 pub mod handles;
@@ -130,7 +139,9 @@ pub mod lifecycle;
 pub mod live;
 pub mod manual;
 pub mod nav;
+pub mod network;
 pub mod oauth;
+pub mod online;
 pub mod openings;
 pub mod outbox;
 pub mod prefs;
@@ -674,6 +685,15 @@ fn routes(state: UiState) -> Router {
         .route("/ui/partials/status", get(status_partial))
         .route("/ui/queue", get(screens::queue))
         .route(activity::ACTIVITY_PATH, get(activity::activity))
+        .route(
+            activity::filters::SAVE_PATH,
+            axum::routing::post(activity::filters::save_post),
+        )
+        .route(
+            activity::filters::DELETE_PATH,
+            axum::routing::post(activity::filters::delete_post),
+        )
+        .route(online::ONLINE_PATH, get(online::online))
         .route(reports::REPORTS_PATH, get(reports::reports))
         .route("/ui/reports/{id}", get(report::report))
         .route("/ui/reports/{id}/claim", axum::routing::post(report::claim))
@@ -720,6 +740,7 @@ fn routes(state: UiState) -> Router {
         .route("/ui/queues/leave", axum::routing::post(queues::leave))
         .route(analytics::ANALYTICS_PATH, get(analytics::analytics))
         .route(analytics::DETAIL_PATH, get(analytics::detail))
+        .route(analytics::HISTORY_PATH, get(analytics::history))
         .route(
             analytics::REFRESH_PATH,
             axum::routing::post(analytics::refresh),
@@ -734,11 +755,21 @@ fn routes(state: UiState) -> Router {
             scheduled::CANCEL_PATH,
             axum::routing::post(scheduled::cancel),
         )
+        .route(network::NETWORK_PATH, get(network::screen))
+        .route(network::ADD_PATH, axum::routing::post(network::add))
         .route(workspace::WORKSPACE_PATH, get(workspace::screen))
         .route(
             workspace::ADD_PATH,
             axum::routing::post(workspace::add_post),
         )
+        // An import alone takes a body past the default limit.
+        .route(
+            workspace::IMPORT_PATH,
+            axum::routing::post(workspace::import_post).layer(
+                axum::extract::DefaultBodyLimit::max(workspace::MAX_IMPORT_BYTES),
+            ),
+        )
+        .route(workspace::EXPORT_PATH, get(workspace::export))
         .route(
             workspace::REMOVE_PATH,
             axum::routing::post(workspace::remove_post),

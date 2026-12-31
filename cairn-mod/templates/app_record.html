@@ -1,0 +1,7 @@
+<div class="app-record">
+<p class="app-title"><span class="badge muted">{{ a.kind }}</span>{% if !a.title.is_empty() %} <strong><bdi>{{ a.title }}</bdi></strong>{% endif %}</p>
+{% if !a.warnings.is_empty() %}<ul class="app-warnings">{% for w in a.warnings %}<li><strong>Careful:</strong> {{ w }}</li>{% endfor %}</ul>{% endif %}
+{% let lines = a.lines.as_slice() %}{% include "app_lines.html" %}
+{% if !a.body.is_empty() %}<div class="app-body" tabindex="0" role="region" aria-label="The article's text"><bdi>{{ a.body }}</bdi></div>{% endif %}
+{% if !a.note.is_empty() %}<p class="muted">{{ a.note }}</p>{% endif %}
+</div>

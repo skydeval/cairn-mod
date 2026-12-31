@@ -915,7 +915,7 @@ html[data-veil="off"] .veil > .veil-toggle { display: none; }
 .case-head .avatar { display: inline-block; width: 2.75rem; height: 2.75rem; border-radius: 999px; object-fit: cover; background: var(--pill); border: 1px solid var(--line); }
 .case-chips { display: flex; flex-wrap: wrap; gap: 0.3rem; margin: 0; flex-basis: 100%; }
 .case-chips .chip { display: inline-block; padding: 0.1rem 0.55rem; border-radius: 999px; background: var(--pill); border: 1px solid var(--line); font-size: 0.78rem; }
-.case-chips .chip.overdue { background: var(--warn-bg); color: var(--warn); border-color: var(--warn-border); font-weight: 600; }
+.case-chips .chip.overdue, .case-chips .chip.no-action { background: var(--warn-bg); color: var(--warn); border-color: var(--warn-border); font-weight: 600; }
 .case-chips .chip.label { background: var(--warn-bg); color: var(--warn); border-color: var(--warn-border); }
 .case-story { margin: 0; padding-left: 1.1rem; font-size: 0.9rem; }
 .case-story time { color: var(--muted); font-size: 0.8rem; }
@@ -1105,6 +1105,9 @@ details.perm-scope fieldset > legend { position: absolute; width: 1px; height: 1
 .batch-bar form { display: inline-flex; flex-wrap: wrap; align-items: flex-end; gap: 0.35rem 0.5rem; margin: 0; }
 .batch-bar form.batch-clear { margin-left: auto; }
 .batch-bar button { margin: 0; }
+.batch .drawers { margin-bottom: 0; }
+.batch textarea { width: 100%; }
+.import-refused code, .workspace-no-action li { overflow-wrap: anywhere; }
 ul.members { list-style: none; padding: 0; display: flex; flex-wrap: wrap; gap: 0.4rem 0.75rem; }
 ul.members > li.queue-member { display: inline-flex; flex-wrap: wrap; align-items: center; gap: 0.35rem; margin: 0; }
 .card.events ol.event-list { gap: 0; }
@@ -1230,5 +1233,26 @@ html.mode-dark .swatch { --accent: var(--s-accent-d); }
   --font-sans: "IBM Plex Sans", system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
   --font-mono: "IBM Plex Mono", ui-monospace, "SF Mono", "Cascadia Code", "Liberation Mono", Menlo, Consolas, monospace;
 }
+/* The network pages and another app's record. */
+.app-record, .network { overflow-wrap: anywhere; }
+.app-record .app-title { margin: 0.35rem 0; }
+.app-body { white-space: pre-wrap; max-height: 20rem; overflow: auto; border: 1px solid var(--line); border-radius: var(--radius-sm); padding: 0.6rem 0.8rem; margin: 0.5rem 0; }
+ul.app-warnings { color: var(--warn); }
+.card ul.people-list, .card ul.profile-links, .card ol.post-versions { list-style: none; padding: 0; margin: 0.5rem 0; }
+.people-list li { display: flex; align-items: flex-start; gap: 0.6rem; padding: 0.4rem 0; border-bottom: 1px solid var(--line); }
+.people-list .person { min-width: 0; }
+.profile-links > li, .post-versions > li { padding: 0.6rem 0; border-bottom: 1px solid var(--line); }
+.network-of { overflow-wrap: anywhere; }
+.version-text { white-space: pre-wrap; }
+.network ins { text-decoration: underline; text-decoration-thickness: 2px; font-weight: 600; }
+.network del { text-decoration: line-through; color: var(--muted); }
+/* Saved Activity filters and who is online. */
+.saved-filters h2 { font-size: 0.95rem; margin: 0.75rem 0 0.25rem; }
+.saved-filters ul, .card ul.online-list { list-style: none; margin: 0 0 0.75rem; padding: 0; }
+.saved-filters ul { display: flex; flex-wrap: wrap; gap: 0.4rem 1.25rem; }
+.saved-filters li { display: flex; flex-wrap: wrap; align-items: center; gap: 0.4rem; min-width: 0; overflow-wrap: anywhere; }
+.saved-filters a[aria-current] { font-weight: 600; }
+.online-list li { padding: 0.35rem 0; overflow-wrap: anywhere; }
+form.save-filters { display: flex; flex-wrap: wrap; align-items: center; gap: 0.5rem; margin: 0.5rem 0 1rem; }
 /* The Look section draws each font's label in that font. */
 .font-sample { font-family: var(--font-sans); }

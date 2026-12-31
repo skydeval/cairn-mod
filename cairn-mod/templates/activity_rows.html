@@ -1,5 +1,6 @@
 <section id="activity-results" class="activity-results">
-{% include "active_filters.html" %}{% if cards.is_empty() %}<p class="empty">{% if filtered %}Nothing matches these filters.{% else if first %}No activity yet.{% else %}Nothing older.{% endif %}</p>
+{% include "active_filters.html" %}{% if !save.is_empty() %}<form method="post" action="{{ filters::SAVE_PATH }}" hx-post="{{ filters::SAVE_PATH }}" class="inline save-filters"><input type="hidden" name="csrf" value="{{ csrf }}">{% for p in save %}<input type="hidden" name="{{ p.0 }}" value="{{ p.1 }}">{% endfor %}<label>Save these filters as <input name="name" maxlength="{{ filters::NAME_MAX }}" required></label> <button class="secondary">Save</button></form>
+{% endif %}{% if cards.is_empty() %}<p class="empty">{% if filtered %}Nothing matches these filters.{% else if first %}No activity yet.{% else %}Nothing older.{% endif %}</p>
 {% else %}{% include "event_cards.html" %}{% endif %}
 {% match next %}{% when Some with (link) %}<p class="activity-more"><a class="next" href="{{ link }}" hx-get="{{ link }}" hx-target="#activity-results" hx-swap="outerHTML" hx-push-url="true">Older activity</a></p>{% when None %}{% endmatch %}
 </section>

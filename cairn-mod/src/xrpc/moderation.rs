@@ -5,9 +5,12 @@
 //! **Read endpoints admit nothing.** Every answer comes from stored rows: no
 //! status, snapshot or event row is written, and no record source (E5, PDS,
 //! record cache, appview) is called. A URI cairn has never stored a version
-//! of is `RecordNotFound` (left out of `getRecords`). The one network read
-//! is identity: `getRepo` / `getRepos` on a DID cairn keeps no DID document
-//! for resolve it (the 5-minute cache first), fetching no repo records.
+//! of is `RecordNotFound` (left out of `getRecords`). Two network reads are
+//! made: `getRepo` / `getRepos` on a DID cairn keeps no DID document for
+//! resolve it (the 5-minute cache first), fetching no repo records; and
+//! `getRecord` with the `cid` of a public post's version cairn does not
+//! answer from its rows looks it up in the post's history at the AppView
+//! ([`super::appview_reads`]).
 //!
 //! **Redaction.** Record values pass through [`compat::compat_value`];
 //! `blobs`, `blobCids` and `subjectBlobs` are always `[]`.
@@ -133,6 +136,14 @@ impl Params {
             .iter()
             .find(|(n, v)| n == k && !v.is_empty())
             .map(|(_, v)| v.as_str())
+    }
+
+    /// Whether `k` (or `k[]`) was given with an empty value, which
+    /// [`Self::one`] and [`Self::all`] pass over.
+    pub fn has_empty(&self, k: &str) -> bool {
+        self.0
+            .iter()
+            .any(|(n, v)| v.is_empty() && n.strip_suffix("[]").unwrap_or(n) == k)
     }
 
     /// Every non-empty value of `k` (also `k[]`).
@@ -270,11 +281,35 @@ pub async fn get_record(
     let Some(uri) = p.one("uri") else {
         return XrpcError::invalid_request("uri is required").into_response();
     };
-    match record_detail(&st, Reader::Member(&did), uri, p.one("cid")).await {
+    let cid = p.one("cid");
+    let found = match record_detail(&st, Reader::Member(&did), uri, cid).await {
+        Ok(None) => match cid {
+            Some(cid) => earlier_version(&st, uri, cid).await,
+            None => Ok(None),
+        },
+        r => r,
+    };
+    match found {
         Ok(Some(v)) => axum::Json(v).into_response(),
         Ok(None) => record_not_found(uri),
         Err(e) => internal(e),
     }
+}
+
+/// `recordViewDetail` of the version `cid` of the public post `uri` from its
+/// history at the AppView; nothing is stored. The same whether cairn holds
+/// that version for another labeler or not at all.
+async fn earlier_version(st: &AppState, uri: &str, cid: &str) -> Result<Option<Value>, Error> {
+    let Some((cid, value)) = super::appview_reads::post_version(st, uri, cid).await else {
+        return Ok(None);
+    };
+    let Some(mut v) =
+        compat::fetched_record_view(&st.pool, st.origin.labeler_id, uri, &cid, value).await?
+    else {
+        return Ok(None);
+    };
+    v["labels"] = json!(compat::subject_labels(&st.pool, &st.origin, uri).await?);
+    Ok(Some(v))
 }
 
 /// `recordViewDetail` with its `labels`, for `reader`.

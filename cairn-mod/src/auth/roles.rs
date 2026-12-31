@@ -870,6 +870,11 @@ pub const CALL_SITES: &[CallSite] = {
         ),
         site("xrpc/get_subjects.rs getSubjects", T, P::CasesView),
         site(
+            "xrpc/appview_reads.rs getPostVersions, getAtmosphereRecordView",
+            T,
+            P::CasesView,
+        ),
+        site(
             "xrpc/chat.rs getMessageContext, getConvo, getConvos, getConvoMembers, getActorMetadata",
             T,
             P::CasesView,
@@ -971,7 +976,7 @@ pub const CALL_SITES: &[CallSite] = {
             P::ReportsAdmin,
         ),
         site(
-            "xrpc/report/stats.rs live and historical stats",
+            "xrpc/report/stats.rs live and historical stats, getStatGroupDetails",
             T,
             P::Stats,
         ),
@@ -1037,6 +1042,7 @@ pub const CALL_SITES: &[CallSite] = {
             P::ReindexResolve,
         ),
         site("ui/analytics.rs moderator stats", A, P::StatsModerators),
+        site("ui/analytics/history.rs history", A, P::StatsModerators),
         site("ui/analytics.rs refresh", M, P::StatsRefresh),
         site("ui/configure.rs sets tab", M, P::Sets),
         site(

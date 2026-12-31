@@ -4,7 +4,8 @@
 //!
 //! `GET /ui/reports`, every role. Tabs by status (`open` by default);
 //! filters: queue (the caller's visible live queues, "Unmatched" = `-1`, or
-//! any), reason, subject type, collection, "assigned to me" (`assignedTo` =
+//! any), reason, subject type, collection, account (the reports it and its
+//! records received, by handle or DID), "assigned to me" (`assignedTo` =
 //! the member) and "show muted" (`isMuted` = true: as `queryReports`, the
 //! muted reports instead of the others); sort by created or updated, newest
 //! first. 50 per page, `queryReports`' keyset cursor; the filter form, tabs
@@ -47,7 +48,7 @@ use super::screens::{
 };
 use super::status::StatusView;
 use super::subject_cards::{Card, Chip, Column, Fact, Laid, Row};
-use super::{UiState, no_store, render};
+use super::{UiState, no_store, page, render};
 use crate::error::Error;
 use crate::model::opened::{self, Reader};
 use crate::model::queues::QueueAccess;
@@ -91,6 +92,8 @@ pub struct ReportsForm {
     pub subject_type: String,
     /// An NSID.
     pub collection: String,
+    /// An account: the reports it and its records received.
+    pub account: String,
     /// "Assigned to me".
     pub mine: String,
     /// "Show muted".
@@ -146,6 +149,7 @@ impl ReportsForm {
         push("reportTypes", &self.reason);
         push("subjectType", &self.subject_type);
         push("collections", &self.collection);
+        push("did", &self.account);
         push(
             "sortField",
             if self.by_updated() { "updatedAt" } else { "" },
@@ -167,6 +171,7 @@ impl ReportsForm {
             ("reason", self.reason.as_str()),
             ("subject_type", self.subject_type.as_str()),
             ("collection", self.collection.as_str()),
+            ("account", self.account.as_str()),
             ("mine", if self.mine_on() { "on" } else { "" }),
             ("muted", if self.muted_on() { "on" } else { "" }),
             ("sort", if self.by_updated() { "updatedAt" } else { "" }),
@@ -186,6 +191,7 @@ impl ReportsForm {
     fn more_in_use(&self) -> bool {
         !self.subject_type.is_empty()
             || !self.collection.is_empty()
+            || !self.account.is_empty()
             || self.muted_on()
             || self.by_updated()
     }
@@ -204,6 +210,7 @@ impl ReportsForm {
             "reason" => ("Reason", reason_name(reasons, v)),
             "subject_type" => ("Subject type", v.to_owned()),
             "collection" => ("Collection", v.to_owned()),
+            "account" => ("Received by", v.to_owned()),
             "mine" => ("Assigned to me", String::new()),
             "muted" => ("Muted", String::new()),
             "sort" => ("Order", "updated".to_owned()),
@@ -561,13 +568,24 @@ pub async fn lines(
 pub async fn reports(
     State(st): State<UiState>,
     headers: HeaderMap,
-    Query(f): Query<ReportsForm>,
+    Query(mut f): Query<ReportsForm>,
 ) -> Response {
     // On the layer the member chose for the lists.
     let s = match super::layer::signed_in(&st.pool, &headers).await {
         Ok(s) => s,
         Err(r) => return r,
     };
+    // A handle: its DID.
+    match super::handles::account_input(&st.flows, &f.account).await {
+        Some(a) if a.is_empty() || a.starts_with("did:") => f.account = a,
+        _ => {
+            return no_store(page(
+                StatusCode::BAD_REQUEST,
+                "refused",
+                "Account must be a DID or a handle that resolves.",
+            ));
+        }
+    }
     let r = async {
         let access = QueueAccess::for_caller(&st.pool, &s.did, s.role).await?;
         let mut p = f.filters(&s.did);

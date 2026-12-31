@@ -6,9 +6,9 @@
 //!   another member is `403 Forbidden` "Unauthorized", a non-member `401`.
 //! - **What.** `moderator` (a DID), `createdAfter` (inclusive) and
 //!   `createdBefore` (exclusive), both datetimes with the start before the
-//!   end (`400` "Activity start must precede end"); `types`, at most 40,
-//!   matched against an event's stored action and an activity's stored
-//!   type; `limit` 1 to 100, default 50; `cursor`.
+//!   end (`400` "Activity start must precede end"); `types`, at most 40, an
+//!   event's `$type` (its short name too) or an activity's short type, which
+//!   is what a row's `type` holds; `limit` 1 to 100, default 50; `cursor`.
 //! - **Rows.** The moderator's events whose `modTool.meta.isAutomated` is
 //!   not `true`, and its report activities that are not automated, by
 //!   `(createdAt, source, id)` descending, `event` before `activity` at one
@@ -16,7 +16,8 @@
 //!   caller holds it) and its subject (the URI, else the DID); an activity
 //!   row its `reportActivityView` (no moderator or report hydrated, as
 //!   Ozone's), its report id, its report's subject and a positive integer
-//!   `meta.actionEventId`. An activity whose report is gone is left out.
+//!   `meta.actionEventId`. An activity whose report is gone, or is in a
+//!   queue hidden from the caller, is left out.
 //! - **Cursor.** The page's last `{id, createdAt, source}` as base64url
 //!   JSON; anything else is `400` "Invalid activity cursor".
 
@@ -34,8 +35,9 @@ use crate::auth::privacy::Privacy;
 use crate::auth::roles::Permission;
 use crate::error::{Error, XrpcError};
 use crate::model::opened::Reader;
-use crate::xrpc::compat::time;
-use crate::xrpc::moderation::{Params, event_rows_by_ids, event_views};
+use crate::model::queues::QueueAccess;
+use crate::xrpc::compat::{DEFS, time};
+use crate::xrpc::moderation::{EventRow, Params, event_rows_by_ids, event_views};
 use crate::xrpc::{AppState, caller};
 
 /// `tools.ozone.report.queryModeratorActivity`.
@@ -117,7 +119,8 @@ fn automated(tool: Option<&Value>) -> bool {
 }
 
 struct Query<'a> {
-    labeler_id: i64,
+    labelers: &'a [i64],
+    hidden: &'a [i32],
     moderator: &'a str,
     after: DateTime<Utc>,
     before: DateTime<Utc>,
@@ -135,13 +138,13 @@ async fn event_keys(pool: &sqlx::PgPool, q: &Query<'_>) -> Result<Vec<Key>, sqlx
     loop {
         let rows: Vec<Row> = sqlx::query_as(
             "SELECT id, created_at, mod_tool, mod_tool_json FROM moderation_event
-             WHERE labeler_id = $1 AND created_by = $2
+             WHERE labeler_id = ANY($1) AND created_by = $2
                AND created_at >= $3 AND created_at < $4
                AND (cardinality($5::text[]) = 0 OR action = ANY($5))
                AND ($6::timestamptz IS NULL OR (created_at, 'event'::text, id) < ($6, $7::text, $8))
              ORDER BY created_at DESC, id DESC LIMIT $9",
         )
-        .bind(q.labeler_id)
+        .bind(q.labelers)
         .bind(q.moderator)
         .bind(q.after)
         .bind(q.before)
@@ -179,14 +182,15 @@ async fn activity_keys(pool: &sqlx::PgPool, q: &Query<'_>) -> Result<Vec<Key>, s
     let seek = q.previous.map(Key::order);
     let rows: Vec<(i64, DateTime<Utc>)> = sqlx::query_as(
         "SELECT id, created_at FROM report_activity
-         WHERE labeler_id = $1 AND created_by = $2
+         WHERE labeler_id = ANY($1) AND created_by = $2
            AND created_at >= $3 AND created_at < $4
            AND (cardinality($5::text[]) = 0 OR activity_type = ANY($5))
            AND ($6::timestamptz IS NULL OR (created_at, 'activity'::text, id) < ($6, $7::text, $8))
            AND NOT is_automated
+           AND NOT EXISTS (SELECT 1 FROM report r WHERE r.id = report_id AND r.queue_id = ANY($10))
          ORDER BY created_at DESC, id DESC LIMIT $9",
     )
-    .bind(q.labeler_id)
+    .bind(q.labelers)
     .bind(q.moderator)
     .bind(q.after)
     .bind(q.before)
@@ -195,6 +199,7 @@ async fn activity_keys(pool: &sqlx::PgPool, q: &Query<'_>) -> Result<Vec<Key>, s
     .bind(seek.map(|s| s.1))
     .bind(seek.map(|s| s.2))
     .bind(q.limit + 1)
+    .bind(q.hidden)
     .fetch_all(pool)
     .await?;
     Ok(rows
@@ -207,47 +212,81 @@ async fn activity_keys(pool: &sqlx::PgPool, q: &Query<'_>) -> Result<Vec<Key>, s
         .collect())
 }
 
-/// The answer (module docs) for `reader`, of `privacy`.
+/// What [`read`] lists.
+#[derive(Debug, Clone, Copy)]
+pub struct Ask<'a> {
+    /// The labeler rows read.
+    pub labelers: &'a [i64],
+    /// The queues whose reports' activities are left out.
+    pub hidden: &'a [i32],
+    /// The moderator's DID.
+    pub moderator: &'a str,
+    /// The first moment.
+    pub after: DateTime<Utc>,
+    /// The end, not included.
+    pub before: DateTime<Utc>,
+    /// Stored actions and activity types; empty for all.
+    pub types: &'a [String],
+    /// The page before's cursor.
+    pub cursor: Option<&'a str>,
+    /// Rows at most.
+    pub limit: i64,
+}
+
+/// One row, with its subject (the URI, else the DID).
+#[derive(Debug, Clone)]
+pub enum Item {
+    /// A moderation event.
+    Event(Box<EventRow>, String),
+    /// A report activity, with its report's subject.
+    Activity(Box<ActivityRow>, String),
+}
+
+impl Item {
+    /// The moderation event a report activity names (`meta.actionEventId`).
+    #[must_use]
+    pub fn action(&self) -> Option<i64> {
+        match self {
+            Self::Event(..) => None,
+            Self::Activity(a, _) => a
+                .meta
+                .as_ref()
+                .and_then(|m| m.get("actionEventId"))
+                .and_then(Value::as_i64)
+                .filter(|i| *i > 0),
+        }
+    }
+}
+
+/// One page of rows, newest first.
+#[derive(Debug, Clone, Default)]
+pub struct Page {
+    /// The rows.
+    pub rows: Vec<Item>,
+    /// The next page's cursor.
+    pub cursor: Option<String>,
+}
+
+/// The page `ask` names (module docs, "Rows").
 ///
 /// # Errors
 ///
-/// A bad parameter or cursor (`400`), or a database error.
-pub async fn body(
-    st: &AppState,
-    reader: Reader<'_>,
-    p: &Params,
-    privacy: Privacy,
-) -> Result<Value, Error> {
-    let moderator = p
-        .one("moderator")
-        .filter(|d| crate::config::Did::parse(d).is_some())
-        .ok_or_else(|| XrpcError::invalid_request("moderator must be a DID"))?;
-    let after = p
-        .time("createdAfter")?
-        .ok_or_else(|| XrpcError::invalid_request("createdAfter is required"))?;
-    let before = p
-        .time("createdBefore")?
-        .ok_or_else(|| XrpcError::invalid_request("createdBefore is required"))?;
-    if after >= before {
-        return Err(XrpcError::invalid_request("Activity start must precede end").into());
-    }
-    let types = p.all("types");
-    if types.len() > 40 {
-        return Err(XrpcError::invalid_request("at most 40 types").into());
-    }
-    let limit = p.limit(50, 100)?;
-    let previous = p.one("cursor").map(unpack_cursor).transpose()?;
+/// A bad cursor (`400`), or a database error.
+pub async fn read(pool: &sqlx::PgPool, ask: &Ask<'_>) -> Result<Page, Error> {
+    let previous = ask.cursor.map(unpack_cursor).transpose()?;
+    let limit = ask.limit;
     let q = Query {
-        labeler_id: st.origin.labeler_id,
-        moderator,
-        after,
-        before,
-        types: &types,
+        labelers: ask.labelers,
+        hidden: ask.hidden,
+        moderator: ask.moderator,
+        after: ask.after,
+        before: ask.before,
+        types: ask.types,
         previous: previous.as_ref(),
         limit,
     };
-    let mut keys = event_keys(&st.pool, &q).await?;
-    keys.extend(activity_keys(&st.pool, &q).await?);
+    let mut keys = event_keys(pool, &q).await?;
+    keys.extend(activity_keys(pool, &q).await?);
     keys.sort_by(|a, b| b.order().cmp(&a.order()));
     let more = keys.len() as i64 > limit;
     keys.truncate(usize::try_from(limit).unwrap_or(usize::MAX));
@@ -262,13 +301,12 @@ pub async fn body(
         .filter(|k| k.source == "activity")
         .map(|k| k.id)
         .collect();
-    let events = event_rows_by_ids(&st.pool, &event_ids).await?;
-    let views = event_views(&st.pool, reader, &events, privacy).await?;
+    let events = event_rows_by_ids(pool, &event_ids).await?;
     let subjects: Vec<(i64, String)> = sqlx::query_as(
         "SELECT id, coalesce(subject_uri, subject_did) FROM moderation_event WHERE id = ANY($1)",
     )
     .bind(&event_ids)
-    .fetch_all(&st.pool)
+    .fetch_all(pool)
     .await?;
     #[derive(sqlx::FromRow)]
     struct Activity {
@@ -288,76 +326,147 @@ pub async fn body(
             .join(", ")
     ))
     .bind(&activity_ids)
-    .fetch_all(&st.pool)
+    .fetch_all(pool)
     .await?;
 
-    let mut rows = Vec::with_capacity(keys.len());
-    for k in &keys {
-        if k.source == "event" {
-            let Some((e, view)) = events.iter().zip(&views).find(|(e, _)| e.id == k.id) else {
-                continue;
-            };
-            let subject = subjects
-                .iter()
-                .find(|(id, _)| *id == k.id)
-                .map(|(_, s)| s.clone())
-                .unwrap_or_default();
-            rows.push(json!({
+    let rows = keys
+        .iter()
+        .filter_map(|k| {
+            if k.source == "event" {
+                let e = events.iter().find(|e| e.id == k.id)?;
+                let subject = subjects.iter().find(|(id, _)| *id == k.id);
+                Some(Item::Event(
+                    Box::new(e.clone()),
+                    subject.map(|(_, s)| s.clone()).unwrap_or_default(),
+                ))
+            } else {
+                let a = activities.iter().find(|a| a.row.id == k.id)?;
+                Some(Item::Activity(
+                    Box::new(a.row.clone()),
+                    a.report_subject.clone(),
+                ))
+            }
+        })
+        .collect();
+    Ok(Page {
+        rows,
+        cursor: keys.last().filter(|_| more).map(pack_cursor),
+    })
+}
+
+/// A type as stored: an event's short name, without its lexicon's prefix.
+fn stored_type(t: &str) -> &str {
+    t.strip_prefix(DEFS)
+        .and_then(|n| n.strip_prefix('#'))
+        .unwrap_or(t)
+}
+
+/// The answer (module docs) for `reader`, of `privacy`, the queues `hidden`
+/// from them left out.
+///
+/// # Errors
+///
+/// A bad parameter or cursor (`400`), or a database error.
+pub async fn body(
+    st: &AppState,
+    reader: Reader<'_>,
+    p: &Params,
+    privacy: Privacy,
+    hidden: &[i32],
+) -> Result<Value, Error> {
+    let moderator = p
+        .one("moderator")
+        .filter(|d| crate::config::Did::parse(d).is_some())
+        .ok_or_else(|| XrpcError::invalid_request("moderator must be a DID"))?;
+    let after = p
+        .time("createdAfter")?
+        .ok_or_else(|| XrpcError::invalid_request("createdAfter is required"))?;
+    let before = p
+        .time("createdBefore")?
+        .ok_or_else(|| XrpcError::invalid_request("createdBefore is required"))?;
+    if after >= before {
+        return Err(XrpcError::invalid_request("Activity start must precede end").into());
+    }
+    let types = p.all("types");
+    if types.len() > 40 {
+        return Err(XrpcError::invalid_request("at most 40 types").into());
+    }
+    let types: Vec<String> = types.iter().map(|t| stored_type(t).to_owned()).collect();
+    let page = read(
+        &st.pool,
+        &Ask {
+            labelers: &[st.origin.labeler_id],
+            hidden,
+            moderator,
+            after,
+            before,
+            types: &types,
+            cursor: p.one("cursor"),
+            limit: p.limit(50, 100)?,
+        },
+    )
+    .await?;
+    let events: Vec<EventRow> = page
+        .rows
+        .iter()
+        .filter_map(|i| match i {
+            Item::Event(e, _) => Some((**e).clone()),
+            Item::Activity(..) => None,
+        })
+        .collect();
+    let mut views = event_views(&st.pool, reader, &events, privacy)
+        .await?
+        .into_iter();
+    let mut rows = Vec::with_capacity(page.rows.len());
+    for item in &page.rows {
+        rows.push(match item {
+            Item::Event(e, subject) => json!({
                 "source": "event",
                 "id": e.id,
-                "type": e.action,
+                "type": format!("{DEFS}#{}", e.action),
                 "createdAt": time(e.created_at),
                 "createdBy": e.created_by,
                 "subject": subject,
-                "event": view,
-            }));
-        } else {
-            let Some(a) = activities.iter().find(|a| a.row.id == k.id) else {
-                continue;
-            };
-            let r = &a.row;
-            let mut view = json!({
-                "id": r.id,
-                "reportId": r.report_id,
-                "activity": activity_object(&r.activity_type, r.previous_status.as_deref(), r.meta.as_ref()),
-                "isAutomated": r.is_automated,
-                "createdBy": r.created_by,
-                "createdAt": time(r.created_at),
-            });
-            if let Some(n) = &r.internal_note {
-                view["internalNote"] = n.clone().into();
+                "event": views.next().unwrap_or_default(),
+            }),
+            Item::Activity(r, subject) => {
+                let mut view = json!({
+                    "id": r.id,
+                    "reportId": r.report_id,
+                    "activity": activity_object(&r.activity_type, r.previous_status.as_deref(), r.meta.as_ref()),
+                    "isAutomated": r.is_automated,
+                    "createdBy": r.created_by,
+                    "createdAt": time(r.created_at),
+                });
+                if let Some(n) = &r.internal_note {
+                    view["internalNote"] = n.clone().into();
+                }
+                if let Some(n) = &r.public_note {
+                    view["publicNote"] = n.clone().into();
+                }
+                if let Some(m) = r.meta.as_ref().filter(|m| !m.is_null()) {
+                    view["meta"] = m.clone();
+                }
+                let mut row = json!({
+                    "source": "activity",
+                    "id": r.id,
+                    "type": r.activity_type,
+                    "createdAt": time(r.created_at),
+                    "createdBy": r.created_by,
+                    "subject": subject,
+                    "reportId": r.report_id,
+                    "activity": view,
+                });
+                if let Some(id) = item.action() {
+                    row["actionEventId"] = id.into();
+                }
+                row
             }
-            if let Some(n) = &r.public_note {
-                view["publicNote"] = n.clone().into();
-            }
-            if let Some(m) = r.meta.as_ref().filter(|m| !m.is_null()) {
-                view["meta"] = m.clone();
-            }
-            let mut row = json!({
-                "source": "activity",
-                "id": r.id,
-                "type": r.activity_type,
-                "createdAt": time(r.created_at),
-                "createdBy": r.created_by,
-                "subject": a.report_subject,
-                "reportId": r.report_id,
-                "activity": view,
-            });
-            if let Some(id) = r
-                .meta
-                .as_ref()
-                .and_then(|m| m.get("actionEventId"))
-                .and_then(Value::as_i64)
-                .filter(|i| *i > 0)
-            {
-                row["actionEventId"] = id.into();
-            }
-            rows.push(row);
-        }
+        });
     }
     let mut out = json!({"rows": rows});
-    if more && let Some(last) = keys.last() {
-        out["cursor"] = pack_cursor(last).into();
+    if let Some(c) = page.cursor {
+        out["cursor"] = c.into();
     }
     Ok(out)
 }
@@ -376,11 +485,13 @@ pub async fn query_moderator_activity(
         if !role.has(Permission::StatsModerators) {
             return Err(forbidden().into());
         }
+        let access = QueueAccess::for_caller(&st.pool, &c.did, role).await?;
         body(
             &st,
             Reader::Member(&c.did),
             &Params::parse(q.as_deref()),
             Privacy::of(Some(role)),
+            access.hidden(),
         )
         .await
     }
@@ -449,6 +560,39 @@ mod tests {
             }
         }
         assert_eq!(got, want);
+    }
+
+    /// An event's type is its `$type`, in the filter and in the answer; the
+    /// stored short name selects it too.
+    #[crate::testing::cairn_test]
+    async fn an_event_is_selected_by_its_lexicon_type(pool: sqlx::PgPool) {
+        let e = crate::xrpc::tests::env(&pool).await;
+        let admin = e
+            .member("did:plc:adminzaaaaaaaaaaaaaaaaaa", Role::Admin)
+            .await;
+        let s = TestSubject::account("did:plc:szaaaaaaaaaaaaaaaaaaaaaa");
+        for action in ["modEventTag", "modEventComment"] {
+            crate::testing::fixtures::EventFixture::new(action, &s)
+                .insert(&pool)
+                .await;
+        }
+        let by: String = sqlx::query_scalar("SELECT created_by FROM moderation_event LIMIT 1")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+        for name in ["tools.ozone.moderation.defs%23modEventTag", "modEventTag"] {
+            let q = format!(
+                "moderator={by}&createdAfter=2020-01-01T00:00:00Z\
+                 &createdBefore=2100-01-01T00:00:00Z&types={name}"
+            );
+            let (s, v) = e.get(QUERY_MODERATOR_ACTIVITY, &q, Some(&admin)).await;
+            assert_eq!(s, 200, "{v}");
+            assert_eq!(v["rows"].as_array().unwrap().len(), 1, "{v}");
+            assert_eq!(
+                v["rows"][0]["type"],
+                "tools.ozone.moderation.defs#modEventTag"
+            );
+        }
     }
 
     #[test]

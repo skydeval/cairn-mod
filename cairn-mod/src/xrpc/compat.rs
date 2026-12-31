@@ -658,6 +658,53 @@ pub async fn record_view(
     let value = decode_block(&version.value_cbor)
         .map_err(|_| crate::error::Error::Xrpc(crate::error::XrpcError::internal()))?;
     let value = compat_value(collection, value_to_json(&value));
+    let at = version.observed_at;
+    let v = view_of(
+        pool,
+        labeler_id,
+        (did, collection, rkey),
+        &version.cid,
+        value,
+        at,
+        form,
+    )
+    .await?;
+    Ok(Some(v))
+}
+
+/// The detail view of the public record `uri` at `cid` from a `value` just
+/// fetched, already as [`compat_value`] gives it. `None` for what is not a
+/// record's URI.
+///
+/// # Errors
+///
+/// A database error.
+pub async fn fetched_record_view(
+    pool: &PgPool,
+    labeler_id: i64,
+    uri: &str,
+    cid: &str,
+    value: Value,
+) -> Result<Option<Value>, sqlx::Error> {
+    let Some(parts) = split_uri(uri) else {
+        return Ok(None);
+    };
+    let at = db_now(pool).await?;
+    let v = view_of(pool, labeler_id, parts, cid, value, at, RecordForm::Detail).await?;
+    Ok(Some(v))
+}
+
+/// The record view of one version of the record `(did, collection, rkey)`,
+/// with labeler `labeler_id`'s statuses.
+async fn view_of(
+    pool: &PgPool,
+    labeler_id: i64,
+    (did, collection, rkey): (&str, &str, &str),
+    cid: &str,
+    value: Value,
+    at: DateTime<Utc>,
+    form: RecordForm,
+) -> Result<Value, sqlx::Error> {
     let status = status_row(
         pool,
         labeler_id,
@@ -670,14 +717,14 @@ pub async fn record_view(
         labeler_id,
         did,
         identity.as_ref().and_then(|i| i.0.as_deref()),
-        identity.as_ref().map_or(version.observed_at, |i| i.1),
+        identity.as_ref().map_or(at, |i| i.1),
     )
     .await?;
     let mut v = json!({
-        "uri": uri,
-        "cid": version.cid,
+        "uri": format!("at://{did}/{collection}/{rkey}"),
+        "cid": cid,
         "value": value,
-        "indexedAt": time(version.observed_at),
+        "indexedAt": time(at),
         "moderation": moderation(status.as_ref()),
         "repo": repo,
     });
@@ -685,7 +732,7 @@ pub async fn record_view(
         RecordForm::Detail => v["blobs"] = json!([]),
         RecordForm::Plain => v["blobCids"] = json!([]),
     }
-    Ok(Some(v))
+    Ok(v)
 }
 
 #[cfg(test)]

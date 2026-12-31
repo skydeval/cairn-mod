@@ -9,6 +9,7 @@ use std::sync::{Mutex, PoisonError};
 use std::time::Duration;
 
 use futures_util::future::BoxFuture;
+use serde_json::Value;
 use sqlx::PgConnection;
 use tokio::time::Instant;
 
@@ -23,6 +24,7 @@ use crate::model::snapshot::chain::{Applied, AppviewSource, IndexSource, ReadOut
 use crate::model::snapshot::e5::RequestBudget;
 use crate::model::subject::Subject;
 use crate::outbox::rows::TargetResolver;
+use crate::xrpc::appview_reads::{self, List, People};
 use crate::xrpc::emit_event::{self, EmitRoute};
 
 /// The subject screen refreshes a subject from its sources at most this
@@ -135,6 +137,39 @@ pub trait UiService: Send + Sync + 'static {
         _cursor: Option<String>,
     ) -> BoxFuture<'a, Option<AuthorPage>> {
         Box::pin(async { None })
+    }
+
+    /// A public post's versions, newest first
+    /// ([`appview_reads::post_versions`]). A service without AppViews reads
+    /// none.
+    fn post_versions<'a>(&'a self, _uri: &'a str) -> BoxFuture<'a, Result<Value, XrpcError>> {
+        Box::pin(async { Err(XrpcError::internal()) })
+    }
+
+    /// The AppView's view of the public record `uri` at `cid`
+    /// ([`appview_reads::atmosphere_record_view`]).
+    fn record_view<'a>(
+        &'a self,
+        _uri: &'a str,
+        _cid: &'a str,
+    ) -> BoxFuture<'a, Result<Value, XrpcError>> {
+        Box::pin(async { Err(XrpcError::internal()) })
+    }
+
+    /// The AppView's profile of `did` ([`appview_reads::profile`]).
+    fn network_profile<'a>(&'a self, _did: &'a str) -> BoxFuture<'a, Result<Value, XrpcError>> {
+        Box::pin(async { Err(XrpcError::internal()) })
+    }
+
+    /// A page of an account's followers or follows, or of a public post's
+    /// likes ([`appview_reads::people`]).
+    fn people<'a>(
+        &'a self,
+        _list: List,
+        _subject: &'a str,
+        _cursor: Option<&'a str>,
+    ) -> BoxFuture<'a, Result<People, XrpcError>> {
+        Box::pin(async { Err(XrpcError::internal()) })
     }
 
     /// An inbox appeal by the signed-in member `member` with the
@@ -333,6 +368,36 @@ where
             }
             None
         })
+    }
+
+    fn post_versions<'a>(&'a self, uri: &'a str) -> BoxFuture<'a, Result<Value, XrpcError>> {
+        Box::pin(appview_reads::post_versions(&self.app, uri))
+    }
+
+    fn record_view<'a>(
+        &'a self,
+        uri: &'a str,
+        cid: &'a str,
+    ) -> BoxFuture<'a, Result<Value, XrpcError>> {
+        Box::pin(appview_reads::atmosphere_record_view(
+            &self.app,
+            uri,
+            Some(cid),
+            None,
+        ))
+    }
+
+    fn network_profile<'a>(&'a self, did: &'a str) -> BoxFuture<'a, Result<Value, XrpcError>> {
+        Box::pin(appview_reads::profile(&self.app, did))
+    }
+
+    fn people<'a>(
+        &'a self,
+        list: List,
+        subject: &'a str,
+        cursor: Option<&'a str>,
+    ) -> BoxFuture<'a, Result<People, XrpcError>> {
+        Box::pin(appview_reads::people(&self.app, list, subject, cursor))
     }
 
     fn inbox_appeal<'a>(

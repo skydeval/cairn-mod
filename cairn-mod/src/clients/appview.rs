@@ -24,22 +24,35 @@
 //! (`getAuthorFeed` with `filter=posts_with_replies`), display data only,
 //! read live when a moderator opens the lens.
 //!
-//! Calls are unauthenticated, through the hardened client (https only, no
-//! redirects), 2 MiB and 30 s each. Answer bodies are never logged.
+//! Those calls are unauthenticated, through the hardened client (https only,
+//! no redirects), 2 MiB and 30 s each. Answer bodies are never logged.
+//!
+//! **A moderator's read passed on** ([`AppviewClient::signed_read`]) is the
+//! one signed call: a service token for that AppView's DID and the method,
+//! 2 MiB and 10 s. One refused because of who asks may be asked again
+//! without the token ([`AppviewClient::unsigned_read`]).
 
 use std::time::Duration;
 
+use reqwest::header::{AUTHORIZATION, HeaderMap, HeaderValue};
 use serde_json::Value;
 use url::Url;
 
 use super::http::{Answer, HttpClient, Limits};
 use super::pds::xrpc_error_name;
+use crate::auth::outbound::ServiceSigner;
 use crate::model::snapshot::chain::{AppviewAnswer, AppviewSource};
 use crate::telemetry::Redacted;
 
 /// One appview call's limits.
 pub const LIMITS: Limits = Limits {
     timeout: Duration::from_secs(30),
+    max_bytes: 2 * 1024 * 1024,
+};
+
+/// One [`AppviewClient::signed_read`]'s limits.
+pub const SIGNED_LIMITS: Limits = Limits {
+    timeout: Duration::from_secs(10),
     max_bytes: 2 * 1024 * 1024,
 };
 
@@ -53,6 +66,12 @@ pub const GET_LIST: &str = "app.bsky.graph.getList";
 pub const GET_FEED_GENERATOR: &str = "app.bsky.feed.getFeedGenerator";
 /// `app.bsky.actor.getProfile`.
 pub const GET_PROFILE: &str = "app.bsky.actor.getProfile";
+/// `app.bsky.graph.getFollowers`.
+pub const GET_FOLLOWERS: &str = "app.bsky.graph.getFollowers";
+/// `app.bsky.graph.getFollows`.
+pub const GET_FOLLOWS: &str = "app.bsky.graph.getFollows";
+/// `app.bsky.feed.getLikes`.
+pub const GET_LIKES: &str = "app.bsky.feed.getLikes";
 /// `app.bsky.feed.getAuthorFeed` (the account `lang:` tag, and the Thread
 /// lens's author replies).
 pub const GET_AUTHOR_FEED: &str = "app.bsky.feed.getAuthorFeed";
@@ -73,6 +92,7 @@ pub const THREAD_MAX: usize = 80;
 #[derive(Debug, Clone)]
 pub struct AppviewClient {
     http: HttpClient,
+    signer: Option<ServiceSigner>,
 }
 
 /// A view answer.
@@ -361,7 +381,14 @@ pub fn parse_view(nsid: &str, subject: &str, answer: &Answer) -> ViewAnswer {
 impl AppviewClient {
     /// A client over the hardened HTTP client.
     pub fn new(http: HttpClient) -> Self {
-        Self { http }
+        Self { http, signer: None }
+    }
+
+    /// This client, signing its [`Self::signed_read`]s with `signer`.
+    #[must_use]
+    pub fn signing_as(mut self, signer: ServiceSigner) -> Self {
+        self.signer = Some(signer);
+        self
     }
 
     async fn call(
@@ -370,14 +397,73 @@ impl AppviewClient {
         nsid: &str,
         params: &[(&str, &str)],
     ) -> Result<Answer, String> {
+        self.get(host, nsid, params, HeaderMap::new(), LIMITS).await
+    }
+
+    async fn get(
+        &self,
+        host: &Url,
+        nsid: &str,
+        params: &[(&str, &str)],
+        headers: HeaderMap,
+        limits: Limits,
+    ) -> Result<Answer, String> {
         let mut url = host
             .join(&format!("/xrpc/{nsid}"))
             .map_err(|_| "the appview URL is not usable".to_owned())?;
         url.query_pairs_mut().extend_pairs(params);
         self.http
-            .get(&url, reqwest::header::HeaderMap::new(), LIMITS)
+            .get(&url, headers, limits)
             .await
             .map_err(|e| e.to_string())
+    }
+
+    /// The read `nsid` with `params` at `host`, whose DID is `did`, with a
+    /// service token for that DID and method, and `labelers` as
+    /// `atproto-accept-labelers` when given: the raw answer.
+    ///
+    /// # Errors
+    ///
+    /// The call failed, or this client has no signer
+    /// ([`Self::signing_as`]): the reason as fixed text.
+    pub async fn signed_read(
+        &self,
+        host: &Url,
+        did: &str,
+        nsid: &str,
+        params: &[(&str, &str)],
+        labelers: Option<&HeaderValue>,
+    ) -> Result<Answer, String> {
+        let signer = self
+            .signer
+            .as_ref()
+            .ok_or_else(|| "no signing key for the appview".to_owned())?;
+        let mut headers = HeaderMap::new();
+        headers.insert(
+            AUTHORIZATION,
+            HeaderValue::from_str(&signer.bearer(did, nsid))
+                .map_err(|_| "the token is not a header value".to_owned())?,
+        );
+        if let Some(l) = labelers {
+            headers.insert("atproto-accept-labelers", l.clone());
+        }
+        self.get(host, nsid, params, headers, SIGNED_LIMITS).await
+    }
+
+    /// The read `nsid` with `params` at `host` with no token, under the
+    /// limits of [`Self::signed_read`]: the raw answer.
+    ///
+    /// # Errors
+    ///
+    /// The call failed: the reason as fixed text.
+    pub async fn unsigned_read(
+        &self,
+        host: &Url,
+        nsid: &str,
+        params: &[(&str, &str)],
+    ) -> Result<Answer, String> {
+        self.get(host, nsid, params, HeaderMap::new(), SIGNED_LIMITS)
+            .await
     }
 
     /// `app.bsky.actor.searchActors` at `host` with the caller's `params`

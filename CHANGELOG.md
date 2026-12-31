@@ -7,7 +7,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## Unreleased
 
-Closing reports, as Ozone does it.
+Closing the gaps with current Ozone.
 
 There is one database migration. To go back to an older version, restore the
 backup you made before upgrading. See
@@ -32,9 +32,55 @@ backup you made before upgrading. See
   until the takedown happens. If it is cancelled or fails, the reports open
   again with a note that says why. See
   [Moderating](docs/moderating.md#scheduled-takedowns-and-batches).
+- **`tools.ozone.report.getStatGroupDetails`**: how many reports came in for
+  each reason, over up to 120 days, for one queue, one moderator, some
+  reasons or everything.
+- **An edited post's earlier versions.** `app.bsky.feed.getPostVersions`
+  lists them, and `getRecord` with a `cid` finds one cairn didn't capture.
+  Public posts only.
+- **`app.bsky.unspecced.getAtmosphereRecordView`**: a preview of a record from
+  another app, such as an article. Public records only.
+- **Workspace import and export.** Add up to 1,000 DIDs and addresses at once,
+  typed or from a CSV or JSON file, and save your list as CSV. An export never
+  holds what a post says. A chat message's line has its tags from every
+  conversation.
+- **The `no-action` tag** now protects a subject: with a tagged post or account
+  in the Workspace, only comments and escalations run. Its screens and cases
+  show a warning.
+- **Analytics: your own dates.** The overview takes any range of up to 100
+  days, and a detail steps by day, week, month or quarter.
+- **Analytics: a queue's reports by reason**, on the queue's detail.
+- **Moderator history** lists what one member did in a range you choose:
+  their moderation events and their work on reports. It needs
+  `stats.moderators`.
+- **Look further, on a subject's screen.** An account's followers, follows and
+  profile links, who liked a public post, and every version of one with what
+  changed and how many reports named it. Each is read from the AppView when
+  you open it, and a page of accounts can go to your workspace. Never for
+  kryphocron or Umbrae posts.
+- **Records from other apps** (articles, publications, galleries, photos,
+  livestreams) and profile links show as text and links on the Post card.
+- **Reports received.** The Reports list filters by the account that was
+  reported, linked from its screen.
+- **Saved filters on Activity.** Keep a set of filters under a name and open it
+  with one press. Each member has their own, up to 30.
+- **Who is online**, in the menu: which of the labeler's team were active in
+  the last few minutes. Only the team sees it, and it never says what anyone
+  opened. **Tell your moderators it exists.**
+- **Media kept in object storage.** When an author's PDS or a media source
+  answers with a redirect, cairn follows it, so the media shows and can be
+  diverted. At most 5 redirects, to https names at public addresses only, and
+  nothing secret is sent along.
+- **Fixed:** the stock UI's activity-type filter on a moderator's history
+  found no moderation events.
 
 ### Changed
 
+- **cairn no longer uses a proxy named in the environment.** `HTTPS_PROXY`,
+  `HTTP_PROXY` and `ALL_PROXY` are ignored, because a proxy got round the check
+  that keeps cairn's requests off internal networks. If cairn could reach the
+  network only through one, give its host direct outgoing https before you
+  upgrade.
 - **In Resolve, an account outcome on a post's report happens all at once.**
   If someone else closed one of the reports first, nothing is done and cairn
   says so. Before, the account was acted on and the reports stayed open.

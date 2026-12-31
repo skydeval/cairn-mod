@@ -37,7 +37,9 @@ use super::actions::Fields;
 use super::screens::{ActiveFilter, active_filters, clear_all, failed, href};
 use super::session::Session;
 use super::status::StatusView;
-use super::{UiState, csrf_field, csrf_refusal, nav, no_store, page, render, see_other, signed_in};
+use super::{
+    UiState, csrf_field, csrf_refusal, csv, nav, no_store, page, render, see_other, signed_in,
+};
 use crate::auth::roles::{self, Permission};
 use crate::error::Error;
 use crate::model::opened::is_guarded;
@@ -865,22 +867,11 @@ const COLUMNS: [&str; 10] = [
     "edited_at",
 ];
 
-/// `v` as a CSV cell. A leading `=`, `+`, `-`, `@`, tab or CR gets a `'`
-/// before it, so that a spreadsheet does not run it.
-fn cell(v: &str) -> String {
-    let guard = if v.starts_with(['=', '+', '-', '@', '\t', '\r']) {
-        "'"
-    } else {
-        ""
-    };
-    format!("\"{guard}{}\"", v.replace('"', "\"\""))
-}
-
 fn stamp(t: DateTime<Utc>) -> String {
     t.to_rfc3339_opts(SecondsFormat::Micros, true)
 }
 
-fn csv(entries: &[Entry]) -> String {
+fn csv_file(entries: &[Entry]) -> String {
     let opt = |v: Option<i64>| v.map(|i| i.to_string()).unwrap_or_default();
     let mut out = COLUMNS.join(",");
     out.push_str("\r\n");
@@ -897,8 +888,7 @@ fn csv(entries: &[Entry]) -> String {
             e.note.clone(),
             e.edited_at.map(stamp).unwrap_or_default(),
         ];
-        out.push_str(&cells.map(|c| cell(&c)).join(","));
-        out.push_str("\r\n");
+        out.push_str(&csv::line(cells));
     }
     out
 }
@@ -958,7 +948,7 @@ pub async fn export(
     }
     let (body, kind, name) = match f.format.as_str() {
         "csv" => (
-            csv(&entries),
+            csv_file(&entries),
             "text/csv; charset=utf-8",
             "attachment; filename=\"openings-log.csv\"",
         ),

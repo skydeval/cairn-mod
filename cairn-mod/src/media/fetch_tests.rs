@@ -572,6 +572,42 @@ async fn a_redirect_or_an_error_status_fails_the_source(pool: PgPool) {
     }
 }
 
+/// A source may keep its blobs elsewhere: its redirect is followed, whole
+/// and by range. A 400 there is about the redirect, not the blob, so it is
+/// not "gone"; 404 and 410 still are.
+#[crate::testing::cairn_test]
+async fn a_redirected_source_serves_and_its_400_is_not_gone(pool: PgPool) {
+    let v = video(300_000);
+    let store = stub(Behaviour::serving(v.clone())).await;
+    let to = format!("http://{}/b", store.addr);
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let source = Stub {
+        addr: listener.local_addr().unwrap(),
+        ..store.clone()
+    };
+    tokio::spawn(async move {
+        let app = Router::new().fallback(move || {
+            let to = to.clone();
+            async move { (StatusCode::FOUND, [(header::LOCATION, to)]).into_response() }
+        });
+        let _ = axum::serve(listener, app).await;
+    });
+    let addr = setup(&pool, config(&[&source])).await;
+    let g = fetch(addr, &cid_of(&v), None, None).await;
+    assert_eq!(g.status, 200);
+    assert_same(&g.body, &v);
+    let g = fetch(addr, &cid_of(&v), None, Some("bytes=5000-9999")).await;
+    assert_eq!(g.status, 206);
+    assert_same(&g.body, &v[5000..10_000]);
+    for (code, kind) in [(400, "unavailable"), (404, "gone"), (410, "gone")] {
+        store.set(|b| b.status = Some(code));
+        let addr = setup(&pool, config(&[&source])).await;
+        let g = fetch(addr, &cid_of(&v), None, None).await;
+        assert!(g.status >= 400 && g.body.is_empty(), "{code}");
+        assert_eq!(g.headers[FAILURE_HEADER], kind, "{code}");
+    }
+}
+
 #[crate::testing::cairn_test]
 async fn an_image_is_checked_whole_before_anything_is_sent(pool: PgPool) {
     let p = png(300_000);

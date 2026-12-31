@@ -23,6 +23,7 @@
 <div class="more-filters-body">
 <label>Subject type <select name="subject_type"><option value="">any</option><option value="account"{% if filter.subject_type == "account" %} selected{% endif %}>account</option><option value="record"{% if filter.subject_type == "record" %} selected{% endif %}>record</option><option value="message"{% if filter.subject_type == "message" %} selected{% endif %}>message</option><option value="conversation"{% if filter.subject_type == "conversation" %} selected{% endif %}>conversation</option></select></label>
 <label>Collection <input name="collection" value="{{ filter.collection }}"></label>
+<label>Received by <input name="account" value="{{ filter.account }}" placeholder="a handle or DID"></label>
 <label>Order <select name="sort"><option value="createdAt">newest reported</option><option value="updatedAt"{% if filter.by_updated() %} selected{% endif %}>last updated</option></select></label>
 <label><input type="checkbox" name="muted"{% if filter.muted_on() %} checked{% endif %}> Show muted</label>
 </div>

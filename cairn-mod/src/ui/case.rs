@@ -265,6 +265,8 @@ pub struct CaseSummary {
     pub strikes_total: i64,
     /// The subject's review state, or empty without a status row.
     pub review_state: String,
+    /// Tagged `no-action`, on the subject or its account.
+    pub no_action: bool,
     /// Taken down.
     pub takendown: bool,
     /// Muted now.
@@ -615,7 +617,10 @@ fn excerpt_of(card: &preview::PostCard) -> String {
         return "A repost of an Umbrae post.".to_owned();
     }
     let text: String = card.text.iter().map(|s| s.text.as_str()).collect();
-    let text = text.trim();
+    let text = match &card.app {
+        Some(a) if !a.title.is_empty() => a.title.as_str(),
+        _ => text.trim(),
+    };
     if text.chars().count() <= EXCERPT_CHARS {
         return text.to_owned();
     }
@@ -796,6 +801,7 @@ async fn summarize(
     let subjects: Vec<&Subject> = groups.iter().map(|g| &g.subject).collect();
     let rows = v.row_ids();
     let status = statuses(pool, &rows, &subjects).await?;
+    let marked = crate::model::no_action::marked(pool, &rows, &subjects).await?;
     let ids: Vec<i64> = groups
         .iter()
         .flat_map(|g| g.reports.iter().map(|r| r.id))
@@ -804,7 +810,7 @@ async fn summarize(
     let mut conn = pool.acquire().await?;
     let viewing = Viewing::of(&mut conn, v.did).await?;
     let mut out = Vec::with_capacity(groups.len());
-    for g in groups {
+    for (g, no_action) in groups.iter().zip(marked) {
         let Some(anchor) = g.anchor() else {
             continue;
         };
@@ -837,6 +843,7 @@ async fn summarize(
             strikes_active: st.and_then(|s| s.active_strike_count).unwrap_or(0),
             strikes_total: st.and_then(|s| s.total_strike_count).unwrap_or(0),
             review_state: st.map(|s| s.review_state.clone()).unwrap_or_default(),
+            no_action,
             takendown: st.is_some_and(|s| s.takendown),
             muted: st.is_some_and(|s| s.mute_until.is_some_and(|t| t > now)),
             priority_score: rank.priority,

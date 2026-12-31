@@ -554,6 +554,13 @@ broken transfer over HTTP/1.1 and HTTP/2, with or without a
 `Content-Length`. On an older release or a changed template, check your
 proxy's abort behaviour before relying on it.
 
+### Outgoing requests
+
+cairn makes its own requests to the network directly, over https, and only to
+public addresses. It ignores `HTTPS_PROXY`, `HTTP_PROXY` and `ALL_PROXY`: a
+proxy looks names up itself, so it would get round the check that keeps cairn
+off your internal network. cairn's host needs direct outgoing https.
+
 ## Keeping content off disk
 
 The moderation team can read reported kryphocron and Umbrae posts, and the
@@ -648,14 +655,14 @@ also a startup error, because keys must be files.
 | | `max_video_bytes` | 300000000 | The largest video it streams. |
 | | `max_concurrent_streams` | 32 | Media streams at once, in all. |
 | | `max_concurrent_image_checks` | min(8, streams) | Images held for checking at once. Memory use is about this times `max_image_bytes`. |
-| | `sources` | none | Extra blob sources: `https://…/{did}/{cid}` templates that serve original bytes. |
+| | `sources` | none | Extra blob sources: `https://…/{did}/{cid}` templates that serve original bytes. From these and from an author's PDS, cairn follows up to 5 redirects, to https names only. |
 | `[enforcement]` | `reversal_settle_secs` | 120 | 30 to 3600. See [Integrations](integrations.md#pds-targets). |
 | | `admin_pds` | the first PDS target | The DID of the PDS target that account-search and hosting-history reads are passed to. Strict. |
 | `[[enforcement.pds]]` | `url`, `did` | none | A PDS target that carries out cairn's takedowns. Optional `previous` (earlier `{url, did}` pairs after a rename) and `headers_file` (extra headers sent on every call to it). Strict. |
 | `[[enforcement.appview]]` | `url`, `did` | none | An appview that takes cairn's account and blob takedowns the same way. Optional `previous`. Strict. |
 | `[blob_divert]` | `url` | none | A blob divert service (https). Without the section there is no divert. Strict. |
 | | `password_file` | none | Its admin password, in a `0600` file. Required with `url`. |
-| | `max_bytes` | 314572800 | The largest blob a divert sends. |
+| | `max_bytes` | 314572800 | The largest blob a divert sends. The download from the author's PDS follows redirects as media does; the upload follows none. |
 | `[cdn]` and its tables | | none | See [CDN invalidation](#cdn-invalidation). Strict. |
 | `[reports]` | `reasons_file` | built-in list | Read once, on the first start, as the primary's starting report reasons. |
 | `[labels]` | `definitions_file` | built-in list | Read once, on the first start, as the primary's starting label values. |
