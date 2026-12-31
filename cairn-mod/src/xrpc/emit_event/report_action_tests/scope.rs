@@ -516,9 +516,10 @@ async fn an_umbrae_report_is_never_reached_by_account_scope(pool: PgPool) {
         json!({"all": true, "subjectTypes": ["record"]}),
     ] {
         wide.report_action = Some(crate::model::reports::action::parse(&ra, &wide).unwrap());
-        let err = crate::model::reports::action::precheck(&pool, &wide)
-            .await
-            .unwrap_err();
+        let err =
+            crate::model::reports::action::precheck(&mut pool.acquire().await.unwrap(), &wide)
+                .await
+                .unwrap_err();
         assert_eq!(&*err.body().error, "UmbraeLabelerUnsupported", "{ra}");
     }
 }

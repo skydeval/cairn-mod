@@ -41,7 +41,10 @@
 use serde_json::{Map, Value};
 use sqlx::{PgConnection, Postgres, QueryBuilder};
 
-use super::closing::{self, ActionNote, Among, Link, Part, Row, Scope, Target, Timed, row_columns};
+use super::closing::{
+    self, ActionNote, Ahead, Among, Asked, Link, Part, Row, Scope, Target, Timed, row_columns,
+    would_change,
+};
 use super::{
     ModToolRef, ReportAction, ReportStatus, check_no_nul, check_no_nul_all, event_target,
     linked_activity_meta, scheduled,
@@ -337,32 +340,30 @@ async fn apply_email(
 }
 
 /// The lock-free checks: an Umbrae labeler closes no report past the event's
-/// own subject, and the `ids` (module docs).
+/// own subject, and the `ids` (module docs). On the caller's connection: one
+/// that holds a connection and waits for a second can wait for itself.
 ///
 /// # Errors
 ///
 /// `400 UmbraeLabelerUnsupported`, the `ids` errors, or `500`.
-pub async fn precheck(pool: &sqlx::PgPool, ev: &Event) -> Result<(), XrpcError> {
+pub async fn precheck(conn: &mut PgConnection, ev: &Event) -> Result<(), XrpcError> {
     let Some(spec) = &ev.report_action else {
         return Ok(());
     };
-    if spec.all_owned || spec.widens(ev) {
-        let mut c = pool.acquire().await.map_err(db)?;
-        if umbrae_gate::umbrae_id_of(&mut c, ev.labeler_id)
+    if (spec.all_owned || spec.widens(ev))
+        && umbrae_gate::umbrae_id_of(&mut *conn, ev.labeler_id)
             .await
             .map_err(db)?
             .is_some()
-        {
-            return Err(umbrae_gate::unsupported());
-        }
+    {
+        return Err(umbrae_gate::unsupported());
     }
     // The email branch's id test, before the send.
     if ev.kind == EventType::Email {
         let Some(ids) = email_ids(spec) else {
             return Ok(());
         };
-        let mut c = pool.acquire().await.map_err(db)?;
-        let found = email_matching(&mut c, ev.labeler_id, ev.subject.did(), &ids)
+        let found = email_matching(&mut *conn, ev.labeler_id, ev.subject.did(), &ids)
             .await
             .map_err(db)?;
         return check_email_ids(&ids, &found);
@@ -370,24 +371,42 @@ pub async fn precheck(pool: &sqlx::PgPool, ev: &Event) -> Result<(), XrpcError> 
     if spec.ids.is_empty() {
         return Ok(());
     }
-    let mut c = pool.acquire().await.map_err(db)?;
-    let matched = matching(&mut c, ev, spec, Among::Any).await.map_err(db)?;
+    let matched = matching(conn, ev, spec, Among::Any).await.map_err(db)?;
     check_ids(spec, &matched)
 }
 
-/// The reports `ev`'s `reportAction` would change now, ascending, read with
-/// no lock: what a preview shows. None for an event that changes no report.
+/// The reports `ev`'s `reportAction` would change once `ahead` has happened,
+/// ascending, read with no lock: what a preview shows. None for an event that
+/// changes no report.
 ///
 /// # Errors
 ///
-/// A database error.
-pub async fn reach(conn: &mut PgConnection, ev: &Event) -> Result<Vec<i64>, sqlx::Error> {
-    match &ev.report_action {
-        Some(spec) if event_target(ev.kind).is_some() => Ok(closing::ids_of(
-            &matching(conn, ev, spec, Among::Any).await?,
-        )),
-        _ => Ok(Vec::new()),
+/// A database error; inside, the `ids` errors the event would meet.
+pub async fn reach(
+    conn: &mut PgConnection,
+    ev: &Event,
+    ahead: &Ahead,
+) -> Result<Result<Vec<i64>, XrpcError>, sqlx::Error> {
+    let Some(spec) = &ev.report_action else {
+        return Ok(Ok(Vec::new()));
+    };
+    if event_target(ev.kind).is_none() {
+        return Ok(Ok(Vec::new()));
     }
+    let rows = matching(conn, ev, spec, Among::Any).await?;
+    let asked = Asked {
+        ids: &spec.ids,
+        types: &spec.types,
+        all: spec.all || spec.all_owned,
+        // Only a closing event leaves reports under active review alone.
+        any_review: !closes(ev),
+        key: ev.subject.report_key(),
+    };
+    let rows = ahead.apply(rows, &asked);
+    if let Err(e) = check_ids(spec, &rows) {
+        return Ok(Err(e));
+    }
+    Ok(Ok(would_change(&rows, ReportAction::Event(ev.kind))))
 }
 
 /// The event's `modTool`, decoded, as the meta builder reads it.

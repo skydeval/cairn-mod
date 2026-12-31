@@ -441,8 +441,13 @@ page lists the ones that fit it and your role.
 
 **Running one.** Press its name. The preview says what each step will do, on
 what, and which reports it closes. A step whose condition doesn't hold is
-marked "Will skip". If any step can't run, the preview says why and there is
-nothing to press. Otherwise press **Run**.
+marked "Will skip". If the preview finds a step that can't run, it says why and
+there is nothing to press. Otherwise press **Run**.
+
+Some things only show when a step runs, such as a takedown of a post somebody
+else has just taken down. A step that closes reports by their type also closes
+one that comes in before you press **Run**, and those in queues you can't open;
+the preview tells you there are some, not which.
 
 - Every step runs as you, with your own permissions. A custom action never
   lets you do something your role can't.
@@ -459,7 +464,8 @@ nothing to press. Otherwise press **Run**.
   posts included. Chat and Umbrae reports have none.
 
 **Writing one.** Configure, **Custom actions** lists them for everyone;
-holders of `settings` can change them. **Add** starts from a small example
+people with `settings` can change them, if their role's Ozone token is admin
+(see [What Ozone tools see](#what-ozone-tools-see)). **Add** starts from a small example
 that is switched off. Each action is a piece of JSON in Ozone's own format,
 and "How to write one" on that page explains every field. This one labels a
 post and closes the report:
@@ -897,7 +903,7 @@ Per labeler:
 | `email` | the email composer and the templates |
 | `email.send` | send an email through the API |
 | `reindex.resolve` | resolve a re-index note |
-| `settings` | policies, protected tags, severity and priority levels |
+| `settings` | policies, protected tags, severity and priority levels, report closing and custom actions; changing them also needs a role whose Ozone token is admin |
 | `settings.admin` | pass every protected-tag rule; set report priorities |
 | `sets` | sets and their values |
 | `safelink` | change link-safety rules |

@@ -342,15 +342,10 @@ fn is_date_time(v: &str) -> bool {
         && !(t.get(6..8) == Some("60") && t.get(..5) != Some("23:59"))
 }
 
-/// A whole number, `1.0` included.
+/// A whole number. `1.0` is not one here: what runs the steps takes whole
+/// numbers only, so it is refused before it is saved.
 fn whole(v: &Value) -> Option<i64> {
-    #[allow(clippy::cast_possible_truncation, clippy::cast_precision_loss)]
-    let from_float = || {
-        v.as_f64()
-            .filter(|f| f.fract() == 0.0 && f.abs() <= MAX_SAFE as f64)
-            .map(|f| f as i64)
-    };
-    v.as_i64().or_else(from_float)
+    v.as_i64()
 }
 
 /// An object being read: its keys are checked against the ones it may have,
@@ -428,9 +423,10 @@ impl<'a> Obj<'a> {
 
     fn at_least(&self, key: &str, min: i64) -> Read<()> {
         match self.map.get(key) {
-            Some(v) if whole(v).is_none_or(|n| n < min) => {
-                self.err(key, &format!("must be a whole number, {min} or more"))
-            }
+            Some(v) if whole(v).is_none_or(|n| n < min) => self.err(
+                key,
+                &format!("must be a whole number, {min} or more, with no decimal point"),
+            ),
             _ => Ok(()),
         }
     }

@@ -711,7 +711,7 @@ where
     A: AppviewSource + 'static,
     D: AuthorResolver + TargetResolver + 'static,
 {
-    run_emit_to(st, ev, role, deadline, None).await
+    run_emit_with(st, ev, role, deadline, None, None).await
 }
 
 /// [`run_emit`] with the audience a label event's labels are restricted to
@@ -734,6 +734,30 @@ where
     A: AppviewSource + 'static,
     D: AuthorResolver + TargetResolver + 'static,
 {
+    run_emit_with(st, ev, role, deadline, audience, None).await
+}
+
+/// [`run_emit_to`] with the limit on how many emails use the database at once
+/// ([`OutsideCalls::email_db`](crate::intake::emit::OutsideCalls::email_db)).
+///
+/// # Errors
+///
+/// As [`run_emit`].
+pub async fn run_emit_with<M, I, R, A, D>(
+    st: EmitRoute<M, I, R, A, D>,
+    ev: Event,
+    role: Grants,
+    deadline: tokio::time::Instant,
+    audience: Option<String>,
+    email_db: Option<Arc<tokio::sync::Semaphore>>,
+) -> Result<crate::intake::emit::Emitted, XrpcError>
+where
+    M: MembershipSource + 'static,
+    I: IndexSource + 'static,
+    R: RecordSource + 'static,
+    A: AppviewSource + 'static,
+    D: AuthorResolver + TargetResolver + 'static,
+{
     // On the stop's tracker: a stop waits for it (an outside call and its
     // recording), and a client that leaves does not cut it short.
     let stop = st.app.stop.clone();
@@ -741,6 +765,7 @@ where
         let opts = EmitOptions {
             outside: crate::intake::emit::OutsideCalls {
                 stop: st.app.stop.clone(),
+                email_db,
                 ..Default::default()
             },
             umbrae_evidence: None,

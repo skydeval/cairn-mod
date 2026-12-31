@@ -368,6 +368,96 @@ async fn an_email_goes_to_each_account(pool: PgPool) {
     assert_eq!(mailer.sends().len(), 2);
 }
 
+/// `pool`'s database with at most `n` connections, and a short wait for one.
+async fn small(pool: &PgPool, n: u32) -> PgPool {
+    sqlx::postgres::PgPoolOptions::new()
+        .max_connections(n)
+        .acquire_timeout(Duration::from_secs(3))
+        .connect_with((*pool.connect_options()).clone())
+        .await
+        .unwrap()
+}
+
+/// `n` accounts, each with an open report, and an email to them all that
+/// names each one's report.
+async fn mail_with_reports(pool: &PgPool, n: u8) -> Value {
+    let mut subjects = Vec::new();
+    for i in 0..n {
+        let c = |v: u8| char::from(b'a' + v);
+        let did = format!("did:plc:mail{}{}zaaaaaaaaaaaaaaaaa", c(i / 26), c(i % 26));
+        let (id, _) = ReportFixture::new(&TestSubject::account(&did))
+            .insert(pool)
+            .await;
+        subjects.push(json!({"subject": account(&did), "reportAction": {"ids": [id]}}));
+    }
+    let mail = event(
+        "modEventEmail",
+        json!({"subjectLine": "s", "content": "<p>c</p>"}),
+    );
+    json!({"event": mail, "subjects": subjects, "createdBy": MODERATOR})
+}
+
+/// Emails that name reports need one database connection each at a time: one
+/// alone finishes with a single connection, and ten together with two.
+#[crate::testing::cairn_test]
+async fn emails_with_reports_never_wait_for_their_own_connection(pool: PgPool) {
+    let b = mail_with_reports(&pool, 10).await;
+    // The env's own listener keeps a connection of its pool.
+    let e = env(&pool).await;
+    let m = e.member(MODERATOR, Role::Moderator).await;
+    for (connections, entries) in [(1, 1), (2, 10)] {
+        let few = small(&pool, connections).await;
+        let mut app = e.state.clone();
+        app.pool = few.clone();
+        let mut r = route(app, &few, Mode::Community, false);
+        r.mailer = Some(Arc::new(FakeMailer::default()));
+        if entries == 1 {
+            let one = &b["subjects"][0];
+            let mut b = body(b["event"].clone(), one["subject"].clone());
+            b["createdBy"] = MODERATOR.into();
+            b["reportAction"] = one["reportAction"].clone();
+            ok(&r, &m, &b).await;
+            continue;
+        }
+        let out = sent(&r, &m, &b).await;
+        assert_eq!(out["failedEvents"], json!([]));
+        assert_eq!(out["events"].as_array().unwrap().len(), entries);
+    }
+}
+
+/// Emails that are sent and wait to be recorded leave database connections
+/// for the rest of the server.
+#[crate::testing::cairn_test]
+async fn emails_waiting_to_be_recorded_leave_connections(pool: PgPool) {
+    let b = mail_with_reports(&pool, 12).await;
+    let few = small(&pool, 5).await;
+    let e = env(&pool).await;
+    let mut app = e.state.clone();
+    app.pool = few.clone();
+    let mut r = route(app, &few, Mode::Community, false);
+    let mailer = Arc::new(FakeMailer::default());
+    r.mailer = Some(mailer.clone());
+    let m = e.member(MODERATOR, Role::Moderator).await;
+    // Another event holds the lock every recording waits for.
+    let mut other = crate::db::OrderedTx::begin(&pool).await.unwrap();
+    other.lock_chain_tip().await.unwrap();
+    let watch = async {
+        while mailer.sends().len() < 12 {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        let mut held = Vec::new();
+        for _ in 0..3 {
+            held.push(few.acquire().await.expect("a connection is free"));
+        }
+        drop(held);
+        other.rollback().await.unwrap();
+    };
+    let (out, ()) = tokio::join!(sent(&r, &m, &b), watch);
+    assert_eq!(out["failedEvents"], json!([]));
+    assert_eq!(mailer.sends().len(), 12, "each once");
+}
+
 /// An entry whose turn does not come in time, or comes after the stop began,
 /// is listed and writes nothing.
 #[crate::testing::cairn_test]

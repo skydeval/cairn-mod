@@ -29,7 +29,6 @@ use super::actions::Fields;
 use super::session::Session;
 use super::status::StatusView;
 use super::{UiState, csrf_field, csrf_refusal, no_store, page, render, see_other_at, signed_in};
-use crate::auth::roles::Permission;
 use crate::error::Error;
 use crate::model::report_closure::{
     Actioned, Config, EVENTS, NoActioned, Reasons, Rule, SUBJECTS, TAKEDOWN, When, WhenEvent,
@@ -432,7 +431,7 @@ pub async fn configure(
                 did: &s.did,
                 role: s.role.as_str(),
                 csrf: &s.csrf,
-                edit: s.role.has(Permission::Settings),
+                edit: settings::may_configure(s.role),
                 broken,
                 stamp: stamp(v.as_ref()),
                 cards: config
@@ -482,7 +481,7 @@ pub async fn post(State(st): State<UiState>, headers: HeaderMap, body: Bytes) ->
     if let Some(r) = csrf_refusal(&s, &headers, csrf_field(&body).as_deref()) {
         return r;
     }
-    if !s.role.has(Permission::Settings) {
+    if !settings::may_configure(s.role) {
         tracing::warn!(event = "ui_configure_refused", did = %s.did, tab = "report-closing");
         return crate::error::XrpcError::authentication_required().into_response();
     }

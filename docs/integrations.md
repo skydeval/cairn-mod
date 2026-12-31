@@ -493,8 +493,8 @@ error says so.
   `isReporterMuted` on a report.
 - **`createdBy`** must be the caller's own DID.
 - **Time.** cairn runs 8 subjects at once, over all these requests together.
-  After about two minutes it starts no more, and the rest come back as
-  `NotAttempted`: send them again. Emails all start in the first few seconds or
+  After about two minutes (one and a half for credential revocations) it starts
+  no more, and the rest come back as `NotAttempted`: send them again. Emails all start in the first few seconds or
   not at all.
 - Umbrae posts are refused one by one, as on `emitEvent`.
 

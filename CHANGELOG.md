@@ -125,6 +125,9 @@ backup you made before upgrading. See
 
 ### Changed
 
+- **The policies, protected tags, severity levels and report closing pages show
+  their forms only to a role with `settings` whose Ozone token is admin.**
+  Before, any role with `settings` saw them, and its first save locked it out.
 - **One notice when you approve an appeal.** Lifting an action and closing its
   appeal in one step sent the author two notices. Now they get the first only.
 - **cairn no longer uses a proxy named in the environment.** `HTTPS_PROXY`,

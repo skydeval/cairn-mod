@@ -10,11 +10,12 @@
 //! - **Export** is the stored setting as a file. **Edit all** takes it, or a
 //!   file from Ozone's own export.
 //!
-//! Everybody signed in may read; every change needs `settings` and the CSRF
-//! token, and is the same write as `upsertOption`
-//! ([`crate::model::settings::upsert`]). A save carries a digest of what was
-//! opened, so two people editing one action get a message and not a lost
-//! change. A moderator may be named by handle; their DID is stored.
+//! Everybody signed in may read the screen; Export needs `settings`. A change
+//! needs the CSRF token and a role that may change it again afterwards
+//! ([`settings::may_configure`]); it is `upsertOption`'s write, over the value
+//! that was read and no other ([`settings::upsert_over`]). A save carries a
+//! digest of what was opened, so two people editing one action, here or in the
+//! stock UI, get a message and not a lost change. A moderator may be named by handle; their DID is stored.
 
 use std::collections::HashMap;
 
@@ -26,7 +27,6 @@ use axum::response::{IntoResponse, Response};
 use serde::Deserialize;
 use serde_json::Value;
 use sha2::{Digest, Sha256};
-use tokio::sync::Mutex;
 
 use crate::auth::roles::Permission;
 use crate::error::Error;
@@ -47,9 +47,13 @@ pub const PATH: &str = "/ui/configure/custom-actions";
 /// `GET` the stored setting as a file.
 pub const EXPORT_PATH: &str = "/ui/configure/custom-actions/export";
 
-/// One save at a time: each reads the setting, changes one action and
-/// writes the whole of it.
-static SAVING: Mutex<()> = Mutex::const_new(());
+/// How often one save starts over when another lands first.
+const SAVES: u32 = 5;
+
+/// Why a holder of `settings` may still not change them.
+const NOT_ADMIN: &str = "Custom actions are kept for admins, as in Ozone. Your role may change \
+     settings, but its Ozone token is not admin, so you could not change what you \
+     saved. Ask an admin to add it, or to give your role the admin Ozone token.";
 
 const CONFLICT: &str = "Somebody changed or removed this while you were editing. Nothing was \
      saved. Your text is below: copy it, open the action again, and make your change there.";
@@ -92,6 +96,10 @@ struct ScreenTemplate<'a> {
     export: &'static str,
     /// The member may change them.
     edit: bool,
+    /// Why a holder of `settings` may not, or empty.
+    why_not: &'static str,
+    /// The member may export them.
+    may_export: bool,
     /// What is wrong with the stored setting, or empty.
     invalid: String,
     /// A setting is stored.
@@ -251,7 +259,13 @@ async fn screen(
             csrf: &s.csrf,
             path: PATH,
             export: EXPORT_PATH,
-            edit: s.role.has(Permission::Settings),
+            edit: settings::may_configure(s.role),
+            why_not: if s.role.has(Permission::Settings) && !settings::may_configure(s.role) {
+                NOT_ADMIN
+            } else {
+                ""
+            },
+            may_export: s.role.has(Permission::Settings),
             invalid,
             any: value.is_some(),
             actions: actions.iter().map(|a| view(a, &queues)).collect(),
@@ -326,7 +340,7 @@ pub async fn configure(
         Err(r) => return r,
     };
     let r = async {
-        let editor = if s.role.has(Permission::Settings) {
+        let editor = if settings::may_configure(s.role) {
             open(&q, stored(&st, &s).await?.as_ref())
         } else {
             None
@@ -432,15 +446,20 @@ async fn changed(st: &UiState, f: &Fields, value: Option<Value>) -> Result<Value
     Ok(custom_actions::setting(actions))
 }
 
-/// Save `value` as `upsertOption` does; `Ok(Some(why))` when it is refused.
-async fn save(st: &UiState, s: &Session, value: Value) -> Result<Option<String>, Error> {
+/// Save `value` in place of `was`, as `upsertOption` does.
+async fn save(
+    st: &UiState,
+    s: &Session,
+    value: Value,
+    was: Option<&Value>,
+) -> Result<Result<(), Refused>, Error> {
     // As much as `upsertOption` takes, so the stock UI can save it too.
     if value.to_string().len() > DEFAULT_JSON_LIMIT {
-        return Ok(Some(
+        return Ok(Err(Refused::Text(
             "All the custom actions together are over 100 KiB. Make them shorter.".to_owned(),
-        ));
+        )));
     }
-    let r = settings::upsert(
+    let r = settings::upsert_over(
         &st.pool,
         s.labeler_id,
         &st.service_did,
@@ -453,14 +472,16 @@ async fn save(st: &UiState, s: &Session, value: Value) -> Result<Option<String>,
             description: None,
             manager_role: Some(ROLE_ADMIN.to_owned()),
         },
+        was,
     )
     .await;
     match r {
-        Ok(_) => Ok(None),
+        Ok(Some(_)) => Ok(Ok(())),
+        Ok(None) => Ok(Err(Refused::Conflict)),
         Err(e) => {
             let x = e.to_xrpc();
             if x.status().is_client_error() {
-                Ok(Some(super::words(&x)))
+                Ok(Err(Refused::Text(super::words(&x))))
             } else {
                 Err(e)
             }
@@ -468,7 +489,7 @@ async fn save(st: &UiState, s: &Session, value: Value) -> Result<Option<String>,
     }
 }
 
-/// `POST /ui/configure/custom-actions` (CSRF, `settings`): `op` is `one`,
+/// `POST /ui/configure/custom-actions` (CSRF, an admin's `settings`): `op` is `one`,
 /// `add`, `all` or `remove`; with `format`, the text laid out and nothing
 /// saved.
 pub async fn post(State(st): State<UiState>, headers: HeaderMap, body: Bytes) -> Response {
@@ -479,8 +500,11 @@ pub async fn post(State(st): State<UiState>, headers: HeaderMap, body: Bytes) ->
     if let Some(r) = csrf_refusal(&s, &headers, csrf_field(&body).as_deref()) {
         return r;
     }
-    if !s.role.has(Permission::Settings) {
+    if !settings::may_configure(s.role) {
         tracing::warn!(event = "ui_configure_refused", did = %s.did, tab = "custom-actions");
+        if s.role.has(Permission::Settings) {
+            return no_store(page(StatusCode::UNAUTHORIZED, "refused", NOT_ADMIN));
+        }
         return crate::error::XrpcError::authentication_required().into_response();
     }
     let f = Fields::parse(&body);
@@ -508,11 +532,22 @@ pub async fn post(State(st): State<UiState>, headers: HeaderMap, body: Bytes) ->
             };
             return screen(&st, &s, StatusCode::OK, Some(again(text, error)), false).await;
         }
-        let _one = SAVING.lock().await;
-        let refused = match changed(&st, &f, stored(&st, &s).await?).await {
-            Ok(value) => save(&st, &s, value)
-                .await?
-                .map(|why| (StatusCode::BAD_REQUEST, why)),
+        // Somebody may save another action between the read and the write:
+        // then this change is made again on what they left.
+        let mut tries = 0;
+        let saved = loop {
+            tries += 1;
+            let was = stored(&st, &s).await?;
+            let saved = match changed(&st, &f, was.clone()).await {
+                Ok(value) => save(&st, &s, value, was.as_ref()).await?,
+                Err(e) => break Err(e),
+            };
+            if !matches!(saved, Err(Refused::Conflict)) || tries == SAVES {
+                break saved;
+            }
+        };
+        let refused = match saved {
+            Ok(()) => None,
             Err(Refused::Text(why)) => Some((StatusCode::BAD_REQUEST, why)),
             Err(Refused::Conflict) => Some((StatusCode::CONFLICT, CONFLICT.to_owned())),
         };

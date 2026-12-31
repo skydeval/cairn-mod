@@ -241,9 +241,9 @@ impl CloseRequest {
         })
     }
 
-    /// The reports a close would reach now in labeler `labeler_id`'s case
-    /// space, ascending, read with no lock: what a preview shows. A message
-    /// is not narrowed to a conversation.
+    /// The reports a close would reach in labeler `labeler_id`'s case space
+    /// once `ahead` has happened, ascending, read with no lock: what a
+    /// preview shows. A message is not narrowed to a conversation.
     ///
     /// # Errors
     ///
@@ -252,11 +252,18 @@ impl CloseRequest {
         &self,
         conn: &mut sqlx::PgConnection,
         labeler_id: i64,
+        ahead: &closing::Ahead,
     ) -> Result<Vec<i64>, sqlx::Error> {
         let target = self.target(labeler_id, self.key.clone());
-        Ok(closing::ids_of(
-            &closing::matching(conn, &target, Among::Any).await?,
-        ))
+        let rows = closing::matching(conn, &target, Among::Any).await?;
+        let asked = closing::Asked {
+            ids: &target.ids,
+            types: &target.types,
+            all: target.all,
+            any_review: false,
+            key: self.key.clone(),
+        };
+        Ok(closing::ids_of(&ahead.apply(rows, &asked)))
     }
 
     /// The reports `self` reaches in labeler `labeler_id`'s case space, with
