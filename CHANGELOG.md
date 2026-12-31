@@ -38,6 +38,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   livestreams) and profile links show as text and links on the Post card.
 - **Reports received.** The Reports list filters by the account that was
   reported, linked from its screen.
+- **Saved filters on Activity.** Keep a set of filters under a name and open it
+  with one press. Each member has their own, up to 30.
+- **Who is online**, in the menu: which of the labeler's team were active in
+  the last few minutes. Only the team sees it, and it never says what anyone
+  opened. **Tell your moderators it exists.**
 - **Fixed:** the stock UI's activity-type filter on a moderator's history
   found no moderation events.
 

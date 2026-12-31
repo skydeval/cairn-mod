@@ -1246,5 +1246,13 @@ ul.app-warnings { color: var(--warn); }
 .version-text { white-space: pre-wrap; }
 .network ins { text-decoration: underline; text-decoration-thickness: 2px; font-weight: 600; }
 .network del { text-decoration: line-through; color: var(--muted); }
+/* Saved Activity filters and who is online. */
+.saved-filters h2 { font-size: 0.95rem; margin: 0.75rem 0 0.25rem; }
+.saved-filters ul, .card ul.online-list { list-style: none; margin: 0 0 0.75rem; padding: 0; }
+.saved-filters ul { display: flex; flex-wrap: wrap; gap: 0.4rem 1.25rem; }
+.saved-filters li { display: flex; flex-wrap: wrap; align-items: center; gap: 0.4rem; min-width: 0; overflow-wrap: anywhere; }
+.saved-filters a[aria-current] { font-weight: 600; }
+.online-list li { padding: 0.35rem 0; overflow-wrap: anywhere; }
+form.save-filters { display: flex; flex-wrap: wrap; align-items: center; gap: 0.5rem; margin: 0.5rem 0 1rem; }
 /* The Look section draws each font's label in that font. */
 .font-sample { font-family: var(--font-sans); }

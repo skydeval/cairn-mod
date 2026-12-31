@@ -129,12 +129,16 @@ pub struct PanelConfig {
     /// `[cdn]`: the takedown form's invalidation note, the Outbox screen's
     /// Retry (which recomputes from it) and Configure → Integrations.
     pub cdn: crate::config::CdnConfig,
+    /// `[team] online_window_secs` (the Who is online page).
+    pub online_window_secs: u32,
+    /// `[team] online_excluded_dids`: never listed there.
+    pub online_excluded: Vec<String>,
 }
 
 impl Default for PanelConfig {
     /// No targets, the default 25-hour grace, 5-minute claims and 6-month
-    /// appeal window, Ozone's default policy link, no thresholds and no
-    /// email domains.
+    /// appeal window, Ozone's default policy link, no thresholds, no
+    /// email domains and a 5-minute online window.
     fn default() -> Self {
         Self {
             targets: Vec::new(),
@@ -151,6 +155,8 @@ impl Default for PanelConfig {
             divert: None,
             appview: false,
             cdn: crate::config::CdnConfig::default(),
+            online_window_secs: 300,
+            online_excluded: Vec::new(),
         }
     }
 }
@@ -176,6 +182,13 @@ impl PanelConfig {
                 .map(|d| format!("{}://{}", d.url.scheme(), d.url.authority())),
             appview: !c.enforcement.appview.is_empty(),
             cdn: c.cdn.clone(),
+            online_window_secs: c.team.online_window_secs,
+            online_excluded: c
+                .team
+                .online_excluded_dids
+                .iter()
+                .map(|d| d.as_str().to_owned())
+                .collect(),
         }
     }
 }

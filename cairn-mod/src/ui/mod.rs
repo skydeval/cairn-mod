@@ -22,6 +22,7 @@
 //! - [`context`]: the Context section and the pages of an open post's
 //!   thread;
 //! - [`outbox`]: the Outbox screen and re-index note resolution;
+//! - [`online`]: who on the team is online;
 //! - [`openings`]: the Openings log screen, for the owner and whoever they
 //!   give it to;
 //! - [`labelers`]: Configure → Labelers, a labeler's pages and the
@@ -76,7 +77,9 @@
 //! `POST /ui/logout`, `GET /ui` (signed in: the home screen, [`mod@home`]) with
 //! `GET /ui/home/lanes`, `GET /ui/partials/status`,
 //! `GET /ui/queue`, `GET /ui/activity` and `GET /ui/activity/batch/{batch}`
-//! ([`activity`]), `GET /ui/reports`,
+//! ([`activity`]) with a member's saved filters
+//! (`POST /ui/activity/filters/save` and `POST /ui/activity/filters/delete`),
+//! `GET /ui/team/online` ([`online`]), `GET /ui/reports`,
 //! `GET /ui/reports/{id}` with its
 //! `claim`, `unclaim`, `view`, `viewers`, `activity`, `reassign`, `action`,
 //! `resolve` and `no-action` routes, `POST /ui/subject/resolve`, `GET /ui/queues` with its `create`, `update`,
@@ -138,6 +141,7 @@ pub mod manual;
 pub mod nav;
 pub mod network;
 pub mod oauth;
+pub mod online;
 pub mod openings;
 pub mod outbox;
 pub mod prefs;
@@ -681,6 +685,15 @@ fn routes(state: UiState) -> Router {
         .route("/ui/partials/status", get(status_partial))
         .route("/ui/queue", get(screens::queue))
         .route(activity::ACTIVITY_PATH, get(activity::activity))
+        .route(
+            activity::filters::SAVE_PATH,
+            axum::routing::post(activity::filters::save_post),
+        )
+        .route(
+            activity::filters::DELETE_PATH,
+            axum::routing::post(activity::filters::delete_post),
+        )
+        .route(online::ONLINE_PATH, get(online::online))
         .route(reports::REPORTS_PATH, get(reports::reports))
         .route("/ui/reports/{id}", get(report::report))
         .route("/ui/reports/{id}/claim", axum::routing::post(report::claim))

@@ -1,0 +1,12 @@
+{% extends "screen.html" %}
+{% block title %}who is online{% endblock %}
+{% block nav %}{% let current = "online" %}{% include "nav.html" %}{% endblock %}
+{% block banners %}{% include "status.html" %}{% endblock %}
+{% block eyebrow %}Moderation · Who is online{% endblock %}
+{% block content %}
+<h1>Who is online</h1>
+<p class="muted">Members of this labeler's team active in the last {% if minutes == 1 %}minute{% else %}{{ minutes }} minutes{% endif %}. Only the team sees this. It says who, never what they opened. Load the page again for a fresh list.</p>
+<section class="card online">
+{% if members.is_empty() %}<p class="empty">Nobody.</p>{% else %}<ul class="online-list">{% for m in members %}<li>{{ m.did }}{% if m.me %} <span class="badge">you</span>{% endif %} · <a href="{{ m.href }}" aria-label="Activity by {{ m.did }}">Activity</a></li>{% endfor %}</ul>{% endif %}
+</section>
+{% endblock %}

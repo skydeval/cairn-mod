@@ -37,5 +37,8 @@
 </div>
 </details>
 </form>
+{% if batch_page.is_empty() && !saved.is_empty() %}<section class="saved-filters" aria-labelledby="saved-filters"><h2 id="saved-filters">Your saved filters</h2>
+<ul>{% for f in saved %}<li>{% if f.href.is_empty() %}<span><bdi>{{ f.name }}</bdi> <span class="muted">doesn't work any more. {{ f.broken }}</span></span>{% else %}<a href="{{ f.href }}"{% if f.current %} aria-current="true"{% endif %}><bdi>{{ f.name }}</bdi></a>{% if f.current %} <span class="badge">in use</span>{% endif %}{% endif %}
+<form method="post" action="{{ filters::DELETE_PATH }}" hx-post="{{ filters::DELETE_PATH }}" class="inline"><input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="name" value="{{ f.name }}"><input type="hidden" name="back" value="{{ add }}"><button class="secondary" aria-label="Delete the saved filter {{ f.name }}">Delete</button></form></li>{% endfor %}</ul></section>{% endif %}
 {% include "activity_rows.html" %}
 </div>{% endblock %}

@@ -67,6 +67,7 @@ The side menu has three groups.
 | **Reports** | Every report as a list, with filters. |
 | **Queue** | Every subject and its review state. |
 | **Activity** | What the team did on this labeler, newest first, including actions taken from a client; with filters, and reports and hosting changes when you ask for them. |
+| **Who is online** | Which of your team are [active right now](#who-is-online). |
 | **Scheduled** | Scheduled takedowns. |
 | **Workspace** | Act on many subjects at once. |
 | **Analytics** | Report statistics. |
@@ -153,6 +154,12 @@ pill. A comment made in a client opens no review, so it never reaches the
 queue or the reports lists; Activity is where it shows up, with no need to
 look the post up.
 
+**Saved filters.** With filters in use, **Save these filters as** keeps them
+under a name of your choice, Show and the layer included. Your saved filters
+are listed above the results; press one to open it. Saving under the same name
+replaces it. They are yours alone, up to 30. If one stops working, say because
+its report reason was taken out, the list says why, and you can delete it.
+
 The cards follow your case layout (Preferences): the Media wall shows them
 as a grid of tiles, the Thread lens as one column of messages, the Board as
 columns by kind of action, and every other layout as a column of cards. The
@@ -161,6 +168,18 @@ subject screen's **Events** card uses the same card look. Activity needs
 
 Activity took over the old **Events** screen: a link to `/ui/events` opens
 Activity with the same filters and with reports and hosting changes shown.
+
+### Who is online
+
+**Who is online** lists the members of this labeler's team who were active in
+the last few minutes (five, unless your operator changed it): they acted on
+something, worked on a report, have a report open now, or just signed in. **Tell
+your moderators it exists.**
+
+Only the team sees it. It says who, never when, where from, or what someone
+opened, and cairn records nothing extra for it: a member who is only reading
+lists may not show. Your operator can leave accounts out
+(`[team] online_excluded_dids`).
 
 ### Queues
 
