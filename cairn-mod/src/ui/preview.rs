@@ -23,7 +23,8 @@
 //!   is none;
 //! - **the post**: its text with its facets (links, mentions and tags; a
 //!   link only for an `http(s)` URL, a mention to the subject screen), its
-//!   images with their alt text, a video, an external link card, a quote
+//!   images with their alt text (a gallery's too, with a note when it holds
+//!   something other than images), a video, an external link card, a quote
 //!   (built from the quoted record's captured version, else a link to its
 //!   subject screen), "Replying to …", `createdAt` (absolute on the focused
 //!   post), and the labels in force; "Open in" the client when one is
@@ -784,23 +785,50 @@ async fn quote(
     Ok(q)
 }
 
+/// Add `item` (an `image` blob with its `alt`, as image and gallery embeds
+/// both hold one) to the card's images. Whether it is one.
+fn push_image(did: &str, item: &Value, card: &mut PostCard, tier: MediaTier) -> bool {
+    let Some(src) = item.get("image").and_then(|b| blob_src(did, b, tier)) else {
+        return false;
+    };
+    card.images.push(MediaLine {
+        src,
+        alt: str_of(item, "alt").to_owned(),
+        restricted: false,
+    });
+    true
+}
+
+/// The items of `embed`'s list `key`.
+fn items<'a>(embed: &'a Value, key: &str) -> &'a [Value] {
+    embed
+        .get(key)
+        .and_then(Value::as_array)
+        .map(Vec::as_slice)
+        .unwrap_or_default()
+}
+
 /// The images, video and external card of an embed.
 fn media_of(did: &str, embed: &Value, card: &mut PostCard, tier: MediaTier) {
     match str_of(embed, "$type") {
         "app.bsky.embed.images" => {
-            for i in embed
-                .get("images")
-                .and_then(Value::as_array)
-                .into_iter()
-                .flatten()
-            {
-                if let Some(src) = i.get("image").and_then(|b| blob_src(did, b, tier)) {
-                    card.images.push(MediaLine {
-                        src,
-                        alt: str_of(i, "alt").to_owned(),
-                        restricted: false,
-                    });
+            for i in items(embed, "images") {
+                push_image(did, i, card, tier);
+            }
+        }
+        // `items` is an open union, of `#image` alone so far.
+        "app.bsky.embed.gallery" => {
+            let mut other = 0_usize;
+            for i in items(embed, "items") {
+                if !push_image(did, i, card, tier) {
+                    other += 1;
                 }
+            }
+            if other > 0 {
+                card.notes.push(format!(
+                    "The gallery holds {other} {} cairn can't show.",
+                    if other == 1 { "item" } else { "items" }
+                ));
             }
         }
         "app.bsky.embed.video" => {
@@ -1399,6 +1427,58 @@ mod tests {
         let compact = CompactTemplate { a: &p.ancestors[0] }.render().unwrap();
         assert_eq!(unveiled_media(&compact), Vec::<String>::new(), "{compact}");
         assert!(compact.contains("class=\"veil\""), "{compact}");
+    }
+
+    /// A gallery's items show as image embeds do, in order with their alt
+    /// text, on the path of the post's own layer; what is no image is
+    /// counted in a note, and a gallery with none shows none.
+    #[test]
+    fn a_gallerys_pictures_show_as_images_do() {
+        let cid = "bafkreidm3nz7peth3rjf7rjdon6fq7m7kxuoc2hmryiiofneyo2hjpofmi";
+        let item = |alt: &str| {
+            json!({"$type": "app.bsky.embed.gallery#image", "alt": alt,
+                   "aspectRatio": {"width": 4, "height": 3},
+                   "image": {"$type": "blob", "ref": {"$link": cid},
+                             "mimeType": "image/png", "size": 10}})
+        };
+        let gallery = |items: Value| json!({"$type": "app.bsky.embed.gallery", "items": items});
+        let two = gallery(json!([item("one"), item("two")]));
+        for (tier, layer) in [
+            (MediaTier::Public, "public"),
+            (MediaTier::Kryphocron, "kryphocron"),
+            (MediaTier::Umbrae, "umbrae"),
+        ] {
+            let mut c = PostCard::default();
+            media_of("did:plc:a", &two, &mut c, tier);
+            let got: Vec<(&str, &str)> = c
+                .images
+                .iter()
+                .map(|m| (m.src.as_str(), m.alt.as_str()))
+                .collect();
+            let src = format!("/ui/media/{layer}/did:plc:a/{cid}");
+            assert_eq!(got, [(src.as_str(), "one"), (src.as_str(), "two")]);
+            assert!(c.notes.is_empty());
+            let html = PostBodyTemplate { c: &c }.render().unwrap();
+            assert_eq!(unveiled_media(&html), Vec::<String>::new(), "{html}");
+            assert_eq!(html.matches(TOGGLE).count(), 2, "{html}");
+            assert!(html.contains("alt=\"two\""), "{html}");
+        }
+        let odd = json!([
+            {"$type": "app.bsky.embed.gallery#later", "clip": {}},
+            item("kept"),
+            {"$type": "app.bsky.embed.gallery#image", "alt": "no blob"},
+            {"$type": "app.bsky.embed.gallery#image", "alt": "not a blob CID",
+             "image": {"$type": "blob", "ref": {"$link": "../../x"}}}
+        ]);
+        let mut c = PostCard::default();
+        media_of("did:plc:a", &gallery(odd), &mut c, MediaTier::Public);
+        assert_eq!(c.images.len(), 1);
+        assert_eq!(c.notes, ["The gallery holds 3 items cairn can't show."]);
+        for none in [gallery(json!([])), gallery(json!("x"))] {
+            let mut c = PostCard::default();
+            media_of("did:plc:a", &none, &mut c, MediaTier::Public);
+            assert!(c.images.is_empty() && c.notes.is_empty());
+        }
     }
 
     #[test]

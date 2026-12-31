@@ -5,7 +5,7 @@
 
 use axum::http::HeaderMap;
 use chrono::{Duration, SubsecRound, Utc};
-use serde_json::json;
+use serde_json::{Value, json};
 use sqlx::PgPool;
 
 use super::story::{
@@ -539,6 +539,95 @@ async fn a_kryphocron_posts_excerpt_is_the_teams_only(pool: PgPool) {
     assert_eq!(outsider[0].excerpt, preview::NOT_SHOWN);
     assert!(outsider[0].media.is_empty());
     assert!(!format!("{outsider:?}").contains(MARK_TEXT));
+}
+
+/// A gallery post's case carries every picture of the gallery with its alt
+/// text, each a blob the media path serves for its author; a kryphocron
+/// one's are the moderation team's only.
+#[crate::testing::cairn_test]
+async fn a_gallery_posts_case_carries_its_pictures(pool: PgPool) {
+    use crate::ui::kryphocron_tests::{post_with, stored};
+    let author = crate::intake::tests::AUTHOR;
+    let cids: Vec<String> = (0..10)
+        .map(|n| {
+            let raw = proto_blue::lex_data::Cid::for_raw(format!("gallery {n}").as_bytes());
+            crate::model::cid::BlobCid::from_cid(&raw)
+                .unwrap()
+                .canonical()
+        })
+        .collect();
+    let items: Vec<Value> = cids
+        .iter()
+        .enumerate()
+        .map(|(n, cid)| {
+            json!({"$type": "app.bsky.embed.gallery#image", "alt": format!("picture {n}"),
+                   "aspectRatio": {"width": 1, "height": 1},
+                   "image": {"$type": "blob", "ref": {"$link": cid},
+                             "mimeType": "image/png", "size": 10}})
+        })
+        .collect();
+    let gallery = json!({"$type": "app.bsky.embed.gallery", "items": items});
+    // The public one quotes a post too, so its gallery is the embed's media.
+    let public = json!({"$type": "app.bsky.feed.post", "text": "ten pictures",
+        "createdAt": "2026-12-01T00:00:00.000Z",
+        "embed": {"$type": "app.bsky.embed.recordWithMedia", "media": gallery,
+                  "record": {"$type": "app.bsky.embed.record", "record": {
+                      "uri": format!("at://{author}/app.bsky.feed.post/3kquoted"),
+                      "cid": stored(&json!({"n": 1})).0}}}});
+    let kryphocron = post_with(
+        "3kgal",
+        &json!({"text": "ten", "embed": gallery}),
+        json!({}),
+    );
+    let team = "did:plc:gallerymodzaaaaaaaaaaaaa";
+    add_member(&pool, team, Role::Triage).await.unwrap();
+    let mut c = pool.acquire().await.unwrap();
+    let on = Viewing::of(&mut c, team).await.unwrap();
+    let off = Viewing::of(&mut c, OTHER).await.unwrap();
+    for (subject, value, layer) in [
+        (TestSubject::public_post(author, "3kgal"), public, "public"),
+        (
+            TestSubject::kryphocron_post(author, "3kgal"),
+            kryphocron,
+            "kryphocron",
+        ),
+    ] {
+        let (cid, block) = stored(&value);
+        VersionFixture::new(&subject, &cid)
+            .value(block)
+            .insert(&pool)
+            .await;
+        let s = Subject::record(&subject.uri().unwrap()).unwrap();
+        let (_, _, media) = content(&mut c, &s, on).await.unwrap();
+        let got: Vec<(String, String, bool)> = media
+            .into_iter()
+            .map(|m| (m.src, m.alt, m.veiled))
+            .collect();
+        let want: Vec<(String, String, bool)> = cids
+            .iter()
+            .enumerate()
+            .map(|(n, cid)| {
+                (
+                    format!("/ui/media/{layer}/{author}/{cid}"),
+                    format!("picture {n}"),
+                    true,
+                )
+            })
+            .collect();
+        assert_eq!(got, want, "{layer}");
+        let (_, _, media) = content(&mut c, &s, off).await.unwrap();
+        assert_eq!(media.is_empty(), layer == "kryphocron", "{layer}");
+    }
+    // The public media path's own check knows the gallery's blobs, and only
+    // as this author's.
+    let refs = crate::media::gate::public_refs(&pool, author)
+        .await
+        .unwrap();
+    for cid in &cids {
+        assert!(refs.contains_key(&crate::model::cid::BlobCid::parse(cid).unwrap()));
+    }
+    let others = crate::media::gate::public_refs(&pool, OTHER).await.unwrap();
+    assert!(others.is_empty());
 }
 
 /// An Umbrae post's case (every work layout's) carries its text and its

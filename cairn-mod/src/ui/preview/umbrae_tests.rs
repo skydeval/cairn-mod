@@ -193,3 +193,24 @@ async fn an_umbrae_repost_shows_its_post(pool: PgPool) {
     assert_eq!(refs[0].relation, "repost");
     assert!(refs[0].html.contains(WORDS), "{}", refs[0].html);
 }
+
+/// A gallery on an Umbrae post shows its pictures through the Umbrae media
+/// path, to the moderation team only.
+#[crate::testing::cairn_test]
+async fn an_umbrae_gallery_shows_its_pictures(pool: PgPool) {
+    let uri = umbrae(AUTHOR, "tools.umbrae.post", "3kpostaaaaaa4");
+    let uri = uri.as_str();
+    let mut v = post_value();
+    let image = v["embed"]["images"][0]["image"].clone();
+    v["embed"] = json!({"$type": "app.bsky.embed.gallery", "items": [
+        {"$type": "app.bsky.embed.gallery#image", "alt": "a gallery alt", "image": image,
+         "aspectRatio": {"width": 1, "height": 1}}]});
+    store(&pool, uri, AUTHOR, &v).await;
+    add_member(&pool, TRIAGE, Role::Triage).await.unwrap();
+    let subject = Subject::umbrae(uri).unwrap();
+    let team = card_html(&pool, &subject, TRIAGE).await;
+    let img = format!("src=\"/ui/media/umbrae/{AUTHOR}/{IMAGE}\" alt=\"a gallery alt\"");
+    assert!(team.contains(&img), "{team}");
+    let outsider = card_html(&pool, &subject, OUTSIDER).await;
+    assert!(!outsider.contains(IMAGE), "{outsider}");
+}

@@ -76,8 +76,8 @@ pub const PAGE: usize = 25;
 pub const MAX_REPORTS: i64 = 5000;
 /// The excerpt's length, in characters.
 pub const EXCERPT_CHARS: usize = 200;
-/// The media a summary carries.
-pub const MEDIA_SHOWN: usize = 4;
+/// The media a summary carries: every picture of a full gallery.
+pub const MEDIA_SHOWN: usize = 20;
 /// The story's lines (events and activities), after the reported line.
 pub const STORY_LINES: usize = 5;
 
