@@ -7,7 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## 0.4.0 - 2026-12-31
 
-Closing the gaps with current Ozone.
+More ways to work through reports, and closer compatibility with Ozone's
+tools.
 
 There are two database migrations. To go back to an older version, restore the
 backup you made before upgrading. See
